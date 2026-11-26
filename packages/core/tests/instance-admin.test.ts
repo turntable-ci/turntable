@@ -297,6 +297,7 @@ describe("no org principal reaches an instance op, and the instance token reache
       "instance_run_activity",
       "instance_run_summary",
       "instance_sandbox_limits",
+      "instance_runtime_health",
       "instance_set_setting",
       "instance_start_installation_claim",
       "instance_whoami",

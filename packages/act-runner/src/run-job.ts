@@ -124,6 +124,8 @@ export interface RunOptions {
    * exactly at it, so the caller renders only what comes after.
    */
   replayBefore?: number;
+  /** Called after every successful log read (even an empty one): the log reader's heartbeat. */
+  onLogRead?: () => void;
 }
 
 /** @deprecated The step environment lives in step-env.ts; kept for importers of the old name. */
@@ -533,6 +535,7 @@ export async function* watchExec(
         pollMs,
       );
       const flag = replay ? ({ replay: true } as const) : {};
+      opts.onLogRead?.();
       if (r.cut) {
         if (!replay) {
           yield { kind: "cut", offset, omittedBytes: r.cut.omittedBytes };
