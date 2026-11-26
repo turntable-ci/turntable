@@ -617,6 +617,13 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
       "Interim diagnostics (10 to 600000 ms): log every SQLite statement that takes at least this long, with its parameterized SQL text (never the bound values). SQLite calls are synchronous, so a slow one stalls the whole server. Unset turns it off.",
   },
   {
+    name: "TURNTABLE_NOTIFICATIONS",
+    area: "Server",
+    default: "on",
+    description:
+      "`0` (or `off`) stops the notification rule engine (an operator kill switch). Notifications already written stay readable; when it is turned back on, the engine resumes from its cursor in the event feed.",
+  },
+  {
     name: "TURNTABLE_EGRESS_PROBE_SECONDS",
     area: "Server",
     default: "off",
