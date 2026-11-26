@@ -32,7 +32,11 @@ import { type AdoptSpec, invalidSpec, parseAdoptSpec } from "./adopt-credentials
 import type { JobCacheProvider } from "../cache/job";
 import { egressForRun } from "./egress";
 import type { Db, Scope } from "../db";
-import { effectiveChecksMode, effectiveResultCache } from "../ops/setting-guard";
+import {
+  effectiveChecksMode,
+  effectivePrCodeScanningUpload,
+  effectiveResultCache,
+} from "../ops/setting-guard";
 import { type ShadowHandle, shadowBegin, withShadow } from "../result-cache/shadow";
 import { ambientSettings } from "../settings/ambient";
 import type { SettingsRuntime } from "../settings/resolve";
@@ -1459,8 +1463,17 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
                 ctx.scope.orgId,
                 ctx.scope.projectId,
               )) !== "live";
+            const codeScanningUpload =
+              jobKlass === "trusted_pr" &&
+              (await effectivePrCodeScanningUpload(
+                o.settings ?? ambientSettings(),
+                o.db,
+                ctx.scope.orgId,
+                ctx.scope.projectId,
+              ));
             const r = await o.jobTokens.issue({
               readOnly,
+              codeScanningUpload,
               installationId: repo.installationId,
               owner: repo.owner,
               repo: repo.repo,
