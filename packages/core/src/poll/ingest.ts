@@ -21,6 +21,7 @@ import {
   getProjectEgress,
   createPolledRun,
   lastPolledSha,
+  lastScheduleTick,
   clearPollMarker,
   markPollSkipped,
   pollMarkedAt,
@@ -43,14 +44,19 @@ import { patternProtected, protectingRulesets, type TagProtection } from "./tag-
 import type { PollAuthMode } from "./status";
 import { releaseLabelApprovals } from "./label-approval";
 import type { PrNoticeWriter } from "./pr-notices";
-import { effectiveApproval, effectivePrApprovalLabel } from "../ops/setting-guard";
+import { dueSchedule, scheduleEvent, workflowCrons } from "./schedule";
+import {
+  effectiveApproval,
+  effectiveSchedulesOn,
+  effectivePrApprovalLabel,
+} from "../ops/setting-guard";
 
 export type Candidate = {
   /** For a pull request: the base branch it targets. */
   baseRef?: string;
   /** The base branch commit at poll time, stored on the run for `github.event`. */
   baseSha?: string;
-  event: "push" | "pull_request" | "merge_group";
+  event: "push" | "pull_request" | "merge_group" | "schedule";
   ref: string;
   sha: string;
   actor: string | null;
@@ -72,6 +78,10 @@ export type Candidate = {
   tagProtection?: TagProtection;
   /** The annotated tag's tagger name: display only (see `facts.taggerLabel`), never the actor. */
   taggerLabel?: string;
+  /** For a schedule run: the cron entry that ticked, for `github.event.schedule`. */
+  cron?: string;
+  /** For a schedule run: the tick (epoch ms), part of the marker so a tick runs once. */
+  tick?: number;
   /** A push's `before` and where it came from (see `resolveBefore`). */
   before?: string | undefined;
   beforeSource?: BeforeSource;
@@ -378,6 +388,7 @@ function eventPayload(c: Candidate, repo: string, before?: string): Value {
       repository,
     };
   }
+  if (c.event === "schedule") return { schedule: c.cron ?? "", repository };
   if (c.event === "merge_group") {
     return {
       action: "checks_requested",
@@ -397,6 +408,46 @@ function eventPayload(c: Candidate, repo: string, before?: string): Value {
     after: c.sha,
     repository,
   };
+}
+
+/**
+ * Adds the default branch tip as a `schedule` candidate when the workflow's cron has a tick due
+ * (see schedule.ts). Nothing when the project turned schedules off. Best effort: a failed read of
+ * the workflow only skips the schedule, never the push candidate.
+ */
+async function scheduleCandidate(
+  deps: IngestDeps,
+  cfg: PollRepoConfig,
+  scope: Required<Scope>,
+  head: { sha: string; author: string | null; message: string },
+  forgeProtected: boolean | undefined,
+  now: number,
+  candidates: Candidate[],
+): Promise<void> {
+  const log = deps.log ?? (() => {});
+  const yaml = await deps.github.fileAt(cfg.repo, cfg.workflow, head.sha);
+  // A cheap text test first: most workflows have no schedule, and the settings read is a query.
+  if (yaml === undefined || !/\bschedule\b/.test(yaml)) return;
+  const crons = workflowCrons(yaml, (cron, why) =>
+    log(`poll ${cfg.repo}: ignoring cron "${cron}" in ${cfg.workflow}: ${why}`),
+  );
+  if (crons.length === 0) return;
+  if (!(await effectiveSchedulesOn(undefined, deps.db, scope.orgId, scope.projectId))) return;
+  const last = await lastScheduleTick(deps.db, scope, cfg.repo, cfg.workflow);
+  const due = dueSchedule(crons, now, last);
+  if (!due) return;
+  candidates.push({
+    event: "schedule",
+    ref: `refs/heads/${cfg.defaultBranch}`,
+    sha: head.sha,
+    actor: head.author,
+    message: head.message,
+    headBranch: cfg.defaultBranch,
+    sameRepo: true,
+    cron: due.cron,
+    tick: due.tick,
+    ...(forgeProtected === undefined ? {} : { forgeProtected }),
+  });
 }
 
 /** Most local action directories read while planning one workflow. */
@@ -920,6 +971,8 @@ export async function pollRepo(deps: IngestDeps, cfg: PollRepoConfig): Promise<I
     }
   }
 
+  await scheduleCandidate(deps, cfg, scope, head, forgeProtected, now, candidates);
+
   if (cfg.prMode === "off") {
     await clearPollMarker(deps.db, scope, {
       repo,
@@ -1046,7 +1099,13 @@ export async function pollRepo(deps: IngestDeps, cfg: PollRepoConfig): Promise<I
     const what = `${c.event} ${c.sha.slice(0, 7)}`;
     // A tag run is its own thing even at the default branch's head: it is keyed by the tag.
     const seenEvent =
-      c.tag !== undefined ? `tag:${c.tag}` : c.action ? `${c.event}:${c.action}` : c.event;
+      c.tick !== undefined
+        ? scheduleEvent(c.tick)
+        : c.tag !== undefined
+          ? `tag:${c.tag}`
+          : c.action
+            ? `${c.event}:${c.action}`
+            : c.event;
     const key = { repo, workflowPath: cfg.workflow, event: seenEvent, sha: c.sha };
     if (await pollSeen(deps.db, scope, key)) continue;
     const used = await countPolledSince(deps.db, scope, repo, now - 3_600_000);

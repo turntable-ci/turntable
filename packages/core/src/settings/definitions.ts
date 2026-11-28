@@ -224,6 +224,21 @@ export const prApprovalLabelSetting = defineSetting({
   toml: "pr_approval_label",
 });
 
+export const schedulesSetting = defineSetting({
+  key: "schedules",
+  scope: "project",
+  type: z.enum(["on", "off"]),
+  default: "on",
+  role: "admin",
+  // Turning it off only stops runs, and turning it on lets a workflow's own cron start runs of the
+  // default branch (protected), which a push there already does.
+  mcpEditable: true,
+  description:
+    "Whether workflows with `on: schedule` run for this project: `on` runs them on the default branch's tip at their cron times (UTC, at most once every 5 minutes per workflow, and one run after downtime, never a backlog), `off` ignores every cron. Scheduled runs count under the project's caps and `maxRunsPerHour`.",
+  env: ["TURNTABLE_SCHEDULES"],
+  toml: "schedules",
+});
+
 /** The values of `checks_mode`; the same three the `projects.checks_mode` column has always held. */
 export const CHECKS_MODE_VALUES = ["off", "shadow", "live"] as const;
 
@@ -766,6 +781,7 @@ export const settingsRegistry = createSettingsRegistry([
   untrustedRunApprovalSetting,
   checksModeSetting,
   prApprovalLabelSetting,
+  schedulesSetting,
   runDispatchAgentsSetting,
   approvalPolicySetting,
   schedulingClassSetting,

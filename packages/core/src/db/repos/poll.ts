@@ -1,5 +1,5 @@
 // Poll ingest persistence. Part of the only code that names tenant tables.
-import { and, count, desc, eq, gte, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { and, count, desc, eq, gte, inArray, isNull, like, lt, or, sql } from "drizzle-orm";
 import type { Db } from "..";
 import * as s from "../schema";
 import {
@@ -984,6 +984,33 @@ export function pollSeen(
         ),
       );
     return Number(row?.n ?? 0) > 0;
+  });
+}
+
+/** The tick (epoch ms) of the workflow's latest `schedule` run or marker, or undefined. */
+export function lastScheduleTick(
+  db: Db,
+  scope: Scope,
+  repo: string,
+  workflowPath: string,
+): Promise<number | undefined> {
+  return db.run(async (h) => {
+    const [row] = await h.orm
+      .select({ event: s.pollSeen.event })
+      .from(s.pollSeen)
+      .where(
+        scoped(
+          scope,
+          SEEN_COLS,
+          eq(s.pollSeen.repo, repo.toLowerCase()),
+          eq(s.pollSeen.workflowPath, workflowPath),
+          like(s.pollSeen.event, "schedule:%"),
+        ),
+      )
+      .orderBy(desc(s.pollSeen.event))
+      .limit(1);
+    const ms = row ? Date.parse(row.event.slice("schedule:".length)) : Number.NaN;
+    return Number.isNaN(ms) ? undefined : ms;
   });
 }
 
