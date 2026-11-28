@@ -7,6 +7,7 @@ import {
   getOrgById,
   getProject,
   projectsWithCaps,
+  projectsWithQueued,
   appendLogFenced,
   type Claim,
   claimNextAttempt,
@@ -289,9 +290,16 @@ export class Scheduler {
     if (this.#small && Math.abs(now - this.#small.at) < 5_000) return this.#small.value;
     const rt = this.#o.settings ?? ambientSettings();
     const db = this.#o.db;
-    const refs = new Map((await allProjectRefs(db)).map((r) => [r.id, r.orgId]));
     const value = new Map<string, { slots: number; maxJobs: number }>();
+    // Only projects with queued work can hold a reserve; an empty queue costs one query.
+    const queued = await projectsWithQueued(db);
+    if (queued.size === 0) {
+      this.#small = { at: now, value };
+      return value;
+    }
+    const refs = new Map((await allProjectRefs(db)).map((r) => [r.id, r.orgId]));
     for (const projectId of (await projectsWithCaps(db)).keys()) {
+      if (!queued.has(projectId)) continue;
       const orgId = refs.get(projectId);
       if (!orgId) continue;
       const org = await getOrgById(db, orgId);

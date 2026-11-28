@@ -12,6 +12,7 @@ import {
   type Db,
   getAttempt,
   openDatabase,
+  recordTrustClass,
   type Scope,
 } from "../src/db";
 import { putStoredSetting } from "../src/db/repos/settings";
@@ -140,10 +141,20 @@ test("a large attempt held only by the reserve does not make a yield job preempt
   const yjob = (await createJob(db, y, { runId: yrun.id, jobKey: "y", name: "y" }))!;
   const yatt = (await createAttempt(db, y, { jobId: yjob.id, provider: "fake" }))!;
   const opts = { owner: "w1", leaseMs: 1000, now: T0, globalCap: 3, perOrgCap: 100 };
-  for (let i = 0; i < 2; i++) await claimNextAttempt(db, opts); // big run: 2 of 3 (reserve holds the last)
-  expect((await claimNextAttempt(db, opts))!.attempt.id).toBe(yatt.id);
+  // Record a retryable trust class after each claim, as the scheduler does: only such attempts
+  // can be preemption victims, so without it this test could not catch a probe that ignores the reserve.
+  const claimAndClass = async () => {
+    const c = await claimNextAttempt(db, opts);
+    if (c) {
+      const scope = { orgId: c.attempt.orgId, projectId: c.attempt.projectId };
+      await recordTrustClass(db, scope, c.attempt.id, opts.owner, "trusted_pr");
+    }
+    return c;
+  };
+  for (let i = 0; i < 2; i++) await claimAndClass(); // big run: 2 of 3 (reserve holds the last)
+  expect((await claimAndClass())!.attempt.id).toBe(yatt.id);
   // Instance full: the held large attempt is not claimable, so it preempts nothing.
-  expect(await claimNextAttempt(db, opts)).toBeUndefined();
+  expect(await claimAndClass()).toBeUndefined();
   expect((await getAttempt(db, y, yatt.id))!.state).toBe("running");
   expect((await getAttempt(db, a, big.attempts[2]!.id))!.state).toBe("queued");
 });

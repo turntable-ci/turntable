@@ -145,6 +145,17 @@ export async function projectsWithCaps(db: Db): Promise<Map<string, number>> {
   });
 }
 
+/** Ids of the projects that have at least one queued attempt. Instance-level, like `projectsWithCaps`. */
+export async function projectsWithQueued(db: Db): Promise<Set<string>> {
+  return db.run(async (h) => {
+    const rows = await h.orm
+      .selectDistinct({ id: s.jobAttempts.projectId })
+      .from(s.jobAttempts)
+      .where(eq(s.jobAttempts.state, "queued"));
+    return new Set(rows.map((r) => r.id));
+  });
+}
+
 /** The scheduling class setting's key and the one non-default value. Mirrors `settings/definitions.ts`. */
 const SCHEDULING_CLASS_KEY = "scheduling_class";
 
