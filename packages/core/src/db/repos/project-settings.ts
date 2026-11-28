@@ -1,9 +1,9 @@
 // Per-project sandbox settings (the instance operator's): the provider snapshot a project's
 // sandboxes start from, and a cap on how many of its attempts run at once. Tenant tables: every
 // read and write is scoped to the org and project.
-import { and, eq, inArray, isNotNull } from "drizzle-orm";
+import { and, eq, isNotNull } from "drizzle-orm";
 import type { Db } from "..";
-import { DEFAULT_SMALL_RUN_MAX_JOBS, DEFAULT_SMALL_RUN_SLOTS } from "../../settings/definitions";
+import { DEFAULT_RESERVED_SLOTS_NEW_RUNS } from "../../settings/definitions";
 import * as s from "../schema";
 import { UNTRUSTED_RUN_APPROVALS, type UntrustedRunApproval } from "../schema";
 import { getStoredSetting, putStoredSetting } from "./settings";
@@ -181,39 +181,41 @@ export async function allProjectRefs(db: Db): Promise<{ id: string; orgId: strin
 }
 
 /**
- * Per-project small-run reserve (#821): `slots` of the project's cap are kept for runs of at most
- * `maxJobs` jobs. Defaults mirror `settings/definitions.ts`; an unreadable value falls back to them.
+ * Per-project reserve for runs not yet being served (#821): the stored `reserved_slots_new_runs`
+ * of each project that has one. The default mirrors `settings/definitions.ts`; an unreadable value
+ * is skipped.
  */
-export async function smallRunPolicies(
-  db: Db,
-): Promise<Map<string, { slots: number; maxJobs: number }>> {
+export async function reservePolicies(db: Db): Promise<Map<string, number>> {
   const rows = await db.run((h) =>
     h.orm
-      .select({ id: s.settings.scopeId, key: s.settings.key, value: s.settings.value })
+      .select({ id: s.settings.scopeId, value: s.settings.value })
       .from(s.settings)
       .where(
-        and(
-          eq(s.settings.scopeKind, "project"),
-          inArray(s.settings.key, ["small_run_slots", "small_run_max_jobs"]),
-        ),
+        and(eq(s.settings.scopeKind, "project"), eq(s.settings.key, "reserved_slots_new_runs")),
       ),
   );
-  const out = new Map<string, { slots: number; maxJobs: number }>();
+  const out = new Map<string, number>();
   for (const r of rows) {
-    let v: unknown;
     try {
-      v = JSON.parse(r.value);
+      const v: unknown = JSON.parse(r.value);
+      if (typeof v === "number" && Number.isSafeInteger(v) && v >= 0) out.set(r.id, v);
     } catch {
-      continue;
+      // keep the default
     }
-    if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0) continue;
-    const cur = out.get(r.id) ?? {
-      slots: DEFAULT_SMALL_RUN_SLOTS,
-      maxJobs: DEFAULT_SMALL_RUN_MAX_JOBS,
-    };
-    if (r.key === "small_run_slots") cur.slots = v;
-    else if (v >= 1) cur.maxJobs = v;
-    out.set(r.id, cur);
   }
   return out;
+}
+
+/** The default slot count, for a project with no stored value. */
+export const defaultReserve = DEFAULT_RESERVED_SLOTS_NEW_RUNS;
+
+/** Org id of each project that has a cap. */
+export async function cappedProjectOrgs(db: Db): Promise<Map<string, string>> {
+  const rows = await db.run((h) =>
+    h.orm
+      .select({ id: s.projects.id, orgId: s.projects.orgId })
+      .from(s.projects)
+      .where(isNotNull(s.projects.maxConcurrent)),
+  );
+  return new Map(rows.map((r) => [r.id, r.orgId]));
 }

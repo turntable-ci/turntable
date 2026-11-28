@@ -45,8 +45,7 @@ import { ambientSettings } from "../settings/ambient";
 import {
   preemptMaxPerJobSetting,
   preemptWindowMinutesSetting,
-  smallRunMaxJobsSetting,
-  smallRunSlotsSetting,
+  reservedSlotsNewRunsSetting,
 } from "../settings/definitions";
 import { LiveLimits } from "./live-limits";
 import { resolveSetting, type SettingsRuntime } from "../settings/resolve";
@@ -280,21 +279,21 @@ export class Scheduler {
     return value;
   }
 
-  #small: { at: number; value: Map<string, { slots: number; maxJobs: number }> } | undefined;
+  #reserve: { at: number; value: Map<string, number> } | undefined;
 
   /**
-   * The small-run reserve (#821) of each project with a cap, resolved through the settings so a
+   * The new-run reserve (#821) of each project with a cap, resolved through the settings so a
    * TOML value applies as it is shown. Kept a few seconds.
    */
-  async #smallRun(now: number): Promise<Map<string, { slots: number; maxJobs: number }>> {
-    if (this.#small && Math.abs(now - this.#small.at) < 5_000) return this.#small.value;
+  async #reserveSlots(now: number): Promise<Map<string, number>> {
+    if (this.#reserve && Math.abs(now - this.#reserve.at) < 5_000) return this.#reserve.value;
     const rt = this.#o.settings ?? ambientSettings();
     const db = this.#o.db;
-    const value = new Map<string, { slots: number; maxJobs: number }>();
+    const value = new Map<string, number>();
     // Only projects with queued work can hold a reserve; an empty queue costs one query.
     const queued = await projectsWithQueued(db);
     if (queued.size === 0) {
-      this.#small = { at: now, value };
+      this.#reserve = { at: now, value };
       return value;
     }
     const refs = new Map((await allProjectRefs(db)).map((r) => [r.id, r.orgId]));
@@ -310,13 +309,12 @@ export class Scheduler {
         ...(org ? { orgSlug: org.slug } : {}),
         ...(project ? { projectSlug: project.slug } : {}),
       };
-      value.set(projectId, {
-        slots: (await resolveSetting(rt, db, smallRunSlotsSetting.key, subject)).value as number,
-        maxJobs: (await resolveSetting(rt, db, smallRunMaxJobsSetting.key, subject))
-          .value as number,
-      });
+      value.set(
+        projectId,
+        (await resolveSetting(rt, db, reservedSlotsNewRunsSetting.key, subject)).value as number,
+      );
     }
-    this.#small = { at: now, value };
+    this.#reserve = { at: now, value };
     return value;
   }
 
@@ -353,7 +351,7 @@ export class Scheduler {
         leaseMs: this.#o.leaseMs,
         now,
         preemptLimit: await this.#preemptLimit(now),
-        smallRun: await this.#smallRun(now),
+        reserve: await this.#reserveSlots(now),
         globalCap: this.#o.globalCap ?? live.globalCap,
         perOrgCap: this.#o.perOrgCap ?? live.orgCap,
         quotaCacheMs: 5_000,

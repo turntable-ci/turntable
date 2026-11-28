@@ -56,8 +56,14 @@ import {
 } from "./quotas";
 import { getProjectIngest, groupBlocked } from "./poll";
 import { closeWaiting, markWaiting, setWaitingReason } from "./waiting";
-import { DEFAULT_SMALL_RUN_MAX_JOBS, DEFAULT_SMALL_RUN_SLOTS } from "../../settings/definitions";
-import { projectsWithCaps, smallRunPolicies, yieldProjects } from "./project-settings";
+import { RESERVE_MIN_CAP } from "../../settings/definitions";
+import {
+  cappedProjectOrgs,
+  defaultReserve,
+  projectsWithCaps,
+  reservePolicies,
+  yieldProjects,
+} from "./project-settings";
 import {
   defaultReadiness,
   depStates,
@@ -108,10 +114,11 @@ export type ClaimOptions = {
    */
   preemptLimit?: { max: number; windowMs: number };
   /**
-   * Small-run reserve (#821) per project id, resolved through the settings (so a TOML value
-   * applies). Without it the stored project rows are read, which ignores TOML.
+   * Reserved slots for runs not yet being served (#821), per project id, resolved through the
+   * settings (so a TOML value applies). Without it the stored project rows are read, which
+   * ignores TOML.
    */
-  smallRun?: ReadonlyMap<string, { slots: number; maxJobs: number }>;
+  reserve?: ReadonlyMap<string, number>;
 };
 
 /** The defaults of `preemptLimit`, mirrored by the settings of the same names. */
@@ -224,38 +231,6 @@ export function claimNextAttempt(db: Db, o: ClaimOptions): Promise<Claim | undef
         .reduce((n, r) => n + Number(r.n), 0);
       if (used >= Math.min(cap, o.perOrgCap)) projectFull.push(projectId);
     }
-    // Small-run reserve (#821): a project with a cap keeps `slots` of it for runs of at most
-    // `maxJobs` jobs, so a light run does not wait behind full runs. Once the project is down to
-    // its reserve, a larger run's attempts wait (reason `project_cap`); small runs still claim.
-    const policies = o.smallRun ?? (caps.size > 0 ? await smallRunPolicies(tx) : new Map());
-    const reserved = new Map<string, number>(); // project id -> max jobs of a small run
-    for (const [projectId, cap] of caps) {
-      const eff = Math.min(cap, o.perOrgCap);
-      const p = policies.get(projectId) ?? {
-        slots: DEFAULT_SMALL_RUN_SLOTS,
-        maxJobs: DEFAULT_SMALL_RUN_MAX_JOBS,
-      };
-      const slots = Math.min(p.slots, eff - 1);
-      if (slots <= 0 || projectFull.includes(projectId)) continue;
-      const used = running
-        .filter((r) => r.projectId === projectId)
-        .reduce((n, r) => n + Number(r.n), 0);
-      if (used >= eff - slots) reserved.set(projectId, p.maxJobs);
-    }
-    // The attempts the reserve holds, by SQL like `projectFull` (so they use none of the scan):
-    // those of a run bigger than the project's small-run size, in a project down to its reserve.
-    const reserveHeld = [...reserved].map(([projectId, maxJobs]) =>
-      and(
-        eq(s.jobAttempts.projectId, projectId),
-        sql`(select count(*) from ${s.jobs} as sj where sj.run_id = ${s.jobs.runId}) > ${maxJobs}`,
-      ),
-    );
-    // Both are left out of every query below, and of the instance and org cap marks.
-    const notProjectFull = [
-      ...(projectFull.length > 0 ? [notInArray(s.jobAttempts.projectId, projectFull)] : []),
-      ...(reserveHeld.length > 0 ? [sql`not (${or(...reserveHeld)})`] : []),
-    ];
-
     // Per-org quotas (#52). Only orgs with a limit set are looked at. A stored concurrency limit
     // lowers the instance's per-org cap for the org; the other limits hold new work when reached, and say
     // why in `get_quotas` and in an event at 80% and 100%.
@@ -264,6 +239,39 @@ export function claimNextAttempt(db: Db, o: ClaimOptions): Promise<Claim | undef
     // instance's per-org cap (whatever a row says).
     const capOf = (orgId: string) =>
       Math.min(quotas.get(orgId)?.maxConcurrent ?? Infinity, o.perOrgCap);
+    // Reserve for runs not yet being served (#821): a project whose effective cap is at least
+    // RESERVE_MIN_CAP keeps `slots` of it for runs with no attempt running in the project. Once
+    // the project is down to its reserve, an attempt of a run already running there waits (reason
+    // `project_cap`); the first attempt of any other run still claims. Below that cap there is no
+    // reserve (first come, first served), so no slot is held idle in a small project.
+    const orgOfProject = caps.size > 0 ? await cappedProjectOrgs(tx) : new Map<string, string>();
+    const policies = o.reserve ?? (caps.size > 0 ? await reservePolicies(tx) : new Map());
+    const reservedProjects: string[] = [];
+    for (const [projectId, cap] of caps) {
+      // The same value the cap check above and the org quota enforce.
+      const orgId = orgOfProject.get(projectId);
+      const eff = Math.min(cap, orgId ? capOf(orgId) : o.perOrgCap);
+      const slots = Math.min(policies.get(projectId) ?? defaultReserve, eff - 1);
+      if (eff < RESERVE_MIN_CAP || slots <= 0 || projectFull.includes(projectId)) continue;
+      const used = running
+        .filter((r) => r.projectId === projectId)
+        .reduce((n, r) => n + Number(r.n), 0);
+      if (used >= eff - slots) reservedProjects.push(projectId);
+    }
+    // The attempts the reserve holds, by SQL like `projectFull` (so they use none of the scan):
+    // those of a run with an attempt already running, in a project down to its reserve.
+    const reserveHeld = reservedProjects.map((projectId) =>
+      and(
+        eq(s.jobAttempts.projectId, projectId),
+        sql`exists (select 1 from ${s.jobAttempts} as ra join ${s.jobs} as rj on rj.id = ra.job_id where rj.run_id = ${s.jobs.runId} and ra.state = 'running')`,
+      ),
+    );
+    // Both are left out of every query below, and of the instance and org cap marks.
+    const notProjectFull = [
+      ...(projectFull.length > 0 ? [notInArray(s.jobAttempts.projectId, projectFull)] : []),
+      ...(reserveHeld.length > 0 ? [sql`not (${or(...reserveHeld)})`] : []),
+    ];
+
     // Scheduling classes: a `yield` project's work is claimed only when no `normal` work can be.
     const yieldIds = await yieldProjects(tx);
     // Why queued attempts were left out (#775), written only when no attempt was claimed (the

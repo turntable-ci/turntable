@@ -520,32 +520,21 @@ export const defaultProjectMaxConcurrentSetting = defineSetting({
   toml: "default_project_max_concurrent",
 });
 
-/** Defaults of the small-run reserve (#821). */
-export const DEFAULT_SMALL_RUN_SLOTS = 1;
-export const DEFAULT_SMALL_RUN_MAX_JOBS = 2;
+/** Default of the new-run reserve (#821). */
+export const DEFAULT_RESERVED_SLOTS_NEW_RUNS = 1;
+/** A project's effective cap must be at least this for the reserve to hold a slot idle. */
+export const RESERVE_MIN_CAP = 4;
 
-export const smallRunSlotsSetting = defineSetting({
-  key: "small_run_slots",
+export const reservedSlotsNewRunsSetting = defineSetting({
+  key: "reserved_slots_new_runs",
   scope: "project",
   type: z.int().min(0).max(1000),
-  default: DEFAULT_SMALL_RUN_SLOTS,
+  default: DEFAULT_RESERVED_SLOTS_NEW_RUNS,
   role: "admin",
   mcpEditable: true,
   description:
-    "How many of the project's `max_concurrent` slots are kept for small runs (see `small_run_max_jobs`), so a light run does not wait behind full runs. A larger run cannot take the last of these slots; a small run can use all of them. Always leaves at least one slot to larger runs, and does nothing for a project with no `max_concurrent`. 0 turns the reserve off.",
-  toml: "small_run_slots",
-});
-
-export const smallRunMaxJobsSetting = defineSetting({
-  key: "small_run_max_jobs",
-  scope: "project",
-  type: z.int().min(1).max(1000),
-  default: DEFAULT_SMALL_RUN_MAX_JOBS,
-  role: "admin",
-  mcpEditable: true,
-  description:
-    "A run with this many jobs or fewer counts as a small run and may use the slots reserved by `small_run_slots`.",
-  toml: "small_run_max_jobs",
+    "How many of the project's slots are kept for runs not yet being served (a run with no attempt running in the project), so a new run's first job does not wait behind a full run. Only a project whose effective cap (the lowest of its `max_concurrent`, the per-org cap and the org's concurrency quota) is 4 or more holds a reserve; below that, claims are plain first come, first served. Always leaves at least one slot to the others. 0 turns the reserve off.",
+  toml: "reserved_slots_new_runs",
 });
 
 /** Sandbox limits (#661): the scheduler's two caps and the Daytona provider's two. */
@@ -780,8 +769,7 @@ export const settingsRegistry = createSettingsRegistry([
   runDispatchAgentsSetting,
   approvalPolicySetting,
   schedulingClassSetting,
-  smallRunSlotsSetting,
-  smallRunMaxJobsSetting,
+  reservedSlotsNewRunsSetting,
   preemptMaxPerJobSetting,
   preemptWindowMinutesSetting,
   drainTimeoutSecondsSetting,
