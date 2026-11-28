@@ -55,7 +55,7 @@ import {
 } from "./quotas";
 import { getProjectIngest, groupBlocked } from "./poll";
 import { closeWaiting, markWaiting, setWaitingReason } from "./waiting";
-import { projectsWithCaps, yieldProjects } from "./project-settings";
+import { projectsWithCaps, smallRunPolicies, yieldProjects } from "./project-settings";
 import {
   defaultReadiness,
   depStates,
@@ -217,6 +217,22 @@ export function claimNextAttempt(db: Db, o: ClaimOptions): Promise<Claim | undef
         .reduce((n, r) => n + Number(r.n), 0);
       if (used >= Math.min(cap, o.perOrgCap)) projectFull.push(projectId);
     }
+    // Small-run reserve (#821): a project with a cap keeps `slots` of it for runs of at most
+    // `maxJobs` jobs, so a light run does not wait behind full runs. Once the project is down to
+    // its reserve, a larger run's attempts wait (reason `project_cap`); small runs still claim.
+    const policies = caps.size > 0 ? await smallRunPolicies(tx) : new Map();
+    const reserved = new Map<string, number>(); // project id -> max jobs of a small run
+    for (const [projectId, cap] of caps) {
+      const eff = Math.min(cap, o.perOrgCap);
+      const p = policies.get(projectId) ?? { slots: 1, maxJobs: 2 };
+      const slots = Math.min(p.slots, eff - 1);
+      if (slots <= 0 || projectFull.includes(projectId)) continue;
+      const used = running
+        .filter((r) => r.projectId === projectId)
+        .reduce((n, r) => n + Number(r.n), 0);
+      if (used >= eff - slots) reserved.set(projectId, p.maxJobs);
+    }
+    const runSizes = new Map<string, number>();
     const notProjectFull =
       projectFull.length > 0 ? [notInArray(s.jobAttempts.projectId, projectFull)] : [];
 
@@ -397,6 +413,18 @@ export function claimNextAttempt(db: Db, o: ClaimOptions): Promise<Claim | undef
             if (candRun && (await groupBlocked(tx, candRun))) {
               hold("needs");
               continue;
+            }
+            const smallMax = reserved.get(c.attempt.projectId);
+            if (!probe && smallMax !== undefined) {
+              let size = runSizes.get(c.job.runId);
+              if (size === undefined) {
+                size = (await listJobs(tx, scope, c.job.runId)).length;
+                runSizes.set(c.job.runId, size);
+              }
+              if (size > smallMax) {
+                hold("project_cap");
+                continue;
+              }
             }
             const started = runsFull.get(orgId);
             if (started && !started.has(c.job.runId)) {

@@ -1,7 +1,7 @@
 // Per-project sandbox settings (the instance operator's): the provider snapshot a project's
 // sandboxes start from, and a cap on how many of its attempts run at once. Tenant tables: every
 // read and write is scoped to the org and project.
-import { and, eq, isNotNull } from "drizzle-orm";
+import { and, eq, inArray, isNotNull } from "drizzle-orm";
 import type { Db } from "..";
 import * as s from "../schema";
 import { UNTRUSTED_RUN_APPROVALS, type UntrustedRunApproval } from "../schema";
@@ -166,4 +166,39 @@ export async function allProjectRefs(db: Db): Promise<{ id: string; orgId: strin
   return db.run((h) =>
     h.orm.select({ id: s.projects.id, orgId: s.projects.orgId }).from(s.projects),
   );
+}
+
+/**
+ * Per-project small-run reserve (#821): `slots` of the project's cap are kept for runs of at most
+ * `maxJobs` jobs. Defaults mirror `settings/definitions.ts`; an unreadable value falls back to them.
+ */
+export async function smallRunPolicies(
+  db: Db,
+): Promise<Map<string, { slots: number; maxJobs: number }>> {
+  const rows = await db.run((h) =>
+    h.orm
+      .select({ id: s.settings.scopeId, key: s.settings.key, value: s.settings.value })
+      .from(s.settings)
+      .where(
+        and(
+          eq(s.settings.scopeKind, "project"),
+          inArray(s.settings.key, ["small_run_slots", "small_run_max_jobs"]),
+        ),
+      ),
+  );
+  const out = new Map<string, { slots: number; maxJobs: number }>();
+  for (const r of rows) {
+    let v: unknown;
+    try {
+      v = JSON.parse(r.value);
+    } catch {
+      continue;
+    }
+    if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0) continue;
+    const cur = out.get(r.id) ?? { slots: 1, maxJobs: 2 };
+    if (r.key === "small_run_slots") cur.slots = v;
+    else if (v >= 1) cur.maxJobs = v;
+    out.set(r.id, cur);
+  }
+  return out;
 }

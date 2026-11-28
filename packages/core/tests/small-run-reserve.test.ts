@@ -1,0 +1,97 @@
+// Small-run reserve (#821): a project's cap keeps slots for light runs, so they do not wait
+// behind full runs.
+import { beforeEach, expect, test } from "bun:test";
+import { sql } from "drizzle-orm";
+import {
+  claimNextAttempt,
+  createAttempt,
+  createJob,
+  createOrg,
+  createProject,
+  createRun,
+  type Db,
+  getAttempt,
+  openDatabase,
+  type Scope,
+} from "../src/db";
+import { putStoredSetting } from "../src/db/repos/settings";
+import { rawExec } from "./ops-helpers";
+
+let db: Db;
+let a: Required<Scope>;
+const T0 = 1_800_000_000_000;
+
+beforeEach(async () => {
+  db = openDatabase(":memory:");
+  const org = await createOrg(db, { slug: "org-a", name: "a" });
+  const p = await createProject(db, { orgId: org.id }, { slug: "app", name: "app" });
+  a = { orgId: org.id, projectId: p.id };
+  await db.run((h) =>
+    rawExec(h.orm, sql`UPDATE projects SET max_concurrent = 6 WHERE id = ${a.projectId}`),
+  );
+});
+
+async function queueRun(jobs: number) {
+  const run = await createRun(db, a, {
+    workflowPath: "w.yml",
+    event: "push",
+    ref: "main",
+    sha: "a".repeat(40),
+  });
+  const attempts = [];
+  for (let i = 0; i < jobs; i++) {
+    const job = (await createJob(db, a, { runId: run.id, jobKey: `j${i}`, name: `j${i}` }))!;
+    attempts.push((await createAttempt(db, a, { jobId: job.id, provider: "fake" }))!);
+  }
+  return { run, attempts };
+}
+
+const claim = () =>
+  claimNextAttempt(db, { owner: "w1", leaseMs: 1000, now: T0, globalCap: 100, perOrgCap: 100 });
+
+test("cap 6, two 6-job runs then a 2-job run: the small run starts while the large ones wait", async () => {
+  const big1 = await queueRun(6);
+  const big2 = await queueRun(6);
+  const small = await queueRun(2);
+  const ids: string[] = [];
+  for (let i = 0; i < 6; i++) ids.push((await claim())!.attempt.id);
+  // Five slots go to the first large run, the reserved sixth to the small run.
+  expect(ids.slice(0, 5)).toEqual(big1.attempts.slice(0, 5).map((x) => x.id));
+  expect(ids[5]).toBe(small.attempts[0]!.id);
+  expect(await claim()).toBeUndefined();
+  const waits = await getAttempt(db, a, big2.attempts[0]!.id);
+  expect(waits!.waitingReason).toBe("project_cap");
+  expect((await getAttempt(db, a, big1.attempts[5]!.id))!.waitingReason).toBe("project_cap");
+});
+
+test("small_run_slots 0 turns the reserve off", async () => {
+  await putStoredSetting(
+    db,
+    { kind: "project", id: a.projectId, orgId: a.orgId },
+    "small_run_slots",
+    0,
+    "t",
+    T0,
+  );
+  const big = await queueRun(6);
+  await queueRun(2);
+  const ids: string[] = [];
+  for (let i = 0; i < 6; i++) ids.push((await claim())!.attempt.id);
+  expect(ids).toEqual(big.attempts.map((x) => x.id));
+});
+
+test("small_run_max_jobs widens what counts as small", async () => {
+  await putStoredSetting(
+    db,
+    { kind: "project", id: a.projectId, orgId: a.orgId },
+    "small_run_max_jobs",
+    6,
+    "t",
+    T0,
+  );
+  await queueRun(6);
+  await queueRun(6);
+  const ids: string[] = [];
+  for (let i = 0; i < 6; i++) ids.push((await claim())!.attempt.id);
+  expect(new Set(ids).size).toBe(6);
+});

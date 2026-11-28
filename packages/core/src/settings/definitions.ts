@@ -520,6 +520,34 @@ export const defaultProjectMaxConcurrentSetting = defineSetting({
   toml: "default_project_max_concurrent",
 });
 
+/** Defaults of the small-run reserve (#821). */
+export const DEFAULT_SMALL_RUN_SLOTS = 1;
+export const DEFAULT_SMALL_RUN_MAX_JOBS = 2;
+
+export const smallRunSlotsSetting = defineSetting({
+  key: "small_run_slots",
+  scope: "project",
+  type: z.int().min(0).max(1000),
+  default: DEFAULT_SMALL_RUN_SLOTS,
+  role: "admin",
+  mcpEditable: true,
+  description:
+    "How many of the project's `max_concurrent` slots are kept for small runs (see `small_run_max_jobs`), so a light run does not wait behind full runs. A larger run cannot take the last of these slots; a small run can use all of them. Always leaves at least one slot to larger runs, and does nothing for a project with no `max_concurrent`. 0 turns the reserve off.",
+  toml: "small_run_slots",
+});
+
+export const smallRunMaxJobsSetting = defineSetting({
+  key: "small_run_max_jobs",
+  scope: "project",
+  type: z.int().min(1).max(1000),
+  default: DEFAULT_SMALL_RUN_MAX_JOBS,
+  role: "admin",
+  mcpEditable: true,
+  description:
+    "A run with this many jobs or fewer counts as a small run and may use the slots reserved by `small_run_slots`.",
+  toml: "small_run_max_jobs",
+});
+
 /** Sandbox limits (#661): the scheduler's two caps and the Daytona provider's two. */
 export const DEFAULT_GLOBAL_CAP = 4;
 export const DEFAULT_ORG_CAP = 2;
@@ -752,6 +780,8 @@ export const settingsRegistry = createSettingsRegistry([
   runDispatchAgentsSetting,
   approvalPolicySetting,
   schedulingClassSetting,
+  smallRunSlotsSetting,
+  smallRunMaxJobsSetting,
   preemptMaxPerJobSetting,
   preemptWindowMinutesSetting,
   drainTimeoutSecondsSetting,
