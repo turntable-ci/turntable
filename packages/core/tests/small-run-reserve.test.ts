@@ -95,3 +95,55 @@ test("small_run_max_jobs widens what counts as small", async () => {
   for (let i = 0; i < 6; i++) ids.push((await claim())!.attempt.id);
   expect(new Set(ids).size).toBe(6);
 });
+
+test("a policy passed in ClaimOptions (a TOML value) wins over the defaults", async () => {
+  const big = await queueRun(6);
+  await queueRun(2);
+  const policies = new Map([[a.projectId, { slots: 0, maxJobs: 2 }]]);
+  const ids: string[] = [];
+  for (let i = 0; i < 6; i++) {
+    const c = await claimNextAttempt(db, {
+      owner: "w1",
+      leaseMs: 1000,
+      now: T0,
+      globalCap: 100,
+      perOrgCap: 100,
+      smallRun: policies,
+    });
+    ids.push(c!.attempt.id);
+  }
+  expect(ids).toEqual(big.attempts.map((x) => x.id));
+});
+
+test("a large attempt held only by the reserve does not make a yield job preemptable", async () => {
+  const org = await createOrg(db, { slug: "org-y", name: "y" });
+  const yp = await createProject(db, { orgId: org.id }, { slug: "yp", name: "yp" });
+  const y: Required<Scope> = { orgId: org.id, projectId: yp.id };
+  await putStoredSetting(
+    db,
+    { kind: "project", id: y.projectId, orgId: y.orgId },
+    "scheduling_class",
+    "yield",
+    "t",
+    T0,
+  );
+  await db.run((h) =>
+    rawExec(h.orm, sql`UPDATE projects SET max_concurrent = 3 WHERE id = ${a.projectId}`),
+  );
+  const big = await queueRun(3);
+  const yrun = await createRun(db, y, {
+    workflowPath: "w.yml",
+    event: "push",
+    ref: "main",
+    sha: "b".repeat(40),
+  });
+  const yjob = (await createJob(db, y, { runId: yrun.id, jobKey: "y", name: "y" }))!;
+  const yatt = (await createAttempt(db, y, { jobId: yjob.id, provider: "fake" }))!;
+  const opts = { owner: "w1", leaseMs: 1000, now: T0, globalCap: 3, perOrgCap: 100 };
+  for (let i = 0; i < 2; i++) await claimNextAttempt(db, opts); // big run: 2 of 3 (reserve holds the last)
+  expect((await claimNextAttempt(db, opts))!.attempt.id).toBe(yatt.id);
+  // Instance full: the held large attempt is not claimable, so it preempts nothing.
+  expect(await claimNextAttempt(db, opts)).toBeUndefined();
+  expect((await getAttempt(db, y, yatt.id))!.state).toBe("running");
+  expect((await getAttempt(db, a, big.attempts[2]!.id))!.state).toBe("queued");
+});

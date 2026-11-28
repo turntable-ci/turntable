@@ -14,6 +14,7 @@ import {
   isNull,
   lt,
   notInArray,
+  or,
   type SQL,
   sql,
 } from "drizzle-orm";
@@ -55,6 +56,7 @@ import {
 } from "./quotas";
 import { getProjectIngest, groupBlocked } from "./poll";
 import { closeWaiting, markWaiting, setWaitingReason } from "./waiting";
+import { DEFAULT_SMALL_RUN_MAX_JOBS, DEFAULT_SMALL_RUN_SLOTS } from "../../settings/definitions";
 import { projectsWithCaps, smallRunPolicies, yieldProjects } from "./project-settings";
 import {
   defaultReadiness,
@@ -105,6 +107,11 @@ export type ClaimOptions = {
    * `preempt_max_per_job` and `preempt_window_minutes` settings.
    */
   preemptLimit?: { max: number; windowMs: number };
+  /**
+   * Small-run reserve (#821) per project id, resolved through the settings (so a TOML value
+   * applies). Without it the stored project rows are read, which ignores TOML.
+   */
+  smallRun?: ReadonlyMap<string, { slots: number; maxJobs: number }>;
 };
 
 /** The defaults of `preemptLimit`, mirrored by the settings of the same names. */
@@ -220,11 +227,14 @@ export function claimNextAttempt(db: Db, o: ClaimOptions): Promise<Claim | undef
     // Small-run reserve (#821): a project with a cap keeps `slots` of it for runs of at most
     // `maxJobs` jobs, so a light run does not wait behind full runs. Once the project is down to
     // its reserve, a larger run's attempts wait (reason `project_cap`); small runs still claim.
-    const policies = caps.size > 0 ? await smallRunPolicies(tx) : new Map();
+    const policies = o.smallRun ?? (caps.size > 0 ? await smallRunPolicies(tx) : new Map());
     const reserved = new Map<string, number>(); // project id -> max jobs of a small run
     for (const [projectId, cap] of caps) {
       const eff = Math.min(cap, o.perOrgCap);
-      const p = policies.get(projectId) ?? { slots: 1, maxJobs: 2 };
+      const p = policies.get(projectId) ?? {
+        slots: DEFAULT_SMALL_RUN_SLOTS,
+        maxJobs: DEFAULT_SMALL_RUN_MAX_JOBS,
+      };
       const slots = Math.min(p.slots, eff - 1);
       if (slots <= 0 || projectFull.includes(projectId)) continue;
       const used = running
@@ -232,9 +242,19 @@ export function claimNextAttempt(db: Db, o: ClaimOptions): Promise<Claim | undef
         .reduce((n, r) => n + Number(r.n), 0);
       if (used >= eff - slots) reserved.set(projectId, p.maxJobs);
     }
-    const runSizes = new Map<string, number>();
-    const notProjectFull =
-      projectFull.length > 0 ? [notInArray(s.jobAttempts.projectId, projectFull)] : [];
+    // The attempts the reserve holds, by SQL like `projectFull` (so they use none of the scan):
+    // those of a run bigger than the project's small-run size, in a project down to its reserve.
+    const reserveHeld = [...reserved].map(([projectId, maxJobs]) =>
+      and(
+        eq(s.jobAttempts.projectId, projectId),
+        sql`(select count(*) from ${s.jobs} as sj where sj.run_id = ${s.jobs.runId}) > ${maxJobs}`,
+      ),
+    );
+    // Both are left out of every query below, and of the instance and org cap marks.
+    const notProjectFull = [
+      ...(projectFull.length > 0 ? [notInArray(s.jobAttempts.projectId, projectFull)] : []),
+      ...(reserveHeld.length > 0 ? [sql`not (${or(...reserveHeld)})`] : []),
+    ];
 
     // Per-org quotas (#52). Only orgs with a limit set are looked at. A stored concurrency limit
     // lowers the instance's per-org cap for the org; the other limits hold new work when reached, and say
@@ -257,6 +277,7 @@ export function claimNextAttempt(db: Db, o: ClaimOptions): Promise<Claim | undef
     if (projectFull.length > 0) {
       marks.push({ reason: "project_cap", where: [inArray(s.jobAttempts.projectId, projectFull)] });
     }
+    if (reserveHeld.length > 0) marks.push({ reason: "project_cap", where: [or(...reserveHeld)] });
     const flushWaiting = async (): Promise<void> => {
       for (const { row, reason } of whyScanned.values()) {
         await setWaitingReason(tx, row, reason, o.now);
@@ -413,18 +434,6 @@ export function claimNextAttempt(db: Db, o: ClaimOptions): Promise<Claim | undef
             if (candRun && (await groupBlocked(tx, candRun))) {
               hold("needs");
               continue;
-            }
-            const smallMax = reserved.get(c.attempt.projectId);
-            if (!probe && smallMax !== undefined) {
-              let size = runSizes.get(c.job.runId);
-              if (size === undefined) {
-                size = (await listJobs(tx, scope, c.job.runId)).length;
-                runSizes.set(c.job.runId, size);
-              }
-              if (size > smallMax) {
-                hold("project_cap");
-                continue;
-              }
             }
             const started = runsFull.get(orgId);
             if (started && !started.has(c.job.runId)) {

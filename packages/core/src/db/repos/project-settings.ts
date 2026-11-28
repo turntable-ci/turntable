@@ -3,6 +3,7 @@
 // read and write is scoped to the org and project.
 import { and, eq, inArray, isNotNull } from "drizzle-orm";
 import type { Db } from "..";
+import { DEFAULT_SMALL_RUN_MAX_JOBS, DEFAULT_SMALL_RUN_SLOTS } from "../../settings/definitions";
 import * as s from "../schema";
 import { UNTRUSTED_RUN_APPROVALS, type UntrustedRunApproval } from "../schema";
 import { getStoredSetting, putStoredSetting } from "./settings";
@@ -195,7 +196,10 @@ export async function smallRunPolicies(
       continue;
     }
     if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0) continue;
-    const cur = out.get(r.id) ?? { slots: 1, maxJobs: 2 };
+    const cur = out.get(r.id) ?? {
+      slots: DEFAULT_SMALL_RUN_SLOTS,
+      maxJobs: DEFAULT_SMALL_RUN_MAX_JOBS,
+    };
     if (r.key === "small_run_slots") cur.slots = v;
     else if (v >= 1) cur.maxJobs = v;
     out.set(r.id, cur);

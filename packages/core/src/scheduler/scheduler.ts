@@ -3,6 +3,10 @@ import { type InfraKind, isRetryableInfra, retryableAfterSteps } from "@turntabl
 import { type Db, onAttemptsCancelled } from "../db";
 import {
   addCut,
+  allProjectRefs,
+  getOrgById,
+  getProject,
+  projectsWithCaps,
   appendLogFenced,
   type Claim,
   claimNextAttempt,
@@ -37,7 +41,12 @@ import {
 import { type NetworkHealth, processNetwork } from "../network";
 import { effectiveChecksMode } from "../ops/setting-guard";
 import { ambientSettings } from "../settings/ambient";
-import { preemptMaxPerJobSetting, preemptWindowMinutesSetting } from "../settings/definitions";
+import {
+  preemptMaxPerJobSetting,
+  preemptWindowMinutesSetting,
+  smallRunMaxJobsSetting,
+  smallRunSlotsSetting,
+} from "../settings/definitions";
 import { LiveLimits } from "./live-limits";
 import { resolveSetting, type SettingsRuntime } from "../settings/resolve";
 import { type ErrorDetail, errorDetailOf } from "./error-detail";
@@ -270,6 +279,39 @@ export class Scheduler {
     return value;
   }
 
+  #small: { at: number; value: Map<string, { slots: number; maxJobs: number }> } | undefined;
+
+  /**
+   * The small-run reserve (#821) of each project with a cap, resolved through the settings so a
+   * TOML value applies as it is shown. Kept a few seconds.
+   */
+  async #smallRun(now: number): Promise<Map<string, { slots: number; maxJobs: number }>> {
+    if (this.#small && Math.abs(now - this.#small.at) < 5_000) return this.#small.value;
+    const rt = this.#o.settings ?? ambientSettings();
+    const db = this.#o.db;
+    const refs = new Map((await allProjectRefs(db)).map((r) => [r.id, r.orgId]));
+    const value = new Map<string, { slots: number; maxJobs: number }>();
+    for (const projectId of (await projectsWithCaps(db)).keys()) {
+      const orgId = refs.get(projectId);
+      if (!orgId) continue;
+      const org = await getOrgById(db, orgId);
+      const project = await getProject(db, { orgId, projectId }, projectId);
+      const subject = {
+        orgId,
+        projectId,
+        ...(org ? { orgSlug: org.slug } : {}),
+        ...(project ? { projectSlug: project.slug } : {}),
+      };
+      value.set(projectId, {
+        slots: (await resolveSetting(rt, db, smallRunSlotsSetting.key, subject)).value as number,
+        maxJobs: (await resolveSetting(rt, db, smallRunMaxJobsSetting.key, subject))
+          .value as number,
+      });
+    }
+    this.#small = { at: now, value };
+    return value;
+  }
+
   /** Attempts this worker is running right now. */
   get activeCount(): number {
     return this.#active.size;
@@ -303,6 +345,7 @@ export class Scheduler {
         leaseMs: this.#o.leaseMs,
         now,
         preemptLimit: await this.#preemptLimit(now),
+        smallRun: await this.#smallRun(now),
         globalCap: this.#o.globalCap ?? live.globalCap,
         perOrgCap: this.#o.perOrgCap ?? live.orgCap,
         quotaCacheMs: 5_000,
