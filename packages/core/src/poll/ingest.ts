@@ -1158,6 +1158,8 @@ export async function pollRepo(deps: IngestDeps, cfg: PollRepoConfig): Promise<I
     if (capReached() && !mayBeHeld) {
       result.refused.push({ what, reason: "hourly run cap reached" });
       log(`poll ${repo}: hourly cap of ${cfg.maxRunsPerHour} reached`);
+      // A scheduled tick over the cap is dropped, not retried: record it so it runs no later.
+      if (c.tick !== undefined) await markPollSkipped(deps.db, scope, { ...key, now });
       continue;
     }
     const yaml = await deps.github.fileAt(repo, cfg.workflow, c.sha);
@@ -1320,6 +1322,8 @@ export async function pollRepo(deps: IngestDeps, cfg: PollRepoConfig): Promise<I
     if (!hold && capReached()) {
       result.refused.push({ what, reason: "hourly run cap reached" });
       log(`poll ${repo}: hourly cap of ${cfg.maxRunsPerHour} reached`);
+      // A scheduled tick over the cap is dropped, not retried: record it so it runs no later.
+      if (c.tick !== undefined) await markPollSkipped(deps.db, scope, { ...key, now });
       continue;
     }
     if (hold && (await countWaitingRuns(deps.db, scope, repo, c.prNumber)) >= cfg.maxWaitingRuns) {

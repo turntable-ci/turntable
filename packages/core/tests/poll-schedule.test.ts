@@ -166,6 +166,10 @@ describe("scheduled runs", () => {
     const out = await poll(2, two);
     expect(out.created).toHaveLength(0);
     expect(out.refused.some((r) => r.reason === "hourly run cap reached")).toBe(true);
+    // The refused tick is dropped, not retried: once the cap frees it does not run late.
+    now = at("2026-03-10T03:40:00Z");
+    expect((await poll(2, two)).created).toHaveLength(0);
+    expect(await schedRuns()).toHaveLength(1);
   });
 
   test("the project setting `schedules: off` stops them", async () => {
@@ -260,5 +264,13 @@ describe("steady-state request cost", () => {
     now = at("2026-03-10T02:02:00Z");
     await pollRepo(deps, cfg.repos[0]!);
     expect(reads()).toBe(before);
+    // A new default branch sha costs one workflow read, once.
+    gh.state.head = { ...gh.state.head, sha: "b".repeat(40) };
+    now = at("2026-03-10T02:03:00Z");
+    await pollRepo(deps, cfg.repos[0]!);
+    const afterNew = reads();
+    now = at("2026-03-10T02:04:00Z");
+    await pollRepo(deps, cfg.repos[0]!);
+    expect(reads()).toBe(afterNew);
   });
 });
