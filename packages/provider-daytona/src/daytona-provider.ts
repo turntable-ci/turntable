@@ -300,8 +300,12 @@ export class DaytonaProvider implements Provider {
   /** When each create first began to wait on capacity: kept across quota retries (starvation). */
   private readonly waitSince = new Map<number, number>();
   private nextTicket = 1;
-  /** Bumped on every reservation change, so a capacity reading can tell it went stale. */
-  private reservationVersion = 0;
+  /**
+   * Bumped when a reservation is released (its sandbox came to exist, or the create failed), so a
+   * capacity reading can tell it went stale. A new reservation does not bump it: it is read from
+   * `reservations` directly, after the reads.
+   */
+  private releaseVersion = 0;
 
   private readonly opts: DaytonaProviderOptions;
 
@@ -658,11 +662,11 @@ export class DaytonaProvider implements Provider {
    * the check does not apply), else the reading. Reading errors are thrown: an unreadable usage is
    * never taken for room.
    */
-  private async orgRoom(need: SandboxNeed, held: SandboxNeed): Promise<OrgRoom> {
+  private async orgRoom(need: SandboxNeed): Promise<(held: SandboxNeed) => OrgRoom> {
     const o = this.opts.ownerCiPreflight;
-    if (o === false) return { ok: true };
+    if (o === false) return () => ({ ok: true });
     // Own-fleet budget: the caller already waits while our live count is at maxLive.
-    if (this.opts.quotaMode === "own-fleet" || this.usageForbidden) return { ok: true };
+    if (this.opts.quotaMode === "own-fleet" || this.usageForbidden) return () => ({ ok: true });
     const limit = this.cpuLimit;
     this.limitsUsed.cpu = limit;
     if (this.orgId === undefined) {
@@ -676,6 +680,15 @@ export class DaytonaProvider implements Provider {
     // create tells us the org id for the next create. Creates in flight still count against the
     // limits, as if usage were 0.
     if (this.orgId === undefined) {
+      return (held) => this.emptyAccountRoom(need, held, limit);
+    }
+    return this.orgRoomFromUsage(need, limit, this.orgId);
+  }
+
+  /** The empty-account judgement: nobody else is in it, so usage is 0 and only `held` counts. */
+  private emptyAccountRoom(need: SandboxNeed, held: SandboxNeed, limit: number): OrgRoom {
+    const o = this.opts.ownerCiPreflight || undefined;
+    {
       const diskCap = o?.diskLimitGiB;
       const memCap = o?.memLimitGiB;
       if (held.cpu + need.cpu > limit) {
@@ -719,9 +732,17 @@ export class DaytonaProvider implements Provider {
       }
       return { ok: true };
     }
+  }
+
+  /** Reads the org usage (shared), then returns the judgement for a `held` read after the reads. */
+  private async orgRoomFromUsage(
+    need: SandboxNeed,
+    limit: number,
+    orgId: string,
+  ): Promise<(held: SandboxNeed) => OrgRoom> {
+    const o = this.opts.ownerCiPreflight || undefined;
     let usage: { regionUsage?: RegionUsageRow[] };
     try {
-      const orgId = this.orgId;
       usage = await this.shared("usage", () =>
         this.api.json<{ regionUsage?: RegionUsageRow[] }>(
           "GET",
@@ -737,7 +758,7 @@ export class DaytonaProvider implements Provider {
         this.opts.log?.(
           `daytona: org usage forbidden (403); own-fleet budget mode, maxLive ${this.maxLive}`,
         );
-        return { ok: true };
+        return () => ({ ok: true });
       }
       // Fail closed: a check that cannot be made is not a check that passed. An operator whose
       // deployment has no usage endpoint opts out with `ownerCiPreflight: false`.
@@ -754,11 +775,23 @@ export class DaytonaProvider implements Provider {
       o?.sandboxClass ?? DEFAULT_ORG_CLASS,
     );
     if (u.cpu === undefined) throw new InfraError("Daytona usage reply has no CPU reading");
-    if (u.cpu + held.cpu + need.cpu > limit) {
+    const cpu = u.cpu;
+    return (held) => this.judgeUsage(need, held, limit, u, cpu);
+  }
+
+  private judgeUsage(
+    need: SandboxNeed,
+    held: SandboxNeed,
+    limit: number,
+    u: ReturnType<typeof orgUsage>,
+    cpu: number,
+  ): OrgRoom {
+    const o = this.opts.ownerCiPreflight || undefined;
+    if (cpu + held.cpu + need.cpu > limit) {
       return {
         ok: false,
         resource: "cpu",
-        used: u.cpu,
+        used: cpu,
         held: held.cpu,
         limit,
         need: need.cpu,
@@ -814,18 +847,18 @@ export class DaytonaProvider implements Provider {
 
   /**
    * One reading per poll interval for all waiting creates, so API load does not grow with the
-   * concurrency. A reading is reused only while no reservation changed since it started: a change
-   * (a create reserved, or its sandbox came to exist) makes the next caller read afresh. A failed
+   * concurrency. A reading is reused only while no reservation was released since it started: a
+   * release (its sandbox came to exist, or the create failed) makes the next caller read afresh. A failed
    * reading is never kept.
    */
   private shared<T>(key: string, read: () => Promise<T>): Promise<T> {
     const hit = this.readings.get(key);
     const at = Date.now();
-    if (hit && hit.version === this.reservationVersion && at - hit.at < this.pollMs) {
+    if (hit && hit.version === this.releaseVersion && at - hit.at < this.pollMs) {
       return hit.value as Promise<T>;
     }
     const value = read();
-    const entry = { version: this.reservationVersion, at, value };
+    const entry = { version: this.releaseVersion, at, value };
     this.readings.set(key, entry);
     value.catch(() => {
       if (this.readings.get(key) === entry) this.readings.delete(key);
@@ -857,27 +890,27 @@ export class DaytonaProvider implements Provider {
     const foreignAt = this.opts.ownerCiLabelWaitAt ?? Number.POSITIVE_INFINITY;
     try {
       for (;;) {
-        const version = this.reservationVersion;
-        const held = this.heldByOthers(ticket);
-        const [own, foreign, room] = await Promise.all([
+        const version = this.releaseVersion;
+        const [own, foreign, judge] = await Promise.all([
           this.shared("own", () => this.ownLive()),
           this.shared("foreign", () => this.foreignLive()),
-          this.orgRoom(need, held),
+          this.orgRoom(need),
         ]);
-        // A reservation changed while we read: the reading is stale, judge again at once (unless
-        // the wait is over: then fall through to the verdict, which never reserves on a stale one).
-        const stale = version !== this.reservationVersion;
-        if (stale && this.now() < deadline) {
-          await this.sleep(this.pollMs);
-          continue;
-        }
+        // Reservations added by other creates are in `held` already (read after the awaits). Only
+        // a release (a sandbox came to exist, or a create failed) can make a reading stale: read
+        // again at once, with no poll sleep (unless the wait is over: then fall through to the
+        // verdict, which never reserves on a stale reading).
+        const stale = version !== this.releaseVersion;
+        if (stale && this.now() < deadline) continue;
+        // Judged here, with no await since the reads: reservations by parallel creates are counted.
+        const held = this.heldByOthers(ticket);
+        const room = judge(held);
         const ownTotal = own + held.count;
         const roomOk = room.ok;
         // An older create that has waited too long goes first: no starving a large one.
         const barred = this.olderStarved(ticket);
         if (!stale && ownTotal < this.maxLive && foreign < foreignAt && roomOk && !barred) {
           this.reservations.set(ticket, need);
-          this.reservationVersion++;
           return;
         }
         const since = this.waitSince.get(ticket) ?? this.now();
@@ -1239,7 +1272,7 @@ export class DaytonaProvider implements Provider {
       return await this.createInSlot(spec, body, ticket, queuedAt);
     } finally {
       this.waitSince.delete(ticket);
-      if (this.reservations.delete(ticket)) this.reservationVersion++;
+      if (this.reservations.delete(ticket)) this.releaseVersion++;
       release();
     }
   }
@@ -1295,7 +1328,7 @@ export class DaytonaProvider implements Provider {
       this.created.add(sb.id);
       // It counts in `ownLive` and in the org usage from here on: release the reservation now, so
       // the sandbox is not counted twice through its setup.
-      if (this.reservations.delete(ticket)) this.reservationVersion++;
+      if (this.reservations.delete(ticket)) this.releaseVersion++;
       try {
         if (!this.fleet.isOwn(sb))
           throw new InfraError("Daytona created a sandbox without our label; refusing to continue");

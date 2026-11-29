@@ -62,6 +62,20 @@ describe("create concurrency", () => {
     expect(took).toBeLessThan(150 * 4);
   });
 
+  test("a burst reserves together at a real poll interval, not one per poll", async () => {
+    const slow = slowCreates(100);
+    const p = make({
+      fetch: slow.fetch,
+      ownerCiPreflight: false,
+      pollMs: 1000,
+      sleep: (ms) => Bun.sleep(ms),
+    });
+    const t0 = Date.now();
+    await Promise.all(Array.from({ length: 8 }, (_, i) => p.create(spec(`j${i}`))));
+    expect(slow.peak()).toBe(8);
+    expect(Date.now() - t0).toBeLessThan(900);
+  });
+
   test("createConcurrency bounds the creates in flight", async () => {
     const slow = slowCreates(40);
     const p = make({ fetch: slow.fetch, ownerCiPreflight: false, createConcurrency: 3 });
