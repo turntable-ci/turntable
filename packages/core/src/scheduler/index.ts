@@ -52,3 +52,11 @@ export {
   type DrainSnapshot,
   type ShadowDrainMode,
 } from "./drain";
+export {
+  ATTEMPT_LABEL,
+  INSTANCE_LABEL,
+  createSandboxReaper,
+  type ReaperAlert,
+  type ReaperMode,
+  type SandboxReaper,
+} from "./sandbox-reaper";

@@ -11,6 +11,7 @@ export type MockSandbox = {
   state: string;
   labels: Record<string, string>;
   createdAt: string;
+  updatedAt?: string;
   toolboxProxyUrl: string;
   networkBlockAll: boolean;
   networkAllowList?: string | undefined;
@@ -296,6 +297,7 @@ export function startMock(
     state: Date.now() >= s.readyAt && s.state === "creating" ? (s.state = "started") : s.state,
     labels: s.labels,
     createdAt: s.createdAt,
+    ...(s.updatedAt ? { updatedAt: s.updatedAt } : {}),
     toolboxProxyUrl: `${origin}/toolbox`,
     networkBlockAll: s.networkBlockAll,
     organizationId: "org-mock",

@@ -60,6 +60,7 @@ export const EVENT_TYPES = [
   "approval.required",
   "approval.changed",
   "infra.error",
+  "infra.sandbox_reaped",
   "quota.warning",
   "quota.reached",
   "webhook.disabled",
