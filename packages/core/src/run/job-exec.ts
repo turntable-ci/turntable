@@ -337,15 +337,27 @@ export async function executeJob(
         const late = createCall.then(
           async (lateSb) => {
             try {
-              await env.store.setSandbox(ids.attemptId, lateSb.id, Date.now(), undefined);
+              // The attempt row is already settled, so this is the unfenced write-once record.
+              if (env.store.setLateSandbox) {
+                await env.store.setLateSandbox(ids.attemptId, lateSb.id, Date.now());
+              } else {
+                await env.store.setSandbox(ids.attemptId, lateSb.id, Date.now(), undefined);
+              }
             } catch (e) {
               env.out(`warning: could not record late sandbox ${lateSb.id}: ${String(e)}\n`);
             }
             try {
               await env.provider.destroy(lateSb.id);
-              await env.store.setSandboxDestroyed?.(ids.attemptId, Date.now());
+              if (env.store.setLateSandboxDestroyed) {
+                await env.store.setLateSandboxDestroyed(ids.attemptId, lateSb.id, Date.now());
+              } else {
+                await env.store.setSandboxDestroyed?.(ids.attemptId, Date.now());
+              }
             } catch (e) {
-              env.out(`warning: could not destroy late sandbox ${lateSb.id}: ${String(e)}\n`);
+              const msg = `could not destroy late sandbox ${lateSb.id}: ${String(e)}`;
+              env.out(`warning: ${msg}\n`);
+              // Under a scheduler the tracker logs the rejection (main.ts wires its log sink).
+              if (env.track) throw new Error(msg);
             }
           },
           () => {},

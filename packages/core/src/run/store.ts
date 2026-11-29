@@ -8,6 +8,8 @@ import {
   createAttempt,
   createJob,
   createRun,
+  recordLateSandbox,
+  recordLateSandboxDestroyed,
   setRunStatus,
   transitionJob,
   updateAttempt,
@@ -75,6 +77,13 @@ export interface RunStore {
   ): Promise<void>;
   /** The provider confirmed the sandbox is destroyed, at `at` (epoch ms). */
   setSandboxDestroyed?(attemptId: string, at: number): Promise<void>;
+  /**
+   * Records a sandbox whose create settled after its attempt was cut (#827): not fenced by the
+   * attempt's state, write-once on `sandbox_id`, so the boot sweep can find it.
+   */
+  setLateSandbox?(attemptId: string, sandboxId: string, createdAt: number): Promise<void>;
+  /** Marks a late sandbox destroyed. */
+  setLateSandboxDestroyed?(attemptId: string, sandboxId: string, at: number): Promise<void>;
   /** Records act's exec id as soon as it starts, so a controller restarted mid-run can re-attach. */
   setExec?(attemptId: string, execId: string): Promise<void>;
   /** Clears stored log, steps and cuts before a re-attached run replays the whole exec log. */
@@ -169,6 +178,12 @@ export function dbRunStore(db: Db, scope: Required<Scope>): RunStore {
     },
     async setExec(attemptId, execId) {
       await updateAttempt(db, scope, attemptId, { execId });
+    },
+    async setLateSandbox(attemptId, sandboxId, createdAt) {
+      await recordLateSandbox(db, scope, attemptId, { sandboxId, createdAt });
+    },
+    async setLateSandboxDestroyed(attemptId, sandboxId, at) {
+      await recordLateSandboxDestroyed(db, scope, attemptId, { sandboxId, at });
     },
     async appendLog(attemptId, offset, bytes) {
       await appendLog(db, scope, attemptId, offset, bytes);

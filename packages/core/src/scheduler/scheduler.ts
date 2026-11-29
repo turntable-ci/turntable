@@ -36,6 +36,8 @@ import {
   DRAIN_CUT,
   type Readiness,
   recordExec,
+  recordLateSandbox,
+  recordLateSandboxDestroyed,
   recordLogCheckpoint,
   recordPlan,
   recordTrustClass,
@@ -720,6 +722,13 @@ export class Scheduler {
     const store: AttemptStore = {
       setExec: async (where) => {
         await recordExec(db, scope, attempt.id, owner, where);
+      },
+      // The late-create record runs after the attempt row is settled, so it is not lease-fenced.
+      setLateSandbox: async (sandboxId, createdAt) => {
+        await recordLateSandbox(db, scope, attempt.id, { sandboxId, createdAt });
+      },
+      setLateSandboxDestroyed: async (sandboxId, at) => {
+        await recordLateSandboxDestroyed(db, scope, attempt.id, { sandboxId, at });
       },
       setPlan: async (planJson) => {
         await recordPlan(db, scope, attempt.id, owner, planJson);

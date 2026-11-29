@@ -15,12 +15,19 @@ import {
   listAttempts,
   openDatabase,
   recordExec,
+  recordLateSandbox,
   recordTrustClass,
   type Scope,
 } from "../src/db";
 import { SecretRegistry } from "@turntable/redact";
 import { executeJob } from "../src/run/job-exec";
-import { DrainState, Scheduler, type AttemptRunner } from "../src/scheduler";
+import {
+  DrainState,
+  Scheduler,
+  sweepUndestroyedSandboxes,
+  type AttemptRunner,
+} from "../src/scheduler";
+import { workerStore } from "../src/scheduler/act-runner";
 
 let db: Db;
 let scope: Required<Scope>;
@@ -381,7 +388,130 @@ describe("drain waits for the late sandbox of a cut attempt (#827)", () => {
     ac.abort("superseded or cancelled");
     await run;
     open();
-    await Promise.all(tracked);
+    const settled = await Promise.allSettled(tracked);
     expect(lines.join("")).toContain(`could not destroy late sandbox ${id}`);
+    // Under a scheduler the tracker logs this rejection through its log sink.
+    expect(String((settled[0] as PromiseRejectedResult).reason)).toContain(id);
+  });
+});
+
+describe("a late sandbox is recorded on the settled attempt row, through the real store (#827)", () => {
+  /** A runner wired like production: executeJob over the scheduler's own lease-fenced store. */
+  function lateWorld(opts: { destroyFails?: boolean } = {}) {
+    const prov = world.provider();
+    const made = prov.create.bind(prov);
+    const destroy = prov.destroy.bind(prov);
+    let stopSeen: () => void = () => {};
+    const stop = new Promise<void>((r) => (stopSeen = r));
+    const destroyed: string[] = [];
+    const logs: string[] = [];
+    let createdId = "";
+    // A create that takes no signal: it finishes 50 ms after the stop.
+    prov.create = async (spec) => {
+      await stop;
+      await Bun.sleep(50);
+      const sb = await made(spec);
+      createdId = sb.id;
+      return sb;
+    };
+    prov.destroy = async (id: string) => {
+      destroyed.push(id);
+      if (opts.destroyFails) throw new Error("boom");
+      await destroy(id);
+    };
+    const runner: AttemptRunner = async (ctx) => {
+      await recordExec(db, scope, ctx.attempt.id, ctx.attempt.leaseOwner!, {
+        adoptSpec: '{"v":1}',
+      });
+      ctx.signal.addEventListener("abort", () => stopSeen());
+      const out = await executeJob(
+        {
+          provider: prov,
+          store: workerStore(ctx),
+          out: () => {},
+          registry: new SecretRegistry(),
+          image: "img",
+          repoTarball: new Uint8Array(1),
+          egress: "none" as const,
+          signal: ctx.signal,
+          ...(ctx.track ? { track: ctx.track } : {}),
+        } as never,
+        { runId: ctx.run.id, jobId: ctx.job.id, attemptId: ctx.attempt.id },
+        {} as never,
+      );
+      return { state: out.state, reason: out.reason };
+    };
+    const sched = new Scheduler({
+      db,
+      runner,
+      providers: () => prov,
+      globalCap: 50,
+      perOrgCap: 50,
+      drain: new DrainState(),
+      log: (m) => logs.push(m),
+    });
+    return { sched, destroyed, logs, id: () => createdId };
+  }
+
+  test("drain cut: sandbox_id and sandbox_destroyed_at are set on the cut attempt row", async () => {
+    const job = await queue("build");
+    const w = lateWorld();
+    expect(await w.sched.tick()).toBe(1);
+    await Bun.sleep(30);
+    const out = await w.sched.drainAndWait(30_000, "deploy", { handoff: true, handoffEveryMs: 20 });
+    expect(out.remaining).toBe(0);
+    expect(w.destroyed).toEqual([w.id()]);
+    const rows = await listAttempts(db, scope, job.id);
+    const cut = rows.find((r) => r.state !== "queued" && r.state !== "running")!;
+    expect(cut.sandboxId).toBe(w.id());
+    expect(cut.sandboxDestroyedAt).not.toBeNull();
+    expect((await getJob(db, scope, job.id))?.state).toBe("queued");
+  });
+
+  test("cancel: sandbox_id and sandbox_destroyed_at are set on the cancelled attempt row", async () => {
+    const job = await queue("build");
+    const w = lateWorld();
+    expect(await w.sched.tick()).toBe(1);
+    await Bun.sleep(30);
+    const [running] = await listAttempts(db, scope, job.id);
+    expect(w.sched.abort([running!.id])).toBe(1);
+    await w.sched.idle();
+    await until(async () => (await listAttempts(db, scope, job.id))[0]?.sandboxDestroyedAt != null);
+    expect(w.destroyed).toEqual([w.id()]);
+    const [row] = await listAttempts(db, scope, job.id);
+    expect(row!.state).toBe("cancelled");
+    expect(row!.sandboxId).toBe(w.id());
+    expect(row!.sandboxDestroyedAt).not.toBeNull();
+  });
+
+  test("a failed late destroy leaves sandbox_id set for the sweep, and the scheduler log names it", async () => {
+    const job = await queue("build");
+    const w = lateWorld({ destroyFails: true });
+    expect(await w.sched.tick()).toBe(1);
+    await Bun.sleep(30);
+    const out = await w.sched.drainAndWait(30_000, "deploy", { handoff: true, handoffEveryMs: 20 });
+    expect(out.remaining).toBe(0);
+    const rows = await listAttempts(db, scope, job.id);
+    const cut = rows.find((r) => r.state !== "queued" && r.state !== "running")!;
+    expect(cut.sandboxId).toBe(w.id());
+    expect(cut.sandboxDestroyedAt).toBeNull();
+    expect(w.logs.join("\n")).toContain(`could not destroy late sandbox ${w.id()}`);
+    // The boot sweep finds it by the recorded id.
+    const prov = world.provider();
+    const swept: string[] = [];
+    prov.destroy = async (id: string) => void swept.push(id);
+    const res = await sweepUndestroyedSandboxes(db, () => prov, {
+      now: () => Date.now() + 3_600_000,
+    });
+    expect(res.destroyed).toBe(1);
+    expect(swept).toEqual([w.id()]);
+  });
+
+  test("recordLateSandbox is write-once: it never overwrites a recorded sandbox", async () => {
+    const job = await queue("build");
+    const [att] = await listAttempts(db, scope, job.id);
+    expect(await recordLateSandbox(db, scope, att!.id, { sandboxId: "sb-first" })).toBe(true);
+    expect(await recordLateSandbox(db, scope, att!.id, { sandboxId: "sb-second" })).toBe(false);
+    expect((await listAttempts(db, scope, job.id))[0]?.sandboxId).toBe("sb-first");
   });
 });

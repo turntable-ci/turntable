@@ -794,6 +794,62 @@ export function recordExec(
 }
 
 /**
+ * Records a sandbox whose create settled after its attempt was cut (a drain, a cancel), so the
+ * attempt is already finished (#827). Not fenced by state or owner: it sets `sandbox_id` (and the
+ * create time) only while `sandbox_id` is still null, so it never overwrites a recorded sandbox.
+ * The boot sweep and the orphan reaper read the row, so a failed or interrupted destroy is found.
+ */
+export function recordLateSandbox(
+  db: Db,
+  scope: Scope,
+  attemptId: string,
+  where: { sandboxId: string; createdAt?: number | undefined },
+): Promise<boolean> {
+  return db.run(async (h) => {
+    const rows = await h.orm
+      .update(s.jobAttempts)
+      .set({
+        sandboxId: where.sandboxId,
+        ...(where.createdAt === undefined ? {} : { sandboxCreatedAt: where.createdAt }),
+      })
+      .where(
+        scoped(
+          scope,
+          { orgId: s.jobAttempts.orgId, projectId: s.jobAttempts.projectId },
+          eq(s.jobAttempts.id, attemptId),
+          isNull(s.jobAttempts.sandboxId),
+        ),
+      )
+      .returning({ id: s.jobAttempts.id });
+    return rows.length > 0;
+  });
+}
+
+/** Marks a late sandbox destroyed, only on the attempt that recorded that very sandbox id. */
+export function recordLateSandboxDestroyed(
+  db: Db,
+  scope: Scope,
+  attemptId: string,
+  where: { sandboxId: string; at: number },
+): Promise<boolean> {
+  return db.run(async (h) => {
+    const rows = await h.orm
+      .update(s.jobAttempts)
+      .set({ sandboxDestroyedAt: where.at })
+      .where(
+        scoped(
+          scope,
+          { orgId: s.jobAttempts.orgId, projectId: s.jobAttempts.projectId },
+          eq(s.jobAttempts.id, attemptId),
+          eq(s.jobAttempts.sandboxId, where.sandboxId),
+        ),
+      )
+      .returning({ id: s.jobAttempts.id });
+    return rows.length > 0;
+  });
+}
+
+/**
  * Records the class the attempt runs as (after the demotion rule). Write-once and fenced by the
  * lease owner: the class can be recorded, never changed or raised afterwards.
  */

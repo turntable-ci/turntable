@@ -39,6 +39,10 @@ export interface AttemptStore {
     /** What another controller needs to rebuild the attempt's credentials (#787); never a secret. */
     adoptSpec?: string | null;
   }): Promise<void>;
+  /** Records a sandbox whose create settled after the attempt was cut (#827); see `recordLateSandbox`. */
+  setLateSandbox?(sandboxId: string, createdAt: number): Promise<void>;
+  /** Marks a late sandbox destroyed. */
+  setLateSandboxDestroyed?(sandboxId: string, at: number): Promise<void>;
   /** Stores the resolved job plan (JSON), so a restarted controller can re-attach without the repo. */
   setPlan(planJson: string): Promise<void>;
   /** Records the class the attempt runs as, once, before the sandbox starts (the vault reads it). */
