@@ -31,10 +31,6 @@ import {
   type ArchiveRules,
 } from "./tar";
 
-/** A client-chosen key for a log line: control characters removed, length capped. */
-const printable = (k: string): string =>
-  k.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "?").slice(0, 120);
-
 export const CACHE_PREFIX = "/_cache/";
 const API = "/_apis/artifactcache";
 const MAX_KEY = 512;
@@ -151,7 +147,7 @@ export function createCacheService(o: CacheOptions): CacheService {
     for (const ns of readableNamespaces(g.own, { releaseRestore: g.releaseRestore })) {
       const hit = await findCacheEntry(o.db, ns, keys, version);
       if (hit) {
-        o.onNotice?.(g, `cache: hit for key ${printable(hit.key)}`);
+        o.onNotice?.(g, "cache: hit");
         return json(200, {
           result: "hit",
           archiveLocation: `${base}${CACHE_PREFIX}${token}${API}/artifacts/${hit.id}`,
@@ -162,7 +158,7 @@ export function createCacheService(o: CacheOptions): CacheService {
     const why = keys.some((k) => refused.has(refusedKey(g, k, version)))
       ? "entry refused at validation"
       : "no entry";
-    o.onNotice?.(g, `cache: miss (${why}) for key ${printable(keys[0] ?? "")}`);
+    o.onNotice?.(g, `cache: miss (${why})`);
     return json(204);
   }
 
@@ -324,7 +320,7 @@ export function createCacheService(o: CacheOptions): CacheService {
         if (err instanceof ArchiveError) {
           if (refused.size >= 1000) refused.delete(refused.keys().next().value!);
           refused.set(refusedKey(g, e.key, e.version), err.message);
-          o.onNotice?.(g, `cache: save refused at validation for key ${printable(e.key)}`);
+          o.onNotice?.(g, "cache: save refused at validation");
           return await bad(400, `archive refused: ${err.message}`);
         }
         throw err;

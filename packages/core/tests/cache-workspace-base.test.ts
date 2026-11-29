@@ -283,8 +283,8 @@ describe("the service", () => {
     );
     expect(found!.status).toBe(204);
     // The job log says why: the refusal at save, then the reason at the later miss.
-    expect(w.notices).toContain("cache: save refused at validation for key gate-linux-2");
-    expect(w.notices).toContain("cache: miss (entry refused at validation) for key gate-linux-2");
+    expect(w.notices).toContain("cache: save refused at validation");
+    expect(w.notices).toContain("cache: miss (entry refused at validation)");
   });
 
   test("a hit and a plain miss are logged", async () => {
@@ -297,11 +297,11 @@ describe("the service", () => {
     const url = (k: string) =>
       `http://cache.test/_cache/${token}/_apis/artifactcache/cache?keys=${k}&version=v`;
     expect((await w.svc.handle(new Request(url("nothing"))))!.status).toBe(204);
-    expect(w.notices).toContain("cache: miss (no entry) for key nothing");
+    expect(w.notices).toContain("cache: miss (no entry)");
     const f = await actionsCacheTar("svchit", { "plain.txt": "x" });
     await save(w, token, "k-hit", Buffer.from(await Bun.file(f).arrayBuffer()));
     expect((await w.svc.handle(new Request(url("k-hit"))))!.status).toBe(200);
-    expect(w.notices).toContain("cache: hit for key k-hit");
+    expect(w.notices).toContain("cache: hit");
   });
 
   test("the base the runner reports (HOME) decides where a climbing entry is stored", async () => {
@@ -332,7 +332,7 @@ describe("the service", () => {
         `http://cache.test/_cache/${token}/_apis/artifactcache/cache?keys=${k}&version=v`,
       ),
     );
-    expect(w.notices.at(-1)).toBe("cache: miss (no entry) for key a?fake: line");
+    expect(w.notices.at(-1)).toBe("cache: miss (no entry)");
     expect(w.notices.every((n) => !/[\r\n]/.test(n))).toBe(true);
   });
 });
