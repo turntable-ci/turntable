@@ -166,6 +166,7 @@ Every operation in the registry, as it is wired today. REST is the route under `
 | `incident_status` | `GET /api/v1/incident` | yes | `turntable incident status` | read | reader | token | Whether the scope is frozen, why, and which secrets still need rotation. |
 | `secret_usage` | `GET /api/v1/secrets/usage` | yes |  | read | release_operator | token | Where a secret was used in a time range: runs, jobs, attempts and destinations. |
 | `sandbox_usage` | `GET /api/v1/usage/sandbox` | yes |  | read | reader | token | Exact sandbox time per UTC day: from the provider's create to its confirmed destroy. |
+| `run_insights` | `GET /api/v1/insights/runs` | yes |  | read | reader | token | Run and job duration over time for a project: p50 and p95 per hour or day. |
 | `request_release` | `POST /api/v1/release-requests` | no |  | write | operator | token | Ask the release lane to sign the artifacts of a tagged run (or dry-run it). |
 | `get_release_request` | `GET /api/v1/release-requests/{id}` | yes |  | read | release_operator | token | The state of a release request: pending, signed, or refused with a reason. |
 | `get_release_approval` | `GET /api/v1/runs/{run_id}/release-approval` | no |  | read | release_operator | token | The release approval a run holds: the manifest digest approved and the lane config version. |

@@ -49,6 +49,7 @@ export * from "./project-delete";
 export * from "./dismissals";
 export * from "./readiness";
 export * from "./usage";
+export * from "./insights";
 export * from "./rerun";
 export * from "./web-auth";
 export * from "./pending-approvals";
