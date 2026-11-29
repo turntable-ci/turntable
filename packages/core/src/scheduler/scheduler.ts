@@ -619,7 +619,7 @@ export class Scheduler {
     if (!cb) return;
     try {
       const run = await getRun(this.#o.db, claim.scope, claim.run.id);
-      if (run && ["success", "failure", "cancelled", "infra_error"].includes(run.status))
+      if (run && ["success", "failure", "cancelled", "infra_error", "skipped"].includes(run.status))
         cb(run.id);
     } catch (err) {
       this.#o.log(`run-finished hook failed: ${String(err)}`);
