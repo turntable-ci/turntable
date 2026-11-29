@@ -563,7 +563,7 @@ export async function* watchExec(
       yield { kind: "act", event: ev };
     }
 
-    const verdict = decide(status, summarize(events), (plan?.failedStubIds.length ?? 0) > 0);
+    const verdict = decide(status, summarize(events), (plan?.failedStubIds?.length ?? 0) > 0);
     if (!plan || plan.outputNames.length === 0 || status.state === "lost") return verdict;
     const outputs = await readOutputs(provider, sandboxId, plan, maxErr, pollMs);
     return Object.keys(outputs).length > 0 ? { ...verdict, outputs } : verdict;
@@ -597,8 +597,8 @@ export function decide(
   /**
    * The plan has a stub for a failed or cancelled need (split job). That stub runs `exit 1`, so
    * act exits non-zero even when the real job (`if: !cancelled()`, `always()`, `failure()`)
-   * succeeded. Without such a stub a non-zero exit after a recorded success stays infra_error. The exit code then says nothing about the real job: its own recorded
-   * result decides.
+   * succeeded. Then the job's own recorded result decides, not the exit code. Without such a
+   * stub a non-zero exit after a recorded success stays infra_error.
    */
   hasFailedStub = false,
 ): JobResult {

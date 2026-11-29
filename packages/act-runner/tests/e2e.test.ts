@@ -309,7 +309,7 @@ describe.skipIf(!enabled)("jobs after a failed need (#841)", () => {
     expect(log).toContain("dependent-fails");
   }, 600_000);
 
-  test("a plain dependent does not run its steps", async () => {
+  test("a plain dependent never runs its steps (readiness skips it before dispatch)", async () => {
     const { log } = await runSplit("plain");
     expect(log).not.toContain("plain-ran");
   }, 600_000);
