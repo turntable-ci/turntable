@@ -6,6 +6,7 @@ import {
   type Db,
   ensureLocalTenant,
   listRuns,
+  markPollSkipped,
   openDatabase,
   putStoredSetting,
   type Scope,
@@ -153,23 +154,42 @@ describe("scheduled runs", () => {
   });
 
   test("scheduled runs count under maxRunsPerHour", async () => {
-    // Two schedules of one workflow an hour apart: with a cap of 2 (the skipped push marker counts as the first) the second is refused.
+    // Two schedules of one workflow an hour apart: with a cap of 1 (a skipped push marker uses no budget) the second is refused.
     const two = WORKFLOW.replace(
       "- cron: '30 2 * * *'",
       "- cron: '30 2 * * *'\n    - cron: '10 3 * * *'",
     );
     now = at("2026-03-10T02:29:00Z");
-    await poll(2, two);
+    await poll(1, two);
     now = at("2026-03-10T02:31:00Z");
-    expect((await poll(2, two)).created).toHaveLength(1);
+    expect((await poll(1, two)).created).toHaveLength(1);
     now = at("2026-03-10T03:11:00Z");
-    const out = await poll(2, two);
+    const out = await poll(1, two);
     expect(out.created).toHaveLength(0);
     expect(out.refused.some((r) => r.reason === "hourly run cap reached")).toBe(true);
     // The refused tick is dropped, not retried: once the cap frees it does not run late.
     now = at("2026-03-10T03:40:00Z");
-    expect((await poll(2, two)).created).toHaveLength(0);
+    expect((await poll(1, two)).created).toHaveLength(0);
     expect(await schedRuns()).toHaveLength(1);
+  });
+
+  test("skipped push markers of a push-less workflow do not starve its tick (#848)", async () => {
+    now = at("2026-03-10T02:00:00Z");
+    for (let i = 0; i < 5; i++) {
+      await markPollSkipped(db, scope, {
+        repo: "acme/web",
+        workflowPath: ".github/workflows/ci.yml",
+        event: "push",
+        sha: (i + 1).toString(16).padStart(40, "0"),
+        now: now + i * 1000,
+      });
+    }
+    now = at("2026-03-10T02:29:00Z");
+    await poll(4);
+    now = at("2026-03-10T02:31:00Z");
+    const out = await poll(4);
+    expect(out.created).toHaveLength(1);
+    expect(out.refused.map((r) => r.reason)).not.toContain("hourly run cap reached");
   });
 
   test("the project setting `schedules: off` stops them", async () => {
