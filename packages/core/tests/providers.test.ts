@@ -243,3 +243,27 @@ test("daytona owner-CI labels are config, none by default, and the label wait ne
     }),
   ).toThrow();
 });
+
+test("the daytona provider's log option reaches the server log with the create timing line", async () => {
+  const keyFile = join(dir, "key");
+  writeFileSync(keyFile, `${MOCK_KEY}\n`);
+  const lines: string[] = [];
+  const p = createProvider(
+    "daytona",
+    { baseUrl: mock.url, apiKeyFile: keyFile, maxLive: 1, snapshot: "base-image" },
+    { log: (m) => lines.push(m) },
+  );
+  const h = await p.create({
+    name: "tt-run-LOG1",
+    labels: { "turntable.run": "r1", "turntable.job": "j1" },
+    image: "ghcr.io/example/runner:1",
+    ttlSeconds: 600,
+    network: { egress: "none" },
+  });
+  const line = lines.find((l) => l.startsWith("daytona: create "));
+  expect(line).toMatch(
+    /^daytona: create \S+ took \d+ms: capacity wait \d+ms, daytona create \d+ms, setup \d+ms$/,
+  );
+  expect(lines.filter((l) => l.startsWith("daytona: create ")).length).toBe(1);
+  await p.destroy(h.id);
+});

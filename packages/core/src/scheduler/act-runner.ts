@@ -187,11 +187,26 @@ export function gitRepoSource(
      * read` and nothing more (CHECKOUT_PERMISSIONS). Absent: every checkout is anonymous.
      */
     installationToken?: (installationId: string, repo: string) => Promise<string>;
+    /**
+     * One timing line per checkout that got past validation and a slot, success or failure
+     * (never a URL, token or error text). A bad binding or an abort while queued logs nothing.
+     * A job that reuses a shared checkout logs no timing line of its own, and a fetch cancelled
+     * because every waiter left logs "failed after". A throwing sink is ignored. Default silent.
+     */
+    log?: (message: string) => void;
   } = {},
 ): RepoSource {
   const url = o.cloneUrl ?? ((owner, repo) => `https://github.com/${owner}/${repo}.git`);
   const cfg = { ...DEFAULT_CHECKOUT_CONFIG, ...o.config };
   const turns = new Semaphore(cfg.concurrency);
+  // A broken sink must never fail a checkout.
+  const say = (message: string): void => {
+    try {
+      o.log?.(message);
+    } catch {
+      /* ignored */
+    }
+  };
   // What an earlier process left in the temporary directory is cleared once, at start.
   if (!sweptOnce) {
     sweptOnce = true;
@@ -215,7 +230,11 @@ export function gitRepoSource(
     // This checkout's budgets: the project's when the caller resolved them, else the source's.
     const base = { ...cfg.limits, ...opts?.limits };
     const lim = limitsFor(base, opts?.fullHistory === true, cfg.memoryMb);
+    const waitStart = Date.now();
     const release = await turns.acquire(opts?.signal);
+    const slotMs = Date.now() - waitStart;
+    let packMs: number | undefined;
+    let submoduleMs: number | undefined;
     let token: string | undefined;
     const dir = mkdtempSync(join(tmpdir(), "tt-src-"));
     const out = join(tmpdir(), `tt-src-${crypto.randomUUID()}.tgz`);
@@ -261,9 +280,11 @@ export function gitRepoSource(
         signal: opts?.signal,
         ...(o.command ? { command: o.command } : {}),
       });
+      const fetchMs = Date.now() - startedAt;
       if (submodules) {
         if (res.sha !== sha)
           throw new Error("the checkout is of a different commit than the one asked for");
+        const subStart = Date.now();
         await deliverSubmodules({
           mode: submodules,
           root: dir,
@@ -281,8 +302,10 @@ export function gitRepoSource(
           signal: opts?.signal,
           command: o.command,
         });
+        submoduleMs = Date.now() - subStart;
         const left = cfg.timeoutMs - (Date.now() - startedAt);
         if (left <= 1000) throw new Error("the checkout took too long");
+        const packStart = Date.now();
         res = await runCheckoutChild({
           stage: "pack",
           // The tarball cap is the full-history one when the tree was.
@@ -297,6 +320,7 @@ export function gitRepoSource(
           signal: opts?.signal,
           ...(o.command ? { command: o.command } : {}),
         });
+        packMs = Date.now() - packStart;
       }
       // The child is not trusted: what it says it fetched, and the file it wrote, are checked.
       if (res.sha !== sha)
@@ -309,9 +333,16 @@ export function gitRepoSource(
       const readFile = await tarballReader(tarball, {
         maxUnpackedBytes: 2 * lim.maxInflatedBytes + 64 * 1024 * 1024,
       });
+      // pack is "inline" when the one child call fetched and packed together.
+      say(
+        `checkout ${owner}/${repo}@${sha.slice(0, 8)}: slot wait ${slotMs}ms, fetch ${fetchMs}ms, ${submoduleMs === undefined ? "" : `submodules ${submoduleMs}ms, `}pack ${packMs === undefined ? "inline" : `${packMs}ms`}, ${tarball.byteLength} bytes, total ${Date.now() - waitStart}ms`,
+      );
       void cleanup(); // the tree and the file are not needed any more
       return { tarball, readFile, dispose: () => {} };
     } catch (err) {
+      say(
+        `checkout ${owner}/${repo}@${sha.slice(0, 8)}: failed after ${Date.now() - waitStart}ms (slot wait ${slotMs}ms)`,
+      );
       await cleanup();
       if (token && err instanceof Error) err.message = scrubToken(err.message, token);
       throw err;
