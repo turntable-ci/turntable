@@ -141,6 +141,7 @@ import { deleteSecretOp, listSecretsOp, rotateSecretOp, setSecretOp } from "./de
 import { getRun } from "./definitions/get-run";
 import { incidentFreeze, incidentStatus, incidentUnfreeze } from "./definitions/incident";
 import { sandboxUsageOp } from "./definitions/sandbox-usage";
+import { runInsightsOp } from "./definitions/run-insights";
 import { secretUsage } from "./definitions/secret-usage";
 import { addProject, removeProject } from "./definitions/projects";
 import { resyncInstallation } from "./definitions/resync-installation";
@@ -295,6 +296,7 @@ export const registry = createRegistry([
   incidentStatus,
   secretUsage,
   sandboxUsageOp,
+  runInsightsOp,
   requestReleaseOp,
   getReleaseRequestOp,
   getReleaseApprovalOp,

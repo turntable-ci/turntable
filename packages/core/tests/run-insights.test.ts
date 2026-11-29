@@ -1,0 +1,131 @@
+// run_insights (#844): bucketed run and job duration, filters, drill-down, bounds and the plan.
+import { beforeEach, describe, expect, test } from "bun:test";
+import { eq, sql } from "drizzle-orm";
+import { createRun, type Db, insightRunsQuery, percentile } from "../src/db";
+import * as s from "../src/db/schema";
+import { dispatch, registry } from "../src/ops";
+import { mintToken, seedWorld, type Tenant } from "./ops-helpers";
+import { onPostgres } from "./pg-mode";
+
+const DAY = 86_400_000;
+const D0 = Date.UTC(2026, 10, 20);
+const NOW = D0 + 5 * DAY;
+let db: Db;
+let a: Tenant;
+let b: Tenant;
+beforeEach(async () => {
+  ({ db, a, b } = await seedWorld());
+});
+
+async function run(
+  t: Tenant,
+  o: { at: number; secs: number | null; event?: string; ref?: string; status?: string },
+) {
+  const r = await createRun(db, t.scope, {
+    workflowPath: ".github/workflows/ci.yml",
+    event: o.event ?? "push",
+    ref: o.ref ?? "refs/heads/main",
+  });
+  await db.orm
+    .update(s.runs)
+    .set({
+      createdAt: o.at,
+      startedAt: o.secs === null ? null : o.at,
+      finishedAt: o.secs === null ? null : o.at + o.secs * 1000,
+      status: (o.status ?? "success") as "success",
+    })
+    .where(eq(s.runs.id, r.id));
+  return r.id;
+}
+
+const call = async (t: Tenant, input: Record<string, unknown>) => {
+  const tok = (await mintToken(db, t.scope, "reader")).secret;
+  const r = await dispatch(
+    { registry, db, now: () => NOW },
+    { kind: "bearer", token: tok },
+    "run_insights",
+    input,
+  );
+  return r as { ok: boolean; output: any };
+};
+
+describe("run_insights", () => {
+  test("buckets by day with p50 and p95 and totals", async () => {
+    for (const secs of [10, 20, 30, 40, 100]) await run(a, { at: D0 + 1000, secs });
+    await run(a, { at: D0 + DAY + 5, secs: 7 });
+    const r = await call(a, {
+      from: new Date(D0).toISOString(),
+      to: new Date(D0 + 3 * DAY).toISOString(),
+    });
+    expect(r.ok).toBe(true);
+    const [d0, d1] = r.output.series;
+    expect(d0.runs).toMatchObject({ count: 5, finished: 5, p50_ms: 30_000, p95_ms: 100_000 });
+    expect(d1.runs).toMatchObject({ count: 1, p50_ms: 7000 });
+    expect(r.output.totals.runs.count).toBe(6);
+  });
+
+  test("filters by event, branch and conclusion; unfinished runs count but add no duration", async () => {
+    await run(a, { at: D0 + 10, secs: 10, event: "pull_request", ref: "refs/heads/feat" });
+    await run(a, { at: D0 + 20, secs: 50, status: "failure" });
+    await run(a, { at: D0 + 30, secs: null, status: "running" });
+    const w = { from: new Date(D0).toISOString(), to: new Date(D0 + DAY).toISOString() };
+    expect((await call(a, { ...w, event: "pull_request" })).output.totals.runs.count).toBe(1);
+    expect((await call(a, { ...w, branch: "feat" })).output.totals.runs.count).toBe(1);
+    expect((await call(a, { ...w, conclusion: "failure" })).output.totals.runs.p95_ms).toBe(50_000);
+    expect((await call(a, w)).output.totals.runs).toMatchObject({ count: 3, finished: 2 });
+  });
+
+  test("drill-down returns the runs of the bucket with a web path", async () => {
+    const id = await run(a, { at: D0 + 10, secs: 9 });
+    await run(a, { at: D0 + DAY + 10, secs: 9 });
+    const r = await call(a, {
+      from: new Date(D0).toISOString(),
+      to: new Date(D0 + 2 * DAY).toISOString(),
+      bucket_start: new Date(D0).toISOString(),
+    });
+    expect(r.output.drilldown).toHaveLength(1);
+    expect(r.output.drilldown[0]).toMatchObject({ run_id: id, duration_ms: 9000 });
+    expect(r.output.drilldown[0].path).toEndWith(`/runs/${id}`);
+  });
+
+  test("never reads another tenant's runs; the window is capped at 90 days", async () => {
+    await run(b, { at: D0 + 10, secs: 9 });
+    const w = { from: new Date(D0).toISOString(), to: new Date(D0 + DAY).toISOString() };
+    expect((await call(a, w)).output.totals.runs.count).toBe(0);
+    const bad = await call(a, {
+      from: new Date(D0 - 91 * DAY).toISOString(),
+      to: new Date(D0).toISOString(),
+    });
+    expect(bad.ok).toBe(false);
+    expect(registry.get("run_insights")).toMatchObject({ effect: "read", mcp: true });
+  });
+
+  test("percentile is nearest-rank", () => {
+    expect(percentile([], 50)).toBeNull();
+    expect(percentile([1, 2, 3, 4], 50)).toBe(2);
+    expect(percentile([1, 2, 3, 4], 95)).toBe(4);
+  });
+
+  test("the runs query plans a range scan on runs_project_created_idx", async () => {
+    const q = insightRunsQuery(db.orm, a.scope, { from: D0, to: D0 + DAY });
+    if (onPostgres) {
+      const pg = db.orm as unknown as { execute(q: unknown): Promise<unknown> };
+      await pg.execute(sql`set enable_seqscan = off`);
+      const res = (await pg.execute(sql`explain ${q.getSQL()}`)) as unknown as
+        Record<string, string>[] | { rows: Record<string, string>[] };
+      const text = (Array.isArray(res) ? res : res.rows)
+        .map((r) => Object.values(r).join(" "))
+        .join("\n");
+      expect(text).toContain("runs_project_created_idx");
+      await pg.execute(sql`set enable_seqscan = on`);
+    } else {
+      const rows = (await (db.orm as unknown as { all(q: unknown): unknown }).all(
+        sql`explain query plan ${q.getSQL()}`,
+      )) as { detail: string }[];
+      const text = rows.map((r) => r.detail).join("\n");
+      expect(text).toContain("USING INDEX runs_project_created_idx");
+      expect(text).toMatch(/created_at>\?/);
+      expect(text).toMatch(/created_at<\?/);
+    }
+  });
+});
