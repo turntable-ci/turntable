@@ -21,7 +21,7 @@ import {
   getProjectEgress,
   createPolledRun,
   lastPolledSha,
-  lastScheduleTick,
+  scheduleMarks,
   clearPollMarker,
   markPollSkipped,
   pollMarkedAt,
@@ -44,7 +44,7 @@ import { patternProtected, protectingRulesets, type TagProtection } from "./tag-
 import type { PollAuthMode } from "./status";
 import { releaseLabelApprovals } from "./label-approval";
 import type { PrNoticeWriter } from "./pr-notices";
-import { dueSchedule, scheduleEvent, workflowCrons } from "./schedule";
+import { dueSchedule, SCHEDULE_BASELINE_EVENT, scheduleEvent, workflowCrons } from "./schedule";
 import {
   effectiveApproval,
   effectiveSchedulesOn,
@@ -441,8 +441,20 @@ async function scheduleCandidate(
   );
   if (crons.length === 0) return;
   if (!(await effectiveSchedulesOn(undefined, deps.db, scope.orgId, scope.projectId))) return;
-  const last = await lastScheduleTick(deps.db, scope, cfg.repo, cfg.workflow);
-  const due = dueSchedule(crons, now, last);
+  const marks = await scheduleMarks(deps.db, scope, cfg.repo, cfg.workflow, now);
+  if (marks.tick === undefined && marks.baseline === undefined) {
+    // First sight: fire nothing, remember now, so the next tick after it fires at any interval.
+    await markPollSkipped(deps.db, scope, {
+      repo: cfg.repo,
+      workflowPath: cfg.workflow,
+      event: SCHEDULE_BASELINE_EVENT,
+      sha: "baseline",
+      runId: "baseline",
+      now,
+    });
+    return;
+  }
+  const due = dueSchedule(crons, now, marks);
   if (!due) return;
   candidates.push({
     event: "schedule",

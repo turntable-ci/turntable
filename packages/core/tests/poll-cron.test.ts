@@ -53,6 +53,28 @@ describe("next and latest tick", () => {
       at("2028-02-29T00:00:00Z"),
     );
   });
+  test("latestTick is bounded and fast for rare crons", () => {
+    const now = at("2028-03-20T00:00:00Z");
+    const t0 = performance.now();
+    for (let i = 0; i < 100; i++) {
+      // Feb 29 and yearly crons: nothing within 7 days, found by skipping months and days.
+      expect(latestTick(parseCron("0 0 29 2 *"), now, 0)).toBeUndefined();
+      expect(latestTick(parseCron("0 0 1 1 *"), now, 0)).toBeUndefined();
+    }
+    expect((performance.now() - t0) / 200).toBeLessThan(5);
+    // Inside the 7 day look-back they are found.
+    expect(latestTick(parseCron("0 0 29 2 *"), at("2028-03-03T00:00:00Z"), 0)).toBe(
+      at("2028-02-29T00:00:00Z"),
+    );
+    expect(latestTick(parseCron("5 4 * 1 *"), at("2027-01-03T12:00:00Z"), 0)).toBe(
+      at("2027-01-03T04:05:00Z"),
+    );
+    // Never looks back past 7 days, even with no lower bound.
+    expect(latestTick(parseCron("0 0 * * *"), at("2026-03-20T00:30:00Z"), -1e15)).toBe(
+      at("2026-03-20T00:00:00Z"),
+    );
+    expect(latestTick(parseCron("0 0 1 3 *"), at("2026-03-20T00:30:00Z"), -1e15)).toBeUndefined();
+  });
 });
 
 describe("workflowCrons and dueSchedule", () => {
@@ -66,29 +88,29 @@ describe("workflowCrons and dueSchedule", () => {
   });
   test("only the latest missed tick is due (no backlog)", () => {
     const now = at("2026-03-10T03:00:00Z");
-    const due = dueSchedule(["30 2 * * *"], now, at("2026-03-01T02:30:00Z"));
+    const due = dueSchedule(["30 2 * * *"], now, { tick: at("2026-03-01T02:30:00Z") });
     expect(due).toEqual({ tick: at("2026-03-10T02:30:00Z"), cron: "30 2 * * *" });
-    expect(dueSchedule(["30 2 * * *"], now, at("2026-03-10T02:30:00Z"))).toBeUndefined();
+    expect(dueSchedule(["30 2 * * *"], now, { tick: at("2026-03-10T02:30:00Z") })).toBeUndefined();
   });
-  test("a workflow never seen before only fires for a fresh tick", () => {
+  test("nothing is due without a mark; a baseline fires only later ticks", () => {
     const c = ["30 2 * * *"];
-    expect(dueSchedule(c, at("2026-03-10T03:00:00Z"), undefined)).toBeUndefined();
-    expect(dueSchedule(c, at("2026-03-10T02:40:00Z"), undefined)?.tick).toBe(
-      at("2026-03-10T02:30:00Z"),
+    expect(dueSchedule(c, at("2026-03-10T02:40:00Z"), {})).toBeUndefined();
+    const baseline = at("2026-03-10T02:40:00Z");
+    expect(dueSchedule(c, at("2026-03-10T09:00:00Z"), { baseline })).toBeUndefined();
+    expect(dueSchedule(c, at("2026-03-11T03:00:00Z"), { baseline })?.tick).toBe(
+      at("2026-03-11T02:30:00Z"),
     );
   });
   test("at most once every 5 minutes", () => {
     const c = ["* * * * *"];
-    const last = at("2026-03-10T03:00:00Z");
+    const last = { tick: at("2026-03-10T03:00:00Z") };
     expect(dueSchedule(c, at("2026-03-10T03:04:30Z"), last)).toBeUndefined();
     expect(dueSchedule(c, at("2026-03-10T03:05:10Z"), last)?.tick).toBe(at("2026-03-10T03:05:00Z"));
   });
   test("the later of several crons wins", () => {
-    const due = dueSchedule(
-      ["0 1 * * *", "0 2 * * *"],
-      at("2026-03-10T03:00:00Z"),
-      at("2026-03-09T00:00:00Z"),
-    );
+    const due = dueSchedule(["0 1 * * *", "0 2 * * *"], at("2026-03-10T03:00:00Z"), {
+      tick: at("2026-03-09T00:00:00Z"),
+    });
     expect(due?.cron).toBe("0 2 * * *");
   });
 });

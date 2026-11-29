@@ -1,5 +1,20 @@
 // Poll ingest persistence. Part of the only code that names tenant tables.
-import { and, count, desc, eq, gte, inArray, isNull, like, lt, or, sql } from "drizzle-orm";
+import {
+  and,
+  count,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNull,
+  like,
+  lt,
+  max,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
+import { SCHEDULE_BASELINE_EVENT } from "../../poll/schedule";
 import type { Db } from "..";
 import * as s from "../schema";
 import {
@@ -987,30 +1002,52 @@ export function pollSeen(
   });
 }
 
-/** The tick (epoch ms) of the workflow's latest `schedule` run or marker, or undefined. */
-export function lastScheduleTick(
+/**
+ * A workflow's schedule marks: the latest `schedule:<tick>` marker (a max over the primary key
+ * index, one row) and the baseline marker's time. Tick markers older than the latest one and
+ * older than the hourly cap window (they still count as runs inside it) are deleted: only the
+ * latest is ever read, so the rows stay bounded.
+ */
+export function scheduleMarks(
   db: Db,
   scope: Scope,
   repo: string,
   workflowPath: string,
-): Promise<number | undefined> {
+  now: number,
+): Promise<{ tick?: number | undefined; baseline?: number | undefined }> {
   return db.run(async (h) => {
-    const [row] = await h.orm
-      .select({ event: s.pollSeen.event })
+    const { projectId } = requireProject(scope);
+    const where = (...extra: SQL[]) =>
+      and(
+        eq(s.pollSeen.projectId, projectId),
+        eq(s.pollSeen.repo, repo.toLowerCase()),
+        eq(s.pollSeen.workflowPath, workflowPath),
+        ...extra,
+      );
+    const [top] = await h.orm
+      .select({ event: max(s.pollSeen.event) })
       .from(s.pollSeen)
-      .where(
-        scoped(
-          scope,
-          SEEN_COLS,
-          eq(s.pollSeen.repo, repo.toLowerCase()),
-          eq(s.pollSeen.workflowPath, workflowPath),
-          like(s.pollSeen.event, "schedule:%"),
-        ),
-      )
-      .orderBy(desc(s.pollSeen.event))
+      .where(where(like(s.pollSeen.event, "schedule:%")));
+    const [base] = await h.orm
+      .select({ at: s.pollSeen.createdAt })
+      .from(s.pollSeen)
+      .where(where(eq(s.pollSeen.event, SCHEDULE_BASELINE_EVENT)))
       .limit(1);
-    const ms = row ? Date.parse(row.event.slice("schedule:".length)) : Number.NaN;
-    return Number.isNaN(ms) ? undefined : ms;
+    let tick: number | undefined;
+    if (top?.event) {
+      const ms = Date.parse(top.event.slice("schedule:".length));
+      if (!Number.isNaN(ms)) tick = ms;
+      await h.orm
+        .delete(s.pollSeen)
+        .where(
+          where(
+            like(s.pollSeen.event, "schedule:%"),
+            lt(s.pollSeen.event, top.event),
+            lt(s.pollSeen.createdAt, now - 3_600_000),
+          ),
+        );
+    }
+    return { tick, baseline: base?.at };
   });
 }
 

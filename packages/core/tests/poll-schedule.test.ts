@@ -10,6 +10,7 @@ import {
   putStoredSetting,
   type Scope,
 } from "../src/db";
+import { pollSeen } from "../src/db/schema";
 import { GithubClient, pollConfigSchema, pollRepo } from "../src/poll";
 import { parseTrust } from "../src/db/repos";
 import { buildActEvent } from "../src/run/act-event";
@@ -36,7 +37,7 @@ beforeEach(async () => {
   scope = await ensureLocalTenant(db);
 });
 
-const poll = (max = 1000, yaml = WORKFLOW) => {
+const poll = (max = 1000, yaml = WORKFLOW, intervalSeconds = 60) => {
   const gh = makeGithub("acme/web");
   gh.state.files.set("*", yaml);
   const cfg = pollConfigSchema.parse({
@@ -48,6 +49,7 @@ const poll = (max = 1000, yaml = WORKFLOW) => {
         defaultBranch: "main",
         prMode: "off",
         maxRunsPerHour: max,
+        intervalSeconds,
       },
     ],
   });
@@ -65,6 +67,8 @@ const schedRuns = async () => (await listRuns(db, scope)).filter((r) => r.event 
 
 describe("scheduled runs", () => {
   test("a due tick runs once, protected, on the default branch tip", async () => {
+    now = at("2026-03-10T02:29:00Z");
+    expect((await poll()).created).toHaveLength(0); // first sight: baseline only
     now = at("2026-03-10T02:31:00Z");
     const out = await poll();
     expect(out.created).toHaveLength(1);
@@ -94,9 +98,11 @@ describe("scheduled runs", () => {
   });
 
   test("boot catch-up: days of missed ticks make one run, and a restart does not refire", async () => {
+    now = at("2026-03-01T01:00:00Z");
+    await poll(); // baseline
     now = at("2026-03-01T02:31:00Z");
     await poll();
-    now = at("2026-03-08T12:00:00Z"); // down for a week
+    now = at("2026-03-05T12:00:00Z"); // down for days
     expect((await poll()).created).toHaveLength(1);
     expect((await poll()).created).toHaveLength(0); // "restart": state is in the database
     const runs = await schedRuns();
@@ -106,6 +112,43 @@ describe("scheduled runs", () => {
   test("a workflow first seen long after its tick does not run", async () => {
     now = at("2026-03-10T09:00:00Z");
     expect((await poll()).created).toHaveLength(0);
+    now = at("2026-03-10T09:01:00Z");
+    expect((await poll()).created).toHaveLength(0);
+  });
+
+  test("an hourly cron fires every hour at a 1800 s interval", async () => {
+    const hourly = WORKFLOW.replace("30 2 * * *", "0 * * * *");
+    const start = at("2026-03-10T00:10:00Z");
+    for (let i = 0; i <= 6; i++) {
+      now = start + i * 1800_000; // to 03:10
+      await poll(1000, hourly, 1800);
+    }
+    expect(await schedRuns()).toHaveLength(3); // 01:00, 02:00, 03:00
+  });
+
+  test("a daily cron fires daily at a 3600 s interval", async () => {
+    const start = at("2026-04-01T00:00:00Z");
+    for (let h = 0; h <= 50; h++) {
+      now = start + h * 3_600_000; // to 04-03 02:00
+      await poll(1000, WORKFLOW, 3600);
+    }
+    expect(await schedRuns()).toHaveLength(2); // 04-01 02:30 and 04-02 02:30
+  });
+
+  test("schedule markers are pruned past the cap window", async () => {
+    const every = WORKFLOW.replace("30 2 * * *", "*/10 * * * *");
+    now = at("2026-03-10T00:00:00Z");
+    await poll(1000, every);
+    for (let i = 1; i <= 24; i++) {
+      now = at("2026-03-10T00:00:00Z") + i * 600_000 + 1000; // four hours
+      await poll(1000, every);
+    }
+    const rows = await db.run((h) => h.orm.select().from(pollSeen));
+    const sched = rows.filter((r) => r.event.startsWith("schedule"));
+    // 24 ticks fired; only the baseline, the latest and those inside the one hour cap window stay.
+    expect(await schedRuns()).toHaveLength(24);
+    expect(sched.length).toBeLessThanOrEqual(8);
+    expect(sched.some((r) => r.event === "schedule-baseline")).toBe(true);
   });
 
   test("scheduled runs count under maxRunsPerHour", async () => {
@@ -114,6 +157,8 @@ describe("scheduled runs", () => {
       "- cron: '30 2 * * *'",
       "- cron: '30 2 * * *'\n    - cron: '10 3 * * *'",
     );
+    now = at("2026-03-10T02:29:00Z");
+    await poll(2, two);
     now = at("2026-03-10T02:31:00Z");
     expect((await poll(2, two)).created).toHaveLength(1);
     now = at("2026-03-10T03:11:00Z");
@@ -131,6 +176,8 @@ describe("scheduled runs", () => {
       "test",
       Date.now(),
     );
+    now = at("2026-03-10T02:00:00Z");
+    await poll();
     now = at("2026-03-10T02:31:00Z");
     expect((await poll()).created).toHaveLength(0);
   });
@@ -161,8 +208,8 @@ describe("scheduled runs", () => {
       now: () => now,
       log: (m: string) => logs.push(m),
     });
-    // The first poll sees the head (and its push); the second finds it seen and reads nothing
-    // for the push, so the only workflow read left is the schedule's.
+    // The first poll sees the head (and its push) and the schedule baseline; the second finds the
+    // push seen and reads nothing for it, so the only workflow read left is the schedule's.
     now = at("2026-03-10T02:00:00Z");
     await pollRepo(deps(gh.fetch), cfg.repos[0]!);
     now = at("2026-03-10T02:31:00Z");

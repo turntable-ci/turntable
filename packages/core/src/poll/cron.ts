@@ -89,19 +89,38 @@ export function cronMatches(c: Cron, ms: number): boolean {
 
 const MINUTE = 60_000;
 
+const HOUR = 3_600_000;
+/** The furthest back `latestTick` looks: older ticks are not caught up. */
+export const MAX_LOOKBACK_MS = 7 * 24 * HOUR;
+
+function dayMatches(c: Cron, d: Date): boolean {
+  const dom = c.dom.has(d.getUTCDate());
+  const dow = c.dow.has(d.getUTCDay());
+  if (c.domAny || c.dowAny) return dom && dow;
+  return dom || dow;
+}
+
 /**
- * The latest tick in (`after`, `atOrBefore`] as the epoch ms of its minute, or undefined. Walks
- * back a minute at a time, at most `maxMinutes` (a year by default), so it stays cheap.
+ * The latest tick in (`after`, `atOrBefore`] as the epoch ms of its minute, or undefined. The
+ * search looks back at most MAX_LOOKBACK_MS (7 days) and skips whole months, days and hours that
+ * cannot match, so it costs a few hundred steps at worst, never a minute-by-minute walk.
  */
-export function latestTick(
-  c: Cron,
-  atOrBefore: number,
-  after: number,
-  maxMinutes = 366 * 1440,
-): number | undefined {
-  const top = Math.floor(atOrBefore / MINUTE) * MINUTE;
-  for (let i = 0, t = top; i < maxMinutes && t > after; i++, t -= MINUTE) {
-    if (cronMatches(c, t)) return t;
+export function latestTick(c: Cron, atOrBefore: number, after: number): number | undefined {
+  const floor = Math.max(after, atOrBefore - MAX_LOOKBACK_MS);
+  let t = Math.floor(atOrBefore / MINUTE) * MINUTE;
+  while (t > floor) {
+    const d = new Date(t);
+    if (!c.month.has(d.getUTCMonth() + 1)) {
+      t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) - MINUTE;
+    } else if (!dayMatches(c, d)) {
+      t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - MINUTE;
+    } else if (!c.hour.has(d.getUTCHours())) {
+      t = Math.floor(t / HOUR) * HOUR - MINUTE;
+    } else if (c.minute.has(d.getUTCMinutes())) {
+      return t;
+    } else {
+      t -= MINUTE;
+    }
   }
   return undefined;
 }
