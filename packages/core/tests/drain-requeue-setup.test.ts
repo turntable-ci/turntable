@@ -18,6 +18,8 @@ import {
   recordTrustClass,
   type Scope,
 } from "../src/db";
+import { SecretRegistry } from "@turntable/redact";
+import { executeJob } from "../src/run/job-exec";
 import { DrainState, Scheduler, type AttemptRunner } from "../src/scheduler";
 
 let db: Db;
@@ -204,5 +206,56 @@ describe("drain requeues attempts that have not started act (#827)", () => {
     await release(s);
     expect(new Set(s.destroyed).size).toBe(s.destroyed.length);
     expect(s.destroyed.sort()).toEqual(s.created.sort());
+  });
+});
+
+describe("job-exec races the sandbox create against a stop (#827)", () => {
+  test("a stop during a slow provider.create settles at once and destroys the late sandbox by id", async () => {
+    const prov = world.provider();
+    const made = prov.create.bind(prov);
+    let openCreate: () => void = () => {};
+    const slow = new Promise<void>((r) => (openCreate = r));
+    let createdId: string | undefined;
+    // A real provider's create takes no signal: it ignores the stop and returns later.
+    prov.create = async (spec) => {
+      await slow;
+      const sb = await made(spec);
+      createdId = sb.id;
+      return sb;
+    };
+    const destroyed: string[] = [];
+    const destroy = prov.destroy.bind(prov);
+    prov.destroy = async (id: string) => {
+      destroyed.push(id);
+      await destroy(id);
+    };
+    const ac = new AbortController();
+    const run = executeJob(
+      {
+        provider: prov,
+        store: {
+          setSandbox: async () => {},
+          finishJob: async () => {},
+          appendLog: async () => {},
+          recordStep: async () => {},
+        },
+        out: () => {},
+        registry: new SecretRegistry(),
+        image: "img",
+        repoTarball: new Uint8Array(1),
+        egress: "none" as const,
+        signal: ac.signal,
+      } as never,
+      { runId: "r", jobId: "j", attemptId: "a" },
+      {} as never,
+    );
+    await Bun.sleep(20);
+    ac.abort("drain_cut");
+    const out = await run;
+    expect(out.state).toBe("cancelled");
+    expect(destroyed).toEqual([]);
+    openCreate();
+    await until(async () => destroyed.length === 1);
+    expect(destroyed).toEqual([createdId!]);
   });
 });

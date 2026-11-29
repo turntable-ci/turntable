@@ -305,7 +305,7 @@ export async function executeJob(
       }
       const ttlSeconds = (env.timeoutSeconds ?? 3600) + 900;
       creating = true;
-      const sb = await env.provider.create({
+      const createCall = env.provider.create({
         name: `tt-run-${ids.attemptId.toLowerCase()}`,
         labels: { "turntable.run": ids.runId, "turntable.job": ids.jobId },
         // A realised class's image (the operator's, per provider) beats the runner's default image.
@@ -321,6 +321,19 @@ export async function executeJob(
             ? { egress: pick, proxy: proxied.listen }
             : { egress: env.egress ?? "none" },
       });
+      // `provider.create` takes no signal and can run for minutes, so race it against the stop (a
+      // drain cut, a cancel): the attempt settles at once and a sandbox that is created late is
+      // destroyed by id, so it is not leaked and a drain does not wait for the create (#827).
+      const made = await Promise.race([createCall, aborted]);
+      if (made === "abort") {
+        creating = false;
+        void createCall.then(
+          (late) => env.provider.destroy(late.id).catch(() => {}),
+          () => {},
+        );
+        return await settle("cancelled", "cancelled by user");
+      }
+      const sb = made;
       creating = false;
       processCreateStats.record(env.provider.info.name, false);
       sandboxId = sb.id;

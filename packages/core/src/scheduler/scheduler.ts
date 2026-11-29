@@ -468,14 +468,21 @@ export class Scheduler {
       try {
         const row = await getAttempt(this.#o.db, a.scope, id);
         if (!row || !isSetupPhase(row)) continue;
-        if (!(await markDrainCut(this.#o.db, a.scope, id, this.owner))) continue;
-        // The exec may have been recorded just before the mark: then act runs, so keep waiting.
-        const after = await getAttempt(this.#o.db, a.scope, id);
-        if (!after || !isSetupPhase(after)) {
-          await clearDrainCut(this.#o.db, a.scope, id, this.owner);
-          continue;
-        }
+        // Reserve before marking, so a concurrent cut cannot mark the same attempt in between.
         this.#cutting.set(id, "requeue_repeat");
+        let kept = false;
+        try {
+          if (!(await markDrainCut(this.#o.db, a.scope, id, this.owner))) continue;
+          // The exec may have been recorded just before the mark: then act runs, so keep waiting.
+          const after = await getAttempt(this.#o.db, a.scope, id);
+          if (!after || !isSetupPhase(after)) {
+            await clearDrainCut(this.#o.db, a.scope, id, this.owner);
+            continue;
+          }
+          kept = true;
+        } finally {
+          if (!kept) this.#cutting.delete(id);
+        }
       } catch (err) {
         this.#o.log(`could not requeue ${id} for the drain: ${String(err)}`);
         continue;
