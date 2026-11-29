@@ -378,6 +378,11 @@ describe("merge_group GITHUB_REF (#840)", () => {
   test("a merge_group job passes the queue ref as GITHUB_REF", () => {
     expect(mk("merge_group", q).argv).toContain(`GITHUB_REF=${q}`);
   });
+  test("GITHUB_HEAD_REF and GITHUB_BASE_REF stay unset, empty as on GitHub for merge_group", () => {
+    const a = mk("merge_group", q).argv.join(" ");
+    expect(a).not.toContain("GITHUB_HEAD_REF");
+    expect(a).not.toContain("GITHUB_BASE_REF");
+  });
   test("other events and non-queue refs pass none", () => {
     expect(mk("push", q).argv.join(" ")).not.toContain("GITHUB_REF");
     expect(mk("merge_group", "refs/heads/main").argv.join(" ")).not.toContain("GITHUB_REF");
