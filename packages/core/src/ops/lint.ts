@@ -9,9 +9,10 @@ const TOKENISH = /^(token|access_token|refresh_token|bearer|authorization|auth_t
 
 /**
  * Boolean presence flags: they say whether a credential exists and carry none (`has_credential` on
- * a release lane target). Allowed by exact name.
+ * a release lane target). Allowed by exact name. `credentials` is `set` or `missing` on a compute
+ * provider (`instance_list_providers`), and `credentials_required` says whether it needs one.
  */
-const PRESENCE_FLAGS = new Set(["has_credential"]);
+const PRESENCE_FLAGS = new Set(["has_credential", "credentials", "credentials_required"]);
 
 function names(schema: JsonSchema | undefined, out: Set<string>): void {
   if (!schema || typeof schema !== "object") return;

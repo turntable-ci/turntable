@@ -66,6 +66,8 @@ const MCP_OFF: Record<string, string> = {
     "instance administrator ops are REST only: cross-tenant cache sizes are the operator's view, never an agent's",
   instance_ingest_status:
     "instance administrator ops are REST only: cross-tenant poll health is the operator's view, never an agent's",
+  instance_list_providers:
+    "instance administrator ops are REST only: provider config and fleet health are the operator's view, never an agent's",
   instance_network_status:
     "instance administrator ops are REST only: probe timings are the operator's view; agents read network_status",
   log_store_migrate:

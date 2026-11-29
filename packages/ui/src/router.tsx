@@ -14,6 +14,7 @@ import { UsagePage } from "@/features/runs/usage-page";
 import { OrgSettingsPage } from "@/features/settings/org-settings-page";
 import { ReleaseLanePage } from "@/features/settings/release-lane-page";
 import { InstanceSettingsPage } from "@/features/instance/settings-page";
+import { InstanceProvidersPage } from "@/features/instance/providers-page";
 import { InstanceQuotasPage } from "@/features/instance/quotas-page";
 import { InstanceProjectsPage } from "@/features/instance/projects-page";
 import { InstanceBackupsPage } from "@/features/instance/backups-page";
@@ -185,6 +186,7 @@ const instanceIndexRoute = createRoute({
 });
 const instanceRoutes = [
   ["settings", InstanceSettingsPage],
+  ["providers", InstanceProvidersPage],
   ["quotas", InstanceQuotasPage],
   ["projects", InstanceProjectsPage],
   ["backups", InstanceBackupsPage],

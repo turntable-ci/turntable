@@ -6,3 +6,4 @@ packages/provider-conformance/tests/fake.test.ts
 packages/provider-conformance/tests/fake-faults.test.ts
 packages/provider-docker/tests/commands.test.ts
 packages/provider-docker/tests/legacy-labels.test.ts
+packages/core/tests/instance-list-providers.test.ts

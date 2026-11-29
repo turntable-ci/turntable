@@ -18270,6 +18270,215 @@
         "x-turntable-untrusted-output": false
       }
     },
+    "/instance/providers": {
+      "get": {
+        "operationId": "instance_list_providers",
+        "summary": "The compute providers this instance runs jobs on, with config source, limits and health.",
+        "description": "Lists each configured sandbox provider (#866): kind, isolation class, the size classes it serves and their snapshot or image, whether the environment or TOML locks its config, its limits with the setting keys that hold them, whether its credential is `set` or `missing` (never the value), the live sandbox count of this instance's fleet, and the health from the last create or preflight (an error shows its class only). Empty on a process with no provider (web-only). Only the instance administrator can call it. Read-only. Not an MCP tool.\n\nInstance administrator only: a `tti_` token minted on the host with `turntable token create --instance`. No org token of any role can call it. Not an MCP tool. Read-only.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "headers": {
+              "Turntable-Version": {
+                "$ref": "#/components/headers/TurntableVersion"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "providers": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "description": "The provider kind: docker or daytona."
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "isolation": {
+                            "type": "string",
+                            "description": "The isolation class its sandboxes declare."
+                          },
+                          "classes": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "class": {
+                                  "type": "string",
+                                  "description": "A size class it serves, or `default`."
+                                },
+                                "snapshot": {
+                                  "type": ["string", "null"]
+                                },
+                                "image": {
+                                  "type": ["string", "null"]
+                                }
+                              },
+                              "required": ["class", "snapshot", "image"],
+                              "additionalProperties": false
+                            },
+                            "description": "The size classes this provider serves and what each starts from."
+                          },
+                          "config_source": {
+                            "type": "string",
+                            "enum": ["env", "toml", "file"]
+                          },
+                          "locked": {
+                            "type": "boolean",
+                            "description": "True when the environment or TOML sets the config: change it there."
+                          },
+                          "limits": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "name": {
+                                  "type": "string",
+                                  "enum": ["max_live", "cpu_limit"]
+                                },
+                                "setting_key": {
+                                  "type": "string",
+                                  "description": "The instance setting that holds it, editable when not locked."
+                                },
+                                "value": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "source": {
+                                  "type": "string",
+                                  "enum": ["env", "toml", "db", "default"]
+                                },
+                                "locked": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": ["name", "setting_key", "value", "source", "locked"],
+                              "additionalProperties": false
+                            }
+                          },
+                          "credentials_required": {
+                            "type": "boolean"
+                          },
+                          "credentials": {
+                            "type": "string",
+                            "enum": ["set", "missing"],
+                            "description": "Whether the credential is present. The value, a prefix, a length or a hash is never returned."
+                          },
+                          "live_sandboxes": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "Sandboxes of this instance's fleet now; null when the provider could not be asked."
+                          },
+                          "health": {
+                            "oneOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "state": {
+                                    "type": "string",
+                                    "const": "ok"
+                                  },
+                                  "at": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": ["state", "at"],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "state": {
+                                    "type": "string",
+                                    "const": "error"
+                                  },
+                                  "at": {
+                                    "type": "string"
+                                  },
+                                  "error_class": {
+                                    "type": "string",
+                                    "description": "The error's class name only, never its message."
+                                  }
+                                },
+                                "required": ["state", "at", "error_class"],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "state": {
+                                    "type": "string",
+                                    "const": "unknown"
+                                  }
+                                },
+                                "required": ["state"],
+                                "additionalProperties": false
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "name",
+                          "isolation",
+                          "classes",
+                          "config_source",
+                          "locked",
+                          "limits",
+                          "credentials_required",
+                          "credentials",
+                          "live_sandboxes",
+                          "health"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": ["providers"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-turntable-effect": "read",
+        "x-turntable-instance-only": true,
+        "x-turntable-untrusted-output": false
+      }
+    },
     "/instance/audit-verify": {
       "post": {
         "operationId": "instance_audit_verify",

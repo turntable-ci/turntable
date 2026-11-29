@@ -23,6 +23,7 @@ import type { SettingsRuntime } from "../settings/resolve";
 import type { AppAuth } from "../github/app-auth";
 import type { Principal } from "./principal";
 import type { Role } from "./roles";
+import type { ProviderFacts } from "../scheduler/provider-inventory";
 import type { ImageRegistration, ImageRegistrationRequest } from "@turntable/provider-sdk";
 
 /** The instance's provider's `registerImage`, with the provider's name for the record. */
@@ -84,6 +85,8 @@ export type OpContext = {
    * absent when this process has no provider or the provider cannot register images.
    */
   imageRegistrar?: (() => ImageRegistrar | undefined) | undefined;
+  /** The configured providers as plain facts (no secret), for `instance_list_providers`; absent without a provider. */
+  providerInventory?: (() => Promise<ProviderFacts[]>) | undefined;
   /** The instance's per-org concurrency cap, for the instance ops that clamp to it. */
   instanceOrgCap?: number | undefined;
   /** `org-slug/project-slug` pairs the running poll config names statically; empty when none. */

@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ApiError } from "../src/api/http-adapter";
-import { createInstanceApi } from "../src/api/instance";
+import { createInstanceApi, type ProviderInfo } from "../src/api/instance";
+import { ProvidersView } from "../src/features/instance/providers-page";
 import { RotatedNotice } from "../src/features/instance/rotated-notice";
 import { EffectiveConcurrencyNote } from "../src/features/instance/settings-page";
 import { NetworkView } from "../src/features/instance/network-status";
@@ -355,5 +356,93 @@ describe("network status (#698)", () => {
     );
     expect(html).toContain("Network healthy.");
     expect(html).toContain("2026-01-01 00:00:00 to 2026-01-01 00:10:00");
+  });
+});
+
+describe("compute providers page (#866)", () => {
+  const base = {
+    classes: [{ class: "default", snapshot: null, image: null }],
+    configSource: "env" as const,
+    locked: true,
+    limits: [],
+    credentialsRequired: false,
+    credentials: "set" as const,
+    liveSandboxes: 2,
+    health: { state: "unknown" as const },
+  };
+  const daytona: ProviderInfo = {
+    ...base,
+    kind: "daytona",
+    name: "daytona",
+    isolation: "microvm",
+    credentialsRequired: true,
+    credentials: "missing",
+    limits: [
+      {
+        name: "max_live",
+        settingKey: "provider_daytona_max_live",
+        value: 2,
+        source: "default",
+        locked: false,
+      },
+    ],
+    health: { state: "error", at: 1_700_000_000_000, errorClass: "InfraError" },
+  };
+
+  test("a card per provider: icon, fields, locked note, settings link, set or missing only", () => {
+    const html = renderToStaticMarkup(
+      <ProvidersView
+        providers={[daytona, { ...base, kind: "docker", name: "docker", isolation: "container" }]}
+      />,
+    );
+    expect(html).toContain('data-icon="daytona"');
+    expect(html).toContain('data-icon="docker"');
+    expect(html).toContain("Configured by environment, change it there.");
+    expect(html).toContain('data-credentials="missing"');
+    expect(html).toContain("InfraError");
+    expect(html).toContain("provider_daytona_max_live");
+    expect(html).toContain('href="/-/instance/settings"');
+  });
+
+  test("an unlocked provider has no locked note; an unknown kind gets the fallback icon", () => {
+    const html = renderToStaticMarkup(
+      <ProvidersView
+        providers={[{ ...base, kind: "novel", name: "novel", isolation: "x", locked: false }]}
+      />,
+    );
+    expect(html).not.toContain("change it there");
+    expect(html).toContain('data-icon="fallback"');
+  });
+
+  test("the empty state names the env variables and #662", () => {
+    const html = renderToStaticMarkup(<ProvidersView providers={[]} />);
+    expect(html).toContain('data-empty="providers"');
+    expect(html).toContain("TURNTABLE_PROVIDER_CONFIG_JSON");
+    expect(html).toContain("#662");
+  });
+
+  test("the client maps the wire and never has a credential field", async () => {
+    const { api } = make(() =>
+      json({
+        providers: [
+          {
+            kind: "daytona",
+            name: "daytona",
+            isolation: "microvm",
+            classes: [],
+            config_source: "env",
+            locked: true,
+            limits: [],
+            credentials_required: true,
+            credentials: "set",
+            live_sandboxes: null,
+            health: { state: "ok", at: "2026-01-01T00:00:00.000Z" },
+          },
+        ],
+      }),
+    );
+    const [p] = await api.listProviders();
+    expect(p).toMatchObject({ credentials: "set", health: { state: "ok" }, liveSandboxes: null });
+    expect(Object.keys(p!)).not.toContain("apiKey");
   });
 });

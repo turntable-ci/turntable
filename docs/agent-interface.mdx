@@ -120,6 +120,7 @@ Every operation in the registry, as it is wired today. REST is the route under `
 | `instance_ingest_status` | none | no |  | read | admin | instance | Poll health of every org's repos, for the instance administrator. |
 | `instance_cache_usage` | none | no |  | read | admin | instance | Job cache bytes per org and trust class, for the instance administrator. |
 | `instance_network_status` | none | no |  | read | admin | instance | The instance's network state, recent degraded windows and the last probe's timings. |
+| `instance_list_providers` | none | no |  | read | admin | instance | The compute providers this instance runs jobs on, with config source, limits and health. |
 | `instance_audit_verify` | none | no |  | read | admin | instance | Check orgs' audit chains against exported anchors, for the instance administrator. |
 | `set_quotas` | none | no |  | write | admin | instance | Set an org's quotas (instance administrator only). |
 | `bootstrap_approver` | none | no |  | write | admin | instance | Enrol an org's first approver from an offline ed25519 public key (instance administrator only). |

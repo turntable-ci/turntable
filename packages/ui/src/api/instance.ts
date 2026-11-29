@@ -48,6 +48,29 @@ export type NetworkStatus = {
     error: string | null;
   }[];
 };
+/** One compute provider (#866). Never carries a credential: `credentials` is set or missing. */
+export type ProviderInfo = {
+  kind: string;
+  name: string;
+  isolation: string;
+  classes: { class: string; snapshot: string | null; image: string | null }[];
+  configSource: "env" | "toml" | "file";
+  locked: boolean;
+  limits: {
+    name: "max_live" | "cpu_limit";
+    settingKey: string;
+    value: number;
+    source: string;
+    locked: boolean;
+  }[];
+  credentialsRequired: boolean;
+  credentials: "set" | "missing";
+  liveSandboxes: number | null;
+  health:
+    | { state: "ok"; at: number | null }
+    | { state: "error"; at: number | null; errorClass: string }
+    | { state: "unknown" };
+};
 export type CreatedProject = { org: string; project: string; id: string; name: string };
 export type BackupResult = { path: string; sizeBytes: number; sha256: string };
 export type RotatedToken = { id: string; secret: string; expiresAt: number; revokedId: string };
@@ -56,6 +79,7 @@ export interface InstanceApi {
   whoami(): Promise<InstanceWhoami>;
   listOrgs(): Promise<InstanceOrg[]>;
   networkStatus(): Promise<NetworkStatus>;
+  listProviders(): Promise<ProviderInfo[]>;
   listSettings(): Promise<Setting[]>;
   sandboxLimits(): Promise<EffectiveConcurrency>;
   setSetting(args: { key: string; value?: unknown; unset?: boolean }): Promise<Setting>;
@@ -170,6 +194,60 @@ export function createInstanceApi(options: InstanceApiOptions): InstanceApi {
           error: x.error,
         })),
       };
+    },
+    async listProviders() {
+      const w = await call<{
+        providers: {
+          kind: string;
+          name: string;
+          isolation: string;
+          classes: ProviderInfo["classes"];
+          config_source: ProviderInfo["configSource"];
+          locked: boolean;
+          limits: {
+            name: "max_live" | "cpu_limit";
+            setting_key: string;
+            value: number;
+            source: string;
+            locked: boolean;
+          }[];
+          credentials_required: boolean;
+          credentials: "set" | "missing";
+          live_sandboxes: number | null;
+          health:
+            | { state: "ok"; at: string }
+            | { state: "error"; at: string; error_class: string }
+            | { state: "unknown" };
+        }[];
+      }>("GET", "/providers");
+      return w.providers.map((p) => ({
+        kind: p.kind,
+        name: p.name,
+        isolation: p.isolation,
+        classes: p.classes,
+        configSource: p.config_source,
+        locked: p.locked,
+        limits: p.limits.map((l) => ({
+          name: l.name,
+          settingKey: l.setting_key,
+          value: l.value,
+          source: l.source,
+          locked: l.locked,
+        })),
+        credentialsRequired: p.credentials_required,
+        credentials: p.credentials,
+        liveSandboxes: p.live_sandboxes,
+        health:
+          p.health.state === "unknown"
+            ? p.health
+            : p.health.state === "ok"
+              ? { state: "ok" as const, at: ms(p.health.at) }
+              : {
+                  state: "error" as const,
+                  at: ms(p.health.at),
+                  errorClass: p.health.error_class,
+                },
+      }));
     },
     async listSettings() {
       const w = await call<{ settings: WireSetting[] }>("GET", "/settings");
