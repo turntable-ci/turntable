@@ -259,6 +259,7 @@ async function runSplit(jobId: string) {
   const planned = planJob(yaml, jobId, {
     workflowPath: `.turntable/jobs/${jobId}.yml`,
     split: true,
+    failedStubs: ["bad"],
     readFile: () => undefined,
   });
   const plan = await resolveActions(planned, staticResolver({}));
