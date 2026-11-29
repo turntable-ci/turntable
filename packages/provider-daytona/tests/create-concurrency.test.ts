@@ -1,0 +1,165 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import type { SandboxSpec } from "@turntable/provider-sdk";
+import { DaytonaProvider, type DaytonaProviderOptions } from "../src/index";
+import { MOCK_KEY, startMock } from "../src/testing/mock-daytona";
+
+let mock: ReturnType<typeof startMock>;
+beforeEach(() => {
+  mock = startMock();
+});
+afterEach(async () => {
+  await mock.stop();
+});
+
+const spec = (name: string, cpus?: number): SandboxSpec => ({
+  name,
+  labels: { "turntable-run": "run-42" },
+  ttlSeconds: 600,
+  network: { egress: "open" },
+  ...(cpus ? { resources: { cpus } } : {}),
+});
+
+/** A fetch that delays every sandbox create and records how many are in flight at once. */
+function slowCreates(latencyMs: number): { fetch: typeof fetch; peak: () => number } {
+  let now = 0;
+  let peak = 0;
+  const f = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const isCreate = init?.method === "POST" && String(input).endsWith("/api/sandbox");
+    if (!isCreate) return fetch(input, init);
+    now++;
+    peak = Math.max(peak, now);
+    try {
+      await Bun.sleep(latencyMs);
+      return await fetch(input, init);
+    } finally {
+      now--;
+    }
+  }) as typeof fetch;
+  return { fetch: f, peak: () => peak };
+}
+
+const make = (o: Partial<DaytonaProviderOptions> = {}) =>
+  new DaytonaProvider({
+    apiKey: () => MOCK_KEY,
+    baseUrl: mock.url,
+    pollMs: 5,
+    sleep: (ms) => Bun.sleep(Math.min(ms, 5)),
+    maxLive: 100,
+    ...o,
+  });
+
+const row = (cpu: number) => ({ regionId: "us", sandboxClass: "container", currentCpuUsage: cpu });
+const primed = () => mock.addForeign("someone-elses", { project: "other" }, "stopped");
+
+describe("create concurrency", () => {
+  test("8 parallel creates take about one latency, not eight", async () => {
+    const slow = slowCreates(150);
+    const p = make({ fetch: slow.fetch, ownerCiPreflight: false });
+    const t0 = Date.now();
+    await Promise.all(Array.from({ length: 8 }, (_, i) => p.create(spec(`j${i}`))));
+    const took = Date.now() - t0;
+    expect(slow.peak()).toBe(8);
+    expect(took).toBeLessThan(150 * 4);
+  });
+
+  test("createConcurrency bounds the creates in flight", async () => {
+    const slow = slowCreates(40);
+    const p = make({ fetch: slow.fetch, ownerCiPreflight: false, createConcurrency: 3 });
+    await Promise.all(Array.from({ length: 9 }, (_, i) => p.create(spec(`j${i}`))));
+    expect(slow.peak()).toBe(3);
+  });
+
+  test("createConcurrency outside 1 to 64 is refused", async () => {
+    await expect(make({ createConcurrency: 0 }).create(spec("x"))).rejects.toThrow(RangeError);
+    await expect(make({ createConcurrency: 65 }).create(spec("x"))).rejects.toThrow(RangeError);
+  });
+
+  test("the live limits hook overrides the option", async () => {
+    const slow = slowCreates(30);
+    const p = make({
+      fetch: slow.fetch,
+      ownerCiPreflight: false,
+      createConcurrency: 8,
+      limits: () => ({ createConcurrency: 2 }),
+    });
+    await Promise.all(Array.from({ length: 6 }, (_, i) => p.create(spec(`j${i}`))));
+    expect(slow.peak()).toBe(2);
+  });
+
+  test("20 concurrent creates never overshoot the org CPU guard", async () => {
+    primed();
+    mock.usage.rows = [row(10)];
+    const slow = slowCreates(30);
+    // 10 in use, limit 14, one vCPU each: at most 4 creates may be in flight together.
+    const p = make({
+      fetch: slow.fetch,
+      ownerCiPreflight: { cpuLimit: 14 },
+      capacityWaitMs: 30_000,
+    });
+    const made = await Promise.all(Array.from({ length: 20 }, (_, i) => p.create(spec(`j${i}`))));
+    expect(made).toHaveLength(20);
+    expect(slow.peak()).toBeLessThanOrEqual(4);
+    expect(slow.peak()).toBeGreaterThan(1);
+  });
+
+  test("20 concurrent creates never exceed maxLive", async () => {
+    const slow = slowCreates(20);
+    const p = make({ fetch: slow.fetch, ownerCiPreflight: false, maxLive: 5, capacityWaitMs: 400 });
+    const results = await Promise.allSettled(
+      Array.from({ length: 20 }, (_, i) => p.create(spec(`j${i}`))),
+    );
+    // Nothing is destroyed here, so only maxLive can ever exist.
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(5);
+    expect((await p.list({})).length).toBe(5);
+  });
+
+  test("a capacity-blocked create does not delay one that fits", async () => {
+    primed();
+    mock.usage.rows = [row(10)];
+    const p = make({ ownerCiPreflight: { cpuLimit: 12 }, capacityWaitMs: 30_000 });
+    let bigDone = false;
+    const big = p.create(spec("big", 4)).then((h) => {
+      bigDone = true;
+      return h;
+    });
+    await Bun.sleep(50);
+    const small = await p.create(spec("small", 1));
+    expect(small.id).toBeTruthy();
+    expect(bigDone).toBe(false);
+    mock.usage.rows = [row(0)]; // room appears: the waiting one goes
+    await big;
+    expect(bigDone).toBe(true);
+  });
+
+  test("a create that waited past the starvation window is not passed by later ones", async () => {
+    primed();
+    mock.usage.rows = [row(10)];
+    let t = 0;
+    const p = make({
+      ownerCiPreflight: { cpuLimit: 12 },
+      capacityWaitMs: 10 * 60_000,
+      now: () => t,
+    });
+    let bigDone = false;
+    const big = p.create(spec("big", 4)).then(() => (bigDone = true));
+    await Bun.sleep(30);
+    t += 61_000; // the big one has now waited longer than the window
+    await Bun.sleep(30);
+    let smallDone = false;
+    const small = p.create(spec("small", 1)).then(() => (smallDone = true));
+    await Bun.sleep(60);
+    expect(smallDone).toBe(false); // it fits, but queues behind the starved older create
+    mock.usage.rows = [row(0)];
+    await Promise.all([big, small]);
+    expect(bigDone && smallDone).toBe(true);
+  });
+
+  test("logs where a create's time went", async () => {
+    const logs: string[] = [];
+    const p = make({ ownerCiPreflight: false, log: (m) => logs.push(m) });
+    await p.create(spec("j"));
+    expect(logs.some((l) => /capacity wait \d+ms, daytona create \d+ms, setup \d+ms/.test(l))).toBe(
+      true,
+    );
+  });
+});
