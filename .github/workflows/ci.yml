@@ -8,7 +8,8 @@ on:
   push:
     branches: [main]
   pull_request:
-  # The merge queue builds a temporary branch and waits for this workflow; the full suite always runs.
+  # The merge queue builds a temporary branch and waits for this workflow. The full suite runs unless
+  # the group is docs-only (the `changes` job).
   merge_group:
     types: [checks_requested]
   # Re-run CI on a main sha by hand when its push run was skipped or cancelled (#444's squash body
@@ -24,13 +25,23 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
 jobs:
-  # Decides whether a pull request touches only docs. Merge groups, pushes and manual runs are never
-  # docs-only, so the full suite always runs before and after a merge. Any doubt means "not docs-only".
+  # Decides which jobs the heavy suite can skip. Two reasons, both fail open (any doubt, error or
+  # missing input means the full suite runs):
+  #   docs_only  every changed file is under docs/ or is *.md / *.mdx (scripts/ci-docs-only.sh), for
+  #              pull requests, merge groups and pushes alike;
+  #   tree_green a push to main whose tree a successful merge_group run of this workflow already
+  #              tested (a squash merge queue makes the two trees identical).
+  # skip_heavy is true for either. `hygiene` and `docs` always run, on every event. workflow_dispatch
+  # is always the full suite.
   changes:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
+      skip_heavy: ${{ steps.diff.outputs.docs_only == 'true' && 'true' || steps.tree.outputs.tree_green == 'true' && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,40 +49,90 @@ jobs:
           # Turntable delivers a depth-1 tree until full history lands (#525); with depth 1 the
           # diff below fails and the run counts as "not docs-only" (the full suite runs).
           fetch-depth: ${{ vars.TURNTABLE_CI == 'true' && 1 || 0 }}
-      - name: Is this a docs-only pull request
+      - name: Is this a docs-only change
         id: diff
         env:
           EVENT: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           MG_BASE: ${{ github.event.merge_group.base_sha }}
+          MG_HEAD: ${{ github.event.merge_group.head_sha }}
           PUSH_BEFORE: ${{ github.event.before }}
           HEAD_SHA: ${{ github.sha }}
         run: |
           docs_only=false
           base=""
+          head="${HEAD_SHA}"
           case "${EVENT}" in
             pull_request) base="${PR_BASE}" ;;
-            merge_group) base="${MG_BASE}" ;;
+            merge_group) base="${MG_BASE}"; head="${MG_HEAD}" ;;
             push) base="${PUSH_BEFORE}" ;;
           esac
           case "${base}" in
             ""|*[!0-9a-f]*|0000000000000000000000000000000000000000) base="" ;;
           esac
-          # Docs-only skipping applies to pull requests only. --no-renames lists both sides of a
-          # rename, so moving a source file under docs/ is not mistaken for a docs-only change.
-          if [ "${EVENT}" = "pull_request" ] && [ -n "${base}" ] && files="$(git diff --no-renames --name-only "${base}" "${HEAD_SHA}")" && [ -n "${files}" ]; then
-            docs_only=true
-            while IFS= read -r f; do
-              case "${f}" in
-                docs/*|*.md|*.mdx) ;;
-                *) docs_only=false; break ;;
-              esac
-            done <<< "${files}"
+          case "${head}" in
+            ""|*[!0-9a-f]*) base="" ;;
+          esac
+          # --no-renames lists both sides of a rename, so moving a source file under docs/ is not
+          # mistaken for a docs-only change. workflow_dispatch has no base and is never docs-only.
+          if [ -n "${base}" ] && files="$(git diff --no-renames --name-only "${base}" "${head}")" && [ -n "${files}" ]; then
+            docs_only="$(printf '%s\n' "${files}" | bash scripts/ci-docs-only.sh)"
           fi
-          echo "event=${EVENT} base=${base:-none} docs_only=${docs_only}"
+          echo "event=${EVENT} base=${base:-none} head=${head} docs_only=${docs_only}"
           echo "docs_only=${docs_only}" >> "${GITHUB_OUTPUT}"
+      - name: Did a green merge group already test this tree
+        id: tree
+        # Only a push to main on GitHub. Hosted Turntable has no merge queue and no Actions API.
+        if: github.event_name == 'push' && vars.TURNTABLE_CI != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          tree_green=false
+          api() { curl -fsSL --max-time 20 -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${REPO}/$1"; }
+          if ! tree="$(git rev-parse "${HEAD_SHA}^{tree}")"; then
+            echo "cannot read the tree of ${HEAD_SHA}: running the full suite"
+          elif ! runs="$(api "actions/workflows/ci.yml/runs?event=merge_group&status=success&per_page=30" | jq -r '.workflow_runs[] | select(.conclusion == "success") | .head_sha')"; then
+            echo "the Actions API call failed: running the full suite"
+          else
+            for sha in ${runs}; do
+              case "${sha}" in *[!0-9a-f]*|"") continue ;; esac
+              if t="$(api "git/commits/${sha}" | jq -r '.tree.sha')" && [ "${t}" = "${tree}" ]; then
+                echo "merge group run at ${sha} is green and has tree ${tree}: skipping the heavy jobs"
+                tree_green=true
+                break
+              fi
+            done
+            [ "${tree_green}" = true ] || echo "no green merge group run has tree ${tree}: running the full suite"
+          fi
+          echo "tree_green=${tree_green}" >> "${GITHUB_OUTPUT}"
+
+  # Cheap checks that run on every event, docs-only or not: formatting, pins, the public-hygiene
+  # (customer name) guard, test wiring and the docs-only rule. The repo has no other secret scan in
+  # CI; GitGuardian runs on the pull request itself.
+  hygiene:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - name: Everything fetched is pinned by digest, commit or checksum
+        run: bun run scripts/check-pins.ts
+      - run: bun fmt --check
+      - name: One bun version in every workflow and the Dockerfile
+        run: bun run scripts/toolchain-versions.ts
+      - name: Public hygiene, test wiring and the docs-only rule
+        run: bun test scripts/public-hygiene.test.ts scripts/test-wiring.test.ts scripts/test-groups.test.ts scripts/ci-docs-only.test.ts
 
   check:
+    needs: changes
+    if: needs.changes.outputs.skip_heavy != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -138,7 +199,7 @@ jobs:
   # test given a fresh database). SQLite-only tests are listed in scripts/run-tests-pg.ts.
   postgres:
     needs: changes
-    if: vars.TURNTABLE_CI != 'true' && needs.changes.outputs.docs_only != 'true'
+    if: vars.TURNTABLE_CI != 'true' && needs.changes.outputs.skip_heavy != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     services:
@@ -176,7 +237,7 @@ jobs:
   # PGlite. GitHub CI runs the real-Postgres job above instead, so this one is not doubled there.
   postgres-pglite:
     needs: changes
-    if: vars.TURNTABLE_CI == 'true' && needs.changes.outputs.docs_only != 'true'
+    if: vars.TURNTABLE_CI == 'true' && needs.changes.outputs.skip_heavy != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -227,7 +288,7 @@ jobs:
   # GitHub, `turntable verify`, and one negative per gate. Slower than a unit test, so it is its own job.
   release-golden:
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.skip_heavy != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -242,7 +303,7 @@ jobs:
 
   provider-docker:
     needs: changes
-    if: vars.TURNTABLE_CI != 'true' && needs.changes.outputs.docs_only != 'true'
+    if: vars.TURNTABLE_CI != 'true' && needs.changes.outputs.skip_heavy != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -261,7 +322,7 @@ jobs:
 
   act-runner-e2e:
     needs: changes
-    if: vars.TURNTABLE_CI != 'true' && needs.changes.outputs.docs_only != 'true'
+    if: vars.TURNTABLE_CI != 'true' && needs.changes.outputs.skip_heavy != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -310,7 +371,7 @@ jobs:
 
   runner-image:
     needs: changes
-    if: vars.TURNTABLE_CI != 'true' && needs.changes.outputs.docs_only != 'true'
+    if: vars.TURNTABLE_CI != 'true' && needs.changes.outputs.skip_heavy != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -329,7 +390,7 @@ jobs:
 
   docker:
     needs: changes
-    if: vars.TURNTABLE_CI != 'true' && needs.changes.outputs.docs_only != 'true'
+    if: vars.TURNTABLE_CI != 'true' && needs.changes.outputs.skip_heavy != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -401,11 +462,12 @@ jobs:
             echo '```'
           } | tee -a "${GITHUB_STEP_SUMMARY}"
 
-  # The one required check for the ruleset. A skipped job is fine: only `changes` (docs-only pull
-  # requests) or the TURNTABLE_CI gates skip jobs. A failed or cancelled job fails this one.
+  # The one required check for the ruleset. A skipped job is fine: only `changes` (docs-only runs, or
+  # a push whose tree a green merge group tested) or the TURNTABLE_CI gates skip jobs. A failed or cancelled job fails this one.
   ci-ok:
     needs:
       - changes
+      - hygiene
       - check
       - postgres
       - postgres-pglite
