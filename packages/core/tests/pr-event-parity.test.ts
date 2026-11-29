@@ -298,7 +298,16 @@ describe("the merge_group event payload act is given", () => {
     });
   });
 
-  test("head facts come from the run row, a malformed base_sha is dropped, nothing extra passes", () => {
+  test("the run row's sha and ref win over conflicting stored head facts", () => {
+    const out = buildActEvent(
+      mgRun({ merge_group: { head_sha: "f".repeat(40), head_ref: "refs/heads/other" } }),
+    ) as { merge_group: Record<string, unknown> };
+    expect(out.merge_group.head_sha).toBe(HEAD);
+    expect(out.merge_group.head_ref).toBe(QUEUE);
+    expect(out.merge_group.head_commit).toEqual({ id: HEAD });
+  });
+
+  test("a malformed base_sha is dropped, nothing extra passes", () => {
     const out = buildActEvent(
       mgRun({ merge_group: { base_sha: "nope", base_ref: "refs/heads/main", token: "x" } }),
     );

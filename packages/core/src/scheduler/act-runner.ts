@@ -979,6 +979,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
                 ...(planned.vars ? { vars: planned.vars } : {}),
                 ...(docker ? { docker } : {}),
                 eventPayload: buildActEvent(dbRun),
+                ...(dbRun.ref ? { ref: dbRun.ref } : {}),
                 ...root,
               },
             )
@@ -988,6 +989,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
               readFile: checkout.readFile,
               failOnLint,
               eventPayload: buildActEvent(dbRun),
+              ...(dbRun.ref ? { ref: dbRun.ref } : {}),
               ...root,
             });
         // The run's own GitHub credential (never an unauthenticated 60-per-hour budget when one

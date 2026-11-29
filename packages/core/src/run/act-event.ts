@@ -16,7 +16,7 @@ type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | undefined => (typeof v === "string" && v !== "" ? v : undefined);
 const bool = (v: unknown): boolean | undefined => (typeof v === "boolean" ? v : undefined);
-const SHA = /^[0-9a-f]{40}$/;
+const SHA = /^[0-9a-f]{40,64}$/;
 
 export interface ActEventRun {
   event: string;
