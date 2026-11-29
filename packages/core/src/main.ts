@@ -106,6 +106,7 @@ import {
   gitRepoSource,
   CHECKOUT_PERMISSIONS,
   adoptRecordedSandboxes,
+  createSandboxReaper,
   reconcileExpired,
   sweepUndestroyedSandboxes,
   type AttemptRunner,
@@ -553,6 +554,18 @@ async function startBackground(
       log,
     });
     const sched = scheduler;
+    // The sandbox reaper (#863): TURNTABLE_SANDBOX_REAPER is `on` (default), `dry-run` or `off`.
+    const reaperEnv = process.env.TURNTABLE_SANDBOX_REAPER?.trim().toLowerCase() || "on";
+    if (!["on", "dry-run", "off"].includes(reaperEnv)) {
+      throw new Error("TURNTABLE_SANDBOX_REAPER must be on, dry-run or off");
+    }
+    const reaper = createSandboxReaper({
+      db,
+      providers,
+      providerNames: [providerName],
+      mode: reaperEnv as "on" | "dry-run" | "off",
+      log,
+    });
     const reconcile = async () => {
       // A provider that cannot trust its listings (Daytona) counts its own fleet by recorded id:
       // tell it which sandboxes the database says are still ours before anything else.
@@ -570,6 +583,7 @@ async function startBackground(
           `sandbox sweep: ${swept.destroyed} destroyed, ${swept.failed} failed (retried next time)`,
         );
       }
+      await reaper.tick().catch((e) => log(`sandbox reaper failed: ${String(e)}`));
       return done;
     };
     // Boot reconcile before claiming: abandoned attempts are re-attached or resolved first.

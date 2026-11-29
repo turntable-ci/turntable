@@ -314,7 +314,12 @@ export async function executeJob(
       creating = true;
       const createCall = env.provider.create({
         name: `tt-run-${ids.attemptId.toLowerCase()}`,
-        labels: { "turntable.run": ids.runId, "turntable.job": ids.jobId },
+        labels: {
+          "turntable.run": ids.runId,
+          "turntable.job": ids.jobId,
+          // The reaper (#863) finds the owning attempt by this label.
+          "turntable.attempt": ids.attemptId,
+        },
         // A realised class's image (the operator's, per provider) beats the runner's default image.
         image: env.sandbox?.image ?? env.image,
         ...(env.sandbox?.resources ? { resources: env.sandbox.resources } : {}),
