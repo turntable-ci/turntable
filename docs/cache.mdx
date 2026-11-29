@@ -36,6 +36,8 @@ A provider only has to make `TURNTABLE_CACHE_URL` reachable from the sandbox: a 
 
 Blobs are stored in `<data-dir>/cache` unless `TURNTABLE_CACHE_DIR` names another absolute path. **The cache is disposable.** A missing blob is a miss and the entry is rebuilt by the next job that saves it, so the directory does not need a backup, and a lost one costs only a slower run. On a host with a volume backup (Railway's, for one) put the blobs on a separate volume or an ephemeral disk that is not backed up, and keep the data volume small.
 
+With the shipped image the server drops privileges before it opens the cache directory (`TURNTABLE_DROP_PRIVILEGES`), and it only chowns the data directory. A freshly mounted volume is owned by root, so chown `TURNTABLE_CACHE_DIR` to the same uid and gid before the first start; otherwise the server stops with a message that says so.
+
 The server creates the directory with mode `0700` (an existing one is tightened to `0700`) and refuses to start with a path inside its working directory, a workspace (`/workspace`, `/github`, `/home/runner/work`, act's `~/.cache/act`) or the sandbox mount (`/mnt/sandbox`), checked after resolving symlinks. The blobs hold job-written bytes, so they must be out of any job's reach. With a master key the blobs are also encrypted at rest. The database rows stay in the data directory: if the blob directory is lost, a restore of an entry whose blob is gone fails with `404` until the entry is evicted.
 
 ### Sizing

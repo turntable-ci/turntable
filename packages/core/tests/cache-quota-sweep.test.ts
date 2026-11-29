@@ -208,6 +208,13 @@ describe("cache dir", () => {
     expect(statSync(join(dir, "wide")).mode & 0o777).toBe(0o700);
   });
 
+  test("a missing top-level directory is not mangled (the refusal sees the real path)", async () => {
+    const top = `/ttr-missing-${crypto.randomUUID().slice(0, 8)}`;
+    await expect(prepareCacheDir(`${top}/blobs`, { cwd: top, home: dir })).rejects.toThrow(
+      /workspace/,
+    );
+  });
+
   test("is refused inside the working directory, a workspace root or the sandbox mount, also through a symlink", async () => {
     const cwd = join(dir, "repo");
     mkdirSync(cwd);

@@ -3,7 +3,7 @@
 // never be somewhere a job can reach: a path inside a workspace or the sandbox mount is refused.
 import { chmod, mkdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 
 /** Roots a sandbox or its workspace can be mounted at, besides the server's own working dir. */
 const SANDBOX_ROOTS = ["/workspace", "/github", "/home/runner/work", "/mnt/sandbox"];
@@ -21,7 +21,7 @@ async function realish(p: string): Promise<string> {
     } catch {
       const up = dirname(cur);
       if (up === cur) return resolve(p);
-      rest.push(cur.slice(up.length + 1));
+      rest.push(basename(cur));
       cur = up;
     }
   }
@@ -53,6 +53,16 @@ export async function prepareCacheDir(
   }
   await mkdir(real, { recursive: true, mode: 0o700 });
   if (!(await stat(real)).isDirectory()) throw new Error("TURNTABLE_CACHE_DIR is not a directory");
-  await chmod(real, 0o700);
+  try {
+    await chmod(real, 0o700);
+  } catch (e) {
+    // After a privilege drop a root-owned volume cannot be tightened: say what to do.
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "EPERM" || code === "EACCES")
+      throw new Error(
+        "TURNTABLE_CACHE_DIR must be owned by the user the server runs as (the TURNTABLE_DROP_PRIVILEGES uid); chown the volume before starting",
+      );
+    throw e;
+  }
   return real;
 }
