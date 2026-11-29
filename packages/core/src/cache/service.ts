@@ -7,7 +7,10 @@
 // neither see nor change, and it stops working when the attempt ends.
 import type { Db } from "../db";
 import {
+  cacheUsageByOrgClass,
   completeCacheEntry,
+  completeCacheIds,
+  deleteCompleteCacheEntries,
   deleteCacheEntry,
   evictCacheClass,
   existingCacheIds,
@@ -75,8 +78,14 @@ export type CacheService = {
   /** The URL a job's ACTIONS_CACHE_URL is set to for a grant token. */
   urlFor(token: string): string;
   grants: CacheGrants;
-  /** Drops uploads that never committed. */
+  /** Drops uploads that never committed, and evicts every org/class down to its quota. */
   sweep(): Promise<void>;
+  /**
+   * Evicts each org/class that is over its current quota, least recently used first, never an
+   * entry a live upload or download is using. Run at boot and on the sweep timer, so lowering the
+   * quota takes effect without waiting for an upload.
+   */
+  enforceQuota(): Promise<void>;
 };
 
 export function createCacheService(o: CacheOptions): CacheService {
@@ -118,6 +127,61 @@ export function createCacheService(o: CacheOptions): CacheService {
     const set = pendingByAttempt.get(attemptId);
     set?.delete(id);
     if (set && set.size === 0) pendingByAttempt.delete(attemptId);
+  };
+
+  // Entries a download is streaming (or about to open). Eviction skips them; a hold that was never
+  // released (a client that stopped reading) stops counting after HOLD_MAX_MS.
+  const HOLD_MAX_MS = 30 * 60_000;
+  const holds = new Map<number, Set<{ at: number }>>();
+  const hold = (id: number): (() => void) => {
+    const h = { at: now() };
+    let set = holds.get(id);
+    if (!set) holds.set(id, (set = new Set()));
+    set.add(h);
+    return () => {
+      const cur = holds.get(id);
+      cur?.delete(h);
+      if (cur && cur.size === 0) holds.delete(id);
+    };
+  };
+  // Checked at the moment eviction is about to delete an entry, so a hold taken meanwhile counts.
+  const inUse = {
+    has(id: number): boolean {
+      const st = states.get(id);
+      if (st && (st.inflight > 0 || st.committing)) return true;
+      for (const h of holds.get(id) ?? []) if (now() - h.at < HOLD_MAX_MS) return true;
+      return false;
+    },
+  };
+  const holdBody = (res: Response, release: () => void): Response => {
+    if (!res.body) {
+      release();
+      return res;
+    }
+    const reader = res.body.getReader();
+    // highWaterMark 0: read only on demand, so the hold lasts as long as the client is reading.
+    const body = new ReadableStream<Uint8Array>(
+      {
+        async pull(c) {
+          try {
+            const r = await reader.read();
+            if (r.done) {
+              release();
+              c.close();
+            } else c.enqueue(r.value);
+          } catch (err) {
+            release();
+            c.error(err);
+          }
+        },
+        async cancel(why) {
+          release();
+          await reader.cancel(why).catch(() => {});
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    return new Response(body, { status: res.status, headers: res.headers });
   };
 
   async function grantOf(token: string): Promise<CacheGrant | undefined> {
@@ -206,6 +270,7 @@ export function createCacheService(o: CacheOptions): CacheService {
       limit: classLimit(g.own.klass),
       needed: size,
       staleBefore: now() - PENDING_TTL_MS,
+      protect: inUse,
     });
     await dropBlobs(room.removed);
     if (!room.fits) return json(413, { error: "cache quota for this trust class is full" });
@@ -346,6 +411,7 @@ export function createCacheService(o: CacheOptions): CacheService {
           needed: canonSize - e.size,
           keep: id,
           staleBefore: now() - PENDING_TTL_MS,
+          protect: inUse,
         });
         await dropBlobs(room.removed);
         if (!room.fits) return await bad(413, "cache quota for this trust class is full");
@@ -363,31 +429,71 @@ export function createCacheService(o: CacheOptions): CacheService {
   }
 
   async function artifact(g: CacheGrant, req: Request, id: number): Promise<Response> {
-    // Served only from a namespace the grant may read, and only complete, validated entries.
-    for (const ns of readableNamespaces(g.own, { releaseRestore: g.releaseRestore })) {
-      const e = await getCacheEntryIn(o.db, ns, id);
-      if (!e || e.complete !== 1) continue;
-      await touchCacheEntry(o.db, ns, id, now());
-      const m = /^bytes=(\d+)-(\d*)$/.exec(req.headers.get("range") ?? "");
-      const res = await o.store.read(
-        id,
-        ns.orgId,
-        m ? { start: Number(m[1]), end: m[2] ? Number(m[2]) : Number.MAX_SAFE_INTEGER } : undefined,
-      );
-      return res ?? json(404, { error: "not found" });
+    // Held from here, before any lookup, so eviction cannot delete the blob under this download.
+    const release = hold(id);
+    let streaming = false;
+    try {
+      // Served only from a namespace the grant may read, and only complete, validated entries.
+      for (const ns of readableNamespaces(g.own, { releaseRestore: g.releaseRestore })) {
+        const e = await getCacheEntryIn(o.db, ns, id);
+        if (!e || e.complete !== 1) continue;
+        const m = /^bytes=(\d+)-(\d*)$/.exec(req.headers.get("range") ?? "");
+        const res = await o.store.read(
+          id,
+          ns.orgId,
+          m
+            ? { start: Number(m[1]), end: m[2] ? Number(m[2]) : Number.MAX_SAFE_INTEGER }
+            : undefined,
+        );
+        if (!res) {
+          // The blob is gone (a lost or ephemeral cache dir): drop the row so the key is a miss
+          // and the next job can save it again, instead of a hit that never downloads.
+          await dropBlobs(await deleteCompleteCacheEntries(o.db, [id]));
+          return json(404, { error: "not found" });
+        }
+        await touchCacheEntry(o.db, ns, id, now());
+        streaming = true;
+        return holdBody(res, release);
+      }
+      return json(404, { error: "not found" });
+    } finally {
+      if (!streaming) release();
     }
-    return json(404, { error: "not found" });
   }
 
   return {
     grants: o.grants,
     urlFor: (token) => `${base}${CACHE_PREFIX}${token}/`,
+    async enforceQuota() {
+      for (const row of await cacheUsageByOrgClass(o.db)) {
+        const limit = classLimit(row.klass);
+        if (row.committedBytes + row.pendingBytes <= limit) continue;
+        const r = await evictCacheClass(o.db, {
+          orgId: row.orgId,
+          klass: row.klass,
+          limit,
+          needed: 0,
+          staleBefore: now() - PENDING_TTL_MS,
+          protect: inUse,
+          bestEffort: true,
+        });
+        await dropBlobs(r.removed);
+      }
+    },
     async sweep() {
       await dropBlobs(await expirePendingCache(o.db, now()));
+      await this.enforceQuota();
       // Files with no row at all (a write that raced a reclaim) are removed.
       const onDisk = await o.store.listIds();
       const live = await existingCacheIds(o.db, onDisk);
       await dropBlobs(onDisk.filter((id) => !live.has(id)));
+      // Complete rows whose blob is gone (the cache dir was lost) are dropped: a miss, not a ghost.
+      // Rows are read first: a blob is promoted before its row completes, so a row seen complete
+      // already has its blob in the listing taken after.
+      const complete = await completeCacheIds(o.db);
+      const served = new Set(await o.store.listServedIds());
+      const lost = complete.filter((id) => !served.has(id) && !inUse.has(id));
+      await dropBlobs(await deleteCompleteCacheEntries(o.db, lost));
     },
     async handle(req) {
       const url = new URL(req.url);

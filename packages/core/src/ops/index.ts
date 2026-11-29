@@ -148,6 +148,7 @@ import { resyncInstallation } from "./definitions/resync-installation";
 import { ingestStatusOp } from "./definitions/ingest-status";
 import { instanceNetworkStatusOp, networkStatusOp } from "./definitions/network-status";
 import { instanceIngestStatusOp } from "./definitions/instance-ingest-status";
+import { instanceCacheUsageOp } from "./definitions/instance-cache-usage";
 import { jobCuts } from "./definitions/job-cuts";
 import { jobLog } from "./definitions/job-log";
 import { jobSteps } from "./definitions/job-steps";
@@ -249,6 +250,7 @@ export const registry = createRegistry([
   instanceRunSummaryOp,
   instanceInfraErrorsOp,
   instanceIngestStatusOp,
+  instanceCacheUsageOp,
   instanceNetworkStatusOp,
   instanceAuditVerifyOp,
   setQuotas,

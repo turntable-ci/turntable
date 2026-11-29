@@ -12,10 +12,11 @@ Set `TURNTABLE_CACHE_URL` on the server to the base URL a sandbox uses to reach 
 | Variable | Meaning |
 | --- | --- |
 | `TURNTABLE_CACHE_URL` | Base URL the sandbox reaches the server at, no trailing slash. Enables the cache. |
-| `TURNTABLE_CACHE_QUOTA_GIB` | Bytes an org may hold in total (default 10). Split between trust classes, see below. |
+| `TURNTABLE_CACHE_DIR` | Absolute directory for the blobs (default `<data-dir>/cache`). See [Where blobs live](#where-blobs-live). |
+| `TURNTABLE_CACHE_QUOTA_GIB` | GiB an org may hold in total (default 10). Split between trust classes, see below. |
 | `TURNTABLE_CACHE_MAX_ENTRY_GIB` | Largest single entry (default 2). |
 
-Blobs are stored in `<data-dir>/cache`. A job gets a cache only if its sandbox has a network path to the server: `egress: open` jobs, never `none`. A run started with `turntable run` is the developer's own and keeps act's local cache.
+A job gets a cache only if its sandbox has a network path to the server: `egress: open` jobs, never `none`. A run started with `turntable run` is the developer's own and keeps act's local cache.
 
 ### With the docker provider
 
@@ -30,6 +31,18 @@ Binding `0.0.0.0` exposes the whole API on the host's network: put it behind a f
 ### How another provider exposes it
 
 A provider only has to make `TURNTABLE_CACHE_URL` reachable from the sandbox: a host name the sandbox resolves, a route to the control plane, or a proxy. The service needs nothing else from the provider. A provider that cannot give a sandbox a network path to the control plane (or that runs with `egress: none`) simply gets no cache. Daytona sandboxes cannot reach a control plane on a developer's loopback, so the cache is not wired for Daytona yet: it needs a public URL for the server.
+
+## Where blobs live
+
+Blobs are stored in `<data-dir>/cache` unless `TURNTABLE_CACHE_DIR` names another absolute path. **The cache is disposable.** A missing blob is a miss and the entry is rebuilt by the next job that saves it, so the directory does not need a backup, and a lost one costs only a slower run. On a host with a volume backup (Railway's, for one) put the blobs on a separate volume or an ephemeral disk that is not backed up, and keep the data volume small.
+
+With the shipped image the server drops privileges before it opens the cache directory (`TURNTABLE_DROP_PRIVILEGES`), and it only chowns the data directory. A freshly mounted volume is owned by root, so chown `TURNTABLE_CACHE_DIR` to the same uid and gid before the first start; otherwise the server stops with a message that says so.
+
+The server creates the directory with mode `0700` (an existing one is tightened to `0700`) and refuses to start with a path inside its working directory, a workspace (`/workspace`, `/github`, `/home/runner/work`, act's `~/.cache/act`) or the sandbox mount (`/mnt/sandbox`), checked after resolving symlinks. The blobs hold job-written bytes, so they must be out of any job's reach. With a master key the blobs are also encrypted at rest. The database rows stay in the data directory: if the blob directory is lost, a restore of an entry whose blob is gone fails with `404` until the entry is evicted.
+
+### Sizing
+
+The quota is per org, so the worst case is `TURNTABLE_CACHE_QUOTA_GIB` times the number of orgs (the default 10 GiB with 5 orgs is up to 50 GiB). Size the cache disk for that, and if the blobs are on the data volume, keep it under the backup limit of your platform (Railway refuses a pre-deploy backup when the data is more than half of the volume). Lowering the quota evicts down to it at the next boot and within 5 minutes (see below), so a quota change does not need an upload to take effect. The instance administrator can read what is stored with `instance_cache_usage` (`GET /api/v1/instance/cache-usage`, REST only): committed and pending bytes and entries per org and trust class, and totals. It reads the database, not the disk.
 
 ## The protocol
 
@@ -61,6 +74,8 @@ A bad token and an ended job get the same `401`.
 ## Quota and eviction
 
 An org's quota is split into class shares: `protected` 40%, `trusted_pr` 30%, `untrusted_pr` 20%, `release` 10%. A class that goes over its share evicts its own least recently used entries; it never evicts another class's, so a flood from an untrusted pull request cannot push a protected cache out. If an entry cannot fit in its class's share, the reservation is refused with `413` and nothing is evicted. A reservation must name a positive `cacheSize`; it is charged to the class at once (a pending reservation counts, and is never evicted), and an upload that would write past that size is refused. A job can hold at most 16 uncommitted reservations, and one project at most 64 and half of a class share in uncommitted bytes per class, across all its jobs. A reservation that is not committed within 10 minutes is abandoned: it stops counting and is reclaimed (and evicted first) when space is needed. Reclaiming bumps a generation number that every chunk of an upload is checked against, so an upload still running cannot write to it or recreate its file, and the sweep removes any file that has no row.
+
+Every org and class is also brought down to its current quota at boot and every 5 minutes, oldest access first, so lowering `TURNTABLE_CACHE_QUOTA_GIB` takes effect without an upload. An entry that a live upload is writing or a download is still streaming is never evicted, whatever its age: eviction skips it and the next pass takes it. A reservation that is only pending stays charged until it commits or is abandoned, so a class full of live reservations can stay over its share for a while.
 
 ## Archive validation
 
