@@ -6,6 +6,7 @@ import {
   createRun,
   type Db,
   INSIGHTS_MAX_ROWS,
+  insightJobsQuery,
   insightRunsQuery,
   percentile,
 } from "../src/db";
@@ -106,6 +107,7 @@ describe("run_insights", () => {
     expect(byJob.output.totals.jobs.count).toBe(1);
     expect(byJob.output.series).toHaveLength(1);
     expect(byJob.output.truncated).toBe(false);
+    expect(byJob.output.series[0].partial).toBe(false);
     expect(byJob.output.covered_from).toBe(w.from);
     expect((await call(a, { ...w, job: "lint" })).output.totals.jobs.count).toBe(1);
     expect((await call(a, { ...w, conclusion: "awaiting_approval" })).ok).toBe(true);
@@ -156,6 +158,8 @@ describe("run_insights", () => {
     // The tie at `tie` straddles the cap, so coverage starts just after it and no tied run is half-kept.
     expect(r.output.covered_from).toBe(new Date(tie + 1).toISOString());
     expect(r.output.totals.runs.count).toBe(INSIGHTS_MAX_ROWS - 1);
+    // The day starts before coverage does, so it is flagged partial.
+    expect(r.output.series.map((x: { partial: boolean }) => x.partial)).toEqual([true]);
   });
 
   test("percentile is nearest-rank", () => {
@@ -164,12 +168,12 @@ describe("run_insights", () => {
     expect(percentile([1, 2, 3, 4], 95)).toBe(4);
   });
 
-  test("the runs query plans a range scan on runs_project_created_idx", async () => {
-    const q = insightRunsQuery(db.orm, a.scope, { from: D0, to: D0 + DAY });
+  // The plan of a query as text; on Postgres seqscan is off so the planner shows the index it would use.
+  async function plan(q: { getSQL(): ReturnType<typeof sql> }): Promise<string> {
     if (onPostgres) {
       // set, explain and reset share one transaction, so they use one connection and the
       // setting cannot leak if the assertion throws.
-      const text = await db.transaction(async (h) => {
+      return db.transaction(async (h) => {
         const pg = h.orm as unknown as { execute(q: unknown): Promise<unknown> };
         await pg.execute(sql`set local enable_seqscan = off`);
         const res = (await pg.execute(sql`explain ${q.getSQL()}`)) as unknown as
@@ -178,13 +182,29 @@ describe("run_insights", () => {
           .map((r) => Object.values(r).join(" "))
           .join("\n");
       });
+    }
+    const rows = (await (db.orm as unknown as { all(q: unknown): unknown }).all(
+      sql`explain query plan ${q.getSQL()}`,
+    )) as { detail: string }[];
+    return rows.map((r) => r.detail).join("\n");
+  }
+
+  test("the runs query plans a range scan on runs_project_created_idx", async () => {
+    const text = await plan(insightRunsQuery(db.orm, a.scope, { from: D0, to: D0 + DAY }));
+    if (onPostgres) {
       expect(text).toContain("runs_project_created_idx");
     } else {
-      const rows = (await (db.orm as unknown as { all(q: unknown): unknown }).all(
-        sql`explain query plan ${q.getSQL()}`,
-      )) as { detail: string }[];
-      const text = rows.map((r) => r.detail).join("\n");
       expect(text).toContain("USING INDEX runs_project_created_idx");
+      expect(text).toMatch(/created_at>\?/);
+      expect(text).toMatch(/created_at<\?/);
+    }
+  });
+
+  test("the jobs query ranges over runs by created_at, then reaches jobs by run", async () => {
+    const text = await plan(insightJobsQuery(db.orm, a.scope, { from: D0, to: D0 + DAY }));
+    expect(text).toContain("runs_project_created_idx");
+    expect(text).toContain("jobs_run_idx");
+    if (!onPostgres) {
       expect(text).toMatch(/created_at>\?/);
       expect(text).toMatch(/created_at<\?/);
     }

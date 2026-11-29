@@ -11052,6 +11052,10 @@
                           "start": {
                             "type": "string"
                           },
+                          "partial": {
+                            "type": "boolean",
+                            "description": "True when the bucket starts before `covered_from`: truncation left only part of its runs, and a drill-down on it may be empty or incomplete."
+                          },
                           "runs": {
                             "type": "object",
                             "properties": {
@@ -11163,7 +11167,7 @@
                             "additionalProperties": false
                           }
                         },
-                        "required": ["start", "runs", "jobs"],
+                        "required": ["start", "partial", "runs", "jobs"],
                         "additionalProperties": false
                       }
                     },

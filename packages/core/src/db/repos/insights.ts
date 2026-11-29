@@ -109,15 +109,9 @@ export function insightRunsQuery(orm: Orm, scope: Required<Scope>, f: InsightsFi
     .limit(INSIGHTS_MAX_ROWS + 1);
 }
 
-/** The runs of the window and the jobs of those runs, newest bucket data last. */
-export async function insightRows(
-  orm: Orm,
-  scopeIn: Scope,
-  f: InsightsFilter,
-): Promise<InsightRows> {
-  const scope = requireProject(scopeIn);
-  const where = runWhere(orm, scope, f, false);
-  const jobRows = await orm
+/** The jobs read (exported so a test can ask the database for its plan). */
+export function insightJobsQuery(orm: Orm, scope: Required<Scope>, f: InsightsFilter) {
+  return orm
     .select({
       id: s.jobs.id,
       runId: s.jobs.runId,
@@ -133,7 +127,7 @@ export async function insightRows(
     .innerJoin(s.runs, and(eq(s.runs.id, s.jobs.runId), eq(s.runs.orgId, s.jobs.orgId)))
     .where(
       and(
-        where,
+        runWhere(orm, scope, f, false),
         eq(s.jobs.orgId, scope.orgId),
         eq(s.jobs.projectId, scope.projectId),
         f.job === undefined ? undefined : jobMatch(f.job),
@@ -141,6 +135,16 @@ export async function insightRows(
     )
     .orderBy(desc(s.runs.createdAt), desc(s.jobs.id))
     .limit(INSIGHTS_MAX_ROWS + 1);
+}
+
+/** The runs of the window and the jobs of those runs, newest bucket data last. */
+export async function insightRows(
+  orm: Orm,
+  scopeIn: Scope,
+  f: InsightsFilter,
+): Promise<InsightRows> {
+  const scope = requireProject(scopeIn);
+  const jobRows = await insightJobsQuery(orm, scope, f);
   const runRows = await insightRunsQuery(orm, scope, f);
   const jobsCut = jobRows.length > INSIGHTS_MAX_ROWS;
   const runsCut = runRows.length > INSIGHTS_MAX_ROWS;

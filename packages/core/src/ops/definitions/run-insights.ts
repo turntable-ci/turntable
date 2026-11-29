@@ -93,7 +93,18 @@ export const runInsightsOp = defineOp({
     covered_from: z
       .string()
       .describe("Start of the data read: later than `from` only when truncated."),
-    series: z.array(z.object({ start: z.string(), runs: stats, jobs: stats })),
+    series: z.array(
+      z.object({
+        start: z.string(),
+        partial: z
+          .boolean()
+          .describe(
+            "True when the bucket starts before `covered_from`: truncation left only part of its runs, and a drill-down on it may be empty or incomplete.",
+          ),
+        runs: stats,
+        jobs: stats,
+      }),
+    ),
     totals: z.object({ runs: stats, jobs: stats }),
     drilldown: z
       .array(
@@ -166,6 +177,8 @@ export const runInsightsOp = defineOp({
       covered_from: iso(data.coveredFrom)!,
       series: starts.map((k) => ({
         start: iso(k)!,
+        // A bucket that starts before the data does holds only part of its runs.
+        partial: k < data.coveredFrom,
         runs: toStats(runAcc.get(k) ?? empty()),
         jobs: toStats(jobAcc.get(k) ?? empty()),
       })),
