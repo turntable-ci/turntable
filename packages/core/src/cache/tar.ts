@@ -119,6 +119,15 @@ function pathOf(
     // The client's tar runs in the base and the kernel resolves `..` there, so resolve it the same
     // way. A `..` that follows a link the archive made would resolve through the link, not
     // lexically: refused.
+    // A base with an empty, `.` or `..` component is not canonical: it would let a stored name keep
+    // a `..` that passes the prefix check, so it is refused outright.
+    if (
+      rules.base
+        .split("/")
+        .slice(1)
+        .some((c) => c === "" || c === "." || c === "..")
+    )
+      throw new ArchiveError("archive base is not canonical");
     const stack = rules.base.split("/").filter(Boolean);
     const baseLen = stack.length;
     const walked: string[] = [];

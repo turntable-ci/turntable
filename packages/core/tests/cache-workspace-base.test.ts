@@ -192,6 +192,16 @@ describe("resolution stays fail-closed", () => {
     await expect(walkArchive(f, rules)).rejects.toBeInstanceOf(ArchiveError);
   });
 
+  test("a base with an empty, . or .. component refuses a climbing entry (#850)", async () => {
+    const f = await actionsCacheTar("dotbase", { "../../../../cron.d/evil": "x" });
+    for (const base of [
+      "/root/../etc/.cache/act/job/hostexecutor",
+      "/root/./.cache/act/job/hostexecutor",
+      "/root//.cache/act/job/hostexecutor",
+    ])
+      await expect(walkArchive(f, { ...DEFAULT_RULES, base })).rejects.toBeInstanceOf(ArchiveError);
+  });
+
   test("canonicalising rewrites the climbing entry as an absolute one", async () => {
     const f = await actionsCacheTar("canon", { "../../../../.cache/uv/pkg.txt": "x" });
     const dest = join(tmp, "canon.out.tar");

@@ -445,8 +445,12 @@ export async function* runJob(
       try {
         const h = await execShort(provider, sandboxId, 'printf %s "$HOME"', [], retry);
         const home = h.output.trim();
-        if (h.exitCode === 0 && /^\/[\w@%+=:,./-]*$/.test(home) && home.length < 256)
-          await opts.onHome(home.replace(/\/+$/, "") || "/");
+        const clean = home.replace(/\/+$/, "") || "/";
+        const dotted = clean
+          .split("/")
+          .some((c, i) => i > 0 && (c === "." || c === ".." || c === ""));
+        if (h.exitCode === 0 && /^\/[\w@%+=:,./-]*$/.test(home) && home.length < 256 && !dotted)
+          await opts.onHome(clean);
       } catch {
         // the cache service falls back to its default base
       }
