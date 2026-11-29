@@ -5,3 +5,4 @@ packages/core/tests/checkout-token.test.ts
 packages/core/tests/checkout-full-history.test.ts
 packages/core/tests/checkout-limits.test.ts
 packages/core/tests/checkout-submodules.test.ts
+packages/core/tests/checkout-share.test.ts
