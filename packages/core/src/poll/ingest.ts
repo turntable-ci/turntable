@@ -425,7 +425,15 @@ async function scheduleCandidate(
   candidates: Candidate[],
 ): Promise<void> {
   const log = deps.log ?? (() => {});
-  const yaml = await deps.github.fileAt(cfg.repo, cfg.workflow, head.sha);
+  let yaml: string | undefined;
+  try {
+    yaml = await deps.github.fileAt(cfg.repo, cfg.workflow, head.sha);
+  } catch (err) {
+    log(
+      `poll ${cfg.repo}: could not read ${cfg.workflow} for schedules: ${(err as Error).message}`,
+    );
+    return;
+  }
   // A cheap text test first: most workflows have no schedule, and the settings read is a query.
   if (yaml === undefined || !/\bschedule\b/.test(yaml)) return;
   const crons = workflowCrons(yaml, (cron, why) =>

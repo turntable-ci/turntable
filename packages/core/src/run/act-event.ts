@@ -114,5 +114,10 @@ export function buildActEvent(run: ActEventRun): Record<string, unknown> {
     for (const [k, v] of Object.entries(given)) if (typeof v === "string") inputs[k] = v;
     return { ref: run.ref, inputs, ...repository };
   }
+  if (run.event === "schedule") {
+    // `github.event.schedule`: the cron entry that fired, as stored at ingest.
+    const schedule = str(stored.schedule);
+    return { ...(schedule ? { schedule } : {}), ...repository };
+  }
   return { ...repository };
 }
