@@ -21,6 +21,7 @@ import {
   getProjectEgress,
   createPolledRun,
   lastPolledSha,
+  scheduleMarks,
   clearPollMarker,
   markPollSkipped,
   pollMarkedAt,
@@ -43,14 +44,19 @@ import { patternProtected, protectingRulesets, type TagProtection } from "./tag-
 import type { PollAuthMode } from "./status";
 import { releaseLabelApprovals } from "./label-approval";
 import type { PrNoticeWriter } from "./pr-notices";
-import { effectiveApproval, effectivePrApprovalLabel } from "../ops/setting-guard";
+import { dueSchedule, SCHEDULE_BASELINE_EVENT, scheduleEvent, workflowCrons } from "./schedule";
+import {
+  effectiveApproval,
+  effectiveSchedulesOn,
+  effectivePrApprovalLabel,
+} from "../ops/setting-guard";
 
 export type Candidate = {
   /** For a pull request: the base branch it targets. */
   baseRef?: string;
   /** The base branch commit at poll time, stored on the run for `github.event`. */
   baseSha?: string;
-  event: "push" | "pull_request" | "merge_group";
+  event: "push" | "pull_request" | "merge_group" | "schedule";
   ref: string;
   sha: string;
   actor: string | null;
@@ -72,6 +78,10 @@ export type Candidate = {
   tagProtection?: TagProtection;
   /** The annotated tag's tagger name: display only (see `facts.taggerLabel`), never the actor. */
   taggerLabel?: string;
+  /** For a schedule run: the cron entry that ticked, for `github.event.schedule`. */
+  cron?: string;
+  /** For a schedule run: the tick (epoch ms), part of the marker so a tick runs once. */
+  tick?: number;
   /** A push's `before` and where it came from (see `resolveBefore`). */
   before?: string | undefined;
   beforeSource?: BeforeSource;
@@ -378,6 +388,7 @@ function eventPayload(c: Candidate, repo: string, before?: string): Value {
       repository,
     };
   }
+  if (c.event === "schedule") return { schedule: c.cron ?? "", repository };
   if (c.event === "merge_group") {
     return {
       action: "checks_requested",
@@ -397,6 +408,87 @@ function eventPayload(c: Candidate, repo: string, before?: string): Value {
     after: c.sha,
     repository,
   };
+}
+
+/** Parsed crons per (repo, workflow, sha), oldest evicted first; one cache per database handle. */
+const cronCaches = new WeakMap<object, Map<string, string[]>>();
+const CRON_CACHE_MAX = 512;
+
+/** Test seam: forget the cached cron lists of one database handle. */
+export function resetScheduleCronCache(db: object): void {
+  cronCaches.delete(db);
+}
+
+/**
+ * Adds the default branch tip as a `schedule` candidate when the workflow's cron has a tick due
+ * (see schedule.ts). Nothing when the project turned schedules off. Best effort: a failed read of
+ * the workflow only skips the schedule, never the push candidate.
+ */
+async function scheduleCandidate(
+  deps: IngestDeps,
+  cfg: PollRepoConfig,
+  scope: Required<Scope>,
+  head: { sha: string; author: string | null; message: string },
+  forgeProtected: boolean | undefined,
+  now: number,
+  candidates: Candidate[],
+): Promise<void> {
+  const log = deps.log ?? (() => {});
+  // The file at a sha never changes, so its crons are read once per (repo, workflow, sha). A
+  // steady-state poll with an unchanged head makes no contents request.
+  let cronCache = cronCaches.get(deps.db);
+  if (!cronCache) cronCaches.set(deps.db, (cronCache = new Map()));
+  const key = `${cfg.repo}\0${cfg.workflow}\0${head.sha}`;
+  let crons = cronCache.get(key);
+  if (crons === undefined) {
+    let yaml: string | undefined;
+    try {
+      yaml = await deps.github.fileAt(cfg.repo, cfg.workflow, head.sha);
+    } catch (err) {
+      log(
+        `poll ${cfg.repo}: could not read ${cfg.workflow} for schedules: ${(err as Error).message}`,
+      );
+      return;
+    }
+    // A cheap text test first: most workflows have no schedule.
+    crons =
+      yaml === undefined || !/\bschedule\b/.test(yaml)
+        ? []
+        : workflowCrons(yaml, (cron, why) =>
+            log(`poll ${cfg.repo}: ignoring cron "${cron}" in ${cfg.workflow}: ${why}`),
+          );
+    if (cronCache.size >= CRON_CACHE_MAX) cronCache.delete(cronCache.keys().next().value as string);
+    cronCache.set(key, crons);
+  }
+  if (crons.length === 0) return;
+  if (!(await effectiveSchedulesOn(undefined, deps.db, scope.orgId, scope.projectId))) return;
+  const marks = await scheduleMarks(deps.db, scope, cfg.repo, cfg.workflow, now);
+  if (marks.tick === undefined && marks.baseline === undefined) {
+    // First sight: fire nothing, remember now, so the next tick after it fires at any interval.
+    await markPollSkipped(deps.db, scope, {
+      repo: cfg.repo,
+      workflowPath: cfg.workflow,
+      event: SCHEDULE_BASELINE_EVENT,
+      sha: "baseline",
+      runId: "baseline",
+      now,
+    });
+    return;
+  }
+  const due = dueSchedule(crons, now, marks);
+  if (!due) return;
+  candidates.push({
+    event: "schedule",
+    ref: `refs/heads/${cfg.defaultBranch}`,
+    sha: head.sha,
+    actor: head.author,
+    message: head.message,
+    headBranch: cfg.defaultBranch,
+    sameRepo: true,
+    cron: due.cron,
+    tick: due.tick,
+    ...(forgeProtected === undefined ? {} : { forgeProtected }),
+  });
 }
 
 /** Most local action directories read while planning one workflow. */
@@ -920,6 +1012,8 @@ export async function pollRepo(deps: IngestDeps, cfg: PollRepoConfig): Promise<I
     }
   }
 
+  await scheduleCandidate(deps, cfg, scope, head, forgeProtected, now, candidates);
+
   if (cfg.prMode === "off") {
     await clearPollMarker(deps.db, scope, {
       repo,
@@ -1046,7 +1140,13 @@ export async function pollRepo(deps: IngestDeps, cfg: PollRepoConfig): Promise<I
     const what = `${c.event} ${c.sha.slice(0, 7)}`;
     // A tag run is its own thing even at the default branch's head: it is keyed by the tag.
     const seenEvent =
-      c.tag !== undefined ? `tag:${c.tag}` : c.action ? `${c.event}:${c.action}` : c.event;
+      c.tick !== undefined
+        ? scheduleEvent(c.tick)
+        : c.tag !== undefined
+          ? `tag:${c.tag}`
+          : c.action
+            ? `${c.event}:${c.action}`
+            : c.event;
     const key = { repo, workflowPath: cfg.workflow, event: seenEvent, sha: c.sha };
     if (await pollSeen(deps.db, scope, key)) continue;
     const used = await countPolledSince(deps.db, scope, repo, now - 3_600_000);
@@ -1058,6 +1158,8 @@ export async function pollRepo(deps: IngestDeps, cfg: PollRepoConfig): Promise<I
     if (capReached() && !mayBeHeld) {
       result.refused.push({ what, reason: "hourly run cap reached" });
       log(`poll ${repo}: hourly cap of ${cfg.maxRunsPerHour} reached`);
+      // A scheduled tick over the cap is dropped, not retried: record it so it runs no later.
+      if (c.tick !== undefined) await markPollSkipped(deps.db, scope, { ...key, now });
       continue;
     }
     const yaml = await deps.github.fileAt(repo, cfg.workflow, c.sha);
@@ -1220,6 +1322,8 @@ export async function pollRepo(deps: IngestDeps, cfg: PollRepoConfig): Promise<I
     if (!hold && capReached()) {
       result.refused.push({ what, reason: "hourly run cap reached" });
       log(`poll ${repo}: hourly cap of ${cfg.maxRunsPerHour} reached`);
+      // A scheduled tick over the cap is dropped, not retried: record it so it runs no later.
+      if (c.tick !== undefined) await markPollSkipped(deps.db, scope, { ...key, now });
       continue;
     }
     if (hold && (await countWaitingRuns(deps.db, scope, repo, c.prNumber)) >= cfg.maxWaitingRuns) {

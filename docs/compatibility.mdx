@@ -29,7 +29,7 @@ Steps see the event as they do on GitHub where it matters: act is given a `githu
 | --- | --- |
 | Triggers: `push` (branch and tag filters, `paths`), `pull_request`, `merge_group` | Supported, see [Quickstart](/quickstart) |
 | Triggers: `workflow_dispatch` | Supported through the `run_dispatch` operation (REST and MCP), see [Manual runs](#manual-runs-workflow_dispatch) |
-| Triggers: `schedule` | Not ingested yet |
+| Triggers: `schedule` | Supported by the poller, see [Scheduled runs](#scheduled-runs-schedule) |
 | `needs`, job outputs, `matrix` (with `fail-fast` and `max-parallel`), `if:`, `continue-on-error` | Supported |
 | `matrix` built from `fromJSON(needs.<job>.outputs.<name>)` | Supported. The job expands when its needs finish, with GitHub's `include` and `exclude` rules and a limit of 256 combinations. An empty matrix fails the job with "Matrix vector does not contain any values", as on GitHub; so do invalid JSON and more than 256 combinations. |
 | `concurrency` | Supported with differences: groups are scoped to the repo, and a pull request run's group is rewritten so it cannot cancel the default branch, see [Security](/security#trust-classes-and-fork-pr-gating) |
@@ -154,7 +154,18 @@ Everything found while running real workflows. Each one is a gap with a stated b
 - **`actions/checkout` with `submodules: true` or `recursive` is fetched by the controller, from github.com only.** A job whose checkout step asks for submodules gets each gitlink's pinned commit at depth 1, delivered under `.git/modules`, and the stand-in's offline `git submodule update --init` then checks them out. A same-owner module is fetched with an installation token for that one repository (`contents: read`), only when the installation covers it and the run is trusted (a push, a merge group or a trusted pull request); an untrusted run (an outside author's pull request, even an approved one) fetches every module anonymously, as a fork pull request's token reads only its own repository on GitHub. Any other module is fetched anonymously, so a private repository of another owner fails with a message that names the submodule. A url that is not `https://github.com/<owner>/<name>` (ssh, scp-style, `http`, another host, a credential or option-like text) is refused, as is a `.gitmodules` whose names or paths could leave `.git/modules` or the tree. `recursive` follows modules of modules (up to 8 deep). Every checkout cap is one budget shared by the repository and its modules (files, pack and unpacked size, objects, tarball size, wall clock, and at most 64 modules in all), and a module that cannot be had fails the job: nothing is delivered half-way. A step that runs `git submodule update --init` itself (no `submodules:` input) still clones over the network with no credential.
 - **Job splitting is configuration, not workflow syntax.** A heavy job is split across sandboxes by an operator rule (`splits`), never by anything in the repository, so a pull request cannot change it. See [Splitting a job across sandboxes](#splitting-a-job-across-sandboxes). A job with `strategy.matrix` is not split, and a step a rule names that was renamed runs in every shard.
 - **Pull requests run the head commit, not the merge commit,** as described under [Pull request events](#pull-request-events).
-- **`schedule` is not ingested yet,** and reusable workflows are not yet verified (see the table above).
+- **Reusable workflows are not yet verified** (see the table above).
+
+## Scheduled runs (schedule)
+
+A workflow with `on: schedule: - cron: ...` that a poll entry watches runs on the default branch's tip at its cron times.
+
+- **Syntax and time.** GitHub's 5-field cron, in UTC: lists, ranges, steps and `JAN-DEC` and `SUN-SAT` names. When both day fields are restricted, a day matches if either does, as in cron. An invalid entry is ignored and logged.
+- **The run.** Event `schedule`, `github.event.schedule` set to the cron entry, the default branch's tip at poll time. The class is `protected`, like any run of the default branch. The poller notices a tick at its next poll, so a run starts up to one poll interval after the tick.
+- **No backlog.** The last handled tick of each workflow is stored with its run marker, so a restart does not run a tick twice. After downtime, only the latest missed tick runs, once, and only if it is less than 7 days old. A workflow the instance has not seen before gets a baseline marker and runs nothing on that poll; its first tick after the baseline runs, at any poll interval. Tick markers older than the latest one and an hour are pruned.
+- **Minimum interval.** A workflow runs at most once every 5 minutes, as on GitHub.
+- **Caps.** A scheduled run counts under the project's concurrency cap and the poll entry's `maxRunsPerHour`; over the hourly cap the tick is dropped and logged, not retried when the cap frees.
+- **Turning it off.** The `schedules` project setting (`on` by default) set to `off` ignores every cron of the project. Turning it back on runs the latest tick missed while it was off, once, because the last fired tick is kept.
 
 ## Runner image toolset
 

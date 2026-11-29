@@ -762,6 +762,13 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
       "How many backups to keep under `<data-dir>/backups`. The environment name of the `backup_keep` setting, which `turntable.toml` and `instance_set_setting` also set.",
   },
   {
+    name: "TURNTABLE_SCHEDULES",
+    area: "Server",
+    default: "on",
+    description:
+      "`on` or `off`: whether workflows with `on: schedule` run. The environment name of the `schedules` setting, which `turntable.toml` and the project settings also set.",
+  },
+  {
     name: "TURNTABLE_JOB_LOG_GREP_SCAN_BYTES",
     area: "Server",
     default: "33554432",

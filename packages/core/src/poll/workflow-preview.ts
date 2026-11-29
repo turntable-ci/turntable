@@ -6,12 +6,13 @@ import { parse } from "yaml";
 import { refusalFor } from "../scheduler/sandbox-size";
 import type { ContainerJobs } from "./onboarding-forge";
 
-/** Events Turntable ingests today (a tag push is a `push`). `schedule` is not ingested yet. */
+/** Events Turntable ingests today (a tag push is a `push`). */
 export const INGESTED_EVENTS: readonly string[] = [
   "push",
   "pull_request",
   "merge_group",
   "workflow_dispatch",
+  "schedule",
 ];
 
 export type RefusalKind =

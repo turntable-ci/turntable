@@ -232,6 +232,22 @@ export async function effectivePrApprovalLabel(
   return typeof r.value === "string" ? r.value : "";
 }
 
+/** Whether `on: schedule` workflows run for a project (`schedules`, default on; fail closed). */
+export async function effectiveSchedulesOn(
+  rt: SettingsRuntime | undefined,
+  db: Db,
+  orgId: string,
+  projectId: string,
+): Promise<boolean> {
+  const r = await resolveSetting(
+    rt ?? ambientSettings(),
+    db,
+    "schedules",
+    await projectSubject(db, orgId, projectId),
+  );
+  return r.value === "on";
+}
+
 /**
  * The effective `checks_mode` of one project: environment, `turntable.toml`, then the project's
  * `checks_mode` column (see db/repos/settings.ts), then `off`. Without a lock layer this is
