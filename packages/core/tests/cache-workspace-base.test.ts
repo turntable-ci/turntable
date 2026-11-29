@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CacheGrants } from "../src/cache/grants";
@@ -200,6 +200,36 @@ describe("resolution stays fail-closed", () => {
       "/root//.cache/act/job/hostexecutor",
     ])
       await expect(walkArchive(f, { ...DEFAULT_RULES, base })).rejects.toBeInstanceOf(ArchiveError);
+  });
+
+  test("a base outside the allowed roots admits no absolute entry or unbounded link (#850)", async () => {
+    for (const base of [
+      "/opt/runner/.cache/act/job/hostexecutor",
+      "/.cache/act/job/hostexecutor",
+    ]) {
+      const r = { ...DEFAULT_RULES, base };
+      // A link made by a climbing entry, pointing out of the tree.
+      const cwd = join(tmp, `lnk-${base.length}`, "ws");
+      mkdirSync(cwd, { recursive: true });
+      symlinkSync("../../../../../../etc", join(cwd, "s0"));
+      const out = join(tmp, `lnk-${base.length}.tar`);
+      const p = Bun.spawnSync([
+        "tar",
+        "-cf",
+        out,
+        "-P",
+        "-C",
+        cwd,
+        "--transform",
+        `s,^s0$,${base}/l,`,
+        "s0",
+      ]);
+      expect(p.exitCode).toBe(0);
+      await expect(walkArchive(out, r)).rejects.toBeInstanceOf(ArchiveError);
+      // An absolute entry under the base is refused like any absolute path outside the roots.
+      const f = await actionsCacheTar(`absbase-${base.length}`, { [`${base}/l/cron.d/evil`]: "x" });
+      await expect(walkArchive(f, r)).rejects.toThrow(/outside the allowed roots/);
+    }
   });
 
   test("canonicalising rewrites the climbing entry as an absolute one", async () => {

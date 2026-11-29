@@ -30,8 +30,9 @@ export type ArchiveRules = {
  * starts and the grant records `<home>/.cache/act/job/hostexecutor`. This default (HOME=/root) is
  * only the fallback when that probe failed. The base decides where a climbing entry lands, since
  * the stored name is absolute, so a non-root job without a recorded base can have an entry stored
- * under /root. A wrong base cannot widen access: the resolved path still has to sit under an
- * allowed root, as an absolute path does.
+ * under /root. A wrong base cannot widen access: an entry that resolves outside the base still has to
+ * sit under an allowed root, as an absolute path does, and an absolute path under the base is not
+ * admitted on that account.
  */
 export const DEFAULT_BASE = "/root/.cache/act/job/hostexecutor";
 
@@ -112,7 +113,9 @@ function pathOf(
   if (raw.length === 0 || raw.length > 4096) throw new ArchiveError("path length is invalid");
   const absolute = raw.startsWith("/");
   let parts = raw.split("/").filter((p) => p !== "" && p !== ".");
-  const roots = rules.base ? [...rules.absoluteRoots, `${rules.base}/`] : rules.absoluteRoots;
+  // Only the allowed roots admit an absolute path. The base is not one: checkSymlink bounds a link
+  // by these same roots, so a root added here would leave links under it unbounded.
+  const roots = rules.absoluteRoots;
   if (parts.includes("..")) {
     if (absolute || !rules.base || !rules.base.startsWith("/"))
       throw new ArchiveError(`path escapes its root: ${raw.slice(0, 120)}`);
