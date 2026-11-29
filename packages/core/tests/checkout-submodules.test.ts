@@ -376,8 +376,8 @@ describe("submodules: false (the default)", () => {
       for (const opts of [undefined, { submodules: undefined }]) {
         const co = await w.src.checkout(run(web.sha), bound, opts);
         expect(readTarGz(co.tarball).some((e) => e.path.startsWith(".git/modules"))).toBe(false);
+        co.dispose?.(); // the last holder is done, so the next call fetches afresh
       }
-      co.dispose?.(); // the last holder is done, so the next call fetches afresh
       expect(w.servers["acme/lib"]?.requests.length).toBe(0);
       expect(w.minted.map((m) => m[1])).toEqual(["web", "web"]);
     } finally {
