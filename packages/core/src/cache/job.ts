@@ -22,6 +22,8 @@ export type JobCache = {
   url: string;
   /** The credential inside the URL. The runner registers it for log redaction. */
   secret: string;
+  /** The sandbox's `$HOME`: act's workspace is `<home>/.cache/act/<id>/hostexecutor`. */
+  setHome(home: string): void;
   release(): void;
 };
 
@@ -47,6 +49,11 @@ export function jobCacheProvider(db: Db, service: CacheService): JobCacheProvide
     return {
       url: service.urlFor(token),
       secret: token,
+      setHome: (home) =>
+        service.grants.setWorkspace(
+          req.attemptId,
+          `${home === "/" ? "" : home}/.cache/act/job/hostexecutor`,
+        ),
       release: () => service.grants.revoke(req.attemptId),
     };
   };

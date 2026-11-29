@@ -146,6 +146,42 @@ describe("resolution stays fail-closed", () => {
     await expect(walkArchive(out, rules)).rejects.toThrow(/follows a link/);
   });
 
+  test("a '..' after a link outside the workspace is refused too", async () => {
+    const root = join(tmp, "thr2");
+    mkdirSync(join(root, "ws", "d"), { recursive: true });
+    Bun.spawnSync(["ln", "-s", "d", join(root, "ws", "lk")]);
+    writeFileSync(join(root, "ws", "f"), "x");
+    const out = join(tmp, "thr2.tar");
+    const p = Bun.spawnSync([
+      "tar",
+      "-cf",
+      out,
+      "-P",
+      "-C",
+      join(root, "ws"),
+      "--transform",
+      "s,^lk$,../../../../l2,;s,^f$,../../../../l2/../y,",
+      "lk",
+      "f",
+    ]);
+    expect(p.exitCode).toBe(0);
+    await expect(walkArchive(out, rules)).rejects.toThrow(/follows a link/);
+  });
+
+  test("a non-root base keeps ~/.cache and /tmp entries under that home", async () => {
+    const base = "/home/runner/.cache/act/job/hostexecutor";
+    const f = await actionsCacheTar("nonroot", {
+      "../../../uv/pkg.txt": "x",
+      "../../../../../../tmp/x/f": "y",
+    });
+    expect(await names(f, { ...DEFAULT_RULES, base })).toEqual([
+      "/home/runner/.cache/uv/pkg.txt",
+      "/tmp/x/f",
+    ]);
+    // The same archive under the root default lands elsewhere, and /tmp is out of reach.
+    await expect(walkArchive(f, rules)).rejects.toBeInstanceOf(ArchiveError);
+  });
+
   test("canonicalising rewrites the climbing entry as an absolute one", async () => {
     const f = await actionsCacheTar("canon", { "../../../../.cache/uv/pkg.txt": "x" });
     const dest = join(tmp, "canon.out.tar");
@@ -256,5 +292,37 @@ describe("the service", () => {
     await save(w, token, "k-hit", Buffer.from(await Bun.file(f).arrayBuffer()));
     expect((await w.svc.handle(new Request(url("k-hit"))))!.status).toBe(200);
     expect(w.notices).toContain("cache: hit for key k-hit");
+  });
+
+  test("the base the runner reports (HOME) decides where a climbing entry is stored", async () => {
+    const w = await world();
+    const token = w.svc.grants.issue({
+      attemptId: "a4",
+      own: { orgId: w.org.id, projectId: w.project.id, klass: "protected", refScope: "-" },
+      releaseRestore: false,
+    });
+    const f = await actionsCacheTar("svchome", { "../../../uv/pkg.txt": "x" });
+    const bytes = Buffer.from(await Bun.file(f).arrayBuffer());
+    w.svc.grants.setWorkspace("a4", "/home/runner/.cache/act/job/hostexecutor");
+    expect(w.svc.grants.verify(token)!.workspace).toBe("/home/runner/.cache/act/job/hostexecutor");
+    expect((await save(w, token, "home-key", bytes))!.status).toBe(200);
+    w.svc.grants.setWorkspace("nobody", "/x");
+  });
+
+  test("control characters in a key never reach a notice", async () => {
+    const w = await world();
+    const token = w.svc.grants.issue({
+      attemptId: "a5",
+      own: { orgId: w.org.id, projectId: w.project.id, klass: "protected", refScope: "-" },
+      releaseRestore: false,
+    });
+    const k = encodeURIComponent("a\nfake: line\r");
+    await w.svc.handle(
+      new Request(
+        `http://cache.test/_cache/${token}/_apis/artifactcache/cache?keys=${k}&version=v`,
+      ),
+    );
+    expect(w.notices.at(-1)).toBe("cache: miss (no entry) for key a?fake: line");
+    expect(w.notices.every((n) => !/[\r\n]/.test(n))).toBe(true);
   });
 });

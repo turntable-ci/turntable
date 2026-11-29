@@ -52,6 +52,13 @@ export class CacheGrants {
     return g;
   }
 
+  /** Records the base the attempt's archives are resolved from. No-op for an unknown attempt. */
+  setWorkspace(attemptId: string, workspace: string): void {
+    const h = this.#byAttempt.get(attemptId);
+    const g = h ? this.#byHash.get(h) : undefined;
+    if (g) g.workspace = workspace;
+  }
+
   /** Ends the job's access. Idempotent. */
   revoke(attemptId: string): void {
     const h = this.#byAttempt.get(attemptId);

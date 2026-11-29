@@ -26,9 +26,12 @@ export type ArchiveRules = {
 
 /**
  * Where act's host executor runs a job (`<home>/.cache/act/<id>/hostexecutor`). The control plane
- * does not see the job's GITHUB_WORKSPACE, so a grant without a recorded workspace assumes this
- * shape; only its depth matters. A wrong base cannot widen access: the resolved path still has to
- * sit under an allowed root, as an absolute path does.
+ * does not see the job's GITHUB_WORKSPACE, so the runner reports the sandbox's `$HOME` before act
+ * starts and the grant records `<home>/.cache/act/job/hostexecutor`. This default (HOME=/root) is
+ * only the fallback when that probe failed. The base decides where a climbing entry lands, since
+ * the stored name is absolute, so a non-root job without a recorded base can have an entry stored
+ * under /root. A wrong base cannot widen access: the resolved path still has to sit under an
+ * allowed root, as an absolute path does.
  */
 export const DEFAULT_BASE = "/root/.cache/act/job/hostexecutor";
 
@@ -121,7 +124,8 @@ function pathOf(
     const walked: string[] = [];
     for (const p of parts) {
       if (p === "..") {
-        if (walked.length > 0 && links.has(walked.join("/")))
+        // A link made inside the base is keyed relative to it, one outside by its absolute name.
+        if (links.has(`/${stack.join("/")}`) || (walked.length > 0 && links.has(walked.join("/"))))
           throw new ArchiveError(`".." follows a link: ${raw.slice(0, 120)}`);
         if (stack.length === 0)
           throw new ArchiveError(`path escapes its root: ${raw.slice(0, 120)}`);

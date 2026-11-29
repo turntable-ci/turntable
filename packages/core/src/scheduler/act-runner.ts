@@ -584,6 +584,8 @@ async function needResultsFor(
 export function createActRunner(o: ActRunnerOptions): AttemptRunner {
   // Attempts whose sandbox has been handed to `executeJob`, which destroys it however it ends.
   const handedOff = new Set<string>();
+  // The control-plane cache grant of each running attempt, to tell it the sandbox's HOME.
+  const jobCaches = new Map<string, { setHome(home: string): void }>();
   const run = async (
     ctx: AttemptContext,
     plan: JobPlan,
@@ -686,6 +688,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
         egress: egressForRun(ctx.run.plan, o.egress) === "open" ? "open" : "none",
         ...(o.canary ? { canary: true } : {}),
         ...(o.timeoutSeconds !== undefined ? { timeoutSeconds: o.timeoutSeconds } : {}),
+        onHome: (home) => jobCaches.get(ctx.attempt.id)?.setHome(home),
         ...(o.act ? { act: o.act } : {}),
         ...(o.fetchAction ? { fetchAction: o.fetchAction } : {}),
         ...(o.pollMs !== undefined ? { pollMs: o.pollMs } : {}),
@@ -1396,6 +1399,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
         adoptBlock,
         adoptSpec: adoptBlock === null ? JSON.stringify(adoptSpec) : null,
       });
+      if (jobCache) jobCaches.set(ctx.attempt.id, jobCache);
       try {
         return await run(
           jobCtx,
@@ -1417,6 +1421,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
           jobKlass,
         );
       } finally {
+        jobCaches.delete(ctx.attempt.id);
         jobCache?.release();
         jobArtifacts?.release();
         ctx.signal.removeEventListener("abort", revoke);
