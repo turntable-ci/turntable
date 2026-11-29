@@ -154,7 +154,7 @@ describe("scheduled runs", () => {
   });
 
   test("scheduled runs count under maxRunsPerHour", async () => {
-    // Two schedules of one workflow an hour apart: with a cap of 1 (a skipped push marker uses no budget) the second is refused.
+    // Two schedules of one workflow an hour apart: with a cap of 1 the second is refused.
     const two = WORKFLOW.replace(
       "- cron: '30 2 * * *'",
       "- cron: '30 2 * * *'\n    - cron: '10 3 * * *'",

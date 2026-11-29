@@ -275,11 +275,11 @@ export function countPolledSince(
             eq(s.pollSeen.workflowPath, workflowPath),
             gte(s.pollSeen.createdAt, since),
           ),
-          // A push counts unless it is a skipped marker (the entry's workflow does not trigger on
-          // push): that used no budget and must not starve a scheduled or tag entry. A pull
-          // request counts only when its run is classified and not untrusted: an untrusted or
-          // not-yet-classified marker must never use the trusted budget.
-          sql`((${s.pollSeen.event} = 'push' AND ${s.pollSeen.runId} <> 'skipped') OR (${s.runs.id} IS NOT NULL AND (${s.runs.trust} IS NULL OR ${s.runs.trust} NOT LIKE '{"class":"untrusted_pr"%')))`,
+          // Only markers that created a run count: a push or tick marker with no run (no trigger
+          // match, skipped, dropped) used no run budget, and GitHub API use is limited
+          // separately. A run that is untrusted or not yet classified is never counted, so it
+          // cannot use the trusted budget.
+          sql`(${s.runs.id} IS NOT NULL AND (${s.runs.trust} IS NULL OR ${s.runs.trust} NOT LIKE '{"class":"untrusted_pr"%'))`,
         ),
       );
     return Number(row?.n ?? 0);

@@ -8,6 +8,7 @@ import {
   createPolledRun,
   ensureLocalTenant,
   listRuns,
+  markPollSkipped,
   openDatabase,
   setProjectSandboxSettings,
   type Db,
@@ -226,6 +227,56 @@ describe("one repository, two workflows", () => {
     now += 61_000;
     const ci = await w.pollEntry(0);
     expect(ci.refused.map((r) => r.reason)).toContain("hourly run cap reached");
+  });
+
+  test("a schedule-only entry's tick runs: ci.yml's runs and the entry's own run-less push markers do not use its cap (#848)", async () => {
+    const NIGHTLY = `name: Nightly
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+jobs:
+  full:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo full
+`;
+    const w = world({
+      releaseYaml: NIGHTLY,
+      ciExtra: { maxRunsPerHour: 30 },
+      releaseExtra: { maxRunsPerHour: 4 },
+    });
+    await w.pollEntry(1); // the schedule baseline
+    for (let i = 0; i < 30; i++) {
+      await createPolledRun(db, scope, {
+        repo: "acme/web",
+        run: {
+          workflowPath: CI_PATH,
+          event: "push",
+          ref: "refs/heads/main",
+          sha: (i + 1).toString(16).padStart(40, "0"),
+        },
+        jobs: [],
+        provider: "docker",
+        now,
+      });
+    }
+    // Default-branch pushes the schedule-only entry saw: markers with no run (a sentinel run id
+    // other than "skipped", as a binding move or a dropped push leaves).
+    for (let i = 0; i < 5; i++) {
+      await markPollSkipped(db, scope, {
+        repo: "acme/web",
+        workflowPath: RELEASE_PATH,
+        event: "push",
+        sha: (i + 100).toString(16).padStart(40, "0"),
+        runId: "moved",
+        now: now + i * 1000,
+      });
+    }
+    now += 11 * 60_000;
+    const out = await w.pollEntry(1);
+    expect(out.refused.map((r) => r.reason)).not.toContain("hourly run cap reached");
+    const nightly = (await byWorkflow(RELEASE_PATH)).filter((r) => r.event === "schedule");
+    expect(nightly).toHaveLength(1);
   });
 
   test("the project's max_concurrent cap is shared by the runs of both workflows", async () => {

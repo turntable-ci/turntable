@@ -216,7 +216,7 @@ describe("move_repo_binding", () => {
   });
 
   test("a moved marker carries no run id: the new org's cap reads nothing of the old org", async () => {
-    await pollRepo(deps(), entry("acme", "poll")); // binds the repo, one push marker
+    await pollRepo(deps(), entry("acme", "poll")); // binds the repo, one push run
     const seed = await createPolledRun(db, scopeA, {
       repo: "acme/api",
       run: {
@@ -235,8 +235,8 @@ describe("move_repo_binding", () => {
     expect((await move()).ok).toBe(true);
     // The old run is not counted for the new org (the marker has no matching run), and the
     // old org's own rows are untouched.
-    // Only the push marker counts for the new org; the old org's PR run would have added one.
-    expect(await countPolledSince(db, scopeB, "acme/api", ".github/workflows/ci.yml", 0)).toBe(1);
+    // Only markers that created a run count, and a moved marker has none: the new org starts at 0.
+    expect(await countPolledSince(db, scopeB, "acme/api", ".github/workflows/ci.yml", 0)).toBe(0);
     expect(await countPolledSince(db, scopeA, "acme/api", ".github/workflows/ci.yml", 0)).toBe(2);
     const moved = await db.run((h) =>
       h.orm.select().from(schema.pollSeen).where(eq(schema.pollSeen.orgId, orgB.id)),
