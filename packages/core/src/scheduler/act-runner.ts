@@ -1473,10 +1473,13 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
             } else if (egressForRun(ctx.run.plan, o.egress) === "open") {
               // A job holding a token never runs with open egress.
               await r.revoke();
-              return {
-                state: "infra_error",
-                reason: `this job needs a GitHub token (a write permission, or a private repository), and a job with a token cannot run with open egress${r.needs.length > 0 ? ` (it needs: ${r.needs.join(", ")})` : ""}`,
-              };
+              // The workflow's own request cannot be met under this run's egress policy: a
+              // failure with the reason, not an infra error (nothing broke on our side). The
+              // token is never widened or the egress opened to make it run.
+              const why = `this job needs a GitHub token (a write permission, or a private repository), and a job with a token cannot run with open egress${r.needs.length > 0 ? ` (it needs: ${r.needs.join(", ")})` : ""}`;
+              await ctx.store.appendLog(0, new TextEncoder().encode(`${why}\n`));
+              o.out?.(job.jobKey, `[${job.jobKey}] ${why}\n`);
+              return { state: "failure", reason: why };
             } else {
               issued = r;
               if (ctx.proxy) {
