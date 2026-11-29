@@ -367,3 +367,31 @@ export function existingCacheIds(db: Db, ids: readonly number[]): Promise<Set<nu
     return out;
   });
 }
+
+/** Ids of every complete (committed) entry. */
+export function completeCacheIds(db: Db): Promise<number[]> {
+  return db.run(async (h) => {
+    const rows = await h.orm
+      .select({ id: s.cacheEntries.id })
+      .from(s.cacheEntries)
+      .where(eq(s.cacheEntries.complete, 1));
+    return rows.map((r) => r.id);
+  });
+}
+
+/** Deletes complete entries by id (their blob is gone). Returns the ids that were removed. */
+export function deleteCompleteCacheEntries(db: Db, ids: readonly number[]): Promise<number[]> {
+  return db.run(async (h) => {
+    const out: number[] = [];
+    for (let i = 0; i < ids.length; i += 500) {
+      const rows = await h.orm
+        .delete(s.cacheEntries)
+        .where(
+          and(eq(s.cacheEntries.complete, 1), inArray(s.cacheEntries.id, ids.slice(i, i + 500))),
+        )
+        .returning({ id: s.cacheEntries.id });
+      for (const r of rows) out.push(r.id);
+    }
+    return out;
+  });
+}

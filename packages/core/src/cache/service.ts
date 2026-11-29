@@ -9,6 +9,8 @@ import type { Db } from "../db";
 import {
   cacheUsageByOrgClass,
   completeCacheEntry,
+  completeCacheIds,
+  deleteCompleteCacheEntries,
   deleteCacheEntry,
   evictCacheClass,
   existingCacheIds,
@@ -435,7 +437,6 @@ export function createCacheService(o: CacheOptions): CacheService {
       for (const ns of readableNamespaces(g.own, { releaseRestore: g.releaseRestore })) {
         const e = await getCacheEntryIn(o.db, ns, id);
         if (!e || e.complete !== 1) continue;
-        await touchCacheEntry(o.db, ns, id, now());
         const m = /^bytes=(\d+)-(\d*)$/.exec(req.headers.get("range") ?? "");
         const res = await o.store.read(
           id,
@@ -444,7 +445,13 @@ export function createCacheService(o: CacheOptions): CacheService {
             ? { start: Number(m[1]), end: m[2] ? Number(m[2]) : Number.MAX_SAFE_INTEGER }
             : undefined,
         );
-        if (!res) return json(404, { error: "not found" });
+        if (!res) {
+          // The blob is gone (a lost or ephemeral cache dir): drop the row so the key is a miss
+          // and the next job can save it again, instead of a hit that never downloads.
+          await dropBlobs(await deleteCompleteCacheEntries(o.db, [id]));
+          return json(404, { error: "not found" });
+        }
+        await touchCacheEntry(o.db, ns, id, now());
         streaming = true;
         return holdBody(res, release);
       }
@@ -480,6 +487,13 @@ export function createCacheService(o: CacheOptions): CacheService {
       const onDisk = await o.store.listIds();
       const live = await existingCacheIds(o.db, onDisk);
       await dropBlobs(onDisk.filter((id) => !live.has(id)));
+      // Complete rows whose blob is gone (the cache dir was lost) are dropped: a miss, not a ghost.
+      // Rows are read first: a blob is promoted before its row completes, so a row seen complete
+      // already has its blob in the listing taken after.
+      const complete = await completeCacheIds(o.db);
+      const served = new Set(await o.store.listServedIds());
+      const lost = complete.filter((id) => !served.has(id) && !inUse.has(id));
+      await dropBlobs(await deleteCompleteCacheEntries(o.db, lost));
     },
     async handle(req) {
       const url = new URL(req.url);

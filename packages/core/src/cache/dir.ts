@@ -40,7 +40,8 @@ export async function prepareCacheDir(
   const real = await realish(dir);
   const home = opts.home ?? homedir();
   const roots = [
-    opts.cwd ?? process.cwd(),
+    // A cwd of "/" (systemd's default) would forbid every path, so it is not a root.
+    ...((opts.cwd ?? process.cwd()) === "/" ? [] : [opts.cwd ?? process.cwd()]),
     ...SANDBOX_ROOTS,
     join(home, ".cache", "act"),
     "/root/.cache/act",

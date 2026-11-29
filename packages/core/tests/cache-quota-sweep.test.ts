@@ -269,3 +269,30 @@ describe("instance_cache_usage", () => {
     expect(op.http.path).toBe("/instance/cache-usage");
   });
 });
+
+describe("lost blobs", () => {
+  test("a lost blob dir is a miss that can be saved again, not a ghost entry", async () => {
+    const svc = service();
+    const t = grant(svc);
+    const id = await save(svc, t, "k1", archive("a", 1000));
+    rmSync(join(dir, "blobs"), { recursive: true, force: true });
+    const dl = await svc.handle(new Request(`${api(t)}/artifacts/${id}`));
+    expect(dl?.status).toBe(404);
+    const find = await svc.handle(new Request(`${api(t)}/cache?keys=k1&version=v`));
+    expect(find?.status).toBe(204);
+    await save(svc, t, "k1", archive("a", 1000));
+  });
+
+  test("the boot sweep drops complete rows whose blob is gone", async () => {
+    const t0 = grant(service());
+    const id = await save(service(), t0, "k2", archive("b", 1000));
+    rmSync(join(dir, "blobs"), { recursive: true, force: true });
+    const svc = service();
+    await svc.sweep();
+    const t = grant(svc, "a2");
+    const find = await svc.handle(new Request(`${api(t)}/cache?keys=k2&version=v`));
+    expect(find?.status).toBe(204);
+    expect(id).toBeGreaterThan(0);
+    await save(svc, t, "k2", archive("b", 1000));
+  });
+});
