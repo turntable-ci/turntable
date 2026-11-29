@@ -344,6 +344,18 @@ describe("the service", () => {
     expect(w.notices).toContain("cache: hit");
   });
 
+  test("repeated lookups note each distinct hit or miss line once per grant", async () => {
+    const w = await world();
+    const token = w.svc.grants.issue({
+      attemptId: "a6",
+      own: { orgId: w.org.id, projectId: w.project.id, klass: "protected", refScope: "-" },
+      releaseRestore: false,
+    });
+    const url = `http://cache.test/_cache/${token}/_apis/artifactcache/cache?keys=nope&version=v`;
+    for (let i = 0; i < 20; i++) await w.svc.handle(new Request(url));
+    expect(w.notices.filter((n) => n === "cache: miss (no entry)").length).toBe(1);
+  });
+
   test("the base the runner reports (HOME) decides where a climbing entry is stored", async () => {
     const w = await world();
     const token = w.svc.grants.issue({

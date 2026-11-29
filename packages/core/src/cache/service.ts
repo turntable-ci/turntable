@@ -135,6 +135,16 @@ export function createCacheService(o: CacheOptions): CacheService {
   const refusedKey = (g: CacheGrant, key: string, version: string) =>
     [g.own.orgId, g.own.projectId, g.own.klass, g.own.refScope, key, version].join("\0");
 
+  // Lookups are client-driven and unbounded, so each distinct hit/miss line is noted once per grant.
+  const looked = new WeakMap<CacheGrant, Set<string>>();
+  const noteLookup = (g: CacheGrant, message: string): void => {
+    let seen = looked.get(g);
+    if (!seen) looked.set(g, (seen = new Set()));
+    if (seen.has(message)) return;
+    seen.add(message);
+    o.onNotice?.(g, message);
+  };
+
   async function find(g: CacheGrant, url: URL, token: string): Promise<Response> {
     const keys = (url.searchParams.get("keys") ?? "")
       .split(",")
@@ -147,7 +157,7 @@ export function createCacheService(o: CacheOptions): CacheService {
     for (const ns of readableNamespaces(g.own, { releaseRestore: g.releaseRestore })) {
       const hit = await findCacheEntry(o.db, ns, keys, version);
       if (hit) {
-        o.onNotice?.(g, "cache: hit");
+        noteLookup(g, "cache: hit");
         return json(200, {
           result: "hit",
           archiveLocation: `${base}${CACHE_PREFIX}${token}${API}/artifacts/${hit.id}`,
@@ -158,7 +168,7 @@ export function createCacheService(o: CacheOptions): CacheService {
     const why = keys.some((k) => refused.has(refusedKey(g, k, version)))
       ? "entry refused at validation"
       : "no entry";
-    o.onNotice?.(g, `cache: miss (${why})`);
+    noteLookup(g, `cache: miss (${why})`);
     return json(204);
   }
 

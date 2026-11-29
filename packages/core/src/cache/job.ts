@@ -14,8 +14,6 @@ export type JobCacheRequest = {
   klass: TrustClass;
   /** The sandbox's egress: only `open` can reach the service. */
   egress: "none" | "open";
-  /** The job's GITHUB_WORKSPACE, when the caller knows it. */
-  workspace?: string;
 };
 
 export type JobCache = {
@@ -44,7 +42,6 @@ export function jobCacheProvider(db: Db, service: CacheService): JobCacheProvide
       attemptId: req.attemptId,
       own,
       releaseRestore,
-      ...(req.workspace ? { workspace: req.workspace } : {}),
     });
     return {
       url: service.urlFor(token),
