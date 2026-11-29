@@ -660,6 +660,13 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
       "Checkouts that may run at once (1 to 16). Each child may use up to `TURNTABLE_CHECKOUT_MAX_MEMORY_MIB`, so size the two together. Jobs of one run on the same commit and fetch options share one checkout.",
   },
   {
+    name: "TURNTABLE_CHECKOUT_KEEP_MAX",
+    area: "Worker and provider",
+    default: "4",
+    description:
+      "Shared checkouts kept in memory past a run's first job, so jobs that start later reuse the download, 0 to 64 (0 keeps none). Least recently used goes first; a kept checkout is dropped once the run has no job left to start, and after an hour at most. Each can hold a tarball up to the checkout's tarball budget.",
+  },
+  {
     name: "TURNTABLE_CHECKOUT_MAX_PACK_MIB",
     area: "Worker and provider",
     default: "128",

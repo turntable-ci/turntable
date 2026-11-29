@@ -109,6 +109,7 @@ export async function fetchSourceCommand(
       "max-memory-mib": { type: "string" },
       "token-stdin": { type: "boolean", default: false },
       "full-history": { type: "boolean", default: false },
+      depth: { type: "string" },
       manifest: { type: "string" },
       "module-git-dir": { type: "string" },
       pack: { type: "boolean", default: false },
@@ -122,6 +123,12 @@ export async function fetchSourceCommand(
     return 0;
   }
   const [repo, sha = ""] = positionals;
+  // `--depth N`: a whole number from 2 up, or nothing.
+  const depth = values.depth === undefined ? undefined : Number(values.depth);
+  if (depth !== undefined && !(Number.isSafeInteger(depth) && depth > 1)) {
+    console.error("--depth must be a whole number above 1");
+    return 2;
+  }
   const m = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(repo ?? "");
   if (
     !m ||
@@ -196,6 +203,7 @@ export async function fetchSourceCommand(
         checkpoint: stop,
         ...(token ? { token } : {}),
         ...(values["full-history"] ? { fullHistory: true } : {}),
+        ...(depth ? { depth } : {}),
       });
       clearInterval(watchdog);
       out(

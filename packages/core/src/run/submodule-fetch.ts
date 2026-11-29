@@ -53,6 +53,8 @@ export interface SubmoduleDelivery {
   command?: string[] | undefined;
   /** The tree was fetched as a full history: the shared budget is its multiplied one. */
   fullHistory?: boolean | undefined;
+  /** The tree was fetched at an exact depth above 1: it shares the widened budget too. */
+  depth?: number | undefined;
 }
 
 /**
@@ -62,7 +64,7 @@ export interface SubmoduleDelivery {
 export async function deliverSubmodules(o: SubmoduleDelivery): Promise<void> {
   // The whole budget, as the tree's own child ran under it: times four for a full history, and the
   // unpacked part clamped to the memory ceiling.
-  const full = o.fullHistory === true;
+  const full = o.fullHistory === true || (o.depth ?? 0) > 1;
   const memoryMb = o.config.memoryMb ?? DEFAULT_CHECKOUT_CONFIG.memoryMb;
   const lim = limitsFor(o.config.limits ?? {}, full, memoryMb);
   const used = {

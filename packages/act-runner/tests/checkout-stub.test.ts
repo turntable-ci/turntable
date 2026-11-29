@@ -164,6 +164,80 @@ describe("checkout stub inputs", () => {
     });
   });
 
+  test("a depth-N delivery keeps the default branch's shallow boundary (real stub, main more than N ahead)", async () => {
+    const up = join(tmp, `up-${++n}`);
+    mkdirSync(up, { recursive: true });
+    const mk = await sh(
+      up,
+      `git init -q -b main && git config gc.auto 0 &&
+       for i in 1 2 3 4 5; do echo $i > f.txt; git add -A; git commit -qm base$i; done &&
+       git checkout -q -b feature && echo feat > g.txt && git add -A && git commit -qm feat &&
+       git checkout -q main && for i in 1 2 3 4 5 6; do echo m$i > m.txt; git add -A; git commit -qm main$i; done`,
+    );
+    expect(mk.code).toBe(0);
+    // The controller's depth-3 delivery of both branches: main's boundary is 3 commits from its tip.
+    const src = join(tmp, `deliv-${++n}`);
+    const cl = await sh(
+      tmp,
+      `git clone -q --depth 3 --no-single-branch file://${up} ${src} && git -C ${src} checkout -q feature`,
+    );
+    expect(cl.code).toBe(0);
+    const delivered = readFileSync(join(src, ".git", "shallow"), "utf8")
+      .split("\n")
+      .filter(Boolean);
+    expect(delivered.length).toBeGreaterThan(1);
+
+    const r = await checkout(src, { depth: "3" });
+    expect(r.code).toBe(0);
+    const have = readFileSync(join(r.ws, ".git", "shallow"), "utf8")
+      .split("\n")
+      .filter(Boolean);
+    for (const sha of delivered) expect(have).toContain(sha);
+    expect(new Set(have).size).toBe(have.length);
+
+    const log = await sh(r.ws, "git log --oneline origin/main | wc -l");
+    expect(log.code).toBe(0);
+    expect(Number(log.out)).toBe(3);
+    // The merge base is outside the delivered history: git says there is none, it does not fail.
+    const mb = await sh(r.ws, "git merge-base HEAD origin/main");
+    expect(mb.code).toBe(1);
+    expect(mb.err).toBe("");
+    const diff = await sh(r.ws, "git diff origin/main...HEAD");
+    expect(diff.err).toContain("no merge base");
+    const fsck = await sh(r.ws, "git fsck");
+    expect(fsck.code).toBe(0);
+  });
+
+  test("a depth-N delivery where the merge base is within depth: log, merge-base, diff and fsck all succeed", async () => {
+    const up = join(tmp, `up-${++n}`);
+    mkdirSync(up, { recursive: true });
+    const mk = await sh(
+      up,
+      `git init -q -b main && git config gc.auto 0 &&
+       for i in 1 2 3 4 5; do echo $i > f.txt; git add -A; git commit -qm base$i; done &&
+       git checkout -q -b feature && echo feat > g.txt && git add -A && git commit -qm feat &&
+       git checkout -q main && for i in 1 2 3; do echo m$i > m.txt; git add -A; git commit -qm main$i; done`,
+    );
+    expect(mk.code).toBe(0);
+    const src = join(tmp, `deliv-${++n}`);
+    const cl = await sh(
+      tmp,
+      `git clone -q --depth 5 --no-single-branch file://${up} ${src} && git -C ${src} checkout -q feature`,
+    );
+    expect(cl.code).toBe(0);
+    const r = await checkout(src, { depth: "2" });
+    expect(r.code).toBe(0);
+    for (const cmd of [
+      "git log origin/main",
+      "git merge-base HEAD origin/main",
+      "git diff origin/main...HEAD",
+      "git fsck",
+    ]) {
+      const c = await sh(r.ws, cmd);
+      expect({ cmd, code: c.code, err: c.err }).toEqual({ cmd, code: 0, err: "" });
+    }
+  });
+
   test("a full delivery: fetch-depth 0 matches the source and 2 is cut to 2", async () => {
     const { dir } = await delivered();
     const total = Number((await sh(dir, "git rev-list --count HEAD")).out);

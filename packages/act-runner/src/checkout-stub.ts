@@ -94,7 +94,9 @@ if [ "$depth" != 0 ]; then
     frontier=$next
     i=$((i + 1))
   done
-  printf '%s\n' $frontier > "$dest/.git/shallow"
+  # Merge with the delivered boundary (never replace it: that would drop the default branch's roots).
+  { [ -s "$dest/.git/shallow" ] && cat "$dest/.git/shallow"; printf '%s\n' $frontier; } | sort -u > "$dest/.git/shallow.tmp" || true
+  mv "$dest/.git/shallow.tmp" "$dest/.git/shallow"
 fi
 # The remote is the repository's own address, as after a real checkout, not whatever the
 # controller delivered from; nothing is ever retrieved from it here.

@@ -16,7 +16,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
-import { checkoutScript, workflowFullHistoryJobs } from "@turntable/act-runner";
+import {
+  checkoutScript,
+  workflowFetchDepthJobs,
+  workflowFullHistoryJobs,
+} from "@turntable/act-runner";
 import { performCheckout } from "../src/run/checkout";
 import { runCheckoutChild } from "../src/run/checkout-child";
 import { fetchCommit, GitAuthError, GitFetchError, validRefName } from "../src/run/git-fetch";
@@ -393,7 +397,7 @@ ${withBlock}
     const need = (w: string): boolean | undefined => workflowFullHistoryJobs(wf(w))["changes"];
     expect(need("        with:\n          fetch-depth: 0")).toBe(true);
     expect(need('        with:\n          fetch-depth: "0"')).toBe(true);
-    expect(need("        with:\n          fetch-depth: 50")).toBe(true);
+    expect(need("        with:\n          fetch-depth: 50")).toBe(false);
     expect(need("        with:\n          fetch-depth: ${{ inputs.d }}")).toBe(true);
     expect(need("        with:\n          fetch-tags: true")).toBe(true);
     expect(need("        with:\n          fetch-depth: 1")).toBe(false);
@@ -464,6 +468,201 @@ describe("through the source and the stub", () => {
       const shallow = await src.checkout({ sha: f.head } as never, { owner: "acme", repo: "web" });
       expect(full.tarball.length).toBeGreaterThan(shallow.tarball.length);
       expect(full.readFile("c1.txt")).toBe("c1\n");
+    } finally {
+      server.stop();
+    }
+  });
+});
+
+describe("an exact fetch-depth N (#855)", () => {
+  const wf = (w: string): string =>
+    `on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@abc\n${w}\n`;
+  test("the workflow reader gives N above 1, and nothing for the full-history asks", () => {
+    const d = (w: string): number | undefined => workflowFetchDepthJobs(wf(w))["a"];
+    expect(d("        with:\n          fetch-depth: 3")).toBe(3);
+    expect(d('        with:\n          fetch-depth: "50"')).toBe(50);
+    expect(d("        with:\n          fetch-depth: 1")).toBeUndefined();
+    expect(d("        with:\n          fetch-depth: 0")).toBeUndefined();
+    expect(d("        with:\n          fetch-depth: ${{ inputs.d }}")).toBeUndefined();
+    expect(
+      d("        with:\n          fetch-depth: 3\n          fetch-tags: true"),
+    ).toBeUndefined();
+  });
+
+  test("depth 3 delivers three commits with their roots in .git/shallow, no tags", async () => {
+    const f = makeRepo();
+    const server = serveGitRepo(f.dir);
+    try {
+      const into = join(base, `into${n++}`);
+      await performCheckout({
+        owner: "acme",
+        repo: "web",
+        sha: f.head,
+        url: server.url,
+        dir: into,
+        out: join(base, `o${n++}.tgz`),
+        allowHosts: ["127.0.0.1"],
+        fetch: server.fetch,
+        depth: 3,
+      });
+      expect(readFileSync(join(into, ".git/shallow"), "utf8").trim()).toBe(f.base);
+      expect(git(into, "rev-list", "--count", f.head)).toBe("3");
+      expect(git(into, "tag")).toBe("");
+      git(into, "fsck", "--full", "--no-dangling");
+    } finally {
+      server.stop();
+    }
+  });
+
+  test("depth 3 also delivers the default branch at depth 3, so origin/main works", async () => {
+    const f = makeRepo();
+    const server = serveGitRepo(f.dir);
+    try {
+      const into = join(base, `into${n++}`);
+      await performCheckout({
+        owner: "acme",
+        repo: "web",
+        sha: f.head,
+        url: server.url,
+        dir: into,
+        out: join(base, `o${n++}.tgz`),
+        allowHosts: ["127.0.0.1"],
+        fetch: server.fetch,
+        depth: 3,
+      });
+      expect(git(into, "rev-parse", "origin/main")).toBe(f.mainTip);
+      expect(git(into, "rev-parse", "main")).toBe(f.mainTip);
+      expect(git(into, "merge-base", f.head, "origin/main")).toBe(f.base);
+      expect(git(into, "rev-list", "--count", "origin/main")).toBe("3");
+      expect(git(into, "tag")).toBe("");
+      git(into, "fsck", "--full", "--no-dangling");
+    } finally {
+      server.stop();
+    }
+  });
+
+  test("end to end: a shallow checkout, then a depth-3 one, each shared and kept for a later job", async () => {
+    const f = makeRepo();
+    const server = serveGitRepo(f.dir);
+    try {
+      const src = gitRepoSource({
+        cloneUrl: () => server.url,
+        allowHosts: ["127.0.0.1"],
+        command: CHECKOUT_COMMAND,
+      });
+      const run = { id: "run-e2e", sha: f.head } as never;
+      const repo = { owner: "acme", repo: "web" };
+      let pending = true;
+      const keep = async (): Promise<boolean> => pending;
+      const fetches = (): number =>
+        server.requests.filter((r) => r.path.endsWith("git-upload-pack")).length;
+      const shallow = await src.checkout(run, repo, { keep });
+      const deep = await src.checkout(run, repo, { depth: 3, keep });
+      expect(deep.tarball.length).toBeGreaterThan(shallow.tarball.length);
+      const after = fetches();
+      shallow.dispose?.();
+      deep.dispose?.();
+      await new Promise((r) => setTimeout(r, 20));
+      // the first job is gone, later jobs of the run reuse both, with no new fetch
+      const again = await src.checkout(run, repo, { keep });
+      const againDeep = await src.checkout(run, repo, { depth: 3, keep });
+      expect(fetches()).toBe(after);
+      expect(againDeep.tarball).toBe(deep.tarball);
+      // the last job has started: the next release drops them, and a later call fetches afresh
+      pending = false;
+      again.dispose?.();
+      againDeep.dispose?.();
+      await new Promise((r) => setTimeout(r, 20));
+      const fresh = await src.checkout(run, repo, { keep });
+      expect(fetches()).toBeGreaterThan(after);
+      fresh.dispose?.();
+    } finally {
+      server.stop();
+    }
+  });
+
+  test("a step with a branch, tag or expression ref keeps full history; no ref or the run's own sha is depth N", () => {
+    const sha = "a".repeat(40);
+    const w = (ref: string): string =>
+      wf(`        with:\n          fetch-depth: 3${ref ? `\n          ref: ${ref}` : ""}`);
+    const d = (ref: string): number | undefined => workflowFetchDepthJobs(w(ref), sha)["a"];
+    const full = (ref: string): boolean | undefined => workflowFullHistoryJobs(w(ref), sha)["a"];
+    // depth 3 with no ref is depth 3 and not full
+    expect([d(""), full("")]).toEqual([3, false]);
+    // the run's own sha, in any case, is the same
+    expect([d(sha), full(sha)]).toEqual([3, false]);
+    expect([d(sha.toUpperCase()), full(sha.toUpperCase())]).toEqual([3, false]);
+    // depth 3 plus `ref: main`, a tag, a pull ref, another sha or an expression: today's behaviour
+    for (const ref of [
+      "main",
+      "v1.0",
+      "refs/pull/1/merge",
+      "b".repeat(40),
+      "${{ github.head_ref }}",
+    ])
+      expect([d(ref), full(ref)]).toEqual([undefined, true]);
+    // without the run's sha known, a sha-looking ref is not provably its own
+    expect(workflowFullHistoryJobs(w(sha))["a"]).toBe(true);
+  });
+
+  test("a fetch-depth above the safe integers, or one that does not parse, is the full history", () => {
+    const d = (v: string): [number | undefined, boolean | undefined] => {
+      const y = wf(`        with:\n          fetch-depth: ${v}`);
+      return [workflowFetchDepthJobs(y)["a"], workflowFullHistoryJobs(y)["a"]];
+    };
+    expect(d("9007199254740993")).toEqual([undefined, true]);
+    expect(d('"99999999999999999999999"')).toEqual([undefined, true]);
+    expect(d("1e30")).toEqual([undefined, true]);
+    expect(d("abc")).toEqual([undefined, true]);
+    expect(d("-2")).toEqual([undefined, true]);
+    expect(d("2.5")).toEqual([undefined, true]);
+    expect(d(String(Number.MAX_SAFE_INTEGER))).toEqual([Number.MAX_SAFE_INTEGER, false]);
+  });
+
+  test("end to end: the real job flow drops the shallow checkout and fetches the full history, shared and kept", async () => {
+    const f = makeRepo();
+    const server = serveGitRepo(f.dir);
+    try {
+      const src = gitRepoSource({
+        cloneUrl: () => server.url,
+        allowHosts: ["127.0.0.1"],
+        command: CHECKOUT_COMMAND,
+      });
+      const run = { id: "run-full", sha: f.head } as never;
+      const repo = { owner: "acme", repo: "web" };
+      let pending = true;
+      const keep = async (): Promise<boolean> => pending;
+      const fetches = (): number =>
+        server.requests.filter((r) => r.path.endsWith("git-upload-pack")).length;
+      const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 20));
+      // the job's first, shallow checkout, which it then drops before asking for the history
+      const first = await src.checkout(run, repo, { keep });
+      first.dispose?.();
+      await settle();
+      const full = await src.checkout(run, repo, { fullHistory: true, keep });
+      expect(full.tarball.length).toBeGreaterThan(first.tarball.length);
+      const after = fetches();
+      // a second job on the same options shares it while the first holds it
+      const second = await src.checkout(run, repo, { fullHistory: true, keep });
+      expect(second.tarball).toBe(full.tarball);
+      expect(fetches()).toBe(after);
+      full.dispose?.();
+      second.dispose?.();
+      await settle();
+      // later jobs of the run reuse both, the shallow one and the full one, with no new fetch
+      const later = await src.checkout(run, repo, { fullHistory: true, keep });
+      const laterShallow = await src.checkout(run, repo, { keep });
+      expect(later.tarball).toBe(full.tarball);
+      expect(laterShallow.tarball).toBe(first.tarball);
+      expect(fetches()).toBe(after);
+      // the last job has started: releases drop them, and a call afterwards fetches afresh
+      pending = false;
+      later.dispose?.();
+      laterShallow.dispose?.();
+      await settle();
+      const fresh = await src.checkout(run, repo, { fullHistory: true, keep });
+      expect(fetches()).toBeGreaterThan(after);
+      fresh.dispose?.();
     } finally {
       server.stop();
     }

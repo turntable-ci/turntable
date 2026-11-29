@@ -189,6 +189,12 @@ export interface FetchOptions {
    * fails (`GitFetchError`); it is never cut down to a shallow one.
    */
   fullHistory?: boolean;
+  /**
+   * Deliver the commit and its `depth - 1` ancestors (`deepen N`), plus the default branch at the same depth (no tags), as
+   * `fetch-depth: N` does. A whole number above 1; ignored with `fullHistory`. The cut commits are
+   * written to `.git/shallow`.
+   */
+  depth?: number;
 }
 
 /** The checkout child's exit status when the forge refused the credential. */
@@ -217,6 +223,8 @@ export interface FetchedCommit {
   subject: string;
   /** True when the whole history was delivered (no shallow roots). */
   full: boolean;
+  /** Without `full`: the commits whose parents were not delivered (the `.git/shallow` roots). */
+  shallow?: string[];
   /**
    * With `full`: the refs to write, by full name (`refs/tags/v1`, `refs/remotes/origin/main`,
    * `refs/heads/main`), each pointing at an object in `objects`.
@@ -314,9 +322,13 @@ export async function fetchCommit(o: FetchOptions): Promise<FetchedCommit> {
 
   // 2. Which refs to want. A full delivery asks the server for HEAD (the default branch) and the
   // tags; the commit itself is always wanted by sha.
+  const deepen =
+    o.depth !== undefined && Number.isSafeInteger(o.depth) && o.depth > 1 ? o.depth : 1;
   const wants = new Set<string>([o.sha]);
   const refs: { name: string; oid: string }[] = [];
-  if (o.fullHistory) {
+  // A depth-N delivery also takes the default branch at depth N (what a full history gives), but
+  // no tags.
+  if (o.fullHistory || deepen > 1) {
     if (!caps.some((c) => c === "ls-refs" || c.startsWith("ls-refs=")))
       throw new GitFetchError("the server does not offer git protocol v2 ls-refs");
     const lsRes = await f(`${base}/git-upload-pack`, {
@@ -334,7 +346,7 @@ export async function fetchCommit(o: FetchOptions): Promise<FetchedCommit> {
         DELIM,
         pkt("symrefs\n"),
         pkt("ref-prefix HEAD\n"),
-        pkt("ref-prefix refs/tags/\n"),
+        ...(o.fullHistory ? [pkt("ref-prefix refs/tags/\n")] : []),
         FLUSH,
       ]),
       timeoutMs: left(),
@@ -358,7 +370,7 @@ export async function fetchCommit(o: FetchOptions): Promise<FetchedCommit> {
         headOid = oid;
         const target = attrs.find((a) => a.startsWith("symref-target:"))?.slice(14);
         if (target?.startsWith("refs/heads/")) defaultBranch = target.slice("refs/heads/".length);
-      } else if (name.startsWith("refs/tags/")) {
+      } else if (o.fullHistory && name.startsWith("refs/tags/")) {
         if (!validRefName(name))
           throw new GitFetchError(
             `the repository has a tag with an unsafe name: ${JSON.stringify(clean(name, 60))}`,
@@ -381,14 +393,14 @@ export async function fetchCommit(o: FetchOptions): Promise<FetchedCommit> {
     }
   }
 
-  // 3. The fetch: one commit at depth 1, or (full) every want with no depth.
+  // 3. The fetch: the commit at depth 1 (or N), or (full) every want with no depth.
   const body = concat([
     pkt(`command=${GIT_FETCH_COMMAND}\n`),
     pkt("agent=turntable\n"),
     pkt("object-format=sha1\n"),
     DELIM,
     ...[...wants].map((w) => pkt(`want ${w}\n`)),
-    ...(o.fullHistory ? [] : [pkt("deepen 1\n")]),
+    ...(o.fullHistory ? [] : [pkt(`deepen ${deepen}\n`)]),
     pkt("no-progress\n"),
     pkt("ofs-delta\n"),
     pkt("done\n"),
@@ -462,8 +474,26 @@ export async function fetchCommit(o: FetchOptions): Promise<FetchedCommit> {
   if (!objects.has(tree)) throw new GitFetchError("the pack does not contain the commit's tree");
   const sep = text.indexOf("\n\n");
   const subject = sep < 0 ? "" : (text.slice(sep + 2).split("\n", 1)[0] ?? "");
-  if (!o.fullHistory)
-    return { sha: o.sha, objects, parents, tree, subject, full: false, refs: [], usage };
+  if (!o.fullHistory) {
+    if (deepen === 1)
+      return { sha: o.sha, objects, parents, tree, subject, full: false, refs: [], usage };
+    // Depth N: every tree and blob of the delivered commits must be present, and a commit may lack
+    // its parents only where the history was cut; those commits are the `.git/shallow` roots.
+    const shallow: string[] = [];
+    const reachable = assertConnected(objects, [...wants], limits, o.checkpoint, shallow);
+    return {
+      sha: o.sha,
+      objects,
+      parents,
+      tree,
+      subject,
+      full: false,
+      shallow,
+      refs,
+      reachable,
+      usage,
+    };
+  }
   // A full delivery is complete or it is nothing: every commit, tree and blob the wants reach
   // must be in the pack, or the history would look whole to git and not be.
   const reachable = assertConnected(objects, [...wants], limits, o.checkpoint);
@@ -491,6 +521,8 @@ function assertConnected(
   roots: string[],
   limits: FetchLimits,
   checkpoint?: () => void,
+  /** When given, a commit whose parent is absent is a cut of the history (collected here), not an error. */
+  cut?: string[],
 ): Set<string> {
   const seen = new Set<string>();
   const stack = [...roots];
@@ -513,7 +545,12 @@ function assertConnected(
       );
       if (!m) throw new GitFetchError("a commit header is malformed");
       need(m[1] as string);
-      for (const x of (m[2] as string).matchAll(/parent ([0-9a-f]{40})\n/g)) need(x[1] as string);
+      let cutHere = false;
+      for (const x of (m[2] as string).matchAll(/parent ([0-9a-f]{40})\n/g)) {
+        if (cut && !objects.has(x[1] as string)) cutHere = true;
+        else need(x[1] as string);
+      }
+      if (cutHere) cut?.push(oid);
     } else if (obj.type === "tag") {
       const m = /^object ([0-9a-f]{40})\n/.exec(dec.decode(obj.data.subarray(0, 64)));
       if (!m) throw new GitFetchError("a tag object is malformed");
@@ -1047,7 +1084,9 @@ export function materialize(
   );
   // `shallow` only when the history was cut. A full delivery is checked complete (every commit,
   // tree and blob reachable is present), so it has no such file, and says so truthfully.
-  if (!c.full && c.parents.length > 0) writeFileSync(join(git, "shallow"), `${c.sha}\n`);
+  const roots = c.shallow ?? (c.parents.length > 0 ? [c.sha] : []);
+  if (!c.full && roots.length > 0)
+    writeFileSync(join(git, "shallow"), `${roots.toSorted().join("\n")}\n`);
   if (c.refs.length > 0) {
     // packed-refs: no file per ref, so no ref name can collide on a case-folding disk or escape.
     const lines = [...new Map(c.refs.map((r) => [r.name, r.oid])).entries()]
