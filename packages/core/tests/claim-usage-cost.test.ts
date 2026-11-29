@@ -4,10 +4,13 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { eq, sql } from "drizzle-orm";
 import {
   cachedUsage,
+  claimNextAttempt,
   createAttempt,
+  createJob,
   type Db,
   NO_QUOTAS,
   sandboxSeconds,
+  setOrgQuotas,
   spanRowsQuery,
 } from "../src/db";
 import * as s from "../src/db/schema";
@@ -112,5 +115,41 @@ describe("the usage cache is shared across claim transactions", () => {
       .where(eq(s.jobAttempts.id, att.id));
     expect((await read(NOW + 1_000)).sandboxMinutesLastDay).toBe(0); // cache hit
     expect((await read(NOW + 6_000)).sandboxMinutesLastDay).toBe(30); // expired
+  });
+});
+
+describe("claim reuses the usage cache across calls", () => {
+  test("minutes used between two claims inside the TTL do not hold the second", async () => {
+    await setOrgQuotas(db, a.orgId, { maxSandboxMinutesPerDay: 10 }, "t", NOW);
+    const job2 = (await createJob(db, a.scope, {
+      runId: a.runId,
+      jobKey: "second",
+      name: "second",
+    }))!;
+    await createAttempt(db, a.scope, { jobId: job2.id, provider: "test" });
+    const claim = (now: number, cache = 60_000) =>
+      claimNextAttempt(db, {
+        owner: "w",
+        leaseMs: 60_000,
+        now,
+        globalCap: 9,
+        perOrgCap: 9,
+        quotaCacheMs: cache,
+        onlyRun: a.runId,
+      });
+    const first = (await claim(NOW))!;
+    expect(first).toBeDefined();
+    // 30 sandbox minutes land after the first claim measured zero.
+    await db.orm
+      .update(s.jobAttempts)
+      .set({
+        sandboxCreatedAt: NOW - 40 * MIN,
+        sandboxDestroyedAt: NOW - 10 * MIN,
+        finishedAt: NOW - 10 * MIN,
+      })
+      .where(eq(s.jobAttempts.id, first.attempt.id));
+    // Served from the figure the first claim cached; a per-transaction cache would re-measure
+    // 30 minutes and hold the org.
+    expect(await claim(NOW + 1_000)).toBeDefined();
   });
 });
