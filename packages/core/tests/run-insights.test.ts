@@ -162,6 +162,16 @@ describe("run_insights", () => {
     expect(r.output.series.map((x: { partial: boolean }) => x.partial)).toEqual([true]);
   });
 
+  test("a window that clips the first bucket is not partial without truncation", async () => {
+    await run(a, { at: D0 + 13 * 3600_000, secs: 10 });
+    const r = await call(a, {
+      from: new Date(D0 + 12 * 3600_000).toISOString(),
+      to: new Date(D0 + DAY).toISOString(),
+    });
+    expect(r.output.truncated).toBe(false);
+    expect(r.output.series.map((x: { partial: boolean }) => x.partial)).toEqual([false]);
+  });
+
   test("percentile is nearest-rank", () => {
     expect(percentile([], 50)).toBeNull();
     expect(percentile([1, 2, 3, 4], 50)).toBe(2);

@@ -99,7 +99,7 @@ export const runInsightsOp = defineOp({
         partial: z
           .boolean()
           .describe(
-            "True when the bucket starts before `covered_from`: truncation left only part of its runs, and a drill-down on it may be empty or incomplete.",
+            "True only when truncated and the bucket starts before `covered_from`: truncation left only part of its runs, and a drill-down on it may be empty or incomplete.",
           ),
         runs: stats,
         jobs: stats,
@@ -178,7 +178,7 @@ export const runInsightsOp = defineOp({
       series: starts.map((k) => ({
         start: iso(k)!,
         // A bucket that starts before the data does holds only part of its runs.
-        partial: k < data.coveredFrom,
+        partial: data.truncated && k < data.coveredFrom,
         runs: toStats(runAcc.get(k) ?? empty()),
         jobs: toStats(jobAcc.get(k) ?? empty()),
       })),
