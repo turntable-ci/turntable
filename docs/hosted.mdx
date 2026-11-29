@@ -416,7 +416,7 @@ Record the date, the App id, and the pass or fail of each numbered step in the t
 
 A restart while attempts run cuts them. Drain first, so a deploy never turns a tenant's check red.
 
-A restart hands attempts whose job already runs in its sandbox to the next process, which re-attaches to them, so only attempts in other phases need the drain: see [Operations](/operations). `instance_drain_status` reports them as `running_by_adoption.not_adoptable`.
+A restart hands attempts whose job already runs in its sandbox to the next process, which re-attaches to them, so only attempts in other phases need the drain: see [Operations](/operations). `instance_drain_status` reports them as `running_by_adoption.not_adoptable`, split into `not_adoptable_setup` (act not started: the drain requeues them) and `not_adoptable_blocked` (waited for).
 
 Before the drain, look for a quiet window: `GET /api/v1/instance/run-activity` (`instance_run_activity`, REST only) gives per-org counts of queued, running and held runs and jobs, the running attempts and the start of the oldest one, with no run content. `instance_drain_status` gives the instance-wide running count.
 

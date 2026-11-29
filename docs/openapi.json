@@ -15928,12 +15928,29 @@
                           "type": "integer",
                           "minimum": -9007199254740991,
                           "maximum": 9007199254740991,
-                          "description": "Running attempts a restart would cut: still claiming, creating the sandbox or uploading the checkout, or behind the secrets proxy, or holding an artifact credential or a job token. A crash still re-attaches to those whose exec runs."
+                          "description": "Running attempts a restart would cut: still claiming, creating the sandbox or uploading the checkout, or behind the secrets proxy, or holding an artifact credential or a job token. A crash still re-attaches to those whose exec runs. The sum of `not_adoptable_setup` and `not_adoptable_blocked`."
+                        },
+                        "not_adoptable_setup": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991,
+                          "description": "Not adoptable attempts that have not started act (claimed, creating the sandbox, setup, checkout upload). A shutdown drain hands them back to the queue within seconds (sandbox destroyed, no rerun used, no check failure), so a deploy does not wait for them."
+                        },
+                        "not_adoptable_blocked": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991,
+                          "description": "Not adoptable attempts a drain waits for: `adopt_block` is set (release lane, job token, secrets proxy or artifact credential without a pinned port or master key) or act is about to start."
                         }
                       },
-                      "required": ["adoptable", "not_adoptable"],
+                      "required": [
+                        "adoptable",
+                        "not_adoptable",
+                        "not_adoptable_setup",
+                        "not_adoptable_blocked"
+                      ],
                       "additionalProperties": false,
-                      "description": "`running_attempts` split by whether a restart can hand them off (#761). A deploy waits only for `not_adoptable` to be 0."
+                      "description": "`running_attempts` split by whether a restart can hand them off (#761). A deploy waits only for `not_adoptable_blocked` to be 0."
                     }
                   },
                   "required": [
@@ -15975,7 +15992,7 @@
       "get": {
         "operationId": "instance_drain_status",
         "summary": "Whether this instance is draining and how many attempts still run.",
-        "description": "Returns `draining`, `running_attempts` (across the instance, split in `running_by_mode` into live and shadow), `since`, `shadow_mode` and `shadow_cut` (attempts cut since the drain began). `running_by_adoption` splits them into `adoptable` (a restart hands them to the next boot, which re-attaches) and `not_adoptable`. A deploy script waits for `running_by_adoption.not_adoptable` to be 0 after `instance_drain` (or for `running_attempts` to be 0 to wait for every job). Only the instance administrator can call it. Read-only. Not an MCP tool.\n\nInstance administrator only: a `tti_` token minted on the host with `turntable token create --instance`. No org token of any role can call it. Not an MCP tool. Read-only.",
+        "description": "Returns `draining`, `running_attempts` (across the instance, split in `running_by_mode` into live and shadow), `since`, `shadow_mode` and `shadow_cut` (attempts cut since the drain began). `running_by_adoption` splits them into `adoptable` (a restart hands them to the next boot, which re-attaches) and `not_adoptable`, which is `not_adoptable_setup` (act not started: the shutdown drain hands these back to the queue) plus `not_adoptable_blocked`. A deploy script waits for `running_by_adoption.not_adoptable_blocked` to be 0 after `instance_drain` (or for `running_attempts` to be 0 to wait for every job). Only the instance administrator can call it. Read-only. Not an MCP tool.\n\nInstance administrator only: a `tti_` token minted on the host with `turntable token create --instance`. No org token of any role can call it. Not an MCP tool. Read-only.",
         "parameters": [],
         "responses": {
           "200": {
@@ -16047,12 +16064,29 @@
                           "type": "integer",
                           "minimum": -9007199254740991,
                           "maximum": 9007199254740991,
-                          "description": "Running attempts a restart would cut: still claiming, creating the sandbox or uploading the checkout, or behind the secrets proxy, or holding an artifact credential or a job token. A crash still re-attaches to those whose exec runs."
+                          "description": "Running attempts a restart would cut: still claiming, creating the sandbox or uploading the checkout, or behind the secrets proxy, or holding an artifact credential or a job token. A crash still re-attaches to those whose exec runs. The sum of `not_adoptable_setup` and `not_adoptable_blocked`."
+                        },
+                        "not_adoptable_setup": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991,
+                          "description": "Not adoptable attempts that have not started act (claimed, creating the sandbox, setup, checkout upload). A shutdown drain hands them back to the queue within seconds (sandbox destroyed, no rerun used, no check failure), so a deploy does not wait for them."
+                        },
+                        "not_adoptable_blocked": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991,
+                          "description": "Not adoptable attempts a drain waits for: `adopt_block` is set (release lane, job token, secrets proxy or artifact credential without a pinned port or master key) or act is about to start."
                         }
                       },
-                      "required": ["adoptable", "not_adoptable"],
+                      "required": [
+                        "adoptable",
+                        "not_adoptable",
+                        "not_adoptable_setup",
+                        "not_adoptable_blocked"
+                      ],
                       "additionalProperties": false,
-                      "description": "`running_attempts` split by whether a restart can hand them off (#761). A deploy waits only for `not_adoptable` to be 0."
+                      "description": "`running_attempts` split by whether a restart can hand them off (#761). A deploy waits only for `not_adoptable_blocked` to be 0."
                     }
                   },
                   "required": [

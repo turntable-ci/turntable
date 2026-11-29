@@ -1,0 +1,183 @@
+// A drain hands back attempts that have not started act (#827): no exec recorded and no adopt
+// marker, so no user code ran. Attempts with an adopt block are still waited for.
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { FakeWorld } from "@turntable/provider-sdk/testing";
+import {
+  countRunningByAdoptability,
+  createAttempt,
+  createJob,
+  createOrg,
+  createProject,
+  createRun,
+  type Db,
+  drainCutLabel,
+  getJob,
+  listAttempts,
+  openDatabase,
+  recordExec,
+  recordTrustClass,
+  type Scope,
+} from "../src/db";
+import { DrainState, Scheduler, type AttemptRunner } from "../src/scheduler";
+
+let db: Db;
+let scope: Required<Scope>;
+let world: FakeWorld;
+
+beforeEach(async () => {
+  db = openDatabase(":memory:");
+  const org = await createOrg(db, { slug: "org-a", name: "org-a" });
+  const project = await createProject(db, { orgId: org.id }, { slug: "app", name: "app" });
+  scope = { orgId: org.id, projectId: project.id };
+  world = new FakeWorld();
+});
+afterEach(() => world.dispose());
+
+async function queue(key: string) {
+  const run = await createRun(db, scope, {
+    workflowPath: "w.yml",
+    event: "pull_request",
+    ref: "refs/pull/1/merge",
+    sha: "a".repeat(40),
+  });
+  const job = (await createJob(db, scope, { runId: run.id, jobKey: key, name: key }))!;
+  await createAttempt(db, scope, { jobId: job.id, provider: "fake" });
+  return job;
+}
+
+/** A runner that creates a sandbox, records it, then sits in setup until stopped (or released). */
+function setup() {
+  const created: string[] = [];
+  const destroyed: string[] = [];
+  const gates: (() => void)[] = [];
+  const runner: AttemptRunner = async (ctx) => {
+    const p = world.provider();
+    const sb = await p.create({
+      name: "job",
+      labels: {},
+      ttlSeconds: 600,
+      network: { egress: "none" },
+    });
+    created.push(sb.id);
+    await recordExec(db, scope, ctx.attempt.id, ctx.attempt.leaseOwner!, { sandboxId: sb.id });
+    await new Promise<void>((open) => {
+      gates.push(open);
+      ctx.signal.addEventListener("abort", () => open());
+    });
+    // The runner's own teardown: destroy by id, as a supersede does.
+    await p.destroy(sb.id);
+    destroyed.push(sb.id);
+    return ctx.signal.aborted
+      ? { state: "cancelled", reason: "stopped" }
+      : { state: "success", reason: "ok" };
+  };
+  const drain = new DrainState();
+  const sched = new Scheduler({
+    db,
+    runner,
+    providers: () => world.provider(),
+    globalCap: 50,
+    perOrgCap: 50,
+    drain,
+  });
+  return { sched, drain, created, destroyed, gates };
+}
+
+async function until(f: () => Promise<boolean>) {
+  for (let i = 0; i < 200 && !(await f()); i++) await Bun.sleep(10);
+}
+
+describe("drain requeues attempts that have not started act (#827)", () => {
+  test("a creating attempt is requeued within the drain: sandbox destroyed once, no rerun, no failure", async () => {
+    const job = await queue("build");
+    const s = setup();
+    expect(await s.sched.tick()).toBe(1);
+    await until(async () => s.created.length === 1);
+    expect(await countRunningByAdoptability(db)).toMatchObject({
+      adoptable: 0,
+      notAdoptable: 1,
+      notAdoptableSetup: 1,
+      notAdoptableBlocked: 0,
+    });
+
+    const out = await s.sched.drainAndWait(30_000, "deploy", { handoff: true, handoffEveryMs: 20 });
+    expect(out.remaining).toBe(0);
+    expect(s.destroyed).toEqual(s.created);
+    expect(s.created).toHaveLength(1);
+    expect((await getJob(db, scope, job.id))?.state).toBe("queued");
+    const attempts = await listAttempts(db, scope, job.id);
+    expect(attempts).toHaveLength(2);
+    expect(attempts[0]).toMatchObject({ state: "infra_error", errorClass: "drain_cut" });
+    expect(drainCutLabel(attempts[0]!.errorClass)).toBe("cancelled by deploy drain");
+    // The new attempt carries no rerun reason: the rerun budget is untouched.
+    expect(attempts[1]).toMatchObject({ state: "queued" });
+    expect(attempts[1]!.rerunReason ?? null).toBeNull();
+    // The queue stays drained: nothing new started.
+    expect(s.created).toHaveLength(1);
+  });
+
+  test("a protected attempt in setup is requeued too (no exec, so no user code ran)", async () => {
+    const job = await queue("deploy");
+    const s = setup();
+    expect(await s.sched.tick()).toBe(1);
+    await until(async () => s.created.length === 1);
+    const [att] = await listAttempts(db, scope, job.id);
+    expect(await recordTrustClass(db, scope, att!.id, att!.leaseOwner!, "protected")).toBe(true);
+    const out = await s.sched.drainAndWait(30_000, "deploy", { handoff: true, handoffEveryMs: 20 });
+    expect(out.remaining).toBe(0);
+    expect((await getJob(db, scope, job.id))?.state).toBe("queued");
+  });
+
+  test("an attempt with an adopt block is waited for, then left cut on timeout", async () => {
+    const job = await queue("secure");
+    const s = setup();
+    expect(await s.sched.tick()).toBe(1);
+    await until(async () => s.created.length === 1);
+    const [att] = await listAttempts(db, scope, job.id);
+    await recordExec(db, scope, att!.id, att!.leaseOwner!, { adoptBlock: "job token" });
+    expect(await countRunningByAdoptability(db)).toMatchObject({
+      notAdoptable: 1,
+      notAdoptableSetup: 0,
+      notAdoptableBlocked: 1,
+    });
+
+    const out = await s.sched.drainAndWait(300, "deploy", { handoff: true, handoffEveryMs: 20 });
+    expect(out.remaining).toBe(1);
+    expect(s.destroyed).toEqual([]);
+    expect((await getJob(db, scope, job.id))?.state).toBe("running");
+    expect(await listAttempts(db, scope, job.id)).toHaveLength(1);
+    s.gates[0]!();
+    await s.sched.idle();
+  });
+
+  test("an attempt whose adopt spec is recorded (exec about to start) is not requeued", async () => {
+    const job = await queue("starting");
+    const s = setup();
+    expect(await s.sched.tick()).toBe(1);
+    await until(async () => s.created.length === 1);
+    const [att] = await listAttempts(db, scope, job.id);
+    await recordExec(db, scope, att!.id, att!.leaseOwner!, { adoptSpec: '{"v":1}' });
+    expect(await s.sched.requeueSetup()).toBe(0);
+    expect((await countRunningByAdoptability(db)).notAdoptableBlocked).toBe(1);
+    s.gates[0]!();
+    await s.sched.idle();
+  });
+
+  test("two attempts: only the one in setup is requeued, no sandbox leaks", async () => {
+    const a = await queue("a");
+    const b = await queue("b");
+    const s = setup();
+    expect(await s.sched.tick()).toBe(2);
+    await until(async () => s.created.length === 2);
+    const [attA] = await listAttempts(db, scope, a.id);
+    await recordExec(db, scope, attA!.id, attA!.leaseOwner!, { adoptBlock: "secrets proxy" });
+    expect(await s.sched.requeueSetup()).toBe(1);
+    await until(async () => (await getJob(db, scope, b.id))?.state === "queued");
+    expect((await getJob(db, scope, a.id))?.state).toBe("running");
+    expect(s.destroyed).toHaveLength(1);
+    s.gates[0]!();
+    await s.sched.idle();
+    expect(new Set(s.destroyed).size).toBe(s.destroyed.length);
+    expect(s.destroyed.sort()).toEqual(s.created.sort());
+  });
+});

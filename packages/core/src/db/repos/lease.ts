@@ -1692,21 +1692,50 @@ export function isAdoptable(a: {
   return a.sandboxId !== null && a.execId !== null && a.adoptBlock === null;
 }
 
-/** Running attempts instance-wide, split by whether another controller can re-attach (#761). */
-export function countRunningByAdoptability(
-  db: Db,
-): Promise<{ adoptable: number; notAdoptable: number }> {
+/**
+ * Whether a running attempt has not started act (#827): no exec recorded, and nothing recorded
+ * that says its exec is about to start (`adopt_block` and `adopt_spec` are written just before
+ * `exec.start`). It has run no user code, so a drain may hand it back to the queue.
+ */
+export function isSetupPhase(a: {
+  execId: string | null;
+  adoptBlock: string | null;
+  adoptSpec: string | null;
+}): boolean {
+  return a.execId === null && a.adoptBlock === null && a.adoptSpec === null;
+}
+
+/**
+ * Running attempts instance-wide, split by whether another controller can re-attach (#761).
+ * `notAdoptable` is split (#827) into `notAdoptableSetup` (act not started: a drain requeues them)
+ * and `notAdoptableBlocked` (the rest: `adopt_block` set, or act about to start), which a drain
+ * waits for.
+ */
+export function countRunningByAdoptability(db: Db): Promise<{
+  adoptable: number;
+  notAdoptable: number;
+  notAdoptableSetup: number;
+  notAdoptableBlocked: number;
+}> {
   return db.run(async (h) => {
     const rows = await h.orm
       .select({
         sandboxId: s.jobAttempts.sandboxId,
         execId: s.jobAttempts.execId,
         adoptBlock: s.jobAttempts.adoptBlock,
+        adoptSpec: s.jobAttempts.adoptSpec,
       })
       .from(s.jobAttempts)
       .where(eq(s.jobAttempts.state, "running"));
     const adoptable = rows.filter(isAdoptable).length;
-    return { adoptable, notAdoptable: rows.length - adoptable };
+    const notAdoptableSetup = rows.filter((r) => !isAdoptable(r) && isSetupPhase(r)).length;
+    const notAdoptable = rows.length - adoptable;
+    return {
+      adoptable,
+      notAdoptable,
+      notAdoptableSetup,
+      notAdoptableBlocked: notAdoptable - notAdoptableSetup,
+    };
   });
 }
 

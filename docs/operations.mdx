@@ -9,7 +9,7 @@ A restart no longer has to wait for every running job. A running attempt whose j
 
 An attempt is **adoptable** when act already runs in a live sandbox under a detached exec (its exec id is recorded) and it holds no credential that only the old process has. A restart hands it off: the job keeps running in the sandbox and the next process watches it to the end.
 
-These phases are **not adoptable**, and a restart during them cuts the attempt as before:
+These phases are **not adoptable**. An attempt that has not started act (claimed, creating the sandbox, setting up) has run no user code, so the shutdown drain hands it back to the queue within seconds: its sandbox is destroyed, the job goes back to `queued` under a new attempt, no rerun is used and no check failure is posted. The attempts a drain still waits for are the ones with an adopt block (the last four rows):
 
 | Phase | Why |
 | --- | --- |
@@ -38,20 +38,20 @@ A cut attempt is resolved by the next boot exactly as a drain timeout cut is: if
 
 ## Deploying without a drain
 
-1. Check `GET /api/v1/instance/drain` (`instance_drain_status`). `running_by_adoption` splits `running_attempts` into `adoptable` and `not_adoptable`.
-2. Stop the old process with `SIGTERM`. It starts a drain (nothing new starts), hands off every adoptable attempt at once, and keeps handing off attempts as they reach that phase. It waits up to `drain_timeout_seconds` only for the rest.
+1. Check `GET /api/v1/instance/drain` (`instance_drain_status`). `running_by_adoption` splits `running_attempts` into `adoptable` and `not_adoptable`, and `not_adoptable` into `not_adoptable_setup` (act not started, requeued by the drain) and `not_adoptable_blocked` (an adopt block is set, waited for).
+2. Stop the old process with `SIGTERM`. It starts a drain (nothing new starts), hands off every adoptable attempt at once, requeues every attempt that has not started act, and keeps doing both as attempts reach those phases. It waits up to `drain_timeout_seconds` only for the blocked ones.
 3. Start the new process. Its boot reconcile re-attaches to every handed-off attempt at once: the old process expired their leases instead of leaving them to lapse.
 
-When `not_adoptable` is 0 the restart waits for nothing. Otherwise it waits for those attempts, which are mostly a few seconds of setup. Keep the platform's stop grace period above `drain_timeout_seconds`.
+When `not_adoptable_blocked` is 0 the restart waits for nothing. Keep the platform's stop grace period above `drain_timeout_seconds`.
 
 ## When a drain is still needed
 
 Turn the drain on (`instance_drain`) and wait before the deploy when:
 
-- `not_adoptable` stays above 0 because of `release` jobs, jobs holding a GitHub token in their environment, or a controller with no master key, and you do not want them cut. Wait for `running_by_adoption.not_adoptable` to be 0, not `running_attempts`.
+- `not_adoptable_blocked` stays above 0 because of `release` jobs, jobs holding a GitHub token in their environment, or a controller with no master key, and you do not want them cut. Wait for `running_by_adoption.not_adoptable_blocked` to be 0, not `running_attempts`.
 - The deploy changes the database in a way the old and new process must not share (a migration with a manual step, `instance_db_copy`). Wait for `running_attempts` 0.
 
-Several worker processes: drain or restart each one. A handed-off attempt is taken by whichever controller reconciles first. A job behind the secrets proxy is re-established only by a controller that advertises the same proxy endpoint and has the same master key. With workers that advertise different hosts or ports, drain the proxied jobs before a restart (wait for `running_by_adoption.not_adoptable` and `running_attempts` of those jobs to reach 0), or the peer that takes one refuses it and it ends `infra_error`.
+Several worker processes: drain or restart each one. A handed-off attempt is taken by whichever controller reconciles first. A job behind the secrets proxy is re-established only by a controller that advertises the same proxy endpoint and has the same master key. With workers that advertise different hosts or ports, drain the proxied jobs before a restart (wait for `running_by_adoption.not_adoptable_blocked` and `running_attempts` of those jobs to reach 0), or the peer that takes one refuses it and it ends `infra_error`.
 
 ## How a hand-off is safe
 

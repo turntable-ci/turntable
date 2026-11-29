@@ -27,6 +27,7 @@ import {
   heartbeatAttempt,
   ifLeaseHeld,
   isAdoptable,
+  isSetupPhase,
   markDrainCut,
   markWaiting,
   isDefaultBranchPush,
@@ -452,6 +453,36 @@ export class Scheduler {
   }
 
   /**
+   * During a drain (#827), hands attempts that have not started act back to the queue. They have
+   * run no user code, so waiting for them only delays the deploy: each is cut like a
+   * default-branch push (`requeue_repeat`, the existing drain requeue: its runner stops and
+   * destroys the sandbox it created, the job goes back to `queued` under a new attempt, no rerun
+   * is used and no check is reported). An attempt that records an exec between the read and the
+   * cut is left running. Returns how many were cut.
+   */
+  async requeueSetup(): Promise<number> {
+    let n = 0;
+    for (const [id, a] of [...this.#active.entries()]) {
+      if (this.#handingOff.has(id) || this.#cutting.has(id)) continue;
+      try {
+        const row = await getAttempt(this.#o.db, a.scope, id);
+        if (!row || !isSetupPhase(row)) continue;
+        if (!(await markDrainCut(this.#o.db, a.scope, id, this.owner))) continue;
+        // The exec may have been recorded just before the mark: then act runs, so keep waiting.
+        const after = await getAttempt(this.#o.db, a.scope, id);
+        if (!after || !isSetupPhase(after)) continue;
+        this.#cutting.set(id, "requeue_repeat");
+      } catch (err) {
+        this.#o.log(`could not requeue ${id} for the drain: ${String(err)}`);
+        continue;
+      }
+      a.controller.abort("drain_cut");
+      n++;
+    }
+    return n;
+  }
+
+  /**
    * Graceful shutdown (#446): starts a drain (no new attempt starts), waits up to `timeoutMs` for
    * the running ones, then marks those still running as cut by the drain so the next boot's
    * reconcile re-attaches to their execs or, failing that, retries each job once as an infra
@@ -475,6 +506,7 @@ export class Scheduler {
     });
     const handing = async (): Promise<void> => {
       while (!stopped && this.#active.size > 0) {
+        await this.requeueSetup();
         handedOff += await this.handoff();
         if (stopped || this.#active.size === 0) return;
         await Promise.race([Bun.sleep(opts.handoffEveryMs ?? 1000), timedOut, this.idle()]);
