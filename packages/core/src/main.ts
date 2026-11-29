@@ -303,6 +303,8 @@ async function startBackground(
   imageRegistrar(): ImageRegistrar | undefined;
 }> {
   const log = (m: string) => console.log(`[turntable] ${m}`);
+  // The persisted instance id (not the hostname): the owner label on each sandbox this process makes.
+  const instanceId = await ensureInstance(db);
   // Loaded first: the worker uses the poll token to resolve actions for the repos it watches.
   const pollConfig = resolvePollConfig(v.poll);
   // Egress health (#698): a probe every 15 s of the forge API and, with a remote provider, its API.
@@ -532,6 +534,7 @@ async function startBackground(
                     }
                   : {}),
                 ...(v.image ? { image: v.image } : {}),
+                instanceId,
                 ...(sandboxSizes ? { sizes: sandboxSizes } : {}),
               }),
               // A job behind the proxy holds secrets: it never runs with open egress.
@@ -561,6 +564,7 @@ async function startBackground(
     }
     const reaper = createSandboxReaper({
       db,
+      instanceId,
       providers,
       providerNames: [providerName],
       mode: reaperEnv as "on" | "dry-run" | "off",

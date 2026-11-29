@@ -7,6 +7,7 @@
 import { type JobAttempt, listAttemptsByIds, listAttemptsBySandboxIds } from "../db/repos";
 import type { Db } from "../db";
 import type { FleetSandbox, Provider, ReapGuard } from "@turntable/provider-sdk";
+import { ATTEMPT_LABEL, INSTANCE_LABEL } from "./sandbox-labels";
 import type { ProviderResolver } from "./types";
 
 export type ReapReason =
@@ -20,8 +21,7 @@ export type ReapReason =
 
 export type ReaperMode = "off" | "dry-run" | "on";
 
-/** The label job-exec puts on a sandbox for the attempt that owns it. */
-export const ATTEMPT_LABEL = "turntable.attempt";
+export { ATTEMPT_LABEL, INSTANCE_LABEL };
 
 /** A sandbox in one of these states for longer than this is stuck. */
 export const TRANSITIONAL_MAX_MS = 30 * 60_000;
@@ -55,12 +55,20 @@ export type ReapDecision = { reason: ReapReason; guard: ReapGuard };
  * Why a sandbox should go, or undefined to leave it. Pure. `attempt` is the attempt that owns it
  * (by label, else by recorded sandbox id); a running attempt with a live lease is never reaped for
  * its owner or its age, so an adopted (re-attached, #788) exec is safe while it runs.
+ *
+ * `ours` is whether the sandbox carries this instance's id. Only then do the owner-based reasons
+ * and the age reasons apply. One with our fleet label but no instance label (made before the
+ * instance label existed) gets the error, archived and stuck-transitional reasons, and goes for
+ * age only past twice its cap. A sandbox with another instance's id is never reaped: the caller
+ * filters it out, and this returns nothing for it too.
  */
 export function decide(
   sb: FleetSandbox,
   attempt: JobAttempt | undefined,
   now: number,
+  ours: boolean | "legacy" = true,
 ): ReapDecision | undefined {
+  if (ours === false) return undefined;
   if (sb.state === "error" || sb.state === "build_failed") {
     return { reason: "error_state", guard: { states: ["error", "build_failed"] } };
   }
@@ -74,6 +82,14 @@ export function decide(
   const created = sb.createdAt;
   if (created <= 0) return undefined; // age unknown: fail closed
   const age = now - created;
+  if (ours === "legacy") {
+    // No owner to trust: only a sandbox far past its own cap (twice it) goes.
+    const ttl = attempt?.sandboxTtlSeconds;
+    if (!ttl) return undefined;
+    const cap = 2 * (ttl * 1000 + AGE_SLACK_MS);
+    if (age <= cap) return undefined;
+    return { reason: "over_age", guard: { createdBefore: now - cap } };
+  }
   const liveRunning =
     attempt?.state === "running" &&
     attempt.leaseExpiresAt !== null &&
@@ -133,6 +149,8 @@ export function createSandboxReaper(o: {
   providers: ProviderResolver;
   providerNames: readonly string[];
   mode: ReaperMode;
+  /** This instance's persisted id. Sandboxes labelled with another id are never touched. */
+  instanceId: string;
   now?: () => number;
   intervalMs?: number;
   maxDeletes?: number;
@@ -186,7 +204,12 @@ export function createSandboxReaper(o: {
     );
     for (const sb of fleet) {
       const attempt = byId.get(sb.labels[ATTEMPT_LABEL] ?? "") ?? bySandbox.get(sb.id);
-      const d = decide(sb, attempt, t);
+      const owner = sb.labels[INSTANCE_LABEL];
+      if (owner !== undefined && owner !== o.instanceId) {
+        report.skipped++; // another instance's sandbox
+        continue;
+      }
+      const d = decide(sb, attempt, t, owner === undefined ? "legacy" : true);
       if (!d) {
         report.skipped++;
         continue;

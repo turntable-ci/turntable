@@ -7,6 +7,7 @@ import {
   AGE_SLACK_MS,
   ALERT_EVERY_MS,
   ATTEMPT_LABEL,
+  INSTANCE_LABEL,
   FINISHED_GRACE_MS,
   TRANSITIONAL_MAX_MS,
   UNKNOWN_GRACE_MS,
@@ -17,6 +18,7 @@ import { seedWorld, type Tenant } from "./ops-helpers";
 
 const NOW = 1_800_000_000_000;
 const FLEET_LABEL = "fleet";
+const ME = "inst-me";
 const HOUR = 3_600_000;
 let db: Db;
 let a: Tenant;
@@ -56,7 +58,15 @@ class FakeFleet {
   }
   add(
     id: string,
-    o: { state?: string; age?: number; since?: number; attempt?: string; foreign?: boolean } = {},
+    o: {
+      state?: string;
+      age?: number;
+      since?: number;
+      attempt?: string;
+      foreign?: boolean;
+      /** The instance label: ours by default, `none` for one made before the label, or another id. */
+      instance?: string | "none";
+    } = {},
   ): void {
     const createdAt = clock - (o.age ?? 2 * HOUR);
     this.boxes.set(id, {
@@ -65,6 +75,7 @@ class FakeFleet {
       labels: {
         [FLEET_LABEL]: o.foreign ? "0" : "1",
         ...(o.attempt ? { [ATTEMPT_LABEL]: o.attempt } : {}),
+        ...((o.instance ?? ME) === "none" ? {} : { [INSTANCE_LABEL]: o.instance ?? ME }),
       },
       createdAt,
       state: o.state ?? "started",
@@ -112,6 +123,7 @@ const reaper = (mode: "on" | "dry-run" | "off" = "on", extra: { maxDeletes?: num
     providers: () => fleet.asProvider(),
     providerNames: ["fake"],
     mode,
+    instanceId: ME,
     now: () => clock,
     intervalMs: 1000,
     log: (m) => logs.push(m),
@@ -213,6 +225,57 @@ describe("what is left alone", () => {
     expect(fleet.boxes.has("sbx-foreign")).toBe(true);
   });
 
+  test("another instance's sandbox is never reaped, whatever its state, owner or age", async () => {
+    const done = await attempt("failure", { finishedAt: clock - 2 * HOUR });
+    fleet.add("sbx-other-err", { state: "error", instance: "inst-other" });
+    fleet.add("sbx-other-arch", { state: "archived", instance: "inst-other" });
+    fleet.add("sbx-other-done", { attempt: done, instance: "inst-other" });
+    fleet.add("sbx-other-old", { age: 100 * HOUR, instance: "inst-other" });
+    fleet.add("sbx-other-stuck", {
+      state: "starting",
+      since: clock - HOUR,
+      instance: "inst-other",
+    });
+    const r = await reaper().tick();
+    expect(r.actions).toEqual([]);
+    expect(fleet.reapCalls).toEqual([]);
+    expect(fleet.boxes.size).toBe(5);
+  });
+
+  test("a sandbox with our fleet label but no instance label: only error, archived, stuck and 2x age", async () => {
+    const done = await attempt("failure", { finishedAt: clock - 2 * HOUR });
+    const queued = await attempt("queued", { ttl: 600 });
+    const queuedOld = await attempt("queued", { ttl: 600 });
+    const none = { instance: "none" } as const;
+    fleet.add("legacy-err", { state: "error", ...none });
+    fleet.add("legacy-arch", { state: "archived", ...none });
+    fleet.add("legacy-stuck", { state: "stopping", since: clock - HOUR, ...none });
+    // the owner-based and plain age reasons do not apply
+    fleet.add("legacy-unknown", { ...none });
+    fleet.add("legacy-finished", { attempt: done, ...none });
+    fleet.add("legacy-not-running", {
+      attempt: queued,
+      age: 2 * (600_000 + AGE_SLACK_MS) - 1000,
+      ...none,
+    });
+    // past twice the cap does
+    fleet.add("legacy-over-age", {
+      attempt: queuedOld,
+      age: 2 * (600_000 + AGE_SLACK_MS) + 1000,
+      ...none,
+    });
+    const r = await reaper().tick();
+    expect(r.actions.map((x) => [x.sandboxId, x.reason]).toSorted()).toEqual([
+      ["legacy-arch", "archived"],
+      ["legacy-err", "error_state"],
+      ["legacy-over-age", "over_age"],
+      ["legacy-stuck", "stuck_transitional"],
+    ]);
+    for (const k of ["legacy-unknown", "legacy-finished", "legacy-not-running"]) {
+      expect(fleet.boxes.has(k)).toBe(true);
+    }
+  });
+
   test("a sandbox that changed since the listing (guard fails on the fresh get) is kept", async () => {
     fleet.add("sbx-flip", { state: "error", age: 60_000 });
     const p = fleet.asProvider();
@@ -227,6 +290,7 @@ describe("what is left alone", () => {
       providers: () => p,
       providerNames: ["fake"],
       mode: "on",
+      instanceId: ME,
       now: () => clock,
     }).tick();
     expect(r.actions).toEqual([]);

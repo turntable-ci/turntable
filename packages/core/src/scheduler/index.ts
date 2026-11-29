@@ -54,6 +54,7 @@ export {
 } from "./drain";
 export {
   ATTEMPT_LABEL,
+  INSTANCE_LABEL,
   createSandboxReaper,
   type ReaperAlert,
   type ReaperMode,
