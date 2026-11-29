@@ -362,6 +362,7 @@ async function startBackground(
     const limits = liveLimits;
     const provider = createProvider(providerName, resolveProviderConfig(v["provider-config"]), {
       hosted: v.hosted === true || process.env.TURNTABLE_HOSTED === "1",
+      log,
       // Read at each create: the last value the claim loop read, never a restart's.
       limits: () => {
         const d = limits.last()?.daytona;
@@ -495,6 +496,7 @@ async function startBackground(
                 source: (repoSource = gitRepoSource({
                   allowHosts: allowHostsFromEnv(),
                   config: checkoutConfigFromEnv(),
+                  log,
                   ...(extras.auth
                     ? {
                         installationToken: async (installationId: string, repo: string) =>
