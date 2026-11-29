@@ -10,6 +10,8 @@ export type CacheGrant = {
   attemptId: string;
   own: CacheNamespace;
   releaseRestore: boolean;
+  /** The job's GITHUB_WORKSPACE (absolute), when known: the base its archives are resolved from. */
+  workspace?: string;
   expiresAt: number;
 };
 

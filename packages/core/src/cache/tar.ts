@@ -11,11 +11,26 @@ import type { Readable } from "node:stream";
 export type ArchiveRules = {
   /** Absolute paths are allowed only under one of these prefixes. */
   absoluteRoots: readonly string[];
+  /**
+   * The directory the client tarred from (`tar -P -C <workspace>`), absolute. actions/cache makes
+   * paths outside the workspace relative to it (`~/.cache/x` becomes `../../../../.cache/x`), so
+   * an entry that climbs is resolved against this base and must land under an allowed root (or
+   * the base itself). Without a base, any `..` is refused.
+   */
+  base?: string;
   /** Most entries in an archive. */
   maxEntries: number;
   /** Most bytes after decompression. */
   maxUncompressed: number;
 };
+
+/**
+ * Where act's host executor runs a job (`<home>/.cache/act/<id>/hostexecutor`). The control plane
+ * does not see the job's GITHUB_WORKSPACE, so a grant without a recorded workspace assumes this
+ * shape; only its depth matters. A wrong base cannot widen access: the resolved path still has to
+ * sit under an allowed root, as an absolute path does.
+ */
+export const DEFAULT_BASE = "/root/.cache/act/job/hostexecutor";
 
 export const DEFAULT_RULES: ArchiveRules = {
   // actions/cache stores paths outside the workspace (~/.npm, ~/.cache) as absolute paths.
@@ -85,21 +100,57 @@ export class ArchiveTooLargeError extends ArchiveError {}
  * `denied` says the path names a denied location (see `deniedPath`): an entry like that is
  * dropped, but a link may not point at one, so the caller decides.
  */
-function pathOf(raw: string, rules: ArchiveRules): { norm: string; denied: boolean } {
+function pathOf(
+  raw: string,
+  rules: ArchiveRules,
+  links: ReadonlySet<string> = new Set(),
+): { norm: string; denied: boolean } {
   if (raw.includes("\0")) throw new ArchiveError("path contains a NUL byte");
   if (raw.length === 0 || raw.length > 4096) throw new ArchiveError("path length is invalid");
   const absolute = raw.startsWith("/");
-  const parts = raw.split("/").filter((p) => p !== "" && p !== ".");
-  if (parts.includes("..")) throw new ArchiveError(`path escapes its root: ${raw.slice(0, 120)}`);
+  let parts = raw.split("/").filter((p) => p !== "" && p !== ".");
+  const roots = rules.base ? [...rules.absoluteRoots, `${rules.base}/`] : rules.absoluteRoots;
+  if (parts.includes("..")) {
+    if (absolute || !rules.base || !rules.base.startsWith("/"))
+      throw new ArchiveError(`path escapes its root: ${raw.slice(0, 120)}`);
+    // The client's tar runs in the base and the kernel resolves `..` there, so resolve it the same
+    // way. A `..` that follows a link the archive made would resolve through the link, not
+    // lexically: refused.
+    const stack = rules.base.split("/").filter(Boolean);
+    const baseLen = stack.length;
+    const walked: string[] = [];
+    for (const p of parts) {
+      if (p === "..") {
+        if (walked.length > 0 && links.has(walked.join("/")))
+          throw new ArchiveError(`".." follows a link: ${raw.slice(0, 120)}`);
+        if (stack.length === 0)
+          throw new ArchiveError(`path escapes its root: ${raw.slice(0, 120)}`);
+        stack.pop();
+        walked.pop();
+      } else {
+        stack.push(p);
+        walked.push(p);
+      }
+    }
+    const resolved = `/${stack.join("/")}`;
+    const inBase =
+      stack.length > baseLen && stack.slice(0, baseLen).join("/") === rules.base.slice(1);
+    if (inBase) parts = stack.slice(baseLen);
+    else if (!roots.some((r) => resolved.startsWith(r)))
+      throw new ArchiveError(`path resolves outside the allowed roots: ${raw.slice(0, 120)}`);
+    else parts = stack;
+    const norm = (inBase ? "" : "/") + parts.join("/");
+    return { norm, denied: deniedPath(parts) };
+  }
   const norm = (absolute ? "/" : "") + parts.join("/");
-  if (absolute && !rules.absoluteRoots.some((r) => norm.startsWith(r)))
+  if (absolute && !roots.some((r) => norm.startsWith(r)))
     throw new ArchiveError(`absolute path outside the allowed roots: ${raw.slice(0, 120)}`);
   return { norm, denied: deniedPath(parts) };
 }
 
 /** A path that must not be denied: link targets. */
-function checkPath(raw: string, rules: ArchiveRules): string {
-  const { norm, denied } = pathOf(raw, rules);
+function checkPath(raw: string, rules: ArchiveRules, links?: ReadonlySet<string>): string {
+  const { norm, denied } = pathOf(raw, rules, links);
   if (denied) throw new ArchiveError(`path is not allowed in a cache: ${raw.slice(0, 120)}`);
   return norm;
 }
@@ -153,9 +204,9 @@ function checkSymlink(
  * A hardlink target names another entry in the archive, resolved from the archive root (not from
  * the entry's directory): the way tar resolves it. So it is checked as a path of its own.
  */
-function checkHardlink(target: string, rules: ArchiveRules): string {
+function checkHardlink(target: string, rules: ArchiveRules, links: ReadonlySet<string>): string {
   if (target === "") throw new ArchiveError("link target is invalid");
-  return checkPath(target, rules);
+  return checkPath(target, rules, links);
 }
 
 /** Whether `norm` is, or sits below, a link the archive already created. */
@@ -295,7 +346,7 @@ export async function walkArchive(
     paxMtime = undefined;
     entries++;
     if (entries > rules.maxEntries) throw new ArchiveError("too many entries");
-    const { norm, denied } = pathOf(name, rules);
+    const { norm, denied } = pathOf(name, rules, links);
     // A name that normalises to nothing ("./", "/") is the archive root: a directory entry for it
     // is dropped, and anything else with such a name is refused. We never emit one.
     if (norm === "" || norm === "/") {
@@ -321,7 +372,7 @@ export async function walkArchive(
       throw new ArchiveError(`entry runs through a link the archive made: ${name.slice(0, 120)}`);
     let checkedHard = "";
     if (type === "1") {
-      const target = checkHardlink(link, rules);
+      const target = checkHardlink(link, rules, links);
       checkedHard = target;
       if (runsThroughLink(target, links))
         throw new ArchiveError(`hardlink target runs through a link: ${link.slice(0, 120)}`);
