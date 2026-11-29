@@ -27,6 +27,7 @@ import {
   heartbeatAttempt,
   ifLeaseHeld,
   isAdoptable,
+  clearDrainCut,
   isSetupPhase,
   markDrainCut,
   markWaiting,
@@ -470,7 +471,10 @@ export class Scheduler {
         if (!(await markDrainCut(this.#o.db, a.scope, id, this.owner))) continue;
         // The exec may have been recorded just before the mark: then act runs, so keep waiting.
         const after = await getAttempt(this.#o.db, a.scope, id);
-        if (!after || !isSetupPhase(after)) continue;
+        if (!after || !isSetupPhase(after)) {
+          await clearDrainCut(this.#o.db, a.scope, id, this.owner);
+          continue;
+        }
         this.#cutting.set(id, "requeue_repeat");
       } catch (err) {
         this.#o.log(`could not requeue ${id} for the drain: ${String(err)}`);

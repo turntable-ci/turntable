@@ -1148,13 +1148,13 @@ const drainOutput = z.object({
       not_adoptable_setup: z
         .int()
         .describe(
-          "Not adoptable attempts that have not started act (claimed, creating the sandbox, setup, checkout upload). " +
+          "Not adoptable attempts with no sandbox and no exec recorded and no adopt block (claimed, checkout fetch, creating the sandbox). " +
             "A shutdown drain hands them back to the queue within seconds (sandbox destroyed, no rerun used, no check failure), so a deploy does not wait for them.",
         ),
       not_adoptable_blocked: z
         .int()
         .describe(
-          "Not adoptable attempts a drain waits for: `adopt_block` is set (release lane, job token, secrets proxy or artifact credential without a pinned port or master key) or act is about to start.",
+          "Not adoptable attempts a drain waits for: `adopt_block` is set (release lane, job token, secrets proxy or artifact credential without a pinned port or master key), or the sandbox is recorded and act has not started yet.",
         ),
     })
     .describe(
@@ -1250,7 +1250,7 @@ export const instanceDrainStatusOp = defineOp({
     "Returns `draining`, `running_attempts` (across the instance, split in `running_by_mode` into " +
     "live and shadow), `since`, `shadow_mode` and `shadow_cut` (attempts cut since the drain began). " +
     "`running_by_adoption` splits them into `adoptable` (a restart hands them to the next boot, " +
-    "which re-attaches) and `not_adoptable`, which is `not_adoptable_setup` (act not started: the " +
+    "which re-attaches) and `not_adoptable`, which is `not_adoptable_setup` (no sandbox or exec yet: the " +
     "shutdown drain hands these back to the queue) plus `not_adoptable_blocked`. A deploy script " +
     "waits for `running_by_adoption.not_adoptable_blocked` to be 0 after `instance_drain` (or for " +
     "`running_attempts` to be 0 to wait for every job). Only the instance " +

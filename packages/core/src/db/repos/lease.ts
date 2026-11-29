@@ -994,6 +994,32 @@ export function markDrainCut(
   });
 }
 
+/** Undoes `markDrainCut` for an attempt the drain decided not to cut after all (#827). */
+export function clearDrainCut(
+  db: Db,
+  scope: Scope,
+  attemptId: string,
+  owner: string,
+): Promise<void> {
+  return db.run(async (h) => {
+    await h.orm
+      .update(s.jobAttempts)
+      .set({ errorClass: null })
+      .where(
+        scoped(
+          scope,
+          { orgId: s.jobAttempts.orgId, projectId: s.jobAttempts.projectId },
+          and(
+            eq(s.jobAttempts.id, attemptId),
+            eq(s.jobAttempts.state, "running"),
+            eq(s.jobAttempts.leaseOwner, owner),
+            eq(s.jobAttempts.errorClass, DRAIN_CUT),
+          ),
+        ),
+      );
+  });
+}
+
 /**
  * The reason a drain-cut attempt ends with when it is not requeued because steps may have run for
  * a protected or release job (#565). Exact text: a deploy note greps for it.
@@ -1693,23 +1719,25 @@ export function isAdoptable(a: {
 }
 
 /**
- * Whether a running attempt has not started act (#827): no exec recorded, and nothing recorded
- * that says its exec is about to start (`adopt_block` and `adopt_spec` are written just before
- * `exec.start`). It has run no user code, so a drain may hand it back to the queue.
+ * Whether a running attempt has not started act and has no sandbox (#827): no exec and no sandbox
+ * recorded, and no `adopt_block`. It has run no user code, so a drain may hand it back to the
+ * queue. `adopt_spec` is not checked: the runner writes it before it creates the sandbox, so it
+ * is set through the slow create, canary and upload phases. A sandbox recorded after the cut is
+ * settled by the runner (it stops before it uploads or starts act), see `sandboxAfterCut`.
  */
 export function isSetupPhase(a: {
+  sandboxId: string | null;
   execId: string | null;
   adoptBlock: string | null;
-  adoptSpec: string | null;
 }): boolean {
-  return a.execId === null && a.adoptBlock === null && a.adoptSpec === null;
+  return a.sandboxId === null && a.execId === null && a.adoptBlock === null;
 }
 
 /**
  * Running attempts instance-wide, split by whether another controller can re-attach (#761).
- * `notAdoptable` is split (#827) into `notAdoptableSetup` (act not started: a drain requeues them)
- * and `notAdoptableBlocked` (the rest: `adopt_block` set, or act about to start), which a drain
- * waits for.
+ * `notAdoptable` is split (#827) into `notAdoptableSetup` (no sandbox or exec yet: a drain requeues them)
+ * and `notAdoptableBlocked` (the rest: `adopt_block` set, or a sandbox recorded and act not yet
+ * started), which a drain waits for.
  */
 export function countRunningByAdoptability(db: Db): Promise<{
   adoptable: number;
@@ -1723,7 +1751,6 @@ export function countRunningByAdoptability(db: Db): Promise<{
         sandboxId: s.jobAttempts.sandboxId,
         execId: s.jobAttempts.execId,
         adoptBlock: s.jobAttempts.adoptBlock,
-        adoptSpec: s.jobAttempts.adoptSpec,
       })
       .from(s.jobAttempts)
       .where(eq(s.jobAttempts.state, "running"));

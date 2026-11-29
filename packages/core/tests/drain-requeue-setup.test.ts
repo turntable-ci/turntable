@@ -1,5 +1,5 @@
-// A drain hands back attempts that have not started act (#827): no exec recorded and no adopt
-// marker, so no user code ran. Attempts with an adopt block are still waited for.
+// A drain hands back attempts that have not started act (#827): no exec, no sandbox recorded and
+// no adopt block, so no user code ran. Attempts with an adopt block are still waited for.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { FakeWorld } from "@turntable/provider-sdk/testing";
 import {
@@ -45,13 +45,25 @@ async function queue(key: string) {
   return job;
 }
 
-/** A runner that creates a sandbox, records it, then sits in setup until stopped (or released). */
+/**
+ * A runner that follows the production order: it records `adopt_spec` first (as the act runner
+ * does before `run()`), then creates the sandbox (slow: held open by a gate), and only then
+ * records `sandbox_id`. A stop that lands during the create settles as soon as it returns, with
+ * the sandbox destroyed by id and nothing recorded, like job-exec does.
+ */
 function setup() {
   const created: string[] = [];
   const destroyed: string[] = [];
   const gates: (() => void)[] = [];
   const runner: AttemptRunner = async (ctx) => {
+    await recordExec(db, scope, ctx.attempt.id, ctx.attempt.leaseOwner!, {
+      adoptSpec: '{"v":1}',
+    });
     const p = world.provider();
+    await new Promise<void>((open) => {
+      gates.push(open);
+      ctx.signal.addEventListener("abort", () => open());
+    });
     const sb = await p.create({
       name: "job",
       labels: {},
@@ -59,11 +71,13 @@ function setup() {
       network: { egress: "none" },
     });
     created.push(sb.id);
-    await recordExec(db, scope, ctx.attempt.id, ctx.attempt.leaseOwner!, { sandboxId: sb.id });
-    await new Promise<void>((open) => {
-      gates.push(open);
-      ctx.signal.addEventListener("abort", () => open());
-    });
+    if (!ctx.signal.aborted) {
+      await recordExec(db, scope, ctx.attempt.id, ctx.attempt.leaseOwner!, { sandboxId: sb.id });
+      await new Promise<void>((open) => {
+        gates.push(open);
+        ctx.signal.addEventListener("abort", () => open());
+      });
+    }
     // The runner's own teardown: destroy by id, as a supersede does.
     await p.destroy(sb.id);
     destroyed.push(sb.id);
@@ -87,12 +101,24 @@ async function until(f: () => Promise<boolean>) {
   for (let i = 0; i < 200 && !(await f()); i++) await Bun.sleep(10);
 }
 
+/** Lets every runner that waits on a gate carry on and finish. */
+async function release(s: ReturnType<typeof setup>) {
+  for (let i = 0; i < 20; i++) {
+    for (const g of s.gates.splice(0)) g();
+    await Bun.sleep(10);
+  }
+  await s.sched.idle();
+}
+
 describe("drain requeues attempts that have not started act (#827)", () => {
-  test("a creating attempt is requeued within the drain: sandbox destroyed once, no rerun, no failure", async () => {
+  test("an attempt creating its sandbox is requeued within the drain: sandbox destroyed once, no rerun, no failure", async () => {
     const job = await queue("build");
     const s = setup();
     expect(await s.sched.tick()).toBe(1);
-    await until(async () => s.created.length === 1);
+    await until(async () => s.gates.length === 1);
+    const [row] = await listAttempts(db, scope, job.id);
+    expect(row).toMatchObject({ sandboxId: null, execId: null, adoptBlock: null });
+    expect(row!.adoptSpec).not.toBeNull();
     expect(await countRunningByAdoptability(db)).toMatchObject({
       adoptable: 0,
       notAdoptable: 1,
@@ -102,8 +128,8 @@ describe("drain requeues attempts that have not started act (#827)", () => {
 
     const out = await s.sched.drainAndWait(30_000, "deploy", { handoff: true, handoffEveryMs: 20 });
     expect(out.remaining).toBe(0);
-    expect(s.destroyed).toEqual(s.created);
     expect(s.created).toHaveLength(1);
+    expect(s.destroyed).toEqual(s.created);
     expect((await getJob(db, scope, job.id))?.state).toBe("queued");
     const attempts = await listAttempts(db, scope, job.id);
     expect(attempts).toHaveLength(2);
@@ -116,11 +142,11 @@ describe("drain requeues attempts that have not started act (#827)", () => {
     expect(s.created).toHaveLength(1);
   });
 
-  test("a protected attempt in setup is requeued too (no exec, so no user code ran)", async () => {
+  test("a protected attempt creating its sandbox is requeued too (no sandbox, no exec)", async () => {
     const job = await queue("deploy");
     const s = setup();
     expect(await s.sched.tick()).toBe(1);
-    await until(async () => s.created.length === 1);
+    await until(async () => s.gates.length === 1);
     const [att] = await listAttempts(db, scope, job.id);
     expect(await recordTrustClass(db, scope, att!.id, att!.leaseOwner!, "protected")).toBe(true);
     const out = await s.sched.drainAndWait(30_000, "deploy", { handoff: true, handoffEveryMs: 20 });
@@ -132,7 +158,7 @@ describe("drain requeues attempts that have not started act (#827)", () => {
     const job = await queue("secure");
     const s = setup();
     expect(await s.sched.tick()).toBe(1);
-    await until(async () => s.created.length === 1);
+    await until(async () => s.gates.length === 1);
     const [att] = await listAttempts(db, scope, job.id);
     await recordExec(db, scope, att!.id, att!.leaseOwner!, { adoptBlock: "job token" });
     expect(await countRunningByAdoptability(db)).toMatchObject({
@@ -146,37 +172,36 @@ describe("drain requeues attempts that have not started act (#827)", () => {
     expect(s.destroyed).toEqual([]);
     expect((await getJob(db, scope, job.id))?.state).toBe("running");
     expect(await listAttempts(db, scope, job.id)).toHaveLength(1);
-    s.gates[0]!();
-    await s.sched.idle();
+    await release(s);
   });
 
-  test("an attempt whose adopt spec is recorded (exec about to start) is not requeued", async () => {
-    const job = await queue("starting");
+  test("an attempt with a recorded sandbox is not requeued and counts as blocked", async () => {
+    const job = await queue("uploading");
     const s = setup();
     expect(await s.sched.tick()).toBe(1);
-    await until(async () => s.created.length === 1);
-    const [att] = await listAttempts(db, scope, job.id);
-    await recordExec(db, scope, att!.id, att!.leaseOwner!, { adoptSpec: '{"v":1}' });
+    await until(async () => s.gates.length === 1);
+    s.gates.shift()!();
+    await until(async () => (await listAttempts(db, scope, job.id))[0]!.sandboxId !== null);
     expect(await s.sched.requeueSetup()).toBe(0);
-    expect((await countRunningByAdoptability(db)).notAdoptableBlocked).toBe(1);
-    s.gates[0]!();
-    await s.sched.idle();
+    expect(await countRunningByAdoptability(db)).toMatchObject({
+      notAdoptableSetup: 0,
+      notAdoptableBlocked: 1,
+    });
+    await release(s);
   });
 
-  test("two attempts: only the one in setup is requeued, no sandbox leaks", async () => {
+  test("two attempts: only the one without an adopt block is requeued, no sandbox leaks", async () => {
     const a = await queue("a");
     const b = await queue("b");
     const s = setup();
     expect(await s.sched.tick()).toBe(2);
-    await until(async () => s.created.length === 2);
+    await until(async () => s.gates.length === 2);
     const [attA] = await listAttempts(db, scope, a.id);
     await recordExec(db, scope, attA!.id, attA!.leaseOwner!, { adoptBlock: "secrets proxy" });
     expect(await s.sched.requeueSetup()).toBe(1);
     await until(async () => (await getJob(db, scope, b.id))?.state === "queued");
     expect((await getJob(db, scope, a.id))?.state).toBe("running");
-    expect(s.destroyed).toHaveLength(1);
-    s.gates[0]!();
-    await s.sched.idle();
+    await release(s);
     expect(new Set(s.destroyed).size).toBe(s.destroyed.length);
     expect(s.destroyed.sort()).toEqual(s.created.sort());
   });

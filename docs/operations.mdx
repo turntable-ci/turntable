@@ -9,7 +9,7 @@ A restart no longer has to wait for every running job. A running attempt whose j
 
 An attempt is **adoptable** when act already runs in a live sandbox under a detached exec (its exec id is recorded) and it holds no credential that only the old process has. A restart hands it off: the job keeps running in the sandbox and the next process watches it to the end.
 
-These phases are **not adoptable**. An attempt that has not started act (claimed, creating the sandbox, setting up) has run no user code, so the shutdown drain hands it back to the queue within seconds: its sandbox is destroyed, the job goes back to `queued` under a new attempt, no rerun is used and no check failure is posted. The attempts a drain still waits for are the ones with an adopt block (the last four rows):
+These phases are **not adoptable**. An attempt with no sandbox recorded yet (claimed, fetching the checkout, minting credentials, or creating the sandbox) has run no user code, so the shutdown drain hands it back to the queue within seconds: a sandbox being created is destroyed by id, the job goes back to `queued` under a new attempt, no rerun is used and no check failure is posted. The attempts a drain still waits for are the ones with an adopt block, and the short window after the sandbox is recorded and before act starts (canaries, checkout upload):
 
 | Phase | Why |
 | --- | --- |
@@ -38,7 +38,7 @@ A cut attempt is resolved by the next boot exactly as a drain timeout cut is: if
 
 ## Deploying without a drain
 
-1. Check `GET /api/v1/instance/drain` (`instance_drain_status`). `running_by_adoption` splits `running_attempts` into `adoptable` and `not_adoptable`, and `not_adoptable` into `not_adoptable_setup` (act not started, requeued by the drain) and `not_adoptable_blocked` (an adopt block is set, waited for).
+1. Check `GET /api/v1/instance/drain` (`instance_drain_status`). `running_by_adoption` splits `running_attempts` into `adoptable` and `not_adoptable`, and `not_adoptable` into `not_adoptable_setup` (no sandbox or exec yet, requeued by the drain) and `not_adoptable_blocked` (an adopt block is set, waited for).
 2. Stop the old process with `SIGTERM`. It starts a drain (nothing new starts), hands off every adoptable attempt at once, requeues every attempt that has not started act, and keeps doing both as attempts reach those phases. It waits up to `drain_timeout_seconds` only for the blocked ones.
 3. Start the new process. Its boot reconcile re-attaches to every handed-off attempt at once: the old process expired their leases instead of leaving them to lapse.
 
