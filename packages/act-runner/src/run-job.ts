@@ -563,7 +563,7 @@ export async function* watchExec(
       yield { kind: "act", event: ev };
     }
 
-    const verdict = decide(status, summarize(events));
+    const verdict = decide(status, summarize(events), (plan?.stubIds.length ?? 0) > 0);
     if (!plan || plan.outputNames.length === 0 || status.state === "lost") return verdict;
     const outputs = await readOutputs(provider, sandboxId, plan, maxErr, pollMs);
     return Object.keys(outputs).length > 0 ? { ...verdict, outputs } : verdict;
@@ -591,7 +591,17 @@ export function resumeJob(
 }
 
 /** Turns the authoritative exec status plus parsed events into a verdict. */
-export function decide(status: ExecStatus, sum: ReturnType<typeof summarize>): JobResult {
+export function decide(
+  status: ExecStatus,
+  sum: ReturnType<typeof summarize>,
+  /**
+   * The workflow has stub need jobs (split job). A stub that carries a failed or cancelled need
+   * runs `exit 1`, so act exits non-zero even when the real job (`if: !cancelled()`, `always()`,
+   * `failure()`) succeeded. The exit code then says nothing about the real job: its own recorded
+   * result decides.
+   */
+  hasStubs = false,
+): JobResult {
   if (status.state === "lost") {
     return { state: "infra_error", infraKind: "sandbox_lost", reason: "act process lost" };
   }
@@ -625,6 +635,9 @@ export function decide(status: ExecStatus, sum: ReturnType<typeof summarize>): J
       reason:
         "a service container did not become healthy within act's 5 minute limit, so the steps did not start (check the service's image, env and --health-cmd)",
     };
+  }
+  if (hasStubs && sum.finished && sum.result === "success") {
+    return { state: "success", exitCode: code, reason: "job succeeded" };
   }
   if (sum.started && sum.finished && sum.result === "failure") {
     const steps = sum.failedSteps.length ? `: ${sum.failedSteps.join(", ")}` : "";
