@@ -903,10 +903,18 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
       "The base URL jobs reach the control-plane cache at, no trailing slash. Setting it turns the cache on. See [Job cache](/cache).",
   },
   {
+    name: "TURNTABLE_CACHE_DIR",
+    area: "Job cache",
+    default: "`<data-dir>/cache`",
+    description:
+      "Absolute directory for cache blobs, created 0700. Put it on a separate volume or ephemeral disk that is not backed up: the cache is disposable and a lost blob is a miss. A path inside the server's working directory, a workspace or the sandbox mount is refused at boot. See [Job cache](/cache#where-blobs-live).",
+  },
+  {
     name: "TURNTABLE_CACHE_QUOTA_GIB",
     area: "Job cache",
     default: "10",
-    description: "GiB an org may hold in the cache in total, split between trust classes.",
+    description:
+      "GiB an org may hold in the cache in total, split between trust classes. Applied at boot and every 5 minutes, so lowering it evicts down to the new limit without waiting for an upload. Size it times the number of orgs against the disk and backup limits.",
   },
   {
     name: "TURNTABLE_CACHE_MAX_ENTRY_GIB",

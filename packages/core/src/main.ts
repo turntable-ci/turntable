@@ -78,6 +78,7 @@ import { ArtifactGrants } from "./artifacts/grants";
 import { jobArtifactProvider } from "./artifacts/job";
 import { createArtifactService, type ArtifactService } from "./artifacts/service";
 import { FsArtifactStore } from "./artifacts/store";
+import { prepareCacheDir } from "./cache/dir";
 import { CacheGrants } from "./cache/grants";
 import { jobCacheProvider } from "./cache/job";
 import { createCacheService, type CacheService } from "./cache/service";
@@ -243,6 +244,7 @@ Environment:
   TURNTABLE_CACHE_URL  base URL jobs reach the control-plane cache at (enables it; see docs/cache.mdx)
   TURNTABLE_ARTIFACTS_URL  base URL jobs reach the control plane at for upload/download-artifact (enables it; see docs/compatibility.mdx)
   TURNTABLE_ARTIFACT_MAX_GIB, TURNTABLE_ARTIFACT_RETENTION_DAYS  largest artifact (default 2) and how long blobs are kept (default 90)
+  TURNTABLE_CACHE_DIR  absolute directory for cache blobs (default <data-dir>/cache); disposable, may be unbacked-up
   TURNTABLE_CACHE_QUOTA_GIB, TURNTABLE_CACHE_MAX_ENTRY_GIB  per-org cache quota (default 10) and largest entry (default 2)
   TURNTABLE_PUBLIC_URL  default for --public-url: the server's public base URL, linked from check runs
   TURNTABLE_TRUSTED_PROXIES  comma-separated addresses and CIDR ranges of the proxies in front of the server;
@@ -1010,10 +1012,13 @@ async function serve(args: string[]): Promise<void> {
       if (!Number.isFinite(n) || n <= 0) throw new Error(`invalid ${name}`);
       return Math.floor(n * 1024 ** 3);
     };
+    // The blobs are disposable: TURNTABLE_CACHE_DIR may be a volume that is not backed up.
+    const cacheDirEnv = process.env.TURNTABLE_CACHE_DIR?.trim();
+    const cacheDir = cacheDirEnv ? await prepareCacheDir(cacheDirEnv) : join(dataDir, "cache");
     cache = createCacheService({
       db,
       // With a master key the blobs are encrypted at rest, per org (cache/blob-crypto.ts).
-      store: new FsCacheStore(join(dataDir, "cache"), { masterKey: masterKeys?.key }),
+      store: new FsCacheStore(cacheDir, { masterKey: masterKeys?.key }),
       grants: new CacheGrants(),
       orgQuotaBytes: gib("TURNTABLE_CACHE_QUOTA_GIB", 10),
       maxEntryBytes: gib("TURNTABLE_CACHE_MAX_ENTRY_GIB", 2),
@@ -1032,7 +1037,11 @@ async function serve(args: string[]): Promise<void> {
         (await getAttempt(db, { orgId: g.own.orgId, projectId: g.own.projectId }, g.attemptId))
           ?.state === "running",
     });
-    const sweep = setInterval(() => void cache?.sweep().catch(() => {}), 5 * 60_000);
+    // At boot too: a lowered quota applies now, not at the next upload.
+    const sweepCache = () =>
+      void cache?.sweep().catch((e) => console.error("turntable: cache sweep failed", e));
+    sweepCache();
+    const sweep = setInterval(sweepCache, 5 * 60_000);
     sweep.unref();
     console.log(`[turntable] job cache on, sandboxes reach it at ${cacheUrl}`);
   }
