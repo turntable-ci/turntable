@@ -197,130 +197,211 @@ export function gitRepoSource(
     sweptOnce = true;
     void sweepOldCheckouts().catch(() => {});
   }
-  return {
-    async checkout(run, bound, opts) {
-      if (!bound) throw new Error("run has no repo binding");
-      const { owner, repo } = bound;
-      const installationId = bound.installationId ?? undefined;
-      if (!isRepoPart(owner) || !isRepoPart(repo) || run.sha === null) {
-        throw new Error("run has no sha or the repo binding is not a plain owner/name");
-      }
-      const sha = run.sha.toLowerCase();
-      if (!/^[0-9a-f]{40}$/.test(sha))
-        throw new Error("the run's commit is not a 40 character sha");
-      // Like actions/checkout, leave `origin` pointing at the repo, so a step that runs
-      // `git fetch origin <sha>` works (it needs egress, and fails closed without it).
-      // Never with credentials in the URL.
-      const clone = url(owner, repo);
-      assertNoCredentials(clone);
-      assertCloneHost(clone, o.allowHosts);
-      // This checkout's budgets: the project's when the caller resolved them, else the source's.
-      const base = { ...cfg.limits, ...opts?.limits };
-      const lim = limitsFor(base, opts?.fullHistory === true, cfg.memoryMb);
-      const release = await turns.acquire(opts?.signal);
-      let token: string | undefined;
-      const dir = mkdtempSync(join(tmpdir(), "tt-src-"));
-      const out = join(tmpdir(), `tt-src-${crypto.randomUUID()}.tgz`);
-      // Removed in the background: a recursive delete of a large tree must not hold the event loop.
-      const manifests: string[] = [];
-      const cleanup = async (): Promise<void> => {
-        await Promise.all([
-          rmAsync(dir, { recursive: true, force: true }),
-          rmAsync(out, { force: true }),
-          ...manifests.map((m) => rmAsync(m, { force: true })),
-        ]).catch(() => {});
-      };
-      try {
-        // Minted here, in the parent, just before the child starts (the App's cache keeps it until
-        // near expiry). It goes to the child on stdin only.
-        if (installationId && o.installationToken) {
-          try {
-            token = await o.installationToken(installationId, repo);
-          } catch (e) {
-            throw new Error(
-              `could not mint an installation token for the checkout: ${clean(e instanceof Error ? e.message : String(e))}`,
-            );
-          }
+  const doCheckout: RepoSource["checkout"] = async (run, bound, opts) => {
+    if (!bound) throw new Error("run has no repo binding");
+    const { owner, repo } = bound;
+    const installationId = bound.installationId ?? undefined;
+    if (!isRepoPart(owner) || !isRepoPart(repo) || run.sha === null) {
+      throw new Error("run has no sha or the repo binding is not a plain owner/name");
+    }
+    const sha = run.sha.toLowerCase();
+    if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error("the run's commit is not a 40 character sha");
+    // Like actions/checkout, leave `origin` pointing at the repo, so a step that runs
+    // `git fetch origin <sha>` works (it needs egress, and fails closed without it).
+    // Never with credentials in the URL.
+    const clone = url(owner, repo);
+    assertNoCredentials(clone);
+    assertCloneHost(clone, o.allowHosts);
+    // This checkout's budgets: the project's when the caller resolved them, else the source's.
+    const base = { ...cfg.limits, ...opts?.limits };
+    const lim = limitsFor(base, opts?.fullHistory === true, cfg.memoryMb);
+    const release = await turns.acquire(opts?.signal);
+    let token: string | undefined;
+    const dir = mkdtempSync(join(tmpdir(), "tt-src-"));
+    const out = join(tmpdir(), `tt-src-${crypto.randomUUID()}.tgz`);
+    // Removed in the background: a recursive delete of a large tree must not hold the event loop.
+    const manifests: string[] = [];
+    const cleanup = async (): Promise<void> => {
+      await Promise.all([
+        rmAsync(dir, { recursive: true, force: true }),
+        rmAsync(out, { force: true }),
+        ...manifests.map((m) => rmAsync(m, { force: true })),
+      ]).catch(() => {});
+    };
+    try {
+      // Minted here, in the parent, just before the child starts (the App's cache keeps it until
+      // near expiry). It goes to the child on stdin only.
+      if (installationId && o.installationToken) {
+        try {
+          token = await o.installationToken(installationId, repo);
+        } catch (e) {
+          throw new Error(
+            `could not mint an installation token for the checkout: ${clean(e instanceof Error ? e.message : String(e))}`,
+          );
         }
-        const startedAt = Date.now();
-        const submodules = opts?.submodules;
-        const manifest = join(tmpdir(), `tt-src-${crypto.randomUUID()}.json`);
-        manifests.push(manifest);
-        let res = await runCheckoutChild({
-          ...(token ? { token } : {}),
+      }
+      const startedAt = Date.now();
+      const submodules = opts?.submodules;
+      const manifest = join(tmpdir(), `tt-src-${crypto.randomUUID()}.json`);
+      manifests.push(manifest);
+      let res = await runCheckoutChild({
+        ...(token ? { token } : {}),
+        ...(opts?.fullHistory ? { fullHistory: true } : {}),
+        owner,
+        repo,
+        sha,
+        ...(o.cloneUrl ? { url: clone } : {}),
+        dir,
+        out,
+        // With submodules the main tree is written and listed first; the tarball is made last,
+        // over the tree and the modules together.
+        ...(submodules ? { stage: "tree" as const, manifest } : {}),
+        allowHosts: o.allowHosts ?? [],
+        config: { ...cfg, limits: base },
+        signal: opts?.signal,
+        ...(o.command ? { command: o.command } : {}),
+      });
+      if (submodules) {
+        if (res.sha !== sha)
+          throw new Error("the checkout is of a different commit than the one asked for");
+        await deliverSubmodules({
+          mode: submodules,
+          root: dir,
+          manifest,
+          main: res,
+          owner,
+          ...(opts?.submoduleCredentials === true
+            ? { installationId, mint: o.installationToken }
+            : {}),
+          cloneUrl: o.cloneUrl,
+          allowHosts: o.allowHosts ?? [],
+          config: { ...cfg, limits: base },
+          ...(opts?.fullHistory ? { fullHistory: true } : {}),
+          startedAt,
+          signal: opts?.signal,
+          command: o.command,
+        });
+        const left = cfg.timeoutMs - (Date.now() - startedAt);
+        if (left <= 1000) throw new Error("the checkout took too long");
+        res = await runCheckoutChild({
+          stage: "pack",
+          // The tarball cap is the full-history one when the tree was.
           ...(opts?.fullHistory ? { fullHistory: true } : {}),
           owner,
           repo,
           sha,
-          ...(o.cloneUrl ? { url: clone } : {}),
           dir,
           out,
-          // With submodules the main tree is written and listed first; the tarball is made last,
-          // over the tree and the modules together.
-          ...(submodules ? { stage: "tree" as const, manifest } : {}),
           allowHosts: o.allowHosts ?? [],
-          config: { ...cfg, limits: base },
+          config: { ...cfg, limits: base, timeoutMs: left },
           signal: opts?.signal,
           ...(o.command ? { command: o.command } : {}),
         });
-        if (submodules) {
-          if (res.sha !== sha)
-            throw new Error("the checkout is of a different commit than the one asked for");
-          await deliverSubmodules({
-            mode: submodules,
-            root: dir,
-            manifest,
-            main: res,
-            owner,
-            ...(opts?.submoduleCredentials === true
-              ? { installationId, mint: o.installationToken }
-              : {}),
-            cloneUrl: o.cloneUrl,
-            allowHosts: o.allowHosts ?? [],
-            config: { ...cfg, limits: base },
-            ...(opts?.fullHistory ? { fullHistory: true } : {}),
-            startedAt,
-            signal: opts?.signal,
-            command: o.command,
-          });
-          const left = cfg.timeoutMs - (Date.now() - startedAt);
-          if (left <= 1000) throw new Error("the checkout took too long");
-          res = await runCheckoutChild({
-            stage: "pack",
-            // The tarball cap is the full-history one when the tree was.
-            ...(opts?.fullHistory ? { fullHistory: true } : {}),
-            owner,
-            repo,
-            sha,
-            dir,
-            out,
-            allowHosts: o.allowHosts ?? [],
-            config: { ...cfg, limits: base, timeoutMs: left },
-            signal: opts?.signal,
-            ...(o.command ? { command: o.command } : {}),
-          });
-        }
-        // The child is not trusted: what it says it fetched, and the file it wrote, are checked.
-        if (res.sha !== sha)
-          throw new Error("the checkout is of a different commit than the one asked for");
-        const tarball = await readChildTarball(out, {
-          maxBytes: lim.maxTarballBytes,
-          expectBytes: res.tarballBytes,
-        });
-        // Planned from the bytes that will be delivered, never from the directory the child also wrote.
-        const readFile = await tarballReader(tarball, {
-          maxUnpackedBytes: 2 * lim.maxInflatedBytes + 64 * 1024 * 1024,
-        });
-        void cleanup(); // the tree and the file are not needed any more
-        return { tarball, readFile, dispose: () => {} };
-      } catch (err) {
-        await cleanup();
-        if (token && err instanceof Error) err.message = scrubToken(err.message, token);
-        throw err;
-      } finally {
-        release();
       }
-    },
+      // The child is not trusted: what it says it fetched, and the file it wrote, are checked.
+      if (res.sha !== sha)
+        throw new Error("the checkout is of a different commit than the one asked for");
+      const tarball = await readChildTarball(out, {
+        maxBytes: lim.maxTarballBytes,
+        expectBytes: res.tarballBytes,
+      });
+      // Planned from the bytes that will be delivered, never from the directory the child also wrote.
+      const readFile = await tarballReader(tarball, {
+        maxUnpackedBytes: 2 * lim.maxInflatedBytes + 64 * 1024 * 1024,
+      });
+      void cleanup(); // the tree and the file are not needed any more
+      return { tarball, readFile, dispose: () => {} };
+    } catch (err) {
+      await cleanup();
+      if (token && err instanceof Error) err.message = scrubToken(err.message, token);
+      throw err;
+    } finally {
+      release();
+    }
+  };
+  return { checkout: sharedCheckout(doCheckout) };
+}
+
+/**
+ * Jobs of one run with the same (repo, sha, fetch options) share one fetch: the first call builds
+ * the tarball, the rest wait for it and reuse it. The key carries the run id (so never across
+ * runs, hence never across trust classes), the repo and installation, the sha, the depth, the
+ * submodule options and the budgets. The result is held in memory with a refcount and forgotten
+ * when the last holder disposes, so a later job fetches afresh. A failed fetch is never kept.
+ * The fetch is cancelled only when every waiter has gone.
+ */
+export function sharedCheckout(inner: RepoSource["checkout"]): RepoSource["checkout"] {
+  interface Entry {
+    refs: number;
+    ctl: AbortController;
+    done: Promise<Checkout>;
+    settled: boolean;
+  }
+  const entries = new Map<string, Entry>();
+  return async (run, bound, opts) => {
+    if (!bound || run.sha === null) return inner(run, bound, opts);
+    const key = JSON.stringify([
+      run.id,
+      bound.owner,
+      bound.repo,
+      bound.installationId ?? null,
+      run.sha.toLowerCase(),
+      opts?.fullHistory === true,
+      opts?.submodules ?? null,
+      opts?.submoduleCredentials === true,
+      opts?.limits ?? null,
+    ]);
+    let e = entries.get(key);
+    if (!e) {
+      const ctl = new AbortController();
+      const fresh: Entry = {
+        refs: 0,
+        ctl,
+        settled: false,
+        done: inner(run, bound, { ...opts, signal: ctl.signal }),
+      };
+      fresh.done.then(
+        () => {
+          fresh.settled = true;
+        },
+        () => {
+          fresh.settled = true;
+          if (entries.get(key) === fresh) entries.delete(key);
+        },
+      );
+      entries.set(key, fresh);
+      e = fresh;
+    }
+    const entry = e;
+    entry.refs++;
+    let released = false;
+    const release = (): void => {
+      if (released) return;
+      released = true;
+      if (--entry.refs > 0) return;
+      if (entries.get(key) === entry) entries.delete(key);
+      if (!entry.settled) entry.ctl.abort();
+      else
+        void entry.done.then(
+          (c) => c.dispose?.(),
+          () => {},
+        );
+    };
+    const signal = opts?.signal;
+    try {
+      const got = await new Promise<Checkout>((resolve, reject) => {
+        const onAbort = (): void => reject(signal?.reason ?? new Error("aborted"));
+        if (signal?.aborted) return onAbort();
+        signal?.addEventListener("abort", onAbort, { once: true });
+        entry.done
+          .then(resolve, reject)
+          .finally(() => signal?.removeEventListener("abort", onAbort));
+      });
+      return { ...got, dispose: release };
+    } catch (err) {
+      release();
+      throw err;
+    }
   };
 }
 

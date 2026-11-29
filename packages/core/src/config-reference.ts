@@ -655,8 +655,9 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
   {
     name: "TURNTABLE_CHECKOUT_CONCURRENCY",
     area: "Worker and provider",
-    default: "2",
-    description: "Checkouts that may run at once (1 to 16).",
+    default: "4",
+    description:
+      "Checkouts that may run at once (1 to 16). Each child may use up to `TURNTABLE_CHECKOUT_MAX_MEMORY_MIB`, so size the two together. Jobs of one run on the same commit and fetch options share one checkout.",
   },
   {
     name: "TURNTABLE_CHECKOUT_MAX_PACK_MIB",

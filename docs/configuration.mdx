@@ -302,7 +302,7 @@ Every environment variable Turntable reads, grouped by area. A variable that sta
 | `TURNTABLE_NETWORK_MAX_DEGRADED_SECONDS` |  | 900 | The longest one degraded window may hold claims (60 to 86400 seconds). Past it claims resume with a logged warning and a failing doctor `egress` check, so the probe itself can never hold the queue for good. |
 | `TURNTABLE_CHECKOUT_TIMEOUT_SECONDS` |  | 300 | Wall-clock deadline for one run's checkout (10 to 3600 seconds). The checkout child is killed when it passes. |
 | `TURNTABLE_CHECKOUT_MAX_MEMORY_MIB` |  | 1536 | Resident-memory ceiling of the checkout child, read from `/proc` on Linux (0 turns it off; other systems log once that it is not enforced). |
-| `TURNTABLE_CHECKOUT_CONCURRENCY` |  | 2 | Checkouts that may run at once (1 to 16). |
+| `TURNTABLE_CHECKOUT_CONCURRENCY` |  | 4 | Checkouts that may run at once (1 to 16). Each child may use up to `TURNTABLE_CHECKOUT_MAX_MEMORY_MIB`, so size the two together. Jobs of one run on the same commit and fetch options share one checkout. |
 | `TURNTABLE_CHECKOUT_MAX_PACK_MIB` |  | 128 | Largest pack a checkout accepts from the forge (1 to 4096 MiB). |
 | `TURNTABLE_CHECKOUT_MAX_UNPACKED_MIB` |  | 512 | Most a checkout may unpack in total (1 to 16384 MiB). |
 | `TURNTABLE_CHECKOUT_MAX_TARBALL_MIB` |  | 256 | Largest tarball the checkout child may hand back (1 to 4096 MiB). |

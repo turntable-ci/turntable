@@ -199,7 +199,7 @@ describe("settings", () => {
     expect(checkoutConfigFromEnv({})).toMatchObject({
       timeoutMs: 300_000,
       memoryMb: 1536,
-      concurrency: 2,
+      concurrency: 4,
     });
     const c = checkoutConfigFromEnv({
       TURNTABLE_CHECKOUT_TIMEOUT_SECONDS: "60",
