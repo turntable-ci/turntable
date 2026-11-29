@@ -1778,3 +1778,92 @@ export const memberInvites = sqliteTable(
     check("member_invites_role_check", inList("role", MEMBER_ROLES)),
   ],
 );
+
+// ---- job result cache (#870) ----
+
+/**
+ * A job result another job with the same inputs could reuse. Only successes are stored, one row
+ * per (project, key, trust class): a newer result of the same class replaces the older. It holds
+ * references, no blobs: an artifact that expired makes the entry a miss. `inputs` is the key's
+ * input document for debugging, with `vars.*` and needs-output values stored as hashes.
+ */
+export const jobResults = sqliteTable(
+  "job_results",
+  {
+    id: text("id").primaryKey(),
+    orgId: text("org_id")
+      .notNull()
+      .references(() => orgs.id),
+    projectId: text("project_id").notNull(),
+    /** sha256 hex of the canonical key inputs. */
+    key: text("key").notNull(),
+    keyVersion: integer("key_version").notNull(),
+    /** The trust class of the producing job: `untrusted_pr`, `trusted_pr`, `protected` or `release`. */
+    klass: text("klass").notNull(),
+    /** The producing run's event (`merge_group`, `push` ...): the uplift rule reads it. */
+    event: text("event").notNull(),
+    /** The commit tree sha the job ran on. */
+    tree: text("tree").notNull(),
+    conclusion: text("conclusion").notNull().default("success"),
+    /** The job's outputs as a JSON object text. */
+    outputs: text("outputs").notNull().default("{}"),
+    /** Ids of the artifacts it uploaded, as a JSON array text. */
+    artifactIds: text("artifact_ids").notNull().default("[]"),
+    sourceRunId: text("source_run_id").notNull(),
+    sourceJobId: text("source_job_id").notNull(),
+    sourceAttempt: integer("source_attempt").notNull(),
+    /** How long the job ran, in ms: what a reuse saves. */
+    durationMs: integer("duration_ms", { mode: "number" }).notNull().default(0),
+    inputs: text("inputs").notNull().default("{}"),
+    createdAt: createdAt(),
+    expiresAt: integer("expires_at", { mode: "number" }).notNull(),
+  },
+  (t) => [
+    foreignKey({ columns: [t.projectId, t.orgId], foreignColumns: [projects.id, projects.orgId] }),
+    unique("job_results_key_class_unique").on(t.projectId, t.key, t.klass),
+    index("job_results_expires_idx").on(t.expiresAt),
+    check("job_results_conclusion_check", inList("conclusion", ["success"] as const)),
+  ],
+);
+
+/**
+ * What the result cache would have done for one job, recorded in shadow mode (nothing is reused):
+ * one row per job, replaced by a later attempt. `conclusion` is the job's real result, written
+ * when it finishes, so a would-hit whose real conclusion was not success is a false hit.
+ */
+export const jobResultShadow = sqliteTable(
+  "job_result_shadow",
+  {
+    id: text("id").primaryKey(),
+    orgId: text("org_id")
+      .notNull()
+      .references(() => orgs.id),
+    projectId: text("project_id").notNull(),
+    runId: text("run_id").notNull(),
+    jobId: text("job_id").notNull(),
+    /** Null when no key could be computed (see `reason`). */
+    key: text("key"),
+    /** The consumer's trust class. */
+    klass: text("klass").notNull(),
+    eligible: integer("eligible").notNull(),
+    /** Why it was not eligible, or why an eligible lookup missed; null for a would-hit. */
+    reason: text("reason"),
+    wouldHit: integer("would_hit").notNull().default(0),
+    /** The entry a would-hit matched. */
+    sourceResultId: text("source_result_id"),
+    sourceRunId: text("source_run_id"),
+    sourceJobId: text("source_job_id"),
+    /** True when the match came through the merge_group_to_push uplift. */
+    uplift: integer("uplift").notNull().default(0),
+    /** The job's real conclusion (`success`, `failure`, `infra_error`, `cancelled`), once known. */
+    conclusion: text("conclusion"),
+    durationMs: integer("duration_ms", { mode: "number" }),
+    createdAt: createdAt(),
+    finishedAt: integer("finished_at", { mode: "number" }),
+  },
+  (t) => [
+    foreignKey({ columns: [t.projectId, t.orgId], foreignColumns: [projects.id, projects.orgId] }),
+    unique("job_result_shadow_job_unique").on(t.jobId),
+    index("job_result_shadow_window_idx").on(t.projectId, t.createdAt),
+  ],
+);

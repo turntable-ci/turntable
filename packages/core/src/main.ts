@@ -55,7 +55,7 @@ import {
 import { rewrapMasterKey } from "./secrets/rewrap";
 import { RETIRE_FILE_ENV, retireMasterKeyFile } from "./secrets/retire-key-file";
 import { autoInitMasterKey, autoInitRequested } from "./secrets/autoinit";
-import { appendAudit } from "./db/repos";
+import { appendAudit, sweepJobResults } from "./db/repos";
 import { backfillApprovalDefaultStrict } from "./db/repos/approval-default";
 import {
   egressProbe as networkProbe,
@@ -590,6 +590,10 @@ async function startBackground(
         );
       }
       await reaper.tick().catch((e) => log(`sandbox reaper failed: ${String(e)}`));
+      // Expired job results (#870): each carries its own expiry, set from the project's TTL.
+      await sweepJobResults(db, Date.now()).catch((e) =>
+        log(`result cache sweep failed: ${String(e)}`),
+      );
       return done;
     };
     // Boot reconcile before claiming: abandoned attempts are re-attached or resolved first.

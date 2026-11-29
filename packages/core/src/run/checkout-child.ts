@@ -341,6 +341,8 @@ export interface ChildResult {
   sha: string;
   files: number;
   tarballBytes: number;
+  /** The commit's tree sha as the child reported it (absent for the `pack` stage). Not trusted for anything but the result cache's shadow key. */
+  tree?: string;
   /** What the fetch spent of the limits (absent for the `pack` stage). */
   usage?: { files: number; packBytes: number; inflatedBytes: number; objects: number };
 }
@@ -486,7 +488,7 @@ async function runChild(r: ChildRequest): Promise<ChildResult> {
       throw new Error(`the checkout failed: ${clean(scrubToken(line, r.token))}`);
     }
     const m =
-      /^ok ([0-9a-f]{40}) files=(\d+) tarball=(\d+)(?: pack=(\d+) unpacked=(\d+) objects=(\d+))?$/m.exec(
+      /^ok ([0-9a-f]{40}) files=(\d+) tarball=(\d+)(?: pack=(\d+) unpacked=(\d+) objects=(\d+))?(?: tree=([0-9a-f]{40}))?$/m.exec(
         out,
       );
     if (!m) throw new Error("the checkout gave no result");
@@ -494,6 +496,7 @@ async function runChild(r: ChildRequest): Promise<ChildResult> {
       sha: m[1] as string,
       files: Number(m[2]),
       tarballBytes: Number(m[3]),
+      ...(m[7] !== undefined ? { tree: m[7] } : {}),
       ...(m[4] !== undefined
         ? {
             usage: {

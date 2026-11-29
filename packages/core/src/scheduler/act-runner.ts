@@ -32,7 +32,8 @@ import { type AdoptSpec, invalidSpec, parseAdoptSpec } from "./adopt-credentials
 import type { JobCacheProvider } from "../cache/job";
 import { egressForRun } from "./egress";
 import type { Db, Scope } from "../db";
-import { effectiveChecksMode } from "../ops/setting-guard";
+import { effectiveChecksMode, effectiveResultCache } from "../ops/setting-guard";
+import { type ShadowHandle, shadowBegin } from "../result-cache/shadow";
 import { ambientSettings } from "../settings/ambient";
 import type { SettingsRuntime } from "../settings/resolve";
 import { getOrgById, logSize } from "../db/repos/api";
@@ -98,6 +99,8 @@ import type { AttemptContext, AttemptOutcome, AttemptRunner } from "./types";
 /** The source of a run: a tarball to deliver and the files the planner reads. */
 export interface Checkout {
   tarball: Uint8Array;
+  /** The checked-out commit's tree sha, when the source knows it (the result cache's key input). */
+  treeSha?: string;
   readFile(path: string): string | undefined;
   dispose?(): void;
 }
@@ -298,6 +301,7 @@ export function gitRepoSource(
         ...(o.command ? { command: o.command } : {}),
       });
       const fetchMs = Date.now() - startedAt;
+      const treeSha = res.tree;
       if (submodules) {
         if (res.sha !== sha)
           throw new Error("the checkout is of a different commit than the one asked for");
@@ -357,7 +361,7 @@ export function gitRepoSource(
         `checkout ${owner}/${repo}@${sha.slice(0, 8)}: slot wait ${slotMs}ms, fetch ${fetchMs}ms, ${submoduleMs === undefined ? "" : `submodules ${submoduleMs}ms, `}pack ${packMs === undefined ? "inline" : `${packMs}ms`}, ${tarball.byteLength} bytes, total ${Date.now() - waitStart}ms`,
       );
       void cleanup(); // the tree and the file are not needed any more
-      return { tarball, readFile, dispose: () => {} };
+      return { tarball, ...(treeSha ? { treeSha } : {}), readFile, dispose: () => {} };
     } catch (err) {
       say(
         `checkout ${owner}/${repo}@${sha.slice(0, 8)}: failed after ${Date.now() - waitStart}ms (slot wait ${slotMs}ms)`,
@@ -719,12 +723,75 @@ async function needResultsFor(
   );
 }
 
+/** What the outer attempt knows that the result cache's shadow record needs (see result-cache/shadow). */
+type ShadowSeed = {
+  workflowYaml: string;
+  needsOutputs: Record<string, Record<string, string>>;
+  tree: string | undefined;
+  vaultRules: boolean;
+  tokenWrite: boolean;
+};
+
 /** Builds the runner for the scheduler. Deterministic plan problems are infra_error with a reason. */
 export function createActRunner(o: ActRunnerOptions): AttemptRunner {
   // Attempts whose sandbox has been handed to `executeJob`, which destroys it however it ends.
   const handedOff = new Set<string>();
   // The control-plane cache grant of each running attempt, to tell it the sandbox's HOME.
   const jobCaches = new Map<string, { setHome(home: string): void }>();
+  const startShadow = async (
+    ctx: AttemptContext,
+    plan: JobPlan,
+    seed: ShadowSeed,
+    at: {
+      imageName: string | undefined;
+      sizeClass: string | undefined;
+      klass: string | null | undefined;
+    },
+  ): Promise<ShadowHandle | undefined> => {
+    try {
+      if (ctx.run.local || !at.klass) return undefined;
+      const rc = await effectiveResultCache(
+        o.settings ?? ambientSettings(),
+        o.db,
+        ctx.scope.orgId,
+        ctx.scope.projectId!,
+      );
+      if (rc.mode !== "shadow") return undefined;
+      return await shadowBegin(o.db, {
+        scope: ctx.scope,
+        mode: "shadow",
+        uplift: rc.uplift,
+        ttlDays: rc.ttlDays,
+        run: {
+          id: ctx.run.id,
+          event: ctx.run.event,
+          sha: ctx.run.sha,
+          actor: ctx.run.actor,
+          plan: ctx.run.plan,
+        },
+        job: {
+          id: ctx.job.id,
+          jobKey: ctx.job.jobKey,
+          planned: ctx.job.planned ? (JSON.parse(ctx.job.planned) as PlannedJob) : undefined,
+        },
+        attempt: { attempt: ctx.attempt.attempt, rerunReason: ctx.attempt.rerunReason },
+        klass: at.klass,
+        plan,
+        workflowYaml: seed.workflowYaml,
+        needsOutputs: seed.needsOutputs,
+        tree: seed.tree,
+        imageName: at.imageName,
+        sizeClass: at.sizeClass,
+        vaultRules: seed.vaultRules || ctx.proxy?.vaultRules === true,
+        tokenWrite: seed.tokenWrite,
+        ...(o.now ? { now: o.now } : {}),
+      });
+    } catch (e) {
+      console.warn(`result cache: shadow skipped: ${e instanceof Error ? e.message : String(e)}`);
+      return undefined;
+    }
+  };
+
   const run = async (
     ctx: AttemptContext,
     plan: JobPlan,
@@ -734,6 +801,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
     oidc?: { requestUrl: string; requestToken: string },
     /** The job's effective class (after demotion); on a re-attach, the one recorded for the attempt. */
     effectiveClass?: string | null,
+    shadowSeed?: ShadowSeed,
   ): Promise<AttemptOutcome> => {
     const registry = ctx.redact ?? new SecretRegistry();
     // A real token in the environment is something the log must never show.
@@ -799,6 +867,14 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
       : undefined;
     // The project's own snapshot (set by the instance operator) beats the provider's default.
     const { sandboxSnapshot } = await getProjectSandboxSettings(o.db, ctx.scope);
+    // The result cache's shadow record (#870): what a lookup would have done. The job runs either way.
+    const shadow = shadowSeed
+      ? await startShadow(ctx, plan, shadowSeed, {
+          imageName: sandboxSnapshot && !dockerMode ? sandboxSnapshot : realised.sandbox?.snapshot,
+          sizeClass: size.class,
+          klass: effectiveClass ?? ctx.attempt.trustClass,
+        })
+      : undefined;
     // Past the last early exit: from here `executeJob` owns the sandbox and destroys it.
     handedOff.add(ctx.attempt.id);
     const res = await executeJob(
@@ -852,6 +928,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
           }
         : undefined,
     ).finally(() => sink?.flush());
+    await shadow?.finish({ state: res.state, outputs: res.outputs });
     return {
       state: res.state,
       ...(res.actExitCode === undefined ? {} : { exitCode: res.actExitCode }),
@@ -1170,6 +1247,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
       }
       let plan: JobPlan;
       let jobKlass: TrustClass | undefined;
+      let needsOutputs: Record<string, Record<string, string>> = {};
       try {
         const root = o.planRoot ? { root: o.planRoot } : {};
         const planned = job.planned ? (JSON.parse(job.planned) as PlannedJob) : undefined;
@@ -1206,6 +1284,9 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
           docker = { image: o.sizes?.dockerJobImage ?? DEFAULT_DOCKER_JOB_IMAGE };
         }
         const needResults = planned ? await needResultsFor(o, ctx, planned) : {};
+        needsOutputs = Object.fromEntries(
+          Object.entries(needResults).map(([id, r]) => [id, { ...(r.outputs ?? {}) }]),
+        );
         const jobPlan = planned
           ? // A whole-workflow job: a generated single-job workflow whose stub need jobs carry the
             // real results and outputs of its dependencies.
@@ -1570,6 +1651,16 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
           [...(jobCache ? [jobCache.secret] : []), ...(jobArtifacts ? [jobArtifacts.token] : [])],
           oidcVars,
           jobKlass,
+          {
+            workflowYaml,
+            needsOutputs,
+            tree: checkout.treeSha,
+            vaultRules: useProxy && ctx.proxy?.vaultRules === true,
+            // A job token with any write scope, or an ID token, is a write the result cache must not skip.
+            tokenWrite:
+              oidcVars !== undefined ||
+              (issued !== undefined && Object.values(issued.permissions).includes("write")),
+          },
         );
       } finally {
         jobCaches.delete(ctx.attempt.id);

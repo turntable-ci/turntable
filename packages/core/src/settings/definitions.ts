@@ -239,6 +239,72 @@ export const schedulesSetting = defineSetting({
   toml: "schedules",
 });
 
+/** The values of `result_cache`; `on` is refused until reuse ships (slice 2 of #870). */
+export const RESULT_CACHE_MODES = ["off", "shadow", "on"] as const;
+export type ResultCacheMode = (typeof RESULT_CACHE_MODES)[number];
+
+export const resultCacheSetting = defineSetting({
+  key: "result_cache",
+  scope: "project",
+  type: z.enum(RESULT_CACHE_MODES),
+  default: "off",
+  role: "admin",
+  // Shadow only records what would have been reused; nothing is reused in this slice.
+  refuse: (v: ResultCacheMode) =>
+    v === "on"
+      ? "result_cache `on` is not available yet: reusing a result needs the shadow results reviewed first (#870). Use `shadow` to record what would be reused."
+      : undefined,
+  mcpEditable: true,
+  description:
+    "Job result cache for this project: `off` (default), `shadow` (compute each job's result key, record whether an earlier successful result of an allowed trust class would have been reused, and compare with the real conclusion; every job still runs) or `on` (reuse a passed result for a job with identical inputs; not available yet).",
+  env: ["TURNTABLE_RESULT_CACHE"],
+  toml: "result_cache",
+});
+
+/** The values of `result_cache_uplift`. */
+export const RESULT_CACHE_UPLIFTS = ["off", "merge_group_to_push"] as const;
+export type ResultCacheUplift = (typeof RESULT_CACHE_UPLIFTS)[number];
+
+export const resultCacheUpliftSetting = defineSetting({
+  key: "result_cache_uplift",
+  scope: "project",
+  type: z.enum(RESULT_CACHE_UPLIFTS),
+  default: "off",
+  role: "owner",
+  instanceAdminOnly: true,
+  strictness: ["merge_group_to_push", "off"],
+  trust: "tighten_only",
+  // It lets a lower class's result satisfy a protected job: a value in an agent's context is not a
+  // human decision.
+  mcpEditable: false,
+  mcpReason:
+    "it lets a merge group's result satisfy the push to a protected ref, so only a person changes it",
+  warning:
+    "A result produced by a merge group (trusted_pr) may then stand in for the protected push of the same tree. The risk is that inputs of the lower class, such as its trust-scoped actions/cache, influence a pass the protected run would have computed itself.",
+  description:
+    "Whether a passed merge_group result may satisfy the following push to a protected ref: `off` (default; the result cache follows the artifact consume rule only) or `merge_group_to_push` (same commit tree and an identical result key; never into release, never from untrusted pull requests).",
+  env: ["TURNTABLE_RESULT_CACHE_UPLIFT"],
+  toml: "result_cache_uplift",
+});
+
+export const RESULT_CACHE_TTL_DAYS_MIN = 1;
+export const RESULT_CACHE_TTL_DAYS_MAX = 30;
+export const RESULT_CACHE_TTL_DAYS_DEFAULT = 14;
+
+export const resultCacheTtlDaysSetting = defineSetting({
+  key: "result_cache_ttl_days",
+  scope: "project",
+  type: z.int().min(RESULT_CACHE_TTL_DAYS_MIN).max(RESULT_CACHE_TTL_DAYS_MAX),
+  default: RESULT_CACHE_TTL_DAYS_DEFAULT,
+  role: "admin",
+  mcpEditable: true,
+  description:
+    "Days a recorded job result stays usable by the result cache (1 to 30). The periodic sweep deletes older entries.",
+  env: ["TURNTABLE_RESULT_CACHE_TTL_DAYS"],
+  envParse: (raw) => (/^\d+$/.test(raw) ? Number(raw) : raw),
+  toml: "result_cache_ttl_days",
+});
+
 /** The values of `checks_mode`; the same three the `projects.checks_mode` column has always held. */
 export const CHECKS_MODE_VALUES = ["off", "shadow", "live"] as const;
 
@@ -782,6 +848,9 @@ export const settingsRegistry = createSettingsRegistry([
   checksModeSetting,
   prApprovalLabelSetting,
   schedulesSetting,
+  resultCacheSetting,
+  resultCacheUpliftSetting,
+  resultCacheTtlDaysSetting,
   runDispatchAgentsSetting,
   approvalPolicySetting,
   schedulingClassSetting,

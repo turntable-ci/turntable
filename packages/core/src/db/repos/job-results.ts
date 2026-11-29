@@ -1,0 +1,248 @@
+// The job result cache's tables (#870, slice 1): successful results and the shadow record of what
+// a lookup would have done. Nothing here reuses a result; the shadow row only records the answer.
+import { and, count, eq, gte, inArray, lt, sql } from "drizzle-orm";
+import type { Db } from "..";
+import * as s from "../schema";
+import type { Scope } from "./scope";
+import { requireProject } from "./scope";
+import { ulid } from "../ulid";
+
+export type JobResultRow = typeof s.jobResults.$inferSelect;
+export type JobResultShadowRow = typeof s.jobResultShadow.$inferSelect;
+
+/** Shadow rows older than this are deleted by the sweep (the report's window is at most 90 days). */
+export const SHADOW_RETENTION_MS = 90 * 86_400_000;
+
+export type JobResultInput = {
+  key: string;
+  keyVersion: number;
+  klass: string;
+  event: string;
+  tree: string;
+  outputs: Record<string, string>;
+  artifactIds: string[];
+  sourceRunId: string;
+  sourceJobId: string;
+  sourceAttempt: number;
+  durationMs: number;
+  /** The key's input document (values of `vars.*` already hashed). */
+  inputs: unknown;
+  now: number;
+  ttlMs: number;
+};
+
+/** Stores a success, replacing the older result of the same key and class. */
+export function putJobResult(db: Db, scope: Scope, i: JobResultInput): Promise<void> {
+  const { projectId } = requireProject(scope);
+  return db.run(async (h) => {
+    const row = {
+      keyVersion: i.keyVersion,
+      event: i.event,
+      tree: i.tree,
+      conclusion: "success",
+      outputs: JSON.stringify(i.outputs),
+      artifactIds: JSON.stringify(i.artifactIds),
+      sourceRunId: i.sourceRunId,
+      sourceJobId: i.sourceJobId,
+      sourceAttempt: i.sourceAttempt,
+      durationMs: Math.max(0, Math.round(i.durationMs)),
+      inputs: JSON.stringify(i.inputs),
+      createdAt: i.now,
+      expiresAt: i.now + i.ttlMs,
+    };
+    await h.orm
+      .insert(s.jobResults)
+      .values({
+        id: ulid(i.now),
+        orgId: scope.orgId,
+        projectId,
+        key: i.key,
+        klass: i.klass,
+        ...row,
+      })
+      .onConflictDoUpdate({
+        target: [s.jobResults.projectId, s.jobResults.key, s.jobResults.klass],
+        set: row,
+      });
+  });
+}
+
+/** Every stored result of a key in this project (at most one per trust class), expired ones too. */
+export function findJobResults(db: Db, scope: Scope, key: string): Promise<JobResultRow[]> {
+  const { projectId } = requireProject(scope);
+  return db.run((h) =>
+    h.orm
+      .select()
+      .from(s.jobResults)
+      .where(
+        and(
+          eq(s.jobResults.orgId, scope.orgId),
+          eq(s.jobResults.projectId, projectId),
+          eq(s.jobResults.key, key),
+        ),
+      ),
+  );
+}
+
+export type ShadowInput = {
+  runId: string;
+  jobId: string;
+  key: string | null;
+  klass: string;
+  eligible: boolean;
+  reason: string | null;
+  wouldHit: boolean;
+  uplift: boolean;
+  source?: { resultId: string; runId: string; jobId: string };
+  now: number;
+};
+
+/** Records the shadow decision for a job; a later attempt of the same job replaces it. */
+export function putShadow(db: Db, scope: Scope, i: ShadowInput): Promise<void> {
+  const { projectId } = requireProject(scope);
+  return db.run(async (h) => {
+    const row = {
+      runId: i.runId,
+      key: i.key,
+      klass: i.klass,
+      eligible: i.eligible ? 1 : 0,
+      reason: i.reason,
+      wouldHit: i.wouldHit ? 1 : 0,
+      uplift: i.uplift ? 1 : 0,
+      sourceResultId: i.source?.resultId ?? null,
+      sourceRunId: i.source?.runId ?? null,
+      sourceJobId: i.source?.jobId ?? null,
+      conclusion: null,
+      durationMs: null,
+      createdAt: i.now,
+      finishedAt: null,
+    };
+    await h.orm
+      .insert(s.jobResultShadow)
+      .values({ id: ulid(i.now), orgId: scope.orgId, projectId, jobId: i.jobId, ...row })
+      .onConflictDoUpdate({ target: [s.jobResultShadow.jobId], set: row });
+  });
+}
+
+/** Writes the job's real conclusion onto its shadow row (no row, no effect). */
+export function finishShadow(
+  db: Db,
+  scope: Scope,
+  jobId: string,
+  o: { conclusion: string; durationMs: number; now: number },
+): Promise<void> {
+  const { projectId } = requireProject(scope);
+  return db.run(async (h) => {
+    await h.orm
+      .update(s.jobResultShadow)
+      .set({
+        conclusion: o.conclusion,
+        durationMs: Math.max(0, Math.round(o.durationMs)),
+        finishedAt: o.now,
+      })
+      .where(
+        and(
+          eq(s.jobResultShadow.orgId, scope.orgId),
+          eq(s.jobResultShadow.projectId, projectId),
+          eq(s.jobResultShadow.jobId, jobId),
+        ),
+      );
+  });
+}
+
+export type ResultCacheReport = {
+  jobs: number;
+  eligible: number;
+  wouldHits: number;
+  upliftHits: number;
+  /** A would-hit whose real conclusion was known and was not success. */
+  falseHits: number;
+  /** A would-hit whose job has not finished yet. */
+  pendingHits: number;
+  /** Ineligible reasons and lookup misses, count by reason. */
+  misses: Record<string, number>;
+  /** Run time of the would-hit jobs that really succeeded: what reuse would have saved. */
+  savedMs: number;
+};
+
+/** Counts the shadow rows created in [from, to). */
+export function resultCacheReport(
+  db: Db,
+  scope: Scope,
+  from: number,
+  to: number,
+): Promise<ResultCacheReport> {
+  const { projectId } = requireProject(scope);
+  return db.run(async (h) => {
+    const t = s.jobResultShadow;
+    const where = and(
+      eq(t.orgId, scope.orgId),
+      eq(t.projectId, projectId),
+      gte(t.createdAt, from),
+      lt(t.createdAt, to),
+    );
+    const [tot] = await h.orm
+      .select({
+        jobs: count(),
+        eligible: sql<number>`coalesce(sum(${t.eligible}), 0)`,
+        hits: sql<number>`coalesce(sum(${t.wouldHit}), 0)`,
+        uplift: sql<number>`coalesce(sum(case when ${t.wouldHit} = 1 then ${t.uplift} else 0 end), 0)`,
+        falseHits: sql<number>`coalesce(sum(case when ${t.wouldHit} = 1 and ${t.conclusion} is not null and ${t.conclusion} <> 'success' then 1 else 0 end), 0)`,
+        pending: sql<number>`coalesce(sum(case when ${t.wouldHit} = 1 and ${t.conclusion} is null then 1 else 0 end), 0)`,
+        savedMs: sql<number>`coalesce(sum(case when ${t.wouldHit} = 1 and ${t.conclusion} = 'success' then ${t.durationMs} else 0 end), 0)`,
+      })
+      .from(t)
+      .where(where);
+    const reasons = await h.orm
+      .select({ reason: t.reason, n: count() })
+      .from(t)
+      .where(and(where, eq(t.wouldHit, 0)))
+      .groupBy(t.reason);
+    const misses: Record<string, number> = {};
+    for (const r of reasons) misses[r.reason ?? "unknown"] = Number(r.n);
+    return {
+      jobs: Number(tot?.jobs ?? 0),
+      eligible: Number(tot?.eligible ?? 0),
+      wouldHits: Number(tot?.hits ?? 0),
+      upliftHits: Number(tot?.uplift ?? 0),
+      falseHits: Number(tot?.falseHits ?? 0),
+      pendingHits: Number(tot?.pending ?? 0),
+      misses,
+      savedMs: Number(tot?.savedMs ?? 0),
+    };
+  });
+}
+
+/** Deletes expired results and old shadow rows, across projects. Returns what it removed. */
+export function sweepJobResults(
+  db: Db,
+  now: number,
+): Promise<{ results: number; shadows: number }> {
+  return db.run(async (h) => {
+    const dead = await h.orm
+      .select({ id: s.jobResults.id })
+      .from(s.jobResults)
+      .where(lt(s.jobResults.expiresAt, now))
+      .limit(1000);
+    if (dead.length > 0)
+      await h.orm.delete(s.jobResults).where(
+        inArray(
+          s.jobResults.id,
+          dead.map((d) => d.id),
+        ),
+      );
+    const old = await h.orm
+      .select({ id: s.jobResultShadow.id })
+      .from(s.jobResultShadow)
+      .where(lt(s.jobResultShadow.createdAt, now - SHADOW_RETENTION_MS))
+      .limit(1000);
+    if (old.length > 0)
+      await h.orm.delete(s.jobResultShadow).where(
+        inArray(
+          s.jobResultShadow.id,
+          old.map((d) => d.id),
+        ),
+      );
+    return { results: dead.length, shadows: old.length };
+  });
+}

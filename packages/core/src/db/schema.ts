@@ -64,3 +64,5 @@ export const githubIdentities = (DIALECT === "pg" ? pg.githubIdentities : sqlite
 export const loginStates = (DIALECT === "pg" ? pg.loginStates : sqlite.loginStates) as unknown as typeof sqlite.loginStates;
 export const webSessions = (DIALECT === "pg" ? pg.webSessions : sqlite.webSessions) as unknown as typeof sqlite.webSessions;
 export const memberInvites = (DIALECT === "pg" ? pg.memberInvites : sqlite.memberInvites) as unknown as typeof sqlite.memberInvites;
+export const jobResults = (DIALECT === "pg" ? pg.jobResults : sqlite.jobResults) as unknown as typeof sqlite.jobResults;
+export const jobResultShadow = (DIALECT === "pg" ? pg.jobResultShadow : sqlite.jobResultShadow) as unknown as typeof sqlite.jobResultShadow;
