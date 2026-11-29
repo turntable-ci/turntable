@@ -1149,7 +1149,7 @@ export async function pollRepo(deps: IngestDeps, cfg: PollRepoConfig): Promise<I
             : c.event;
     const key = { repo, workflowPath: cfg.workflow, event: seenEvent, sha: c.sha };
     if (await pollSeen(deps.db, scope, key)) continue;
-    const used = await countPolledSince(deps.db, scope, repo, now - 3_600_000);
+    const used = await countPolledSince(deps.db, scope, repo, cfg.workflow, now - 3_600_000);
     // `used` already includes what this poll created (the marker commits with the run).
     // A pull request that may be held for approval is judged after its class is known: held
     // runs have their own cap and must not eat this one.

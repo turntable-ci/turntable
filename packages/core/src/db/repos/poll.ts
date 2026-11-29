@@ -248,11 +248,15 @@ export function createPolledRun(
   });
 }
 
-/** Runs the poller created for a repo since `since` (epoch ms): the per-hour cap counts these. */
+/**
+ * Runs the poller created for one workflow of a repo since `since` (epoch ms): the per-hour cap
+ * of that poll entry counts these. Other workflows of the repo have their own entries and caps.
+ */
 export function countPolledSince(
   db: Db,
   scope: Scope,
   repo: string,
+  workflowPath: string,
   since: number,
 ): Promise<number> {
   return db.run(async (h) => {
@@ -268,6 +272,7 @@ export function countPolledSince(
             scope,
             SEEN_COLS,
             eq(s.pollSeen.repo, repo.toLowerCase()),
+            eq(s.pollSeen.workflowPath, workflowPath),
             gte(s.pollSeen.createdAt, since),
           ),
           // Pushes always count. A pull request counts only when its run is classified and not

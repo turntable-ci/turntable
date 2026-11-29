@@ -231,13 +231,13 @@ describe("move_repo_binding", () => {
       now: 1_800_000_000_000,
     });
     expect(seed).toBeDefined();
-    expect(await countPolledSince(db, scopeA, "acme/api", 0)).toBe(2);
+    expect(await countPolledSince(db, scopeA, "acme/api", ".github/workflows/ci.yml", 0)).toBe(2);
     expect((await move()).ok).toBe(true);
     // The old run is not counted for the new org (the marker has no matching run), and the
     // old org's own rows are untouched.
     // Only the push marker counts for the new org; the old org's PR run would have added one.
-    expect(await countPolledSince(db, scopeB, "acme/api", 0)).toBe(1);
-    expect(await countPolledSince(db, scopeA, "acme/api", 0)).toBe(2);
+    expect(await countPolledSince(db, scopeB, "acme/api", ".github/workflows/ci.yml", 0)).toBe(1);
+    expect(await countPolledSince(db, scopeA, "acme/api", ".github/workflows/ci.yml", 0)).toBe(2);
     const moved = await db.run((h) =>
       h.orm.select().from(schema.pollSeen).where(eq(schema.pollSeen.orgId, orgB.id)),
     );

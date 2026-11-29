@@ -193,6 +193,7 @@ export const pollConfigSchema = z
             maxNewPrsPerPoll: z.int().min(1).max(100).default(5),
             /** Most runs of this repo that may wait for approval at once. */
             maxWaitingRuns: z.int().min(1).max(500).default(20),
+            /** Most runs per hour of this entry's workflow (counted per entry, not per repo). */
             maxRunsPerHour: z.int().min(1).max(1000).default(30),
             /** Non-secret `vars.*` for this repo's workflows. */
             vars: varsSchema.optional(),

@@ -5,6 +5,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import {
   claimNextAttempt,
+  createPolledRun,
   ensureLocalTenant,
   listRuns,
   openDatabase,
@@ -196,6 +197,35 @@ describe("one repository, two workflows", () => {
         `acme/web|${RELEASE_PATH}|tag:v1.2.3|${sha}`,
       ].sort(),
     );
+  });
+
+  test("maxRunsPerHour is per entry: a busy ci.yml does not starve release.yml (#848)", async () => {
+    const w = world({ ciExtra: { maxRunsPerHour: 30 }, releaseExtra: { maxRunsPerHour: 4 } });
+    await w.pollBoth(); // baseline: the ci push marker, and an established ruleset
+    for (let i = 0; i < 30; i++) {
+      await createPolledRun(db, scope, {
+        repo: "acme/web",
+        run: {
+          workflowPath: CI_PATH,
+          event: "push",
+          ref: "refs/heads/main",
+          sha: (i + 1).toString(16).padStart(40, "0"),
+        },
+        jobs: [],
+        provider: "docker",
+        now,
+      });
+    }
+    now += 1_000;
+    w.gh.state.tags.set("v1.2.3", { sha: SHA("a") });
+    const rel = await w.pollEntry(1);
+    expect(rel.refused.map((r) => r.reason)).not.toContain("hourly run cap reached");
+    expect((await byWorkflow(RELEASE_PATH)).map((r) => r.ref)).toEqual(["refs/tags/v1.2.3"]);
+    // ci.yml's own count is over its cap of 30.
+    w.gh.state.head = { sha: SHA("d"), message: "next", login: "octocat" };
+    now += 61_000;
+    const ci = await w.pollEntry(0);
+    expect(ci.refused.map((r) => r.reason)).toContain("hourly run cap reached");
   });
 
   test("the project's max_concurrent cap is shared by the runs of both workflows", async () => {

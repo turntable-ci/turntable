@@ -317,7 +317,8 @@ export async function dispatchWorkflow(
       throw new DispatchError("rate_limited", "too many runs are waiting for approval");
     }
   } else if (
-    (await countPolledSince(deps.db, scopeOnly, repo, now - 3_600_000)) >= cfg.maxRunsPerHour
+    (await countPolledSince(deps.db, scopeOnly, repo, req.workflow, now - 3_600_000)) >=
+    cfg.maxRunsPerHour
   ) {
     throw new DispatchError("rate_limited", "hourly run cap reached");
   }

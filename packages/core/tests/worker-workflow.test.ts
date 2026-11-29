@@ -1717,7 +1717,7 @@ jobs:
     const cfg = APPROVAL_CFG({ maxRunsPerHour: 2, maxNewPrsPerPoll: 12 });
     await ingestAs(gh, cfg);
     const { countPolledSince } = await import("../src/db");
-    expect(await countPolledSince(db, scope, "acme/web", 0)).toBe(1); // the push only
+    expect(await countPolledSince(db, scope, "acme/web", ".github/workflows/ci.yml", 0)).toBe(1); // the push only
     gh.state.head = { sha: SHA("b"), message: "next", login: "octocat" };
     const res = await ingestAs(gh, cfg);
     expect(res.refused.map((r) => r.reason)).not.toContain("hourly run cap reached");
