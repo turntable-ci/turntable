@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import type { FleetSandbox, Provider, ReapGuard } from "@turntable/provider-sdk";
 import { createAttempt, createJob, type Db } from "../src/db";
+import { listEvents } from "../src/db/repos/events";
 import * as s from "../src/db/schema";
 import {
   AGE_SLACK_MS,
@@ -337,6 +338,39 @@ describe("modes, bounds and the alert", () => {
     expect(fleet.listCalls).toBe(1);
     clock += 2000;
     expect((await r.tick()).actions.length).toBe(2);
+  });
+
+  test("the alert lands in each org's event feed, once, with counts by reason", async () => {
+    const done = await attempt("failure", { finishedAt: clock - 2 * FINISHED_GRACE_MS });
+    fleet.add("sbx-done", { attempt: done });
+    fleet.add("sbx-err", { state: "error" }); // no attempt, so no org: log only
+    const r = reaper();
+    expect((await r.tick()).alerted).toBe(true);
+    const evs = await listEvents(
+      db,
+      { orgId: a.scope.orgId },
+      {
+        after: 0,
+        limit: 50,
+        types: ["infra.sandbox_reaped"],
+      },
+    );
+    expect(evs).toHaveLength(1);
+    expect(evs[0]!.runId).toBeNull();
+    expect(JSON.parse(evs[0]!.payload)).toMatchObject({
+      deleted: 1,
+      by_reason: { attempt_finished: 1 },
+    });
+    clock += 5000;
+    fleet.add("sbx-err2", { state: "error" });
+    expect((await r.tick()).alerted).toBe(false);
+    expect(
+      await listEvents(
+        db,
+        { orgId: a.scope.orgId },
+        { after: 0, limit: 50, types: ["infra.sandbox_reaped"] },
+      ),
+    ).toHaveLength(1);
   });
 
   test("one alert per hour, with counts by reason", async () => {

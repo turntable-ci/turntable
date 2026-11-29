@@ -6,6 +6,7 @@
 // tick does nothing and tries again next time.
 import { type JobAttempt, listAttemptsByIds, listAttemptsBySandboxIds } from "../db/repos";
 import type { Db } from "../db";
+import { appendEvent } from "../db/repos/events";
 import type { FleetSandbox, Provider, ReapGuard } from "@turntable/provider-sdk";
 import { ATTEMPT_LABEL, INSTANCE_LABEL } from "./sandbox-labels";
 import type { ProviderResolver } from "./types";
@@ -44,8 +45,6 @@ export const UNKNOWN_GRACE_MS = 15 * 60_000;
 export const LEASE_LAPSE_MS = 15 * 60_000;
 /** Slack past the ttl (job cap plus grace) before a sandbox counts as over age. */
 export const AGE_SLACK_MS = 5 * 60_000;
-/** Age cap for a sandbox whose attempt recorded no ttl. */
-export const DEFAULT_MAX_AGE_MS = 6 * 3_600_000;
 export const ALERT_EVERY_MS = 3_600_000;
 export const DEFAULT_MAX_DELETES = 25;
 
@@ -54,7 +53,9 @@ export type ReapDecision = { reason: ReapReason; guard: ReapGuard };
 /**
  * Why a sandbox should go, or undefined to leave it. Pure. `attempt` is the attempt that owns it
  * (by label, else by recorded sandbox id); a running attempt with a live lease is never reaped for
- * its owner or its age, so an adopted (re-attached, #788) exec is safe while it runs.
+ * its owner or its age, so an adopted (re-attached, #788) exec is safe while it runs. A hung
+ * attempt that keeps its lease therefore keeps its sandbox past cap plus grace: the provider's own
+ * auto-stop (the ttl) is the backstop for that case, not the reaper.
  *
  * `ours` is whether the sandbox carries this instance's id. Only then do the owner-based reasons
  * and the age reasons apply. One with our fleet label but no instance label (made before the
@@ -123,6 +124,8 @@ export type ReaperAlert = {
   deleted: number;
   byReason: Partial<Record<ReapReason, number>>;
   sinceMs: number;
+  /** Deletions of sandboxes whose attempt (and so org) is known, by org id. */
+  byOrg: Record<string, Partial<Record<ReapReason, number>>>;
 };
 
 export type ReapTickReport = {
@@ -167,6 +170,7 @@ export function createSandboxReaper(o: {
   let pending: Partial<Record<ReapReason, number>> = {};
   let pendingTotal = 0;
   let pendingSince = 0;
+  let pendingByOrg: Record<string, Partial<Record<ReapReason, number>>> = {};
   const empty = (): ReapTickReport => ({
     mode: o.mode,
     listed: 0,
@@ -234,6 +238,10 @@ export function createSandboxReaper(o: {
         if (pendingTotal === 0) pendingSince = t;
         pending[d.reason] = (pending[d.reason] ?? 0) + 1;
         pendingTotal++;
+        if (attempt) {
+          const m = (pendingByOrg[attempt.orgId] ??= {});
+          m[d.reason] = (m[d.reason] ?? 0) + 1;
+        }
       } catch (err) {
         report.failed++;
         log(`sandbox reaper: could not delete ${sb.id} (${d.reason}): ${String(err)}`);
@@ -263,6 +271,7 @@ export function createSandboxReaper(o: {
           deleted: pendingTotal,
           byReason: pending,
           sinceMs: t - pendingSince,
+          byOrg: pendingByOrg,
         };
         const counts = Object.entries(pending)
           .map(([k, v]) => `${k}=${v}`)
@@ -273,7 +282,28 @@ export function createSandboxReaper(o: {
         } catch (err) {
           log(`sandbox reaper: alert hook failed: ${String(err)}`);
         }
+        // The event feed: one org-level event per org whose sandboxes went (those with no known
+        // attempt belong to no org and are only in the log).
+        for (const [orgId, byReason] of Object.entries(alert.byOrg)) {
+          try {
+            await appendEvent(
+              o.db,
+              { orgId },
+              {
+                type: "infra.sandbox_reaped",
+                payload: {
+                  deleted: Object.values(byReason).reduce((a, b) => a + b, 0),
+                  by_reason: byReason,
+                  since_ms: alert.sinceMs,
+                },
+              },
+            );
+          } catch (err) {
+            log(`sandbox reaper: could not record the event for ${orgId}: ${String(err)}`);
+          }
+        }
         lastAlert = t;
+        pendingByOrg = {};
         pending = {};
         pendingTotal = 0;
         report.alerted = true;

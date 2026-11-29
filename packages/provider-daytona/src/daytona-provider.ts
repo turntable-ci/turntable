@@ -1216,8 +1216,9 @@ export class DaytonaProvider implements Provider {
 
     const minutes = Math.ceil(ttlSeconds / 60);
     // Auto-stop is the backstop that ends an abandoned sandbox (#863): 0 means "never", so it is
-    // refused, and it never outlasts the job's cap plus grace (the ttl the caller computed).
-    if (!Number.isInteger(minutes) || minutes < 1 || minutes * 60 >= ttlSeconds + 60) {
+    // refused (the ttl is a positive integer, checked above, so minutes is at least 1), and it
+    // never outlasts the job's cap plus grace (the ttl the caller computed).
+    if (minutes < 1) {
       throw new SpecError("refusing a sandbox with no auto-stop (auto-stop 0 never stops)");
     }
     const body: Record<string, unknown> = {
@@ -1580,7 +1581,8 @@ export class DaytonaProvider implements Provider {
       labels: s.labels ?? {},
       createdAt,
       state: (s.state ?? "unknown").toLowerCase(),
-      stateSince: Number.isFinite(updated) ? updated : createdAt,
+      // Unknown state time: never counts as stuck (a long-lived sandbox must not look stuck).
+      stateSince: Number.isFinite(updated) ? updated : Number.POSITIVE_INFINITY,
     };
   }
 
