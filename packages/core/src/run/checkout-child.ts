@@ -180,7 +180,7 @@ export interface CheckoutConfig {
 export const DEFAULT_CHECKOUT_CONFIG: CheckoutConfig = {
   timeoutMs: 300_000,
   memoryMb: 1536,
-  concurrency: 2,
+  concurrency: 4,
   limits: {},
 };
 
