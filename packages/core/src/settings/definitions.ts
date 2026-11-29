@@ -520,6 +520,23 @@ export const defaultProjectMaxConcurrentSetting = defineSetting({
   toml: "default_project_max_concurrent",
 });
 
+/** Default of the new-run reserve (#821). */
+export const DEFAULT_RESERVED_SLOTS_NEW_RUNS = 1;
+/** A project's effective cap must be at least this for the reserve to hold a slot idle. */
+export const RESERVE_MIN_CAP = 4;
+
+export const reservedSlotsNewRunsSetting = defineSetting({
+  key: "reserved_slots_new_runs",
+  scope: "project",
+  type: z.int().min(0).max(1000),
+  default: DEFAULT_RESERVED_SLOTS_NEW_RUNS,
+  role: "admin",
+  mcpEditable: true,
+  description:
+    "How many of the project's slots are kept for runs not yet being served (a run with no attempt running in the project), so a new run's first job does not wait behind a full run. Only a project whose effective cap (the lowest of its `max_concurrent`, the per-org cap and the org's concurrency quota) is 4 or more holds a reserve; below that, claims are plain first come, first served. Always leaves at least one slot to the others. 0 turns the reserve off.",
+  toml: "reserved_slots_new_runs",
+});
+
 /** Sandbox limits (#661): the scheduler's two caps and the Daytona provider's two. */
 export const DEFAULT_GLOBAL_CAP = 4;
 export const DEFAULT_ORG_CAP = 2;
@@ -752,6 +769,7 @@ export const settingsRegistry = createSettingsRegistry([
   runDispatchAgentsSetting,
   approvalPolicySetting,
   schedulingClassSetting,
+  reservedSlotsNewRunsSetting,
   preemptMaxPerJobSetting,
   preemptWindowMinutesSetting,
   drainTimeoutSecondsSetting,

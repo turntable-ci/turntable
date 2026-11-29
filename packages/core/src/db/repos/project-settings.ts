@@ -3,6 +3,7 @@
 // read and write is scoped to the org and project.
 import { and, eq, isNotNull } from "drizzle-orm";
 import type { Db } from "..";
+import { DEFAULT_RESERVED_SLOTS_NEW_RUNS } from "../../settings/definitions";
 import * as s from "../schema";
 import { UNTRUSTED_RUN_APPROVALS, type UntrustedRunApproval } from "../schema";
 import { getStoredSetting, putStoredSetting } from "./settings";
@@ -144,6 +145,17 @@ export async function projectsWithCaps(db: Db): Promise<Map<string, number>> {
   });
 }
 
+/** Ids of the projects that have at least one queued attempt. Instance-level, like `projectsWithCaps`. */
+export async function projectsWithQueued(db: Db): Promise<Set<string>> {
+  return db.run(async (h) => {
+    const rows = await h.orm
+      .selectDistinct({ id: s.jobAttempts.projectId })
+      .from(s.jobAttempts)
+      .where(eq(s.jobAttempts.state, "queued"));
+    return new Set(rows.map((r) => r.id));
+  });
+}
+
 /** The scheduling class setting's key and the one non-default value. Mirrors `settings/definitions.ts`. */
 const SCHEDULING_CLASS_KEY = "scheduling_class";
 
@@ -166,4 +178,44 @@ export async function allProjectRefs(db: Db): Promise<{ id: string; orgId: strin
   return db.run((h) =>
     h.orm.select({ id: s.projects.id, orgId: s.projects.orgId }).from(s.projects),
   );
+}
+
+/**
+ * Per-project reserve for runs not yet being served (#821): the stored `reserved_slots_new_runs`
+ * of each project that has one. The default mirrors `settings/definitions.ts`; an unreadable value
+ * is skipped.
+ */
+export async function reservePolicies(db: Db): Promise<Map<string, number>> {
+  const rows = await db.run((h) =>
+    h.orm
+      .select({ id: s.settings.scopeId, value: s.settings.value })
+      .from(s.settings)
+      .where(
+        and(eq(s.settings.scopeKind, "project"), eq(s.settings.key, "reserved_slots_new_runs")),
+      ),
+  );
+  const out = new Map<string, number>();
+  for (const r of rows) {
+    try {
+      const v: unknown = JSON.parse(r.value);
+      if (typeof v === "number" && Number.isSafeInteger(v) && v >= 0) out.set(r.id, v);
+    } catch {
+      // keep the default
+    }
+  }
+  return out;
+}
+
+/** The default slot count, for a project with no stored value. */
+export const defaultReserve = DEFAULT_RESERVED_SLOTS_NEW_RUNS;
+
+/** Org id of each project that has a cap. */
+export async function cappedProjectOrgs(db: Db): Promise<Map<string, string>> {
+  const rows = await db.run((h) =>
+    h.orm
+      .select({ id: s.projects.id, orgId: s.projects.orgId })
+      .from(s.projects)
+      .where(isNotNull(s.projects.maxConcurrent)),
+  );
+  return new Map(rows.map((r) => [r.id, r.orgId]));
 }

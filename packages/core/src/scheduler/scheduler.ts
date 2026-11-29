@@ -3,6 +3,11 @@ import { type InfraKind, isRetryableInfra, retryableAfterSteps } from "@turntabl
 import { type Db, onAttemptsCancelled } from "../db";
 import {
   addCut,
+  allProjectRefs,
+  getOrgById,
+  getProject,
+  projectsWithCaps,
+  projectsWithQueued,
   appendLogFenced,
   type Claim,
   claimNextAttempt,
@@ -37,7 +42,11 @@ import {
 import { type NetworkHealth, processNetwork } from "../network";
 import { effectiveChecksMode } from "../ops/setting-guard";
 import { ambientSettings } from "../settings/ambient";
-import { preemptMaxPerJobSetting, preemptWindowMinutesSetting } from "../settings/definitions";
+import {
+  preemptMaxPerJobSetting,
+  preemptWindowMinutesSetting,
+  reservedSlotsNewRunsSetting,
+} from "../settings/definitions";
 import { LiveLimits } from "./live-limits";
 import { resolveSetting, type SettingsRuntime } from "../settings/resolve";
 import { type ErrorDetail, errorDetailOf } from "./error-detail";
@@ -270,6 +279,45 @@ export class Scheduler {
     return value;
   }
 
+  #reserve: { at: number; value: Map<string, number> } | undefined;
+
+  /**
+   * The new-run reserve (#821) of each project with a cap, resolved through the settings so a
+   * TOML value applies as it is shown. Kept a few seconds.
+   */
+  async #reserveSlots(now: number): Promise<Map<string, number>> {
+    if (this.#reserve && Math.abs(now - this.#reserve.at) < 5_000) return this.#reserve.value;
+    const rt = this.#o.settings ?? ambientSettings();
+    const db = this.#o.db;
+    const value = new Map<string, number>();
+    // Only projects with queued work can hold a reserve; an empty queue costs one query.
+    const queued = await projectsWithQueued(db);
+    if (queued.size === 0) {
+      this.#reserve = { at: now, value };
+      return value;
+    }
+    const refs = new Map((await allProjectRefs(db)).map((r) => [r.id, r.orgId]));
+    for (const projectId of (await projectsWithCaps(db)).keys()) {
+      if (!queued.has(projectId)) continue;
+      const orgId = refs.get(projectId);
+      if (!orgId) continue;
+      const org = await getOrgById(db, orgId);
+      const project = await getProject(db, { orgId, projectId }, projectId);
+      const subject = {
+        orgId,
+        projectId,
+        ...(org ? { orgSlug: org.slug } : {}),
+        ...(project ? { projectSlug: project.slug } : {}),
+      };
+      value.set(
+        projectId,
+        (await resolveSetting(rt, db, reservedSlotsNewRunsSetting.key, subject)).value as number,
+      );
+    }
+    this.#reserve = { at: now, value };
+    return value;
+  }
+
   /** Attempts this worker is running right now. */
   get activeCount(): number {
     return this.#active.size;
@@ -303,6 +351,7 @@ export class Scheduler {
         leaseMs: this.#o.leaseMs,
         now,
         preemptLimit: await this.#preemptLimit(now),
+        reserve: await this.#reserveSlots(now),
         globalCap: this.#o.globalCap ?? live.globalCap,
         perOrgCap: this.#o.perOrgCap ?? live.orgCap,
         quotaCacheMs: 5_000,
