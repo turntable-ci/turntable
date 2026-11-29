@@ -58,6 +58,12 @@ export function loadProviderConfig(path: string | undefined): Record<string, unk
 
 const DOCKER_KEYS = new Set(["docker", "maxFileBytes", "runtime"]);
 
+type ProviderLimits = () => {
+  maxLive?: number | undefined;
+  cpuLimit?: number | undefined;
+  createConcurrency?: number | undefined;
+};
+
 /**
  * Builds the provider named on the command line. It codes against the provider-sdk `Provider`
  * interface only, so the worker never knows which one it has.
@@ -69,7 +75,7 @@ export function createProvider(
     hosted?: boolean;
     pins?: readonly PluginPin[];
     /** Limits read at each sandbox create (#661); the Daytona provider uses them. */
-    limits?: () => { maxLive?: number | undefined; cpuLimit?: number | undefined };
+    limits?: ProviderLimits;
   } = {},
 ): Provider {
   if (!isProviderName(name)) {
@@ -91,7 +97,7 @@ export function createProvider(
 function build(
   name: ProviderName,
   config: Record<string, unknown>,
-  limits?: () => { maxLive?: number | undefined; cpuLimit?: number | undefined },
+  limits?: ProviderLimits,
 ): Provider {
   switch (name) {
     case "docker": {
@@ -118,6 +124,7 @@ const DAYTONA_KEYS = new Set([
   "apiKeyFile",
   "apiKeyEnv",
   "maxLive",
+  "createConcurrency",
   "snapshot",
   "target",
   "ttlSeconds",
@@ -233,10 +240,7 @@ function ownerCiPreflightOf(v: unknown): OwnerCiPreflight | false | undefined {
  * prefix come from `fleet` (default `longshore-dev`), the 30 minute backstops, the owner-CI preflight and the ceiling of 10 live
  * sandboxes (the default is 2) are fixed in the provider and cannot be configured away.
  */
-function createDaytona(
-  config: Record<string, unknown>,
-  limits?: () => { maxLive?: number | undefined; cpuLimit?: number | undefined },
-): Provider {
+function createDaytona(config: Record<string, unknown>, limits?: ProviderLimits): Provider {
   const unknown = Object.keys(config).filter((k) => !DAYTONA_KEYS.has(k));
   if (unknown.length > 0) {
     throw new Error(
@@ -267,6 +271,7 @@ function createDaytona(
   const fleet = str(config, "fleet");
   if (fleet !== undefined) parseFleetName(fleet);
   const maxLive = int(config, "maxLive", 1, HARD_MAX_LIVE);
+  const createConcurrency = int(config, "createConcurrency", 1, 64);
   const ttl = int(config, "ttlSeconds", 60, 1800);
   const wait = int(config, "capacityWaitSeconds", 1, 3600);
   const createTimeout = int(config, "createTimeoutSeconds", 10, 1800);
@@ -277,6 +282,7 @@ function createDaytona(
     ...(target ? { target } : {}),
     ...(fleet ? { fleet } : {}),
     ...(maxLive !== undefined ? { maxLive } : {}),
+    ...(createConcurrency !== undefined ? { createConcurrency } : {}),
     ...(wait !== undefined ? { capacityWaitMs: wait * 1000 } : {}),
     ...(createTimeout !== undefined ? { createTimeoutMs: createTimeout * 1000 } : {}),
     // The scheduler asks for job timeout plus slack, usually past 30 minutes: clamp instead of

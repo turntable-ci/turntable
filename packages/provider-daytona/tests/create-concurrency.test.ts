@@ -69,9 +69,55 @@ describe("create concurrency", () => {
     expect(slow.peak()).toBe(3);
   });
 
-  test("createConcurrency outside 1 to 64 is refused", async () => {
-    await expect(make({ createConcurrency: 0 }).create(spec("x"))).rejects.toThrow(RangeError);
-    await expect(make({ createConcurrency: 65 }).create(spec("x"))).rejects.toThrow(RangeError);
+  test("createConcurrency outside 1 to 64 is refused at construction", () => {
+    expect(() => make({ createConcurrency: 0 })).toThrow(RangeError);
+    expect(() => make({ createConcurrency: 65 })).toThrow(RangeError);
+  });
+
+  test("a bad live createConcurrency is ignored, not thrown inside a create", async () => {
+    const p = make({
+      ownerCiPreflight: false,
+      createConcurrency: 2,
+      limits: () => ({ createConcurrency: 999 }),
+    });
+    const made = await Promise.all(Array.from({ length: 4 }, (_, i) => p.create(spec(`j${i}`))));
+    expect(made).toHaveLength(4);
+  });
+
+  test("an empty account still holds creates in flight to the CPU guard", async () => {
+    mock.usage.rows = [row(0)];
+    const slow = slowCreates(40);
+    // No sandbox yet to learn the org id from: 2 vCPU each against a limit of 4 allows two at once.
+    const p = make({
+      fetch: slow.fetch,
+      ownerCiPreflight: { cpuLimit: 4 },
+      capacityWaitMs: 30_000,
+    });
+    const made = await Promise.all(Array.from({ length: 8 }, (_, i) => p.create(spec(`j${i}`, 2))));
+    expect(made).toHaveLength(8);
+    expect(slow.peak()).toBeLessThanOrEqual(2);
+  });
+
+  test("a created sandbox does not hold its live slot through setup", async () => {
+    let setupGate = true;
+    const posts: number[] = [];
+    const t0 = Date.now();
+    const f = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      if (init?.method === "POST" && String(input).endsWith("/api/sandbox")) {
+        posts.push(Date.now() - t0);
+      }
+      if (String(input).includes("/process/execute") && setupGate) await Bun.sleep(400);
+      return fetch(input, init);
+    }) as typeof fetch;
+    const p = make({ fetch: f, ownerCiPreflight: false, maxLive: 2, capacityWaitMs: 5_000 });
+    const a = p.create(spec("a"));
+    await Bun.sleep(100);
+    setupGate = false;
+    await p.create(spec("b"));
+    await a;
+    // b needed a slot: it got one while a was still in setup, so it did not wait for a to finish.
+    expect(posts).toHaveLength(2);
+    expect(posts[1]! - posts[0]!).toBeLessThan(300);
   });
 
   test("the live limits hook overrides the option", async () => {

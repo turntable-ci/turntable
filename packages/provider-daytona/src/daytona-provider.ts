@@ -240,6 +240,8 @@ type OrgRoom =
       ok: false;
       resource: "cpu" | "disk" | "memory";
       used: number;
+      /** What creates in flight hold on top of `used`. */
+      held: number;
       limit: number;
       need: number;
       unit: string;
@@ -290,6 +292,10 @@ export class DaytonaProvider implements Provider {
   private readonly reservations = new Map<number, SandboxNeed>();
   /** Creates waiting on capacity, by ticket, with when each began to wait (FIFO guard). */
   private readonly blocked = new Map<number, number>();
+  /** Tickets whose sandbox exists: it counts in `ownLive` now, so its live slot is not held twice. */
+  private readonly madeLive = new Set<number>();
+  /** When each create first began to wait on capacity: kept across quota retries (starvation). */
+  private readonly waitSince = new Map<number, number>();
   private nextTicket = 1;
   /** Bumped on every reservation change, so a capacity reading can tell it went stale. */
   private reservationVersion = 0;
@@ -307,9 +313,17 @@ export class DaytonaProvider implements Provider {
 
   /** Most creates in flight at once: the live limit, else the option, else the default. */
   private get createConcurrency(): number {
-    return clampCreateConcurrency(
-      this.opts.limits?.().createConcurrency ?? this.opts.createConcurrency,
-    );
+    const live = this.opts.limits?.().createConcurrency;
+    // A bad live value never throws (it would fail a create that worked): use the option.
+    if (
+      live !== undefined &&
+      Number.isInteger(live) &&
+      live >= 1 &&
+      live <= MAX_CREATE_CONCURRENCY
+    ) {
+      return live;
+    }
+    return clampCreateConcurrency(this.opts.createConcurrency);
   }
 
   /** The org CPU limit now: the live limit, else `ownerCiPreflight.cpuLimit`, else the default. */
@@ -330,6 +344,7 @@ export class DaytonaProvider implements Provider {
     this.runId = opts.runId ?? crypto.randomUUID().replaceAll("-", "").slice(0, 16);
     this.fleet = makeFleet(opts.fleet);
     this.staticMaxLive = clampMaxLive(opts.maxLive);
+    clampCreateConcurrency(opts.createConcurrency); // a bad option fails here, not at the first create
     const ttl = opts.maxTtlSeconds ?? MAX_TTL_SECONDS;
     if (!Number.isInteger(ttl) || ttl < 60 || ttl > MAX_TTL_SECONDS) {
       throw new RangeError(`maxTtlSeconds must be 60 to ${MAX_TTL_SECONDS}`);
@@ -660,8 +675,44 @@ export class DaytonaProvider implements Provider {
       this.orgId = first.items?.find((s) => s.organizationId)?.organizationId;
     }
     // Nothing to learn the org from: an empty account has nobody else in it. The first sandbox we
-    // create tells us the org id for the next create.
+    // create tells us the org id for the next create. Creates in flight still count against the
+    // limits, as if usage were 0.
     if (this.orgId === undefined) {
+      const diskCap = o?.diskLimitGiB;
+      const memCap = o?.memLimitGiB;
+      if (held.cpu + need.cpu > limit) {
+        return {
+          ok: false,
+          resource: "cpu",
+          used: 0,
+          held: held.cpu,
+          limit,
+          need: need.cpu,
+          unit: "vCPU",
+        };
+      }
+      if (diskCap !== undefined && held.diskGiB + need.diskGiB > diskCap) {
+        return {
+          ok: false,
+          resource: "disk",
+          used: 0,
+          held: held.diskGiB,
+          limit: diskCap,
+          need: need.diskGiB,
+          unit: "GiB disk",
+        };
+      }
+      if (memCap !== undefined && held.memGiB + need.memGiB > memCap) {
+        return {
+          ok: false,
+          resource: "memory",
+          used: 0,
+          held: held.memGiB,
+          limit: memCap,
+          need: need.memGiB,
+          unit: "GiB memory",
+        };
+      }
       if (!this.warnedNoOrg) {
         this.warnedNoOrg = true;
         this.opts.log?.(
@@ -701,7 +752,15 @@ export class DaytonaProvider implements Provider {
     );
     if (u.cpu === undefined) throw new InfraError("Daytona usage reply has no CPU reading");
     if (u.cpu + held.cpu + need.cpu > limit) {
-      return { ok: false, resource: "cpu", used: u.cpu, limit, need: need.cpu, unit: "vCPU" };
+      return {
+        ok: false,
+        resource: "cpu",
+        used: u.cpu,
+        held: held.cpu,
+        limit,
+        need: need.cpu,
+        unit: "vCPU",
+      };
     }
     // Disk and memory: the configured limit, else the quota the reply reports, else not checked.
     // A reading the reply does not carry is skipped, never taken for room or for full.
@@ -726,6 +785,7 @@ export class DaytonaProvider implements Provider {
         ok: false,
         resource: "disk",
         used: u.disk,
+        held: held.diskGiB,
         limit: diskLimit,
         need: need.diskGiB,
         unit: "GiB disk",
@@ -740,6 +800,7 @@ export class DaytonaProvider implements Provider {
         ok: false,
         resource: "memory",
         used: u.mem,
+        held: held.memGiB,
         limit: memLimit,
         need: need.memGiB,
         unit: "GiB memory",
@@ -756,7 +817,7 @@ export class DaytonaProvider implements Provider {
       sum.cpu += n.cpu;
       sum.memGiB += n.memGiB;
       sum.diskGiB += n.diskGiB;
-      sum.count++;
+      if (!this.madeLive.has(t)) sum.count++;
     }
     return sum;
   }
@@ -779,29 +840,29 @@ export class DaytonaProvider implements Provider {
           this.foreignLive(),
           this.orgRoom(need, held),
         ]);
-        // A reservation changed while we read: the reading is stale, judge again at once.
-        if (version !== this.reservationVersion) continue;
+        // A reservation changed while we read: the reading is stale, judge again at once (unless
+        // the wait is over: then fall through to the verdict, which never reserves on a stale one).
+        const stale = version !== this.reservationVersion;
+        if (stale && this.now() < deadline) continue;
         const ownTotal = own + held.count;
         const roomOk = room.ok;
         // An older create that has waited too long goes first: no starving a large one.
         const barred = this.olderStarved(ticket);
-        if (ownTotal < this.maxLive && foreign < foreignAt && roomOk && !barred) {
+        if (!stale && ownTotal < this.maxLive && foreign < foreignAt && roomOk && !barred) {
           this.reservations.set(ticket, need);
           this.reservationVersion++;
           return;
         }
-        if (!this.blocked.has(ticket)) this.blocked.set(ticket, this.now());
+        const since = this.waitSince.get(ticket) ?? this.now();
+        this.waitSince.set(ticket, since);
+        this.blocked.set(ticket, since);
         if (this.now() >= deadline) {
-          if (!roomOk && ownTotal < this.maxLive && foreign < foreignAt) {
-            if (!room.ok) {
-              throw new InfraError(
-                room.resource === "cpu"
-                  ? `waited ${Math.round(this.capacityWaitMs / 1000)}s: the org has ${room.used} vCPU in use (waiting above ${room.limit}, this sandbox needs ${room.need})`
-                  : `waited ${Math.round(this.capacityWaitMs / 1000)}s: the org has ${room.used} of ${room.limit} ${room.unit} in use (this sandbox needs ${room.need})`,
-              );
-            }
+          if (!roomOk && ownTotal < this.maxLive && foreign < foreignAt && !room.ok) {
+            const held = room.held > 0 ? ` plus ${room.held} held by creates in flight` : "";
             throw new InfraError(
-              `waited ${Math.round(this.capacityWaitMs / 1000)}s: other creates in flight hold the room this sandbox needs`,
+              room.resource === "cpu"
+                ? `waited ${Math.round(this.capacityWaitMs / 1000)}s: the org has ${room.used} vCPU in use${held} (waiting above ${room.limit}, this sandbox needs ${room.need})`
+                : `waited ${Math.round(this.capacityWaitMs / 1000)}s: the org has ${room.used} of ${room.limit} ${room.unit} in use${held} (this sandbox needs ${room.need})`,
             );
           }
           if (barred && ownTotal < this.maxLive && foreign < foreignAt && roomOk) {
@@ -818,6 +879,7 @@ export class DaytonaProvider implements Provider {
         await this.sleep(this.pollMs);
       }
     } finally {
+      // Still waiting only if we threw: a create that got its reservation no longer blocks anyone.
       this.blocked.delete(ticket);
     }
   }
@@ -1149,6 +1211,8 @@ export class DaytonaProvider implements Provider {
     try {
       return await this.createInSlot(spec, body, ticket, queuedAt);
     } finally {
+      this.waitSince.delete(ticket);
+      this.madeLive.delete(ticket);
       if (this.reservations.delete(ticket)) this.reservationVersion++;
       release();
     }
@@ -1203,6 +1267,10 @@ export class DaytonaProvider implements Provider {
       // Recorded the moment it exists, before anything can fail, so it is counted and cleaned up.
       this.recorded.add(sb.id);
       this.created.add(sb.id);
+      // It counts in `ownLive` from here on: stop holding a live slot for it (its CPU, memory and
+      // disk stay held until the create ends, as the usage reading may not show them yet).
+      this.madeLive.add(ticket);
+      this.reservationVersion++;
       try {
         if (!this.fleet.isOwn(sb))
           throw new InfraError("Daytona created a sandbox without our label; refusing to continue");
