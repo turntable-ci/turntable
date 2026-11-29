@@ -39,6 +39,10 @@ export interface AttemptStore {
     /** What another controller needs to rebuild the attempt's credentials (#787); never a secret. */
     adoptSpec?: string | null;
   }): Promise<void>;
+  /** Records a sandbox whose create settled after the attempt was cut (#827); see `recordLateSandbox`. */
+  setLateSandbox?(sandboxId: string, createdAt: number): Promise<void>;
+  /** Marks a late sandbox destroyed. */
+  setLateSandboxDestroyed?(sandboxId: string, at: number): Promise<void>;
   /** Stores the resolved job plan (JSON), so a restarted controller can re-attach without the repo. */
   setPlan(planJson: string): Promise<void>;
   /** Records the class the attempt runs as, once, before the sandbox starts (the vault reads it). */
@@ -107,6 +111,8 @@ export interface AttemptContext {
    * and return at once, leaving the exec running, the sandbox alive and any job token valid.
    */
   detach?: AbortSignal;
+  /** Registers background work the runner leaves behind, which a drain waits for (#827). */
+  track?: (work: Promise<void>) => void;
   store: AttemptStore;
 }
 

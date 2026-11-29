@@ -27,6 +27,8 @@ import {
   heartbeatAttempt,
   ifLeaseHeld,
   isAdoptable,
+  clearDrainCut,
+  isSetupPhase,
   markDrainCut,
   markWaiting,
   isDefaultBranchPush,
@@ -34,6 +36,8 @@ import {
   DRAIN_CUT,
   type Readiness,
   recordExec,
+  recordLateSandbox,
+  recordLateSandboxDestroyed,
   recordLogCheckpoint,
   recordPlan,
   recordTrustClass,
@@ -452,6 +456,46 @@ export class Scheduler {
   }
 
   /**
+   * During a drain (#827), hands attempts that have not started act back to the queue. They have
+   * run no user code, so waiting for them only delays the deploy: each is cut like a
+   * default-branch push (`requeue_repeat`, the existing drain requeue: its runner stops and
+   * destroys the sandbox it created, the job goes back to `queued` under a new attempt, no rerun
+   * is used and no check is reported). An attempt that records an exec between the read and the
+   * cut is left running. Returns how many were cut.
+   */
+  async requeueSetup(): Promise<number> {
+    let n = 0;
+    for (const [id, a] of [...this.#active.entries()]) {
+      if (this.#handingOff.has(id) || this.#cutting.has(id)) continue;
+      try {
+        const row = await getAttempt(this.#o.db, a.scope, id);
+        if (!row || !isSetupPhase(row)) continue;
+        // Reserve before marking, so a concurrent cut cannot mark the same attempt in between.
+        this.#cutting.set(id, "requeue_repeat");
+        let kept = false;
+        try {
+          if (!(await markDrainCut(this.#o.db, a.scope, id, this.owner))) continue;
+          // The exec may have been recorded just before the mark: then act runs, so keep waiting.
+          const after = await getAttempt(this.#o.db, a.scope, id);
+          if (!after || !isSetupPhase(after)) {
+            await clearDrainCut(this.#o.db, a.scope, id, this.owner);
+            continue;
+          }
+          kept = true;
+        } finally {
+          if (!kept) this.#cutting.delete(id);
+        }
+      } catch (err) {
+        this.#o.log(`could not requeue ${id} for the drain: ${String(err)}`);
+        continue;
+      }
+      a.controller.abort("drain_cut");
+      n++;
+    }
+    return n;
+  }
+
+  /**
    * Graceful shutdown (#446): starts a drain (no new attempt starts), waits up to `timeoutMs` for
    * the running ones, then marks those still running as cut by the drain so the next boot's
    * reconcile re-attaches to their execs or, failing that, retries each job once as an infra
@@ -475,6 +519,7 @@ export class Scheduler {
     });
     const handing = async (): Promise<void> => {
       while (!stopped && this.#active.size > 0) {
+        await this.requeueSetup();
         handedOff += await this.handoff();
         if (stopped || this.#active.size === 0) return;
         await Promise.race([Bun.sleep(opts.handoffEveryMs ?? 1000), timedOut, this.idle()]);
@@ -485,6 +530,17 @@ export class Scheduler {
         opts.handoff ? Promise.all([this.idle(), handing()]) : this.idle(),
         timedOut,
       ]);
+      // Late sandboxes of cut attempts are recorded, then destroyed: wait for that too, within the
+      // same timeout (a process that exits anyway leaves them recorded for the next boot's sweep).
+      while (this.#pending.size > 0) {
+        const r = await Promise.race([Promise.all([...this.#pending]), timedOut]);
+        if (r === "timeout") {
+          this.#o.log(
+            `${this.#pending.size} sandbox cleanup(s) still pending at the drain timeout`,
+          );
+          break;
+        }
+      }
     } finally {
       stopped = true;
       clearTimeout(timer);
@@ -516,6 +572,17 @@ export class Scheduler {
       }
     }
     return n;
+  }
+
+  /** Background work runners leave behind (late sandboxes being destroyed); a drain waits for it. */
+  readonly #pending = new Set<Promise<void>>();
+
+  #track(work: Promise<void>): void {
+    const p = work.catch((err) => {
+      this.#o.log(`background sandbox cleanup failed: ${String(err)}`);
+    });
+    this.#pending.add(p);
+    void p.finally(() => this.#pending.delete(p));
   }
 
   /** Resolves when every attempt this worker started has finished. */
@@ -656,6 +723,13 @@ export class Scheduler {
       setExec: async (where) => {
         await recordExec(db, scope, attempt.id, owner, where);
       },
+      // The late-create record runs after the attempt row is settled, so it is not lease-fenced.
+      setLateSandbox: async (sandboxId, createdAt) => {
+        await recordLateSandbox(db, scope, attempt.id, { sandboxId, createdAt });
+      },
+      setLateSandboxDestroyed: async (sandboxId, at) => {
+        await recordLateSandboxDestroyed(db, scope, attempt.id, { sandboxId, at });
+      },
       setPlan: async (planJson) => {
         await recordPlan(db, scope, attempt.id, owner, planJson);
       },
@@ -732,6 +806,7 @@ export class Scheduler {
             signal: controller.signal,
             leaseValid,
             detach: detach.signal,
+            track: (w) => this.#track(w),
             store,
             ...(resume ? { resume } : {}),
           };

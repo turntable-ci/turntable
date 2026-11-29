@@ -100,6 +100,11 @@ export interface JobEnv {
    * the lease right after sets it.
    */
   detach?: AbortSignal | undefined;
+  /**
+   * Registers background work the job leaves behind (a sandbox whose create settled after a stop,
+   * destroyed by id) so a graceful drain can wait for it (#827).
+   */
+  track?: ((work: Promise<void>) => void) | undefined;
   /** Least time between two log checkpoints. Default 1000 ms. */
   checkpointMs?: number;
 }
@@ -305,7 +310,7 @@ export async function executeJob(
       }
       const ttlSeconds = (env.timeoutSeconds ?? 3600) + 900;
       creating = true;
-      const sb = await env.provider.create({
+      const createCall = env.provider.create({
         name: `tt-run-${ids.attemptId.toLowerCase()}`,
         labels: { "turntable.run": ids.runId, "turntable.job": ids.jobId },
         // A realised class's image (the operator's, per provider) beats the runner's default image.
@@ -321,6 +326,46 @@ export async function executeJob(
             ? { egress: pick, proxy: proxied.listen }
             : { egress: env.egress ?? "none" },
       });
+      // `provider.create` takes no signal and can run for minutes, so race it against the stop (a
+      // drain cut, a cancel): the attempt settles at once and a sandbox that is created late is
+      // destroyed by id, so it is not leaked and a drain does not wait for the create (#827).
+      const made = await Promise.race([createCall, aborted]);
+      if (made === "abort") {
+        creating = false;
+        // The create settles later: record the sandbox where the sweep and the orphan reaper look
+        // BEFORE destroying it, so a process that exits meanwhile leaves it findable on next boot.
+        const late = createCall.then(
+          async (lateSb) => {
+            try {
+              // The attempt row is already settled, so this is the unfenced write-once record.
+              if (env.store.setLateSandbox) {
+                await env.store.setLateSandbox(ids.attemptId, lateSb.id, Date.now());
+              } else {
+                await env.store.setSandbox(ids.attemptId, lateSb.id, Date.now(), undefined);
+              }
+            } catch (e) {
+              env.out(`warning: could not record late sandbox ${lateSb.id}: ${String(e)}\n`);
+            }
+            try {
+              await env.provider.destroy(lateSb.id);
+              if (env.store.setLateSandboxDestroyed) {
+                await env.store.setLateSandboxDestroyed(ids.attemptId, lateSb.id, Date.now());
+              } else {
+                await env.store.setSandboxDestroyed?.(ids.attemptId, Date.now());
+              }
+            } catch (e) {
+              const msg = `could not destroy late sandbox ${lateSb.id}: ${String(e)}`;
+              env.out(`warning: ${msg}\n`);
+              // Under a scheduler the tracker logs the rejection (main.ts wires its log sink).
+              if (env.track) throw new Error(msg);
+            }
+          },
+          () => {},
+        );
+        env.track?.(late);
+        return await settle("cancelled", "cancelled by user");
+      }
+      const sb = made;
       creating = false;
       processCreateStats.record(env.provider.info.name, false);
       sandboxId = sb.id;

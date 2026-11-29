@@ -1142,12 +1142,24 @@ const drainOutput = z.object({
         .int()
         .describe(
           "Running attempts a restart would cut: still claiming, creating the sandbox or uploading " +
-            "the checkout, or behind the secrets proxy, or holding an artifact credential or a job token. A crash still re-attaches to those whose exec runs.",
+            "the checkout, or behind the secrets proxy, or holding an artifact credential or a job token. A crash still re-attaches to those whose exec runs. " +
+            "The sum of `not_adoptable_setup` and `not_adoptable_blocked`.",
+        ),
+      not_adoptable_setup: z
+        .int()
+        .describe(
+          "Not adoptable attempts with no sandbox and no exec recorded and no adopt block (claimed, checkout fetch, creating the sandbox). " +
+            "A shutdown drain hands them back to the queue within seconds (sandbox destroyed, no rerun used, no check failure), so a deploy does not wait for them.",
+        ),
+      not_adoptable_blocked: z
+        .int()
+        .describe(
+          "Not adoptable attempts a drain waits for: `adopt_block` is set (release lane, job token, secrets proxy or artifact credential without a pinned port or master key), or the sandbox is recorded and act has not started yet.",
         ),
     })
     .describe(
       "`running_attempts` split by whether a restart can hand them off (#761). A deploy waits " +
-        "only for `not_adoptable` to be 0.",
+        "only for `not_adoptable_blocked` to be 0.",
     ),
 });
 
@@ -1169,6 +1181,8 @@ async function drainView(ctx: {
     running_by_adoption: await countRunningByAdoptability(ctx.db).then((c) => ({
       adoptable: c.adoptable,
       not_adoptable: c.notAdoptable,
+      not_adoptable_setup: c.notAdoptableSetup,
+      not_adoptable_blocked: c.notAdoptableBlocked,
     })),
   };
 }
@@ -1236,8 +1250,9 @@ export const instanceDrainStatusOp = defineOp({
     "Returns `draining`, `running_attempts` (across the instance, split in `running_by_mode` into " +
     "live and shadow), `since`, `shadow_mode` and `shadow_cut` (attempts cut since the drain began). " +
     "`running_by_adoption` splits them into `adoptable` (a restart hands them to the next boot, " +
-    "which re-attaches) and `not_adoptable`. A deploy script " +
-    "waits for `running_by_adoption.not_adoptable` to be 0 after `instance_drain` (or for " +
+    "which re-attaches) and `not_adoptable`, which is `not_adoptable_setup` (no sandbox or exec yet: the " +
+    "shutdown drain hands these back to the queue) plus `not_adoptable_blocked`. A deploy script " +
+    "waits for `running_by_adoption.not_adoptable_blocked` to be 0 after `instance_drain` (or for " +
     "`running_attempts` to be 0 to wait for every job). Only the instance " +
     "administrator can call it. Read-only. Not an MCP tool.",
   input: z.object({}),

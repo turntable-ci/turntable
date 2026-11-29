@@ -419,7 +419,7 @@ function submoduleCredentialsFor(
   }
 }
 
-function workerStore(ctx: AttemptContext): RunStore {
+export function workerStore(ctx: AttemptContext): RunStore {
   const unused = (name: string) => async (): Promise<never> => {
     throw new Error(`${name} is not used by the worker`);
   };
@@ -440,6 +440,14 @@ function workerStore(ctx: AttemptContext): RunStore {
       }),
     setSandboxDestroyed: (_id, at) => ctx.store.setExec({ sandboxDestroyedAt: at }),
     setExec: (_id, execId) => ctx.store.setExec({ execId }),
+    setLateSandbox: (_id, sandboxId, createdAt) =>
+      ctx.store.setLateSandbox
+        ? ctx.store.setLateSandbox(sandboxId, createdAt)
+        : ctx.store.setExec({ sandboxId, sandboxCreatedAt: createdAt }),
+    setLateSandboxDestroyed: (_id, sandboxId, at) =>
+      ctx.store.setLateSandboxDestroyed
+        ? ctx.store.setLateSandboxDestroyed(sandboxId, at)
+        : ctx.store.setExec({ sandboxDestroyedAt: at }),
     resetOutput: () => ctx.store.reset(),
     ...(ctx.store.truncate
       ? { truncateOutput: (_id: string, logOffset: number) => ctx.store.truncate!(logOffset) }
@@ -589,6 +597,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
         ...(githubToken !== undefined || oidc ? { secretBearing: true } : {}),
         signal: ctx.signal,
         ...(ctx.detach ? { detach: ctx.detach } : {}),
+        ...(ctx.track ? { track: ctx.track } : {}),
         ...(ctx.notices ? { notices: ctx.notices } : {}),
         ...(ctx.resume || !repoTarball ? {} : { image: o.image ?? DEFAULT_IMAGE, repoTarball }),
         // `none` unless this run's plan (from the project's config) or the runner says `open`.

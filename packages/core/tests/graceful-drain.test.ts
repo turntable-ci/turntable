@@ -423,7 +423,12 @@ describe("instance_drain and instance_drain_status", () => {
       running_by_mode: { live: 0, shadow: 0 },
       shadow_mode: "wait",
       shadow_cut: 0,
-      running_by_adoption: { adoptable: 0, not_adoptable: 0 },
+      running_by_adoption: {
+        adoptable: 0,
+        not_adoptable: 0,
+        not_adoptable_setup: 0,
+        not_adoptable_blocked: 0,
+      },
     });
     const status = await asInstance("instance_drain_status");
     expect(status.ok && status.output).toEqual(on.output);
@@ -435,7 +440,12 @@ describe("instance_drain and instance_drain_status", () => {
       running_by_mode: { live: 0, shadow: 0 },
       shadow_mode: "wait",
       shadow_cut: 0,
-      running_by_adoption: { adoptable: 0, not_adoptable: 0 },
+      running_by_adoption: {
+        adoptable: 0,
+        not_adoptable: 0,
+        not_adoptable_setup: 0,
+        not_adoptable_blocked: 0,
+      },
     });
   });
 
@@ -448,6 +458,8 @@ describe("instance_drain and instance_drain_status", () => {
     expect(r.ok && (r.output as { running_by_adoption: unknown }).running_by_adoption).toEqual({
       adoptable: 0,
       not_adoptable: 1,
+      not_adoptable_setup: 1,
+      not_adoptable_blocked: 0,
     });
   });
 

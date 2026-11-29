@@ -272,7 +272,12 @@ test("the drain op counts a blocked attempt apart, and a crash still re-attaches
     globalCap: 99,
     perOrgCap: 99,
   });
-  expect(await countRunningByAdoptability(db)).toEqual({ adoptable: 1, notAdoptable: 2 });
+  expect(await countRunningByAdoptability(db)).toEqual({
+    adoptable: 1,
+    notAdoptable: 2,
+    notAdoptableSetup: 1,
+    notAdoptableBlocked: 1,
+  });
 
   // The block only keeps a drain from handing the attempt off. The controller died with its exec
   // alive, so the next boot re-attaches as it always did: never killed, sandbox kept.

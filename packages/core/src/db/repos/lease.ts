@@ -794,6 +794,62 @@ export function recordExec(
 }
 
 /**
+ * Records a sandbox whose create settled after its attempt was cut (a drain, a cancel), so the
+ * attempt is already finished (#827). Not fenced by state or owner: it sets `sandbox_id` (and the
+ * create time) only while `sandbox_id` is still null, so it never overwrites a recorded sandbox.
+ * The boot sweep and the orphan reaper read the row, so a failed or interrupted destroy is found.
+ */
+export function recordLateSandbox(
+  db: Db,
+  scope: Scope,
+  attemptId: string,
+  where: { sandboxId: string; createdAt?: number | undefined },
+): Promise<boolean> {
+  return db.run(async (h) => {
+    const rows = await h.orm
+      .update(s.jobAttempts)
+      .set({
+        sandboxId: where.sandboxId,
+        ...(where.createdAt === undefined ? {} : { sandboxCreatedAt: where.createdAt }),
+      })
+      .where(
+        scoped(
+          scope,
+          { orgId: s.jobAttempts.orgId, projectId: s.jobAttempts.projectId },
+          eq(s.jobAttempts.id, attemptId),
+          isNull(s.jobAttempts.sandboxId),
+        ),
+      )
+      .returning({ id: s.jobAttempts.id });
+    return rows.length > 0;
+  });
+}
+
+/** Marks a late sandbox destroyed, only on the attempt that recorded that very sandbox id. */
+export function recordLateSandboxDestroyed(
+  db: Db,
+  scope: Scope,
+  attemptId: string,
+  where: { sandboxId: string; at: number },
+): Promise<boolean> {
+  return db.run(async (h) => {
+    const rows = await h.orm
+      .update(s.jobAttempts)
+      .set({ sandboxDestroyedAt: where.at })
+      .where(
+        scoped(
+          scope,
+          { orgId: s.jobAttempts.orgId, projectId: s.jobAttempts.projectId },
+          eq(s.jobAttempts.id, attemptId),
+          eq(s.jobAttempts.sandboxId, where.sandboxId),
+        ),
+      )
+      .returning({ id: s.jobAttempts.id });
+    return rows.length > 0;
+  });
+}
+
+/**
  * Records the class the attempt runs as (after the demotion rule). Write-once and fenced by the
  * lease owner: the class can be recorded, never changed or raised afterwards.
  */
@@ -991,6 +1047,32 @@ export function markDrainCut(
       )
       .returning({ id: s.jobAttempts.id });
     return rows.length > 0;
+  });
+}
+
+/** Undoes `markDrainCut` for an attempt the drain decided not to cut after all (#827). */
+export function clearDrainCut(
+  db: Db,
+  scope: Scope,
+  attemptId: string,
+  owner: string,
+): Promise<void> {
+  return db.run(async (h) => {
+    await h.orm
+      .update(s.jobAttempts)
+      .set({ errorClass: null })
+      .where(
+        scoped(
+          scope,
+          { orgId: s.jobAttempts.orgId, projectId: s.jobAttempts.projectId },
+          and(
+            eq(s.jobAttempts.id, attemptId),
+            eq(s.jobAttempts.state, "running"),
+            eq(s.jobAttempts.leaseOwner, owner),
+            eq(s.jobAttempts.errorClass, DRAIN_CUT),
+          ),
+        ),
+      );
   });
 }
 
@@ -1692,10 +1774,33 @@ export function isAdoptable(a: {
   return a.sandboxId !== null && a.execId !== null && a.adoptBlock === null;
 }
 
-/** Running attempts instance-wide, split by whether another controller can re-attach (#761). */
-export function countRunningByAdoptability(
-  db: Db,
-): Promise<{ adoptable: number; notAdoptable: number }> {
+/**
+ * Whether a running attempt has not started act and has no sandbox (#827): no exec and no sandbox
+ * recorded, and no `adopt_block`. It has run no user code, so a drain may hand it back to the
+ * queue. `adopt_spec` is not checked: the runner writes it before it creates the sandbox, so it
+ * is set through the slow create, canary and upload phases. A sandbox recorded after the cut is
+ * settled by the runner (it stops before it uploads or starts act), see `sandboxAfterCut`.
+ */
+export function isSetupPhase(a: {
+  sandboxId: string | null;
+  execId: string | null;
+  adoptBlock: string | null;
+}): boolean {
+  return a.sandboxId === null && a.execId === null && a.adoptBlock === null;
+}
+
+/**
+ * Running attempts instance-wide, split by whether another controller can re-attach (#761).
+ * `notAdoptable` is split (#827) into `notAdoptableSetup` (no sandbox or exec yet: a drain requeues them)
+ * and `notAdoptableBlocked` (the rest: `adopt_block` set, or a sandbox recorded and act not yet
+ * started), which a drain waits for.
+ */
+export function countRunningByAdoptability(db: Db): Promise<{
+  adoptable: number;
+  notAdoptable: number;
+  notAdoptableSetup: number;
+  notAdoptableBlocked: number;
+}> {
   return db.run(async (h) => {
     const rows = await h.orm
       .select({
@@ -1706,7 +1811,14 @@ export function countRunningByAdoptability(
       .from(s.jobAttempts)
       .where(eq(s.jobAttempts.state, "running"));
     const adoptable = rows.filter(isAdoptable).length;
-    return { adoptable, notAdoptable: rows.length - adoptable };
+    const notAdoptableSetup = rows.filter((r) => !isAdoptable(r) && isSetupPhase(r)).length;
+    const notAdoptable = rows.length - adoptable;
+    return {
+      adoptable,
+      notAdoptable,
+      notAdoptableSetup,
+      notAdoptableBlocked: notAdoptable - notAdoptableSetup,
+    };
   });
 }
 

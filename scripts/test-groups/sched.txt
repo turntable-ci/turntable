@@ -22,3 +22,4 @@ packages/core/tests/attempt-adopt-hardening.test.ts
 packages/core/tests/waiting-reason.test.ts
 packages/core/tests/drain-cut-branches.test.ts
 packages/core/tests/new-run-reserve.test.ts
+packages/core/tests/drain-requeue-setup.test.ts
