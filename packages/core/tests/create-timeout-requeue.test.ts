@@ -109,20 +109,25 @@ describe("create timeout requeue", () => {
   });
 
   test("past the total wait the job ends infra_error with a clear reason", async () => {
-    const t = await setup(1);
-    t.clock.t += 0;
+    const t = await setup(40_000);
     let n = 0;
     const s = t.sched(async () => {
-      t.clock.t += 5_000; // each create burns time on the clock
+      t.clock.t += 15_000; // each create burns time on the clock
       n++;
       return timeout;
     });
     await t.drive(s);
-    expect(n).toBeGreaterThanOrEqual(1);
+    // The wait runs from the attempt after the first timeout: attempt 2 ends inside it (30 s), 3 ends past it (45 s). Attempt starts use real time.
+    expect(n).toBe(3);
     const job = await getJob(t.db, t.scope, t.job.id);
     expect(job?.state).toBe("infra_error");
     const all = await listAttempts(t.db, t.scope, t.job.id);
-    expect(all.at(-1)!.errorClass ?? "").not.toStartWith("sandbox_create_timeout");
+    expect(all.map((a) => a.state)).toEqual(["infra_error", "infra_error", "infra_error"]);
+    expect(all[0]!.errorClass).toStartWith("sandbox_create_timeout");
+    expect(all[1]!.errorClass).toStartWith("sandbox_create_timeout");
+    const last = all.at(-1)!;
+    expect(last.errorClass ?? "").not.toStartWith("sandbox_create_timeout");
+    expect(last.errorClass ?? "").toContain("after repeated timeouts");
   });
 
   test("a failure that is not a timeout keeps the old path", async () => {

@@ -1339,6 +1339,21 @@ export const CREATE_TIMEOUT_MAX_WAIT_MS = 10 * 60_000;
 export type RequeueCause = "network" | "create_timeout";
 
 /**
+ * Whether a job's create-timeout wait is spent (#814). The wait runs from the start of the attempt
+ * that followed the job's first create timeout, so the first attempt's own create time (and any
+ * capacity wait before it) is not charged and a job always gets at least one requeue.
+ */
+export function createTimeoutWaitSpent(
+  attempts: ReadonlyArray<{ errorClass?: string | null; startedAt?: number | null }>,
+  now: number,
+  maxWaitMs: number,
+): boolean {
+  const i = attempts.findIndex((a) => a.errorClass?.startsWith(CREATE_TIMEOUT_REQUEUE));
+  const base = i < 0 ? undefined : attempts[i + 1]?.startedAt;
+  return base != null && now - base >= maxWaitMs;
+}
+
+/**
  * Requeues an attempt that failed BEFORE its sandbox existed because the network is degraded
  * (#698). The failed attempt ends `infra_error` with no infra kind, so it does NOT spend the job's
  * one automatic retry (`earlierInfraReason` counts only attempts with a kind), and the job goes
@@ -1404,12 +1419,9 @@ export async function requeuePreSandbox(
     if (cause === "network") {
       if (mine.length >= MAX_NETWORK_REQUEUES) return false;
     } else {
-      // Bounded total wait: from the first create timeout's start (this attempt's, when none).
-      const first = Math.min(
-        cur.startedAt ?? input.now,
-        ...mine.map((a) => a.startedAt ?? input.now),
-      );
-      if (input.now - first >= (input.maxWaitMs ?? CREATE_TIMEOUT_MAX_WAIT_MS)) return false;
+      if (createTimeoutWaitSpent(all, input.now, input.maxWaitMs ?? CREATE_TIMEOUT_MAX_WAIT_MS)) {
+        return false;
+      }
     }
     await updateAttempt(tx, scope, cur.id, {
       state: "infra_error",

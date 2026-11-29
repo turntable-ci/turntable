@@ -15,6 +15,7 @@ import {
   earlierInfraReason,
   listAttempts,
   CREATE_TIMEOUT_MAX_WAIT_MS,
+  createTimeoutWaitSpent,
   CREATE_TIMEOUT_REQUEUE,
   NETWORK_REQUEUE,
   requeuePreSandbox,
@@ -118,6 +119,9 @@ export const INFRA_RETRY_BACKOFF_MS = 10_000;
 
 /** The longest single backoff before a create-timeout requeue (#814). */
 const MAX_CREATE_BACKOFF_MS = 60_000;
+
+const fmtWait = (ms: number): string =>
+  ms >= 60_000 ? `${Math.round(ms / 60_000)} min` : `${Math.round(ms / 1000)} s`;
 
 /** What the scheduler records when a runner throws or returns nonsense. */
 const infra = (reason: string, infraKind?: InfraKind, cause?: unknown): AttemptOutcome => {
@@ -568,9 +572,12 @@ export class Scheduler {
     reason: string,
     signal: AbortSignal,
   ): Promise<"requeued" | "exhausted" | "no"> {
-    const earlier = (await listAttempts(this.#o.db, claim.scope, claim.job.id)).filter((a) =>
-      a.errorClass?.startsWith(CREATE_TIMEOUT_REQUEUE),
-    ).length;
+    const all = await listAttempts(this.#o.db, claim.scope, claim.job.id);
+    const earlier = all.filter((a) => a.errorClass?.startsWith(CREATE_TIMEOUT_REQUEUE)).length;
+    // Already past the total wait: end now rather than holding the lease for one more backoff.
+    if (earlier > 0 && createTimeoutWaitSpent(all, this.#o.now(), this.#o.createTimeoutMaxWaitMs)) {
+      return "exhausted";
+    }
     const waitMs = Math.min(this.#o.infraRetryBackoffMs * 2 ** earlier, MAX_CREATE_BACKOFF_MS);
     await new Promise<void>((resolve) => {
       const t = setTimeout(resolve, waitMs);
@@ -785,7 +792,7 @@ export class Scheduler {
           outcome = {
             ...outcome,
             infraKind: "other",
-            reason: `the sandbox could not be created after repeated timeouts (waited out ${Math.round(this.#o.createTimeoutMaxWaitMs / 60_000)} min): ${outcome.reason}`,
+            reason: `the sandbox could not be created after repeated timeouts (waited out ${fmtWait(this.#o.createTimeoutMaxWaitMs)}): ${outcome.reason}`,
           };
         }
       }
