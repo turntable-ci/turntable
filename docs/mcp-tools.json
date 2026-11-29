@@ -455,7 +455,7 @@
         },
         "types": {
           "description": "Only these event types. Comma-separated in a query string.",
-          "maxItems": 26,
+          "maxItems": 27,
           "type": "array",
           "items": {
             "type": "string",
@@ -471,6 +471,7 @@
               "approval.required",
               "approval.changed",
               "infra.error",
+              "infra.sandbox_reaped",
               "quota.warning",
               "quota.reached",
               "webhook.disabled",
