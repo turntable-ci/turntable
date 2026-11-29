@@ -16,7 +16,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
-import { checkoutScript, workflowFullHistoryJobs } from "@turntable/act-runner";
+import {
+  checkoutScript,
+  workflowFetchDepthJobs,
+  workflowFullHistoryJobs,
+} from "@turntable/act-runner";
 import { performCheckout } from "../src/run/checkout";
 import { runCheckoutChild } from "../src/run/checkout-child";
 import { fetchCommit, GitAuthError, GitFetchError, validRefName } from "../src/run/git-fetch";
@@ -393,7 +397,7 @@ ${withBlock}
     const need = (w: string): boolean | undefined => workflowFullHistoryJobs(wf(w))["changes"];
     expect(need("        with:\n          fetch-depth: 0")).toBe(true);
     expect(need('        with:\n          fetch-depth: "0"')).toBe(true);
-    expect(need("        with:\n          fetch-depth: 50")).toBe(true);
+    expect(need("        with:\n          fetch-depth: 50")).toBe(false);
     expect(need("        with:\n          fetch-depth: ${{ inputs.d }}")).toBe(true);
     expect(need("        with:\n          fetch-tags: true")).toBe(true);
     expect(need("        with:\n          fetch-depth: 1")).toBe(false);
@@ -464,6 +468,87 @@ describe("through the source and the stub", () => {
       const shallow = await src.checkout({ sha: f.head } as never, { owner: "acme", repo: "web" });
       expect(full.tarball.length).toBeGreaterThan(shallow.tarball.length);
       expect(full.readFile("c1.txt")).toBe("c1\n");
+    } finally {
+      server.stop();
+    }
+  });
+});
+
+describe("an exact fetch-depth N (#855)", () => {
+  const wf = (w: string): string =>
+    `on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@abc\n${w}\n`;
+  test("the workflow reader gives N above 1, and nothing for the full-history asks", () => {
+    const d = (w: string): number | undefined => workflowFetchDepthJobs(wf(w))["a"];
+    expect(d("        with:\n          fetch-depth: 3")).toBe(3);
+    expect(d('        with:\n          fetch-depth: "50"')).toBe(50);
+    expect(d("        with:\n          fetch-depth: 1")).toBeUndefined();
+    expect(d("        with:\n          fetch-depth: 0")).toBeUndefined();
+    expect(d("        with:\n          fetch-depth: ${{ inputs.d }}")).toBeUndefined();
+    expect(
+      d("        with:\n          fetch-depth: 3\n          fetch-tags: true"),
+    ).toBeUndefined();
+  });
+
+  test("depth 3 delivers three commits with their roots in .git/shallow, no tags", async () => {
+    const f = makeRepo();
+    const server = serveGitRepo(f.dir);
+    try {
+      const into = join(base, `into${n++}`);
+      await performCheckout({
+        owner: "acme",
+        repo: "web",
+        sha: f.head,
+        url: server.url,
+        dir: into,
+        out: join(base, `o${n++}.tgz`),
+        allowHosts: ["127.0.0.1"],
+        fetch: server.fetch,
+        depth: 3,
+      });
+      expect(readFileSync(join(into, ".git/shallow"), "utf8").trim()).toBe(f.base);
+      expect(git(into, "rev-list", "--count", f.head)).toBe("3");
+      expect(git(into, "tag")).toBe("");
+      git(into, "fsck", "--full", "--no-dangling");
+    } finally {
+      server.stop();
+    }
+  });
+
+  test("end to end: a shallow checkout, then a depth-3 one, each shared and kept for a later job", async () => {
+    const f = makeRepo();
+    const server = serveGitRepo(f.dir);
+    try {
+      const src = gitRepoSource({
+        cloneUrl: () => server.url,
+        allowHosts: ["127.0.0.1"],
+        command: CHECKOUT_COMMAND,
+      });
+      const run = { id: "run-e2e", sha: f.head } as never;
+      const repo = { owner: "acme", repo: "web" };
+      let pending = true;
+      const keep = async (): Promise<boolean> => pending;
+      const fetches = (): number =>
+        server.requests.filter((r) => r.path.endsWith("git-upload-pack")).length;
+      const shallow = await src.checkout(run, repo, { keep });
+      const deep = await src.checkout(run, repo, { depth: 3, keep });
+      expect(deep.tarball.length).toBeGreaterThan(shallow.tarball.length);
+      const after = fetches();
+      shallow.dispose?.();
+      deep.dispose?.();
+      await new Promise((r) => setTimeout(r, 20));
+      // the first job is gone, later jobs of the run reuse both, with no new fetch
+      const again = await src.checkout(run, repo, { keep });
+      const againDeep = await src.checkout(run, repo, { depth: 3, keep });
+      expect(fetches()).toBe(after);
+      expect(againDeep.tarball).toBe(deep.tarball);
+      // the last job has started: the next release drops them, and a later call fetches afresh
+      pending = false;
+      again.dispose?.();
+      againDeep.dispose?.();
+      await new Promise((r) => setTimeout(r, 20));
+      const fresh = await src.checkout(run, repo, { keep });
+      expect(fetches()).toBeGreaterThan(after);
+      fresh.dispose?.();
     } finally {
       server.stop();
     }

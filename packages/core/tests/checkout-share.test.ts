@@ -93,4 +93,61 @@ describe("shared checkout", () => {
     await expect(p).rejects.toThrow("cancelled");
     expect(inner?.aborted).toBe(true);
   });
+
+  test("a cancelled waiter rejects with 'the checkout was cancelled', not the abort reason", async () => {
+    const co = sharedCheckout(() => new Promise<Checkout>(() => {}));
+    const ctl = new AbortController();
+    const p = co(run("r1", SHA_A), repo, { signal: ctl.signal });
+    ctl.abort("some reason string");
+    await expect(p).rejects.toThrow("the checkout was cancelled");
+  });
+
+  test("the first job's checkout is kept while jobs are left to start, then dropped", async () => {
+    const c = counting();
+    c.release();
+    const co = sharedCheckout(c.fn);
+    let pending = true;
+    const keep = async (): Promise<boolean> => pending;
+    const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 5));
+    (await co(run("r1", SHA_A), repo, { keep })).dispose?.();
+    await settle();
+    expect(c.disposed()).toBe(0);
+    const second = await co(run("r1", SHA_A), repo, { keep });
+    expect(c.calls()).toBe(1);
+    pending = false;
+    second.dispose?.();
+    await settle();
+    expect(c.disposed()).toBe(1);
+    await co(run("r1", SHA_A), repo, { keep });
+    expect(c.calls()).toBe(2);
+  });
+
+  test("a different depth is a different key; the same depth shares", async () => {
+    const c = counting();
+    c.release();
+    const co = sharedCheckout(c.fn);
+    await co(run("r1", SHA_A), repo, { depth: 3 });
+    await co(run("r1", SHA_A), repo, { depth: 3 });
+    expect(c.calls()).toBe(1);
+    await co(run("r1", SHA_A), repo, { depth: 4 });
+    expect(c.calls()).toBe(2);
+  });
+
+  test("kept checkouts are capped, least recently used first out, and expire", async () => {
+    const c = counting();
+    c.release();
+    let t = 0;
+    const co = sharedCheckout(c.fn, { keepMax: 2, keepTtlMs: 1000, now: () => t });
+    const keep = async (): Promise<boolean> => true;
+    const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 5));
+    for (const id of ["r1", "r2", "r3"]) {
+      (await co(run(id, SHA_A), repo, { keep })).dispose?.();
+      await settle();
+      t += 10;
+    }
+    expect(c.disposed()).toBe(1); // r1, the oldest
+    t += 5000;
+    await co(run("r9", SHA_B), repo); // any call sweeps the expired ones
+    expect(c.disposed()).toBe(3);
+  });
 });

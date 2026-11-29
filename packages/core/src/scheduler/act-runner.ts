@@ -20,6 +20,7 @@ import {
   plannedNoArtifactAccess,
   rebuildArgv,
   splitJob,
+  workflowFetchDepthJobs,
   workflowFullHistoryJobs,
   workflowSubmodulesJobs,
   workflowHeadCheckouts,
@@ -109,6 +110,16 @@ export interface RepoSource {
     opts?: {
       signal?: AbortSignal | undefined;
       fullHistory?: boolean | undefined;
+      /**
+       * Deliver this many commits (`fetch-depth: N`, N above 1) and no tags. Absent: one commit,
+       * or the full history with `fullHistory`.
+       */
+      depth?: number | undefined;
+      /**
+       * Asked when the last holder of a shared checkout lets go: true when later jobs of the run
+       * have yet to start, so the checkout is kept for them (see `sharedCheckout`).
+       */
+      keep?: (() => Promise<boolean>) | undefined;
       /**
        * The size budgets for this checkout's shallow tree (pack, unpacked, tarball), from the
        * project's settings; a full-history delivery multiplies them (see `limitsFor`). Absent:
@@ -214,7 +225,8 @@ export function gitRepoSource(
     assertCloneHost(clone, o.allowHosts);
     // This checkout's budgets: the project's when the caller resolved them, else the source's.
     const base = { ...cfg.limits, ...opts?.limits };
-    const lim = limitsFor(base, opts?.fullHistory === true, cfg.memoryMb);
+    const depth = opts?.fullHistory ? undefined : opts?.depth;
+    const lim = limitsFor(base, opts?.fullHistory === true || depth !== undefined, cfg.memoryMb);
     const release = await turns.acquire(opts?.signal);
     let token: string | undefined;
     const dir = mkdtempSync(join(tmpdir(), "tt-src-"));
@@ -247,6 +259,7 @@ export function gitRepoSource(
       let res = await runCheckoutChild({
         ...(token ? { token } : {}),
         ...(opts?.fullHistory ? { fullHistory: true } : {}),
+        ...(depth !== undefined ? { depth } : {}),
         owner,
         repo,
         sha,
@@ -319,27 +332,57 @@ export function gitRepoSource(
       release();
     }
   };
-  return { checkout: sharedCheckout(doCheckout) };
+  return { checkout: sharedCheckout(doCheckout, { keepMax: cfg.keepMax }) };
 }
 
 /**
  * Jobs of one run with the same (repo, sha, fetch options) share one fetch: the first call builds
  * the tarball, the rest wait for it and reuse it. The key carries the run id (so never across
  * runs, hence never across trust classes), the repo and installation, the sha, the depth, the
- * submodule options and the budgets. The result is held in memory with a refcount and forgotten
- * when the last holder disposes, so a later job fetches afresh. A failed fetch is never kept.
- * The fetch is cancelled only when every waiter has gone.
+ * submodule options and the budgets. The result is held in memory with a refcount. When the last
+ * holder disposes, it is dropped, unless the caller's `keep` says later jobs of the run have yet
+ * to start: then it is kept for them, so a fan-out after a first job reuses the fetch. At most
+ * `keepMax` kept results exist per source (the least recently used goes first), none outlives
+ * `keepTtlMs`, and each is dropped as soon as a holder finds no job left to start. A failed fetch
+ * is never kept. The fetch is cancelled only when every waiter has gone.
  */
-export function sharedCheckout(inner: RepoSource["checkout"]): RepoSource["checkout"] {
+export function sharedCheckout(
+  inner: RepoSource["checkout"],
+  o: { keepMax?: number; keepTtlMs?: number; now?: () => number } = {},
+): RepoSource["checkout"] {
   interface Entry {
     refs: number;
     ctl: AbortController;
     done: Promise<Checkout>;
     settled: boolean;
+    /** When it was last released into the kept set; undefined while held. */
+    keptAt?: number | undefined;
   }
+  const keepMax = o.keepMax ?? DEFAULT_CHECKOUT_CONFIG.keepMax;
+  const keepTtlMs = o.keepTtlMs ?? 3_600_000;
+  const now = o.now ?? Date.now;
   const entries = new Map<string, Entry>();
+  const drop = (key: string, entry: Entry): void => {
+    if (entries.get(key) === entry) entries.delete(key);
+    if (!entry.settled) entry.ctl.abort();
+    else
+      void entry.done.then(
+        (c) => c.dispose?.(),
+        () => {},
+      );
+  };
+  // Kept results over the cap or past their age go, oldest release first.
+  const trim = (): void => {
+    const kept = [...entries].filter(([, e]) => e.refs === 0 && e.keptAt !== undefined);
+    for (const [k, e] of kept) if (now() - (e.keptAt as number) > keepTtlMs) drop(k, e);
+    const left = [...entries]
+      .filter(([, e]) => e.refs === 0 && e.keptAt !== undefined)
+      .toSorted((x, y) => (x[1].keptAt as number) - (y[1].keptAt as number));
+    for (const [k, e] of left.slice(0, Math.max(0, left.length - keepMax))) drop(k, e);
+  };
   return async (run, bound, opts) => {
     if (!bound || run.sha === null) return inner(run, bound, opts);
+    trim();
     const key = JSON.stringify([
       run.id,
       bound.owner,
@@ -347,6 +390,7 @@ export function sharedCheckout(inner: RepoSource["checkout"]): RepoSource["check
       bound.installationId ?? null,
       run.sha.toLowerCase(),
       opts?.fullHistory === true,
+      opts?.fullHistory === true ? null : (opts?.depth ?? null),
       opts?.submodules ?? null,
       opts?.submoduleCredentials === true,
       opts?.limits ?? null,
@@ -374,23 +418,26 @@ export function sharedCheckout(inner: RepoSource["checkout"]): RepoSource["check
     }
     const entry = e;
     entry.refs++;
+    entry.keptAt = undefined;
     let released = false;
     const release = (): void => {
       if (released) return;
       released = true;
       if (--entry.refs > 0) return;
-      if (entries.get(key) === entry) entries.delete(key);
-      if (!entry.settled) entry.ctl.abort();
-      else
-        void entry.done.then(
-          (c) => c.dispose?.(),
-          () => {},
-        );
+      if (!entry.settled || keepMax <= 0 || !opts?.keep) return drop(key, entry);
+      void (async () => {
+        const keep = await opts.keep?.().catch(() => false);
+        // Someone took it while the answer was awaited: they own it now.
+        if (entry.refs > 0 || entries.get(key) !== entry) return;
+        if (!keep) return drop(key, entry);
+        entry.keptAt = now();
+        trim();
+      })();
     };
     const signal = opts?.signal;
     try {
       const got = await new Promise<Checkout>((resolve, reject) => {
-        const onAbort = (): void => reject(signal?.reason ?? new Error("aborted"));
+        const onAbort = (): void => reject(new Error("the checkout was cancelled"));
         if (signal?.aborted) return onAbort();
         signal?.addEventListener("abort", onAbort, { once: true });
         entry.done
@@ -904,6 +951,11 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
     }
 
     let checkout: Checkout;
+    // A shared checkout is kept past this job while jobs of the run have yet to start (#855).
+    const keepForLater = async (): Promise<boolean> =>
+      (await listJobs(o.db, ctx.scope, dbRun.id)).some(
+        (j) => j.id !== job.id && (j.state === "queued" || j.state === "awaiting_approval"),
+      );
     // The project's checkout budgets (#677), read once for both fetches of this job.
     const checkoutLimits =
       repo && !dbRun.local
@@ -920,7 +972,11 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
         repo
           ? { owner: repo.owner, repo: repo.repo, installationId: repo.installationId }
           : undefined,
-        { signal: ctx.signal, ...(checkoutLimits ? { limits: checkoutLimits } : {}) },
+        {
+          signal: ctx.signal,
+          ...(checkoutLimits ? { limits: checkoutLimits } : {}),
+          keep: keepForLater,
+        },
       );
     } catch (e) {
       // A refused credential is not transient: its own kind, so it is never retried.
@@ -947,18 +1003,20 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
       // fetched again that way, and fails with the reason when the repository is over the caps.
       if (repo && !dbRun.local) {
         let wantsFull = false;
+        let wantsDepth: number | undefined;
         let wantsSubmodules: "true" | "recursive" | undefined;
         try {
           const pj = job.planned ? (JSON.parse(job.planned) as PlannedJob) : undefined;
           const id = pj?.id ?? job.jobKey;
           wantsFull = workflowFullHistoryJobs(workflowYaml)[id] === true;
+          wantsDepth = workflowFetchDepthJobs(workflowYaml)[id];
           // `submodules: true|recursive` (the default is false): the modules at their pinned
           // commits are delivered too, under the checkout's own limits and rules.
           wantsSubmodules = workflowSubmodulesJobs(workflowYaml)[id];
         } catch {
           // a workflow that does not parse fails in the planner below, with its own reason
         }
-        if (wantsFull || wantsSubmodules) {
+        if (wantsFull || wantsDepth !== undefined || wantsSubmodules) {
           checkout.dispose?.();
           try {
             checkout = await o.source.checkout(
@@ -967,7 +1025,9 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
               {
                 signal: ctx.signal,
                 ...(checkoutLimits ? { limits: checkoutLimits } : {}),
+                keep: keepForLater,
                 ...(wantsFull ? { fullHistory: true } : {}),
+                ...(wantsDepth !== undefined && !wantsFull ? { depth: wantsDepth } : {}),
                 ...(wantsSubmodules
                   ? {
                       submodules: wantsSubmodules,

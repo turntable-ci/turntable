@@ -175,6 +175,11 @@ export interface CheckoutConfig {
   /** Checkouts running at once. Default 2. */
   concurrency: number;
   limits: Partial<FetchLimits>;
+  /**
+   * Shared checkouts kept past their first job for later jobs of the same run, at most this many
+   * (least recently used first out). Default 4; 0 keeps none.
+   */
+  keepMax: number;
 }
 
 export const DEFAULT_CHECKOUT_CONFIG: CheckoutConfig = {
@@ -182,6 +187,7 @@ export const DEFAULT_CHECKOUT_CONFIG: CheckoutConfig = {
   memoryMb: 1536,
   concurrency: 4,
   limits: {},
+  keepMax: 4,
 };
 
 const MIB = 1024 * 1024;
@@ -233,6 +239,8 @@ export function checkoutConfigFromEnv(
   if (mem !== undefined) cfg.memoryMb = mem;
   const c = num("TURNTABLE_CHECKOUT_CONCURRENCY", 1, 16);
   if (c !== undefined) cfg.concurrency = c;
+  const keep = num("TURNTABLE_CHECKOUT_KEEP_MAX", 0, 64);
+  if (keep !== undefined) cfg.keepMax = keep;
   const pack = num("TURNTABLE_CHECKOUT_MAX_PACK_MIB", 1, 4096);
   if (pack !== undefined) cfg.limits.maxPackBytes = pack * MIB;
   const unpacked = num("TURNTABLE_CHECKOUT_MAX_UNPACKED_MIB", 1, 16384);
@@ -301,6 +309,8 @@ export interface ChildRequest {
   token?: string | undefined;
   /** Deliver the full history, tags and default branch (a job asked for `fetch-depth: 0`). */
   fullHistory?: boolean;
+  /** Deliver this many commits and no tags (a job asked for `fetch-depth: N`, N above 1). */
+  depth?: number;
   dir: string;
   /** The tarball to write (required by the `full` and `pack` stages). */
   out?: string;
@@ -367,8 +377,10 @@ const MEMORY_KILL = "the checkout used more than its memory ceiling";
 
 async function runChild(r: ChildRequest): Promise<ChildResult> {
   const cfg = { ...DEFAULT_CHECKOUT_CONFIG, ...r.config };
+  // A depth above 1 gets the same widened size budgets as the full history.
+  const wide = r.fullHistory === true || (r.depth ?? 0) > 1;
   const limits: FetchLimits = {
-    ...limitsFor(cfg.limits, r.fullHistory === true, cfg.memoryMb),
+    ...limitsFor(cfg.limits, wide, cfg.memoryMb),
     timeoutMs: cfg.timeoutMs,
   };
   // The commit is checked here, in the parent, whatever the caller did: it goes into an argument.
@@ -392,6 +404,7 @@ async function runChild(r: ChildRequest): Promise<ChildResult> {
     ...(r.url ? ["--url", r.url] : []),
     ...(r.token ? ["--token-stdin"] : []),
     ...(r.fullHistory ? ["--full-history"] : []),
+    ...(r.depth && !r.fullHistory ? ["--depth", String(r.depth)] : []),
     ...(r.allowHosts ?? []).flatMap((h) => ["--allow-host", h]),
     // Nothing after this is an option, whatever a name looks like.
     "--",
@@ -451,8 +464,7 @@ async function runChild(r: ChildRequest): Promise<ChildResult> {
     });
     const res = await Promise.race([finished, gone]);
     if (killedFor) {
-      if (killedFor === MEMORY_KILL)
-        throw new CheckoutLimitError("memory", cfg.memoryMb, r.fullHistory === true);
+      if (killedFor === MEMORY_KILL) throw new CheckoutLimitError("memory", cfg.memoryMb, wide);
       throw new Error(killedFor);
     }
     if (res === "abandoned") throw new Error("the checkout did not stop");
@@ -464,12 +476,11 @@ async function runChild(r: ChildRequest): Promise<ChildResult> {
     if (code === EXIT_FETCH_LIMIT) {
       const m = /fetch_limit (maxPackBytes|maxInflatedBytes|maxTarballBytes)/.exec(err);
       if (m) {
-        throw budgetError(m[1] as BudgetLimit, cfg.limits, r.fullHistory === true, cfg.memoryMb);
+        throw budgetError(m[1] as BudgetLimit, cfg.limits, wide, cfg.memoryMb);
       }
     }
     // The child stopped itself over the memory ceiling (its own check, as the poll above does).
-    if (code === EXIT_MEMORY_STOP)
-      throw new CheckoutLimitError("memory", cfg.memoryMb, r.fullHistory === true);
+    if (code === EXIT_MEMORY_STOP) throw new CheckoutLimitError("memory", cfg.memoryMb, wide);
     if (code !== 0) {
       const line = err.trim().split("\n").filter(Boolean).at(-1) ?? `exit ${code}`;
       throw new Error(`the checkout failed: ${clean(scrubToken(line, r.token))}`);

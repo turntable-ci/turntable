@@ -47,6 +47,8 @@ export interface CheckoutRequest {
   token?: string;
   /** Deliver the whole history, the tags and the default branch (see FetchOptions.fullHistory). */
   fullHistory?: boolean;
+  /** Deliver this many commits (`fetch-depth: N`, N above 1) and no tags (see FetchOptions.depth). */
+  depth?: number;
   /**
    * Write the submodules this tree names (its gitlinks paired with `.gitmodules`, every entry
    * checked) to this file. The caller fetches them, each with its own credential.
@@ -155,6 +157,7 @@ export async function performCheckout(r: CheckoutRequest): Promise<CheckoutResul
     ...(r.checkpoint ? { checkpoint: r.checkpoint } : {}),
     ...(r.token ? { token: r.token } : {}),
     ...(r.fullHistory ? { fullHistory: true } : {}),
+    ...(r.depth ? { depth: r.depth } : {}),
   });
   const dir = r.dir ?? mkdtempSync(join(tmpdir(), "tt-src-"));
   if (r.dir) {
