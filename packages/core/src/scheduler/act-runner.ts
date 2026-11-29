@@ -103,6 +103,8 @@ export interface Checkout {
 }
 
 export interface RepoSource {
+  /** Drops what the source keeps and stops its timers (shutdown). */
+  close?(): void;
   /** `repo` is undefined for a local run (`turntable run`), which has no bound repo. */
   checkout(
     run: Run,
@@ -290,6 +292,7 @@ export function gitRepoSource(
           allowHosts: o.allowHosts ?? [],
           config: { ...cfg, limits: base },
           ...(opts?.fullHistory ? { fullHistory: true } : {}),
+          ...(depth !== undefined ? { depth } : {}),
           startedAt,
           signal: opts?.signal,
           command: o.command,
@@ -300,6 +303,7 @@ export function gitRepoSource(
           stage: "pack",
           // The tarball cap is the full-history one when the tree was.
           ...(opts?.fullHistory ? { fullHistory: true } : {}),
+          ...(depth !== undefined ? { depth } : {}),
           owner,
           repo,
           sha,
@@ -332,7 +336,8 @@ export function gitRepoSource(
       release();
     }
   };
-  return { checkout: sharedCheckout(doCheckout, { keepMax: cfg.keepMax }) };
+  const shared = sharedCheckout(doCheckout, { keepMax: cfg.keepMax });
+  return { checkout: shared, close: () => shared.close() };
 }
 
 /**
@@ -348,8 +353,8 @@ export function gitRepoSource(
  */
 export function sharedCheckout(
   inner: RepoSource["checkout"],
-  o: { keepMax?: number; keepTtlMs?: number; now?: () => number } = {},
-): RepoSource["checkout"] {
+  o: { keepMax?: number; keepTtlMs?: number; now?: () => number; sweepMs?: number } = {},
+): RepoSource["checkout"] & { close(): void } {
   interface Entry {
     refs: number;
     ctl: AbortController;
@@ -380,7 +385,25 @@ export function sharedCheckout(
       .toSorted((x, y) => (x[1].keptAt as number) - (y[1].keptAt as number));
     for (const [k, e] of left.slice(0, Math.max(0, left.length - keepMax))) drop(k, e);
   };
-  return async (run, bound, opts) => {
+  // While anything is kept, a timer enforces the age and the cap, so an idle source frees its
+  // memory without waiting for the next checkout call. At most five minutes apart, unref'd (it
+  // never holds the process open), stopped when nothing is kept and on `close`.
+  const sweepMs = Math.min(o.sweepMs ?? 300_000, 300_000);
+  let sweeper: ReturnType<typeof setInterval> | undefined;
+  const hasKept = (): boolean =>
+    [...entries.values()].some((e) => e.refs === 0 && e.keptAt !== undefined);
+  const stopSweeper = (): void => {
+    if (sweeper) clearInterval(sweeper);
+    sweeper = undefined;
+  };
+  const trimAndWatch = (): void => {
+    trim();
+    if (!hasKept()) return stopSweeper();
+    if (sweeper) return;
+    sweeper = setInterval(trimAndWatch, sweepMs);
+    sweeper.unref?.();
+  };
+  const fn: RepoSource["checkout"] = async (run, bound, opts) => {
     if (!bound || run.sha === null) return inner(run, bound, opts);
     trim();
     const key = JSON.stringify([
@@ -431,7 +454,7 @@ export function sharedCheckout(
         if (entry.refs > 0 || entries.get(key) !== entry) return;
         if (!keep) return drop(key, entry);
         entry.keptAt = now();
-        trim();
+        trimAndWatch();
       })();
     };
     const signal = opts?.signal;
@@ -450,6 +473,12 @@ export function sharedCheckout(
       throw err;
     }
   };
+  return Object.assign(fn, {
+    close: (): void => {
+      stopSweeper();
+      for (const [k, e] of [...entries]) if (e.refs === 0 && e.keptAt !== undefined) drop(k, e);
+    },
+  });
 }
 
 let sweptOnce = false;
@@ -1008,8 +1037,8 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
         try {
           const pj = job.planned ? (JSON.parse(job.planned) as PlannedJob) : undefined;
           const id = pj?.id ?? job.jobKey;
-          wantsFull = workflowFullHistoryJobs(workflowYaml)[id] === true;
-          wantsDepth = workflowFetchDepthJobs(workflowYaml)[id];
+          wantsFull = workflowFullHistoryJobs(workflowYaml, dbRun.sha ?? undefined)[id] === true;
+          wantsDepth = workflowFetchDepthJobs(workflowYaml, dbRun.sha ?? undefined)[id];
           // `submodules: true|recursive` (the default is false): the modules at their pinned
           // commits are delivered too, under the checkout's own limits and rules.
           wantsSubmodules = workflowSubmodulesJobs(workflowYaml)[id];

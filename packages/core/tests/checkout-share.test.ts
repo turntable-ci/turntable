@@ -150,4 +150,62 @@ describe("shared checkout", () => {
     await co(run("r9", SHA_B), repo); // any call sweeps the expired ones
     expect(c.disposed()).toBe(3);
   });
+
+  test("a timer drops kept checkouts past their age with no checkout call, and close stops it", async () => {
+    const c = counting();
+    c.release();
+    let t = 0;
+    const co = sharedCheckout(c.fn, { keepMax: 4, keepTtlMs: 1000, sweepMs: 10, now: () => t });
+    const keep = async (): Promise<boolean> => true;
+    const settle = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+    (await co(run("r1", SHA_A), repo, { keep })).dispose?.();
+    await settle(30);
+    expect(c.disposed()).toBe(0); // kept: young
+    t += 5000;
+    await settle(40); // no call made: the timer expires it
+    expect(c.disposed()).toBe(1);
+    // closing drops what is kept and stops the timer
+    (await co(run("r2", SHA_A), repo, { keep })).dispose?.();
+    await settle(20);
+    co.close();
+    await settle(5);
+    expect(c.disposed()).toBe(2);
+    (await co(run("r3", SHA_A), repo, { keep })).dispose?.();
+    await settle(10);
+    t += 5000;
+    co.close();
+    await settle(30);
+    expect(c.disposed()).toBe(3);
+  });
+
+  test("the sweep interval is at most five minutes and never holds the process open", async () => {
+    const real = globalThis.setInterval;
+    const seen: { ms: unknown; unref: boolean }[] = [];
+    globalThis.setInterval = ((fn: () => void, ms?: number) => {
+      const h = real(fn, 1_000_000);
+      const unref = h.unref.bind(h);
+      let called = false;
+      h.unref = () => ((called = true), unref());
+      seen.push({
+        ms,
+        get unref() {
+          return called;
+        },
+      });
+      return h;
+    }) as unknown as typeof setInterval;
+    try {
+      const c = counting();
+      c.release();
+      const co = sharedCheckout(c.fn, { sweepMs: 10 * 60_000 });
+      (await co(run("r1", SHA_A), repo, { keep: async () => true })).dispose?.();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(seen).toHaveLength(1);
+      expect(seen[0]?.ms).toBe(300_000);
+      expect(seen[0]?.unref).toBe(true);
+      co.close();
+    } finally {
+      globalThis.setInterval = real;
+    }
+  });
 });

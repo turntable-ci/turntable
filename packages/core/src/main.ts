@@ -109,6 +109,7 @@ import {
   reconcileExpired,
   sweepUndestroyedSandboxes,
   type AttemptRunner,
+  type RepoSource,
   Scheduler,
   withEgressPolicy,
   withIsolationPolicy,
@@ -345,6 +346,7 @@ async function startBackground(
     },
   });
   let scheduler: Scheduler | undefined;
+  let repoSource: RepoSource | undefined;
   let liveLimits: LiveLimits | undefined;
   let reconcileTimer: ReturnType<typeof setInterval> | undefined;
   let poller: Poller | undefined;
@@ -490,7 +492,7 @@ async function startBackground(
             withEgressPolicy(
               createActRunner({
                 db,
-                source: gitRepoSource({
+                source: (repoSource = gitRepoSource({
                   allowHosts: allowHostsFromEnv(),
                   config: checkoutConfigFromEnv(),
                   ...(extras.auth
@@ -504,7 +506,7 @@ async function startBackground(
                           ).token,
                       }
                     : {}),
-                }),
+                })),
                 // Actions are resolved and verified with the run's own GitHub credential: the poll
                 // token, else an App token read-only for that repo, else TURNTABLE_GITHUB_TOKEN.
                 forgeToken: createForgeToken({
@@ -649,6 +651,7 @@ async function startBackground(
     async stop() {
       poller?.stop();
       if (reconcileTimer) clearInterval(reconcileTimer);
+      repoSource?.close?.();
       if (scheduler) {
         // Drain (#446): start nothing new, wait for running attempts up to `drain_timeout_seconds`
         // (the server stays up and /healthz says `draining`), then leave the rest. Their leases

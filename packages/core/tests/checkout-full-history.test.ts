@@ -553,4 +553,91 @@ describe("an exact fetch-depth N (#855)", () => {
       server.stop();
     }
   });
+
+  test("a step with a branch, tag or expression ref keeps full history; no ref or the run's own sha is depth N", () => {
+    const sha = "a".repeat(40);
+    const w = (ref: string): string =>
+      wf(`        with:\n          fetch-depth: 3${ref ? `\n          ref: ${ref}` : ""}`);
+    const d = (ref: string): number | undefined => workflowFetchDepthJobs(w(ref), sha)["a"];
+    const full = (ref: string): boolean | undefined => workflowFullHistoryJobs(w(ref), sha)["a"];
+    // depth 3 with no ref is depth 3 and not full
+    expect([d(""), full("")]).toEqual([3, false]);
+    // the run's own sha, in any case, is the same
+    expect([d(sha), full(sha)]).toEqual([3, false]);
+    expect([d(sha.toUpperCase()), full(sha.toUpperCase())]).toEqual([3, false]);
+    // depth 3 plus `ref: main`, a tag, a pull ref, another sha or an expression: today's behaviour
+    for (const ref of [
+      "main",
+      "v1.0",
+      "refs/pull/1/merge",
+      "b".repeat(40),
+      "${{ github.head_ref }}",
+    ])
+      expect([d(ref), full(ref)]).toEqual([undefined, true]);
+    // without the run's sha known, a sha-looking ref is not provably its own
+    expect(workflowFullHistoryJobs(w(sha))["a"]).toBe(true);
+  });
+
+  test("a fetch-depth above the safe integers, or one that does not parse, is the full history", () => {
+    const d = (v: string): [number | undefined, boolean | undefined] => {
+      const y = wf(`        with:\n          fetch-depth: ${v}`);
+      return [workflowFetchDepthJobs(y)["a"], workflowFullHistoryJobs(y)["a"]];
+    };
+    expect(d("9007199254740993")).toEqual([undefined, true]);
+    expect(d('"99999999999999999999999"')).toEqual([undefined, true]);
+    expect(d("1e30")).toEqual([undefined, true]);
+    expect(d("abc")).toEqual([undefined, true]);
+    expect(d("-2")).toEqual([undefined, true]);
+    expect(d("2.5")).toEqual([undefined, true]);
+    expect(d(String(Number.MAX_SAFE_INTEGER))).toEqual([Number.MAX_SAFE_INTEGER, false]);
+  });
+
+  test("end to end: the real job flow drops the shallow checkout and fetches the full history, shared and kept", async () => {
+    const f = makeRepo();
+    const server = serveGitRepo(f.dir);
+    try {
+      const src = gitRepoSource({
+        cloneUrl: () => server.url,
+        allowHosts: ["127.0.0.1"],
+        command: CHECKOUT_COMMAND,
+      });
+      const run = { id: "run-full", sha: f.head } as never;
+      const repo = { owner: "acme", repo: "web" };
+      let pending = true;
+      const keep = async (): Promise<boolean> => pending;
+      const fetches = (): number =>
+        server.requests.filter((r) => r.path.endsWith("git-upload-pack")).length;
+      const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 20));
+      // the job's first, shallow checkout, which it then drops before asking for the history
+      const first = await src.checkout(run, repo, { keep });
+      first.dispose?.();
+      await settle();
+      const full = await src.checkout(run, repo, { fullHistory: true, keep });
+      expect(full.tarball.length).toBeGreaterThan(first.tarball.length);
+      const after = fetches();
+      // a second job on the same options shares it while the first holds it
+      const second = await src.checkout(run, repo, { fullHistory: true, keep });
+      expect(second.tarball).toBe(full.tarball);
+      expect(fetches()).toBe(after);
+      full.dispose?.();
+      second.dispose?.();
+      await settle();
+      // later jobs of the run reuse both, the shallow one and the full one, with no new fetch
+      const later = await src.checkout(run, repo, { fullHistory: true, keep });
+      const laterShallow = await src.checkout(run, repo, { keep });
+      expect(later.tarball).toBe(full.tarball);
+      expect(laterShallow.tarball).toBe(first.tarball);
+      expect(fetches()).toBe(after);
+      // the last job has started: releases drop them, and a call afterwards fetches afresh
+      pending = false;
+      later.dispose?.();
+      laterShallow.dispose?.();
+      await settle();
+      const fresh = await src.checkout(run, repo, { fullHistory: true, keep });
+      expect(fetches()).toBeGreaterThan(after);
+      fresh.dispose?.();
+    } finally {
+      server.stop();
+    }
+  });
 });
