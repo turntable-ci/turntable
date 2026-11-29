@@ -12,6 +12,7 @@ import {
 } from "../src/db";
 import { pollSeen } from "../src/db/schema";
 import { GithubClient, pollConfigSchema, pollRepo } from "../src/poll";
+import { resetScheduleCronCache } from "../src/poll/ingest";
 import { parseTrust } from "../src/db/repos";
 import { buildActEvent } from "../src/run/act-event";
 import { makeGithub } from "./github-stub";
@@ -33,6 +34,7 @@ let scope: Required<Scope>;
 let now = 0;
 
 beforeEach(async () => {
+  resetScheduleCronCache();
   db = openDatabase(":memory:");
   scope = await ensureLocalTenant(db);
 });
@@ -213,6 +215,7 @@ describe("scheduled runs", () => {
     now = at("2026-03-10T02:00:00Z");
     await pollRepo(deps(gh.fetch), cfg.repos[0]!);
     now = at("2026-03-10T02:31:00Z");
+    resetScheduleCronCache(); // a new process: nothing cached
     const out = await pollRepo(
       {
         db,
@@ -225,5 +228,38 @@ describe("scheduled runs", () => {
     );
     expect(out.created).toHaveLength(0);
     expect(logs.some((m) => m.includes("for schedules"))).toBe(true);
+  });
+});
+
+describe("steady-state request cost", () => {
+  test("a poll with an unchanged head makes no workflow read after the first", async () => {
+    const gh = makeGithub("acme/web");
+    gh.state.files.set("*", WORKFLOW);
+    const cfg = pollConfigSchema.parse({
+      allowUnauthenticated: true,
+      repos: [
+        {
+          repo: "acme/web",
+          workflow: ".github/workflows/ci.yml",
+          defaultBranch: "main",
+          prMode: "off",
+        },
+      ],
+    });
+    const deps = {
+      db,
+      github: new GithubClient({ fetch: gh.fetch, baseUrl: "https://api.github.com" }),
+      provider: "docker",
+      now: () => now,
+    };
+    const reads = () => gh.state.calls.filter((c) => c.path.includes("/contents/")).length;
+    now = at("2026-03-10T02:00:00Z");
+    await pollRepo(deps, cfg.repos[0]!);
+    now = at("2026-03-10T02:01:00Z");
+    await pollRepo(deps, cfg.repos[0]!);
+    const before = reads();
+    now = at("2026-03-10T02:02:00Z");
+    await pollRepo(deps, cfg.repos[0]!);
+    expect(reads()).toBe(before);
   });
 });

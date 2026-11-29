@@ -410,6 +410,15 @@ function eventPayload(c: Candidate, repo: string, before?: string): Value {
   };
 }
 
+/** Parsed crons per (repo, workflow, sha), oldest evicted first. */
+const cronCache = new Map<string, string[]>();
+const CRON_CACHE_MAX = 512;
+
+/** Test seam: forget every cached cron list. */
+export function resetScheduleCronCache(): void {
+  cronCache.clear();
+}
+
 /**
  * Adds the default branch tip as a `schedule` candidate when the workflow's cron has a tick due
  * (see schedule.ts). Nothing when the project turned schedules off. Best effort: a failed read of
@@ -425,20 +434,30 @@ async function scheduleCandidate(
   candidates: Candidate[],
 ): Promise<void> {
   const log = deps.log ?? (() => {});
-  let yaml: string | undefined;
-  try {
-    yaml = await deps.github.fileAt(cfg.repo, cfg.workflow, head.sha);
-  } catch (err) {
-    log(
-      `poll ${cfg.repo}: could not read ${cfg.workflow} for schedules: ${(err as Error).message}`,
-    );
-    return;
+  // The file at a sha never changes, so its crons are read once per (repo, workflow, sha). A
+  // steady-state poll with an unchanged head makes no contents request.
+  const key = `${cfg.repo}\0${cfg.workflow}\0${head.sha}`;
+  let crons = cronCache.get(key);
+  if (crons === undefined) {
+    let yaml: string | undefined;
+    try {
+      yaml = await deps.github.fileAt(cfg.repo, cfg.workflow, head.sha);
+    } catch (err) {
+      log(
+        `poll ${cfg.repo}: could not read ${cfg.workflow} for schedules: ${(err as Error).message}`,
+      );
+      return;
+    }
+    // A cheap text test first: most workflows have no schedule.
+    crons =
+      yaml === undefined || !/\bschedule\b/.test(yaml)
+        ? []
+        : workflowCrons(yaml, (cron, why) =>
+            log(`poll ${cfg.repo}: ignoring cron "${cron}" in ${cfg.workflow}: ${why}`),
+          );
+    if (cronCache.size >= CRON_CACHE_MAX) cronCache.delete(cronCache.keys().next().value as string);
+    cronCache.set(key, crons);
   }
-  // A cheap text test first: most workflows have no schedule, and the settings read is a query.
-  if (yaml === undefined || !/\bschedule\b/.test(yaml)) return;
-  const crons = workflowCrons(yaml, (cron, why) =>
-    log(`poll ${cfg.repo}: ignoring cron "${cron}" in ${cfg.workflow}: ${why}`),
-  );
   if (crons.length === 0) return;
   if (!(await effectiveSchedulesOn(undefined, deps.db, scope.orgId, scope.projectId))) return;
   const marks = await scheduleMarks(deps.db, scope, cfg.repo, cfg.workflow, now);
