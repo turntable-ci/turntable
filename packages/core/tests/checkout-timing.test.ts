@@ -119,10 +119,13 @@ test("a checkout with submodules logs the submodule time, and a throwing sink do
     expect(lines).toHaveLength(1);
     expect(lines[0]).toMatch(/fetch \d+ms, submodules \d+ms, pack \d+ms, \d+ bytes, total \d+ms$/);
     // A sink that throws neither fails the checkout nor adds a second line.
+    let throwingCalls = 0;
     const co = await mkSrc(() => {
+      throwingCalls += 1;
       throw new Error("sink down");
     }).checkout({ sha: web.sha } as never, bound, opts);
     expect(co.tarball.byteLength).toBeGreaterThan(0);
+    expect(throwingCalls).toBe(1);
   } finally {
     servers.web.stop();
     servers.lib.stop();
