@@ -34,7 +34,6 @@ let scope: Required<Scope>;
 let now = 0;
 
 beforeEach(async () => {
-  resetScheduleCronCache();
   db = openDatabase(":memory:");
   scope = await ensureLocalTenant(db);
 });
@@ -215,7 +214,7 @@ describe("scheduled runs", () => {
     now = at("2026-03-10T02:00:00Z");
     await pollRepo(deps(gh.fetch), cfg.repos[0]!);
     now = at("2026-03-10T02:31:00Z");
-    resetScheduleCronCache(); // a new process: nothing cached
+    resetScheduleCronCache(db); // as after a restart: nothing cached
     const out = await pollRepo(
       {
         db,

@@ -410,13 +410,13 @@ function eventPayload(c: Candidate, repo: string, before?: string): Value {
   };
 }
 
-/** Parsed crons per (repo, workflow, sha), oldest evicted first. */
-const cronCache = new Map<string, string[]>();
+/** Parsed crons per (repo, workflow, sha), oldest evicted first; one cache per database handle. */
+const cronCaches = new WeakMap<object, Map<string, string[]>>();
 const CRON_CACHE_MAX = 512;
 
-/** Test seam: forget every cached cron list. */
-export function resetScheduleCronCache(): void {
-  cronCache.clear();
+/** Test seam: forget the cached cron lists of one database handle. */
+export function resetScheduleCronCache(db: object): void {
+  cronCaches.delete(db);
 }
 
 /**
@@ -436,6 +436,8 @@ async function scheduleCandidate(
   const log = deps.log ?? (() => {});
   // The file at a sha never changes, so its crons are read once per (repo, workflow, sha). A
   // steady-state poll with an unchanged head makes no contents request.
+  let cronCache = cronCaches.get(deps.db);
+  if (!cronCache) cronCaches.set(deps.db, (cronCache = new Map()));
   const key = `${cfg.repo}\0${cfg.workflow}\0${head.sha}`;
   let crons = cronCache.get(key);
   if (crons === undefined) {
