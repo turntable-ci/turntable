@@ -527,19 +527,22 @@ describe("a job-level permissions block (#837)", () => {
   });
 
   test("trusted_pr: a job-level write is lowered to read, never granted as write", async () => {
-    await fresh();
-    const { gh, job } = await setupRun(JOB("pull-requests: write"), "trusted_pr");
+    // The scheduler harness has no proxy, so a trusted_pr job is never handed a token there; call
+    // the issuer the proxy path uses, so a mint really happens and its scopes are asserted.
     const { calls, tokens } = authority(async () => false, GRANT);
-    const sched = await schedule(gh, tokens);
-    await sched.tick();
-    await sched.idle();
-    for (const m of calls.minted) {
-      expect((m as { permissions: Record<string, string> }).permissions.pull_requests).not.toBe(
-        "write",
-      );
-    }
-    const [att] = await listAttempts(db, scope, job.id);
-    expect(["success", "failure"]).toContain(att?.state as string);
-    expect(att?.state).not.toBe("infra_error");
+    const out = await tokens.issue({
+      installationId: "100",
+      owner: "acme",
+      repo: "web",
+      klass: "trusted_pr",
+      workflowYaml: JOB("pull-requests: write"),
+      jobId: "build",
+    });
+    expect("none" in out).toBe(false);
+    expect(calls.minted).toHaveLength(1);
+    expect((calls.minted[0] as { permissions: unknown }).permissions).toEqual({
+      metadata: "read",
+      pull_requests: "read",
+    });
   });
 });
