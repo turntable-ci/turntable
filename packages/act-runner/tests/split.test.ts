@@ -90,6 +90,7 @@ jobs:
       split: true,
     });
     expect(plan.stubIds).toEqual(["changes"]);
+    expect(plan.failedStubIds).toEqual([]);
     expect(plan.outputNames).toEqual([]);
     expect(plan.files[0]?.path).toBe(".turntable/jobs/quality.yml");
     // Without the split flag the same file is refused: needs is not allowed in a user workflow.

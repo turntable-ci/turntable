@@ -9,3 +9,4 @@ packages/act-runner/tests/triggers.test.ts
 packages/act-runner/tests/cut.test.ts
 packages/act-runner/tests/docker-mode.test.ts
 packages/act-runner/tests/expr-output-cap.test.ts
+packages/act-runner/tests/stub-needs.test.ts

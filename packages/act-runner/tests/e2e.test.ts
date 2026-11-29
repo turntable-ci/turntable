@@ -6,6 +6,8 @@ import { DockerProvider } from "@turntable/provider-docker";
 import {
   drain,
   planJob,
+  planWorkflow,
+  splitJob,
   resolveActions,
   runJob,
   staticResolver,
@@ -199,4 +201,116 @@ describe.skipIf(!enabled)("act runner end to end (docker provider)", () => {
     expect(log).toContain("left=0");
     expect(ends).toContain("Nothing is left running:success");
   }, 400_000);
+});
+
+// Issue #841: a failed need becomes a stub that runs `exit 1`, so act exits 1 even when the real
+// job (`!cancelled()`, `always()`, `failure()`) succeeds. The job's own result decides.
+const NEEDS_FAILED = `name: needs
+on: push
+jobs:
+  bad:
+    runs-on: ubuntu-latest
+    steps:
+      - run: exit 1
+  not-cancelled:
+    needs: bad
+    if: \${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "saw=\${{ needs.bad.result }}"
+  always-job:
+    needs: bad
+    if: \${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "saw=\${{ needs.bad.result }}"
+  failure-job:
+    needs: bad
+    if: \${{ failure() }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "saw=\${{ needs.bad.result }}"
+  failing-after:
+    needs: bad
+    if: \${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "dependent-fails"; exit 1
+  plain:
+    needs: bad
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "plain-ran"
+`;
+
+async function runSplit(jobId: string) {
+  const event = { name: "push", ref: "refs/heads/main" } as const;
+  const wf = planWorkflow(NEEDS_FAILED, event, { readFile: () => undefined });
+  const node = wf.jobs.find((j) => j.id === jobId);
+  if (!node) throw new Error(`no job ${jobId}`);
+  const yaml = splitJob(
+    NEEDS_FAILED,
+    node,
+    { bad: { result: "failure", outputs: {} } },
+    {
+      event: "push",
+    },
+  );
+  const planned = planJob(yaml, jobId, {
+    workflowPath: `.turntable/jobs/${jobId}.yml`,
+    split: true,
+    failedStubs: ["bad"],
+    readFile: () => undefined,
+  });
+  const plan = await resolveActions(planned, staticResolver({}));
+  const provider = new DockerProvider();
+  const { id } = await provider.create({
+    name: `tt-act-e2e-needs-${jobId}-${Date.now()}`,
+    labels: { tt_act_e2e: jobId },
+    image: IMAGE,
+    ttlSeconds: 1800,
+    network: { egress: "none" },
+  });
+  try {
+    const events: RunEvent[] = [];
+    const result = await drain(
+      runJob(
+        provider,
+        id,
+        plan,
+        { repoTarball: await tarDirectory(mkdtempSync(join(tmp, "empty-"))) },
+        { timeoutSeconds: 240 },
+      ),
+      (e) => events.push(e),
+    );
+    const log = events
+      .filter((e) => e.kind === "log")
+      .map((e) => new TextDecoder().decode(e.bytes))
+      .join("");
+    return { result, log };
+  } finally {
+    await provider.destroy(id);
+  }
+}
+
+describe.skipIf(!enabled)("jobs after a failed need (#841)", () => {
+  for (const id of ["not-cancelled", "always-job", "failure-job"]) {
+    test(`${id} reports its own success, not infra_error`, async () => {
+      const { result, log } = await runSplit(id);
+      if (result.state !== "success") console.log(JSON.stringify(result), "\n" + log);
+      expect(result.state).toBe("success");
+      expect(log).toContain("saw=failure");
+    }, 600_000);
+  }
+
+  test("a dependent that fails reports its own failure", async () => {
+    const { result, log } = await runSplit("failing-after");
+    expect(result.state).toBe("failure");
+    expect(log).toContain("dependent-fails");
+  }, 600_000);
+
+  test("a plain dependent never runs its steps (readiness skips it before dispatch)", async () => {
+    const { log } = await runSplit("plain");
+    expect(log).not.toContain("plain-ran");
+  }, 600_000);
 });

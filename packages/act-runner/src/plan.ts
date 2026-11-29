@@ -40,6 +40,8 @@ export interface PlanOptions {
    * and `strategy.matrix` is a single literal leg. Never set for a user's own workflow file.
    */
   split?: boolean;
+  /** With `split`: the stub need jobs whose real result is failure or cancelled (they run `exit 1`). */
+  failedStubs?: string[];
   /**
    * Turn the lint warnings (outside text in a script, a privileged job asking for the PR head)
    * into a PlanError. Set it for protected and release runs.
@@ -164,6 +166,8 @@ export interface JobPlan {
   outputNames: string[];
   /** Stub need jobs (split workflows). Their events are not part of this job. */
   stubIds: string[];
+  /** The stub need jobs that run `exit 1` (a failed or cancelled need). A subset of `stubIds`. */
+  failedStubIds: string[];
   /** Non-fatal findings. Failing lints come later. */
   warnings: PlanWarning[];
   /** The event payload act reads from `layout.eventFile`; absent when there is none. */
@@ -343,6 +347,7 @@ export function planJob(workflowYaml: string, jobId: string, opts: PlanOptions):
     warnings,
     outputNames: isObj(job.outputs) ? Object.keys(job.outputs) : [],
     stubIds: opts.split ? [needs ?? []].flat().map(String) : [],
+    failedStubIds: opts.split ? (opts.failedStubs ?? []) : [],
     labels,
     event: opts.event ?? "push",
     ...(opts.eventPayload ? { eventJson: JSON.stringify(opts.eventPayload) } : {}),

@@ -478,6 +478,26 @@ describe("onExec and resumeJob: a controller that restarts gets the real result"
     expect(resumed).toMatchObject({ state: "failure", exitCode: 1 });
   });
 
+  test("a plan stored before failedStubIds existed still resumes", async () => {
+    const { p, id, plan, repoTarball } = await setup();
+    const act = await fakeAct(await fixture("success.jsonl"), 0);
+    const seen: { sandboxId: string; execId: string }[] = [];
+    await drain(
+      runJob(p, id, plan, { repoTarball, act }, { pollMs: 50, onExec: (i) => void seen.push(i) }),
+    );
+    const { failedStubIds: _dropped, ...older } = plan;
+    const resumed = await drain(
+      resumeJob(
+        world.provider(),
+        seen[0]!.sandboxId,
+        seen[0]!.execId,
+        { pollMs: 50 },
+        older as typeof plan,
+      ),
+    );
+    expect(resumed).toMatchObject({ state: "success", exitCode: 0 });
+  });
+
   test("a lost exec and a vanished sandbox are infra_error, never a guess", async () => {
     const { p, id, plan, repoTarball } = await setup();
     const act = await fakeAct(await fixture("success.jsonl"), 0, "sleep 30");
