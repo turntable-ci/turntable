@@ -344,7 +344,15 @@ export function claimNextAttempt(db: Db, o: ClaimOptions): Promise<Claim | undef
       for (const w of waiting) {
         const q = quotas.get(w.orgId);
         if (!q) continue;
-        const usage = await cachedUsage(tx, w.orgId, o.now, o.quotaCacheMs ?? 0, q, db);
+        const cached = await cachedUsage(tx, w.orgId, o.now, o.quotaCacheMs ?? 0, q, db);
+        // The run count gates admission, so it is never served from the cache: a second run
+        // claimed within the TTL would pass a limit the first one already used up.
+        let usage = cached;
+        let started: Set<string> | undefined;
+        if (q.maxRunsPerHour != null) {
+          started = await runsStartedSince(tx, w.orgId, o.now - HOUR_MS);
+          usage = { ...cached, runsLastHour: started.size };
+        }
         const statuses = quotaStatuses(q, { ...usage, concurrent: perOrg.get(w.orgId) ?? 0 });
         await noticesOnce(tx, w.orgId, statuses, o.now, o.quotaCacheMs ?? 0, db);
         const hold = statuses.find(
@@ -361,7 +369,7 @@ export function claimNextAttempt(db: Db, o: ClaimOptions): Promise<Claim | undef
         }
         if (statuses.find((st) => st.metric === "runs_per_hour")?.held) {
           // New runs wait; runs that already started this hour finish their jobs.
-          runsFull.set(w.orgId, await runsStartedSince(tx, w.orgId, o.now - HOUR_MS));
+          runsFull.set(w.orgId, started ?? (await runsStartedSince(tx, w.orgId, o.now - HOUR_MS)));
         }
       }
       if (!probe) {
