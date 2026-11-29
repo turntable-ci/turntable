@@ -35,7 +35,7 @@ export const runDispatch = defineOp({
     "approval. Only a repo this project ingests, and only when ingest is on. Input values are " +
     "stored with the run and never written to the audit log (the audit has the input names). " +
     "An agent token is also bound by the project's run_dispatch_agents policy (default unprivileged: an agent may not dispatch a protected or release run, refused before any forge call; none: no agent dispatches; any). Needs release_operator or higher (a maintainer); an operator or a reader is refused. " +
-    "Counts against the project's hourly run cap. Writes and is audited.",
+    "Counts against the poll entry's hourly run cap. Writes and is audited.",
   input: z.object({
     workflow: z
       .string()

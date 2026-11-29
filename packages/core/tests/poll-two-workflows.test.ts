@@ -5,8 +5,10 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import {
   claimNextAttempt,
+  createPolledRun,
   ensureLocalTenant,
   listRuns,
+  markPollSkipped,
   openDatabase,
   setProjectSandboxSettings,
   type Db,
@@ -196,6 +198,85 @@ describe("one repository, two workflows", () => {
         `acme/web|${RELEASE_PATH}|tag:v1.2.3|${sha}`,
       ].sort(),
     );
+  });
+
+  test("maxRunsPerHour is per entry: a busy ci.yml does not starve release.yml (#848)", async () => {
+    const w = world({ ciExtra: { maxRunsPerHour: 30 }, releaseExtra: { maxRunsPerHour: 4 } });
+    await w.pollBoth(); // baseline: the ci push marker, and an established ruleset
+    for (let i = 0; i < 30; i++) {
+      await createPolledRun(db, scope, {
+        repo: "acme/web",
+        run: {
+          workflowPath: CI_PATH,
+          event: "push",
+          ref: "refs/heads/main",
+          sha: (i + 1).toString(16).padStart(40, "0"),
+        },
+        jobs: [],
+        provider: "docker",
+        now,
+      });
+    }
+    now += 1_000;
+    w.gh.state.tags.set("v1.2.3", { sha: SHA("a") });
+    const rel = await w.pollEntry(1);
+    expect(rel.refused.map((r) => r.reason)).not.toContain("hourly run cap reached");
+    expect((await byWorkflow(RELEASE_PATH)).map((r) => r.ref)).toEqual(["refs/tags/v1.2.3"]);
+    // ci.yml's own count is over its cap of 30.
+    w.gh.state.head = { sha: SHA("d"), message: "next", login: "octocat" };
+    now += 61_000;
+    const ci = await w.pollEntry(0);
+    expect(ci.refused.map((r) => r.reason)).toContain("hourly run cap reached");
+  });
+
+  test("a schedule-only entry's tick runs: ci.yml's runs and the entry's own run-less push markers do not use its cap (#848)", async () => {
+    const NIGHTLY = `name: Nightly
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+jobs:
+  full:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo full
+`;
+    const w = world({
+      releaseYaml: NIGHTLY,
+      ciExtra: { maxRunsPerHour: 30 },
+      releaseExtra: { maxRunsPerHour: 4 },
+    });
+    await w.pollEntry(1); // the schedule baseline
+    for (let i = 0; i < 30; i++) {
+      await createPolledRun(db, scope, {
+        repo: "acme/web",
+        run: {
+          workflowPath: CI_PATH,
+          event: "push",
+          ref: "refs/heads/main",
+          sha: (i + 1).toString(16).padStart(40, "0"),
+        },
+        jobs: [],
+        provider: "docker",
+        now,
+      });
+    }
+    // Default-branch pushes the schedule-only entry saw: markers with no run (a sentinel run id
+    // other than "skipped", as a binding move or a dropped push leaves).
+    for (let i = 0; i < 5; i++) {
+      await markPollSkipped(db, scope, {
+        repo: "acme/web",
+        workflowPath: RELEASE_PATH,
+        event: "push",
+        sha: (i + 100).toString(16).padStart(40, "0"),
+        runId: "moved",
+        now: now + i * 1000,
+      });
+    }
+    now += 11 * 60_000;
+    const out = await w.pollEntry(1);
+    expect(out.refused.map((r) => r.reason)).not.toContain("hourly run cap reached");
+    const nightly = (await byWorkflow(RELEASE_PATH)).filter((r) => r.event === "schedule");
+    expect(nightly).toHaveLength(1);
   });
 
   test("the project's max_concurrent cap is shared by the runs of both workflows", async () => {
