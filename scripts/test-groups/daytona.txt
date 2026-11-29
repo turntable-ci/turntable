@@ -7,3 +7,4 @@ packages/provider-daytona/tests/legacy-labels.test.ts
 packages/provider-daytona/tests/egress-probe-lib.test.ts
 packages/provider-daytona/tests/register-image.test.ts
 packages/provider-daytona/tests/create-concurrency.test.ts
+packages/provider-daytona/tests/reap.test.ts

@@ -51,6 +51,7 @@ export type DaytonaSandbox = {
   snapshot?: string;
   labels?: Record<string, string>;
   createdAt?: string;
+  updatedAt?: string;
   toolboxProxyUrl?: string;
   organizationId?: string;
   networkAllowList?: string | null;

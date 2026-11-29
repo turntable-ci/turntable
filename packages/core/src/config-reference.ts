@@ -228,6 +228,13 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
       "Most jobs running at once per org. A stored per-org quota (`set_quotas`) replaces it for that org, and cannot exceed it. Also the `scheduler_org_cap` setting (#661): set here it locks the setting; unset, it changes live with `instance_set_setting` or the web UI.",
   },
   {
+    name: "TURNTABLE_SANDBOX_REAPER",
+    area: "Worker and provider",
+    default: "on",
+    description:
+      "The sandbox reaper (#863): about every five minutes it lists the provider's own fleet-labelled sandboxes and deletes the ones in an error state, stuck in a transitional state over 30 minutes, archived, older than the job's cap plus grace, or owned by an attempt that is finished, unknown or on no controller. Each delete is a get, a label check and a re-check first; foreign sandboxes are never touched. Each sandbox is labelled `turntable.instance` with this instance's persisted id: the owner and age reasons apply only to sandboxes with our id, one made before that label gets only the error, archived and stuck reasons (or age over twice its cap), and another instance's sandbox is never reaped. `dry-run` logs what it would delete; `off` turns it off. One alert line per hour counts deletions by reason, and each org whose sandboxes were deleted gets an `infra.sandbox_reaped` event in its feed.",
+  },
+  {
     name: "TURNTABLE_DAYTONA_MAX_LIVE",
     area: "Worker and provider",
     default: "2",

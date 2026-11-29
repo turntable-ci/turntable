@@ -14,7 +14,10 @@ import {
   type Labels,
   type ProviderClassSettings,
   type SandboxResources,
+  type FleetSandbox,
   type Provider,
+  type ReapGuard,
+  type ReapResult,
   type ProviderCheck,
   type ProviderInfo,
   type SandboxHandle,
@@ -1212,6 +1215,12 @@ export class DaytonaProvider implements Provider {
     labels[RUN_LABEL] = labels[RUN_LABEL] || this.runId;
 
     const minutes = Math.ceil(ttlSeconds / 60);
+    // Auto-stop is the backstop that ends an abandoned sandbox (#863): 0 means "never", so it is
+    // refused (the ttl is a positive integer, checked above, so minutes is at least 1), and it
+    // never outlasts the job's cap plus grace (the ttl the caller computed).
+    if (minutes < 1) {
+      throw new SpecError("refusing a sandbox with no auto-stop (auto-stop 0 never stops)");
+    }
     const body: Record<string, unknown> = {
       name: this.fleet.ownName(spec.name),
       labels,
@@ -1546,6 +1555,75 @@ export class DaytonaProvider implements Provider {
         throw new InfraError(`Daytona sandbox ${id} is still being deleted after 120 s`);
       await this.sleep(Math.min(this.pollMs, 500));
     }
+  }
+
+  /**
+   * Our fleet in any state, for the reaper (#863). The label is part of the query and checked
+   * again on each result, so a foreign sandbox is never returned. A failing listing throws: an
+   * unreadable fleet is never taken for an empty one.
+   */
+  async listFleet(): Promise<FleetSandbox[]> {
+    const want = { [this.fleet.label]: OWN_LABEL_VALUE };
+    const out: FleetSandbox[] = [];
+    for (const s of await this.listAll({ labels: JSON.stringify(want) })) {
+      if (!this.fleet.isOwn(s) || s.state === "destroyed") continue;
+      out.push(this.fleetEntry(s));
+    }
+    return out;
+  }
+
+  private fleetEntry(s: DaytonaSandbox): FleetSandbox {
+    const createdAt = s.createdAt ? Date.parse(s.createdAt) : 0;
+    const updated = s.updatedAt ? Date.parse(s.updatedAt) : NaN;
+    return {
+      id: s.id,
+      name: s.name,
+      labels: s.labels ?? {},
+      createdAt,
+      state: (s.state ?? "unknown").toLowerCase(),
+      // Unknown state time: never counts as stuck (a long-lived sandbox must not look stuck).
+      stateSince: Number.isFinite(updated) ? updated : Number.POSITIVE_INFINITY,
+    };
+  }
+
+  /**
+   * The reaper's one delete (#863). Get first; refuse a sandbox without our fleet label (strictly,
+   * with no allowance for ids this process created); leave it alone when the guard no longer holds
+   * on the fresh read; otherwise delete through `destroy`, the same deleter every other path uses.
+   */
+  async reap(id: string, guard: ReapGuard): Promise<ReapResult> {
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(id)) throw new SpecError("invalid sandbox id");
+    let sb: DaytonaSandbox;
+    try {
+      sb = await this.api.json<DaytonaSandbox>("GET", `/sandbox/${encodeURIComponent(id)}`);
+    } catch (e) {
+      if (e instanceof SandboxNotFoundError) {
+        this.recorded.delete(id);
+        return "gone";
+      }
+      throw e;
+    }
+    if (sb.state === "destroyed") {
+      this.recorded.delete(id);
+      return "gone";
+    }
+    if (!this.fleet.isOwn(sb)) {
+      throw new SpecError(
+        `refusing to reap sandbox ${id}: it is not labelled ${this.fleet.label}=${OWN_LABEL_VALUE}`,
+      );
+    }
+    const e = this.fleetEntry(sb);
+    if (guard.states && !guard.states.includes(e.state)) return "changed";
+    if (guard.stateSinceBefore !== undefined && !(e.stateSince < guard.stateSinceBefore))
+      return "changed";
+    if (
+      guard.createdBefore !== undefined &&
+      !(e.createdAt > 0 && e.createdAt < guard.createdBefore)
+    )
+      return "changed";
+    // destroy gets and label-checks again, then deletes and waits until it is gone.
+    await this.destroy(id);
+    return "deleted";
   }
 
   async destroyByLabels(labels: Labels): Promise<number> {

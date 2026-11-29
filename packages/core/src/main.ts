@@ -107,6 +107,7 @@ import {
   gitRepoSource,
   CHECKOUT_PERMISSIONS,
   adoptRecordedSandboxes,
+  createSandboxReaper,
   reconcileExpired,
   sweepUndestroyedSandboxes,
   type AttemptRunner,
@@ -304,6 +305,8 @@ async function startBackground(
   imageRegistrar(): ImageRegistrar | undefined;
 }> {
   const log = (m: string) => console.log(`[turntable] ${m}`);
+  // The persisted instance id (not the hostname): the owner label on each sandbox this process makes.
+  const instanceId = await ensureInstance(db);
   // Loaded first: the worker uses the poll token to resolve actions for the repos it watches.
   const pollConfig = resolvePollConfig(v.poll);
   // Egress health (#698): a probe every 15 s of the forge API and, with a remote provider, its API.
@@ -533,6 +536,7 @@ async function startBackground(
                     }
                   : {}),
                 ...(v.image ? { image: v.image } : {}),
+                instanceId,
                 ...(sandboxSizes ? { sizes: sandboxSizes } : {}),
               }),
               // A job behind the proxy holds secrets: it never runs with open egress.
@@ -555,6 +559,19 @@ async function startBackground(
       log,
     });
     const sched = scheduler;
+    // The sandbox reaper (#863): TURNTABLE_SANDBOX_REAPER is `on` (default), `dry-run` or `off`.
+    const reaperEnv = process.env.TURNTABLE_SANDBOX_REAPER?.trim().toLowerCase() || "on";
+    if (!["on", "dry-run", "off"].includes(reaperEnv)) {
+      throw new Error("TURNTABLE_SANDBOX_REAPER must be on, dry-run or off");
+    }
+    const reaper = createSandboxReaper({
+      db,
+      instanceId,
+      providers,
+      providerNames: [providerName],
+      mode: reaperEnv as "on" | "dry-run" | "off",
+      log,
+    });
     const reconcile = async () => {
       // A provider that cannot trust its listings (Daytona) counts its own fleet by recorded id:
       // tell it which sandboxes the database says are still ours before anything else.
@@ -572,6 +589,7 @@ async function startBackground(
           `sandbox sweep: ${swept.destroyed} destroyed, ${swept.failed} failed (retried next time)`,
         );
       }
+      await reaper.tick().catch((e) => log(`sandbox reaper failed: ${String(e)}`));
       return done;
     };
     // Boot reconcile before claiming: abandoned attempts are re-attached or resolved first.

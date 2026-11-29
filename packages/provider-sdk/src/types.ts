@@ -294,6 +294,29 @@ export function parsePinnedImage(ref: string): { repository: string; digest: str
   return m ? { repository: m[1]!, digest: m[2]! } : undefined;
 }
 
+/** One of a provider's own sandboxes, in any state, as the reaper (#863) sees it. */
+export interface FleetSandbox extends SandboxInfo {
+  /** The provider's own state name, lower case (`error`, `started`, `archived`, ...). */
+  state: string;
+  /** Epoch ms of the last change of state when the provider says, else `createdAt`. */
+  stateSince: number;
+}
+
+/**
+ * What must still be true of a sandbox, read fresh just before `reap` deletes it. Any field that
+ * does not hold means the sandbox changed since the listing and it is left alone.
+ */
+export interface ReapGuard {
+  /** The state must be one of these. */
+  states?: readonly string[];
+  /** The state must have lasted since before this epoch ms. */
+  stateSinceBefore?: number;
+  /** The sandbox must have been created before this epoch ms. */
+  createdBefore?: number;
+}
+
+export type ReapResult = "deleted" | "gone" | "changed";
+
 export interface Provider {
   readonly info: ProviderInfo;
   healthcheck(): Promise<void>;
@@ -317,6 +340,18 @@ export interface Provider {
    * about the ids is trusted: the provider confirms each before acting on it.
    */
   adopt?(sandboxIds: readonly string[]): void;
+  /**
+   * Every sandbox of this provider's own fleet, in any state (also stopped, archived and error
+   * ones). Only sandboxes carrying the fleet label are returned. Read only; a listing may be stale,
+   * so nothing acts on it without `reap`.
+   */
+  listFleet?(): Promise<FleetSandbox[]>;
+  /**
+   * Deletes one sandbox for the reaper (#863). It gets the sandbox, refuses (throws) when it does
+   * not carry the fleet label, returns `changed` and deletes nothing when `guard` no longer holds,
+   * and only then deletes and waits until it is gone. `gone` means it was already absent.
+   */
+  reap?(sandboxId: string, guard: ReapGuard): Promise<ReapResult>;
   /**
    * Maps a size class (its clamped resources) and this provider's own entry in the class
    * (`providers.<info.name>`) to what the sandbox starts from, or refuses with a reason. Pure: it

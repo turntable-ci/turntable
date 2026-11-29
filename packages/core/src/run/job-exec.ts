@@ -20,6 +20,7 @@ import {
   processCreateStats,
 } from "../scheduler/create-stats";
 import { type ErrorDetail, errorDetailOf } from "../scheduler/error-detail";
+import { INSTANCE_LABEL } from "../scheduler/sandbox-labels";
 import { renderEvent, stepLabel } from "./render";
 import type { JobIds, RunStore, StepRecord } from "./store";
 
@@ -46,6 +47,8 @@ export interface JobEnv {
   store: RunStore;
   /** Not needed to resume. */
   image?: string;
+  /** This instance's persisted id: labels the sandbox so only this instance's reaper owns it (#863). */
+  instanceId?: string;
   /** Not needed to resume. */
   repoTarball?: Uint8Array;
   /**
@@ -314,7 +317,13 @@ export async function executeJob(
       creating = true;
       const createCall = env.provider.create({
         name: `tt-run-${ids.attemptId.toLowerCase()}`,
-        labels: { "turntable.run": ids.runId, "turntable.job": ids.jobId },
+        labels: {
+          "turntable.run": ids.runId,
+          "turntable.job": ids.jobId,
+          // The reaper (#863) finds the owning attempt by this label.
+          "turntable.attempt": ids.attemptId,
+          ...(env.instanceId ? { [INSTANCE_LABEL]: env.instanceId } : {}),
+        },
         // A realised class's image (the operator's, per provider) beats the runner's default image.
         image: env.sandbox?.image ?? env.image,
         ...(env.sandbox?.resources ? { resources: env.sandbox.resources } : {}),

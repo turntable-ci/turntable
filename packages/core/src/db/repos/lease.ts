@@ -1616,6 +1616,37 @@ export function listExpiredLeases(db: Db, now: number): Promise<JobAttempt[]> {
   );
 }
 
+/** Attempts by id, across every org (system work: the sandbox reaper, #863). */
+export async function listAttemptsByIds(db: Db, ids: readonly string[]): Promise<JobAttempt[]> {
+  const out: JobAttempt[] = [];
+  for (let i = 0; i < ids.length; i += 500) {
+    const chunk = ids.slice(i, i + 500);
+    out.push(
+      ...(await db.run((h) =>
+        h.orm.select().from(s.jobAttempts).where(inArray(s.jobAttempts.id, chunk)),
+      )),
+    );
+  }
+  return out;
+}
+
+/** Attempts that recorded one of these sandbox ids, across every org (the reaper, #863). */
+export async function listAttemptsBySandboxIds(
+  db: Db,
+  sandboxIds: readonly string[],
+): Promise<JobAttempt[]> {
+  const out: JobAttempt[] = [];
+  for (let i = 0; i < sandboxIds.length; i += 500) {
+    const chunk = sandboxIds.slice(i, i + 500);
+    out.push(
+      ...(await db.run((h) =>
+        h.orm.select().from(s.jobAttempts).where(inArray(s.jobAttempts.sandboxId, chunk)),
+      )),
+    );
+  }
+  return out;
+}
+
 /**
  * Attempts that recorded a sandbox and no confirmed destroy, across every org (system work, for
  * the provider's own-fleet count and the sweep). Newest first, bounded.

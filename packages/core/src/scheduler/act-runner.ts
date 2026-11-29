@@ -599,6 +599,8 @@ export type ActRunnerOptions = {
 
   /** The operator's map from `runs-on` labels to a sandbox size (see sandbox-size.ts). Absent: the provider's default size. */
   sizes?: SandboxSizes;
+  /** This instance's persisted id, put on each sandbox as its owner label (#863). */
+  instanceId?: string;
   /** Seconds to wait for a docker-class sandbox's daemon before the job fails as infra. Default 30. */
   dockerWaitSeconds?: number;
 };
@@ -824,6 +826,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
         // `allowlist` has no provider support yet and is refused by withEgressPolicy first.
         egress: egressForRun(ctx.run.plan, o.egress) === "open" ? "open" : "none",
         ...(o.canary ? { canary: true } : {}),
+        ...(o.instanceId ? { instanceId: o.instanceId } : {}),
         ...(o.timeoutSeconds !== undefined ? { timeoutSeconds: o.timeoutSeconds } : {}),
         onHome: (home) => jobCaches.get(ctx.attempt.id)?.setHome(home),
         ...(o.act ? { act: o.act } : {}),
