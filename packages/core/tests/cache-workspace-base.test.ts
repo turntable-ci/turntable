@@ -17,22 +17,32 @@ afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 
 const rules = { ...DEFAULT_RULES, base: DEFAULT_BASE };
 
-/** Builds an archive with the system tar, from literal entry names, run inside `cwd`. */
+/**
+ * Builds an archive with the system tar, from literal entry names, run inside `cwd`. The files sit
+ * at flat names on disk and --transform renames them, so nothing is written outside the temp dir.
+ */
 async function actionsCacheTar(name: string, files: Record<string, string>): Promise<string> {
-  const root = join(tmp, `${name}-fs`);
-  const cwd = join(root, "ws");
+  const cwd = join(tmp, `${name}-fs`, "ws");
   mkdirSync(cwd, { recursive: true });
-  const names: string[] = [];
-  for (const [rel, data] of Object.entries(files)) {
-    const abs = join(cwd, rel);
-    mkdirSync(join(abs, ".."), { recursive: true });
-    writeFileSync(abs, data);
-    names.push(rel);
+  const flat: string[] = [];
+  const rules: string[] = [];
+  for (const [i, [rel, data]] of Object.entries(files).entries()) {
+    writeFileSync(join(cwd, `f${i}`), data);
+    flat.push(`f${i}`);
+    rules.push(`s,^f${i}$,${rel},`);
   }
   const out = join(tmp, `${name}.tar`);
-  const list = join(tmp, `${name}.list`);
-  writeFileSync(list, names.join("\n") + "\n");
-  const p = Bun.spawnSync(["tar", "-cf", out, "-P", "-C", cwd, "--files-from", list]);
+  const p = Bun.spawnSync([
+    "tar",
+    "-cf",
+    out,
+    "-P",
+    "-C",
+    cwd,
+    "--transform",
+    rules.join(";"),
+    ...flat,
+  ]);
   if (p.exitCode !== 0) throw new Error(p.stderr.toString());
   return out;
 }
