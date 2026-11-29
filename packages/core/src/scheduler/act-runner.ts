@@ -187,7 +187,7 @@ export function gitRepoSource(
      * read` and nothing more (CHECKOUT_PERMISSIONS). Absent: every checkout is anonymous.
      */
     installationToken?: (installationId: string, repo: string) => Promise<string>;
-    /** One timing line per checkout attempt (never a URL or token). Default silent. */
+    /** One timing line per checkout attempt, success or failure (never a URL, token or error text). Default silent. */
     log?: (message: string) => void;
   } = {},
 ): RepoSource {
@@ -223,6 +223,7 @@ export function gitRepoSource(
       const release = await turns.acquire(opts?.signal);
       const slotMs = Date.now() - waitStart;
       let packMs: number | undefined;
+      let submoduleMs: number | undefined;
       let token: string | undefined;
       const dir = mkdtempSync(join(tmpdir(), "tt-src-"));
       const out = join(tmpdir(), `tt-src-${crypto.randomUUID()}.tgz`);
@@ -272,6 +273,7 @@ export function gitRepoSource(
         if (submodules) {
           if (res.sha !== sha)
             throw new Error("the checkout is of a different commit than the one asked for");
+          const subStart = Date.now();
           await deliverSubmodules({
             mode: submodules,
             root: dir,
@@ -289,6 +291,7 @@ export function gitRepoSource(
             signal: opts?.signal,
             command: o.command,
           });
+          submoduleMs = Date.now() - subStart;
           const left = cfg.timeoutMs - (Date.now() - startedAt);
           if (left <= 1000) throw new Error("the checkout took too long");
           const packStart = Date.now();
@@ -321,11 +324,14 @@ export function gitRepoSource(
         });
         // pack is "inline" when the one child call fetched and packed together.
         o.log?.(
-          `checkout ${owner}/${repo}@${sha.slice(0, 8)}: slot wait ${slotMs}ms, fetch ${fetchMs}ms, pack ${packMs === undefined ? "inline" : `${packMs}ms`}, ${tarball.byteLength} bytes`,
+          `checkout ${owner}/${repo}@${sha.slice(0, 8)}: slot wait ${slotMs}ms, fetch ${fetchMs}ms, ${submoduleMs === undefined ? "" : `submodules ${submoduleMs}ms, `}pack ${packMs === undefined ? "inline" : `${packMs}ms`}, ${tarball.byteLength} bytes, total ${Date.now() - waitStart}ms`,
         );
         void cleanup(); // the tree and the file are not needed any more
         return { tarball, readFile, dispose: () => {} };
       } catch (err) {
+        o.log?.(
+          `checkout ${owner}/${repo}@${sha.slice(0, 8)}: failed after ${Date.now() - waitStart}ms (slot wait ${slotMs}ms)`,
+        );
         await cleanup();
         if (token && err instanceof Error) err.message = scrubToken(err.message, token);
         throw err;

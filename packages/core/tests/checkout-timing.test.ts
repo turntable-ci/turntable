@@ -48,11 +48,34 @@ test("a checkout logs one timing line without credentials", async () => {
     });
     expect(lines).toHaveLength(1);
     expect(lines[0]).toStartWith(`checkout acme/web@${sha.slice(0, 8)}: `);
-    expect(lines[0]).toEndWith(`, ${co.tarball.byteLength} bytes`);
-    expect(lines[0]).toMatch(/slot wait \d+ms, fetch \d+ms, pack inline, \d+ bytes$/);
+    expect(lines[0]).toMatch(
+      new RegExp(
+        `slot wait \\d+ms, fetch \\d+ms, pack inline, ${co.tarball.byteLength} bytes, total \\d+ms$`,
+      ),
+    );
     expect(lines[0]).not.toContain(token);
     expect(lines[0]).not.toContain("http");
   } finally {
     server.stop();
   }
+});
+
+test("a failed checkout still logs one line, without the error text", async () => {
+  const lines: string[] = [];
+  const sha = "a".repeat(40);
+  const src = gitRepoSource({
+    cloneUrl: () => "http://127.0.0.1:1/none.git",
+    allowHosts: ["127.0.0.1"],
+    command: CHECKOUT_COMMAND,
+    log: (m) => lines.push(m),
+  });
+  await expect(
+    src.checkout({ sha } as never, { owner: "acme", repo: "web", installationId: null }),
+  ).rejects.toThrow();
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toMatch(
+    new RegExp(
+      `^checkout acme/web@${sha.slice(0, 8)}: failed after \\d+ms \\(slot wait \\d+ms\\)$`,
+    ),
+  );
 });
