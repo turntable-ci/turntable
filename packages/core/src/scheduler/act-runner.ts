@@ -187,13 +187,25 @@ export function gitRepoSource(
      * read` and nothing more (CHECKOUT_PERMISSIONS). Absent: every checkout is anonymous.
      */
     installationToken?: (installationId: string, repo: string) => Promise<string>;
-    /** One timing line per checkout attempt, success or failure (never a URL, token or error text). Default silent. */
+    /**
+     * One timing line per checkout that got past validation and a slot, success or failure
+     * (never a URL, token or error text). A bad binding or an abort while queued logs nothing.
+     * A throwing sink is ignored. Default silent.
+     */
     log?: (message: string) => void;
   } = {},
 ): RepoSource {
   const url = o.cloneUrl ?? ((owner, repo) => `https://github.com/${owner}/${repo}.git`);
   const cfg = { ...DEFAULT_CHECKOUT_CONFIG, ...o.config };
   const turns = new Semaphore(cfg.concurrency);
+  // A broken sink must never fail a checkout.
+  const say = (message: string): void => {
+    try {
+      o.log?.(message);
+    } catch {
+      /* ignored */
+    }
+  };
   // What an earlier process left in the temporary directory is cleared once, at start.
   if (!sweptOnce) {
     sweptOnce = true;
@@ -323,13 +335,13 @@ export function gitRepoSource(
           maxUnpackedBytes: 2 * lim.maxInflatedBytes + 64 * 1024 * 1024,
         });
         // pack is "inline" when the one child call fetched and packed together.
-        o.log?.(
+        say(
           `checkout ${owner}/${repo}@${sha.slice(0, 8)}: slot wait ${slotMs}ms, fetch ${fetchMs}ms, ${submoduleMs === undefined ? "" : `submodules ${submoduleMs}ms, `}pack ${packMs === undefined ? "inline" : `${packMs}ms`}, ${tarball.byteLength} bytes, total ${Date.now() - waitStart}ms`,
         );
         void cleanup(); // the tree and the file are not needed any more
         return { tarball, readFile, dispose: () => {} };
       } catch (err) {
-        o.log?.(
+        say(
           `checkout ${owner}/${repo}@${sha.slice(0, 8)}: failed after ${Date.now() - waitStart}ms (slot wait ${slotMs}ms)`,
         );
         await cleanup();

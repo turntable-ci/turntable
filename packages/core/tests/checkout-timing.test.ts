@@ -79,3 +79,52 @@ test("a failed checkout still logs one line, without the error text", async () =
     ),
   );
 });
+
+test("a checkout with submodules logs the submodule time, and a throwing sink does not fail it", async () => {
+  const mk = (name: string, files: Record<string, string>, links: [string, string][] = []) => {
+    const dir = join(base, name);
+    mkdirSync(dir, { recursive: true });
+    git(dir, "init", "-q", "-b", "main");
+    for (const [p, text] of Object.entries(files)) writeFileSync(join(dir, p), text);
+    if (links.length > 0) {
+      writeFileSync(
+        join(dir, ".gitmodules"),
+        links
+          .map(([path]) => `[submodule "${path}"]\n\tpath = ${path}\n\turl = ../lib.git\n`)
+          .join(""),
+      );
+    }
+    git(dir, "add", "-A");
+    for (const [path, sha] of links)
+      git(dir, "update-index", "--add", "--cacheinfo", `160000,${sha},${path}`);
+    git(dir, "commit", "-q", "-m", "one");
+    return { dir, sha: git(dir, "rev-parse", "HEAD").trim() };
+  };
+  const lib = mk("lib", { "l.txt": "lib\n" });
+  const web = mk("web", { "a.txt": "a\n" }, [["deps/lib", lib.sha]]);
+  const servers = { web: serveGitRepo(web.dir, {}), lib: serveGitRepo(lib.dir, {}) };
+  const lines: string[] = [];
+  try {
+    const mkSrc = (log: (m: string) => void) =>
+      gitRepoSource({
+        cloneUrl: (_owner, repo) => (repo === "lib" ? servers.lib.url : servers.web.url),
+        allowHosts: ["127.0.0.1"],
+        command: CHECKOUT_COMMAND,
+        installationToken: async () => "unused",
+        log,
+      });
+    const bound = { owner: "acme", repo: "web", installationId: "inst-1" };
+    const opts = { submodules: "true" as const, submoduleCredentials: true };
+    await mkSrc((m) => lines.push(m)).checkout({ sha: web.sha } as never, bound, opts);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/fetch \d+ms, submodules \d+ms, pack \d+ms, \d+ bytes, total \d+ms$/);
+    // A sink that throws neither fails the checkout nor adds a second line.
+    const co = await mkSrc(() => {
+      throw new Error("sink down");
+    }).checkout({ sha: web.sha } as never, bound, opts);
+    expect(co.tarball.byteLength).toBeGreaterThan(0);
+  } finally {
+    servers.web.stop();
+    servers.lib.stop();
+  }
+});
