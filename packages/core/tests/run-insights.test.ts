@@ -1,7 +1,14 @@
 // run_insights (#844): bucketed run and job duration, filters, drill-down, bounds and the plan.
 import { beforeEach, describe, expect, test } from "bun:test";
 import { eq, sql } from "drizzle-orm";
-import { createJob, createRun, type Db, insightRunsQuery, percentile } from "../src/db";
+import {
+  createJob,
+  createRun,
+  type Db,
+  INSIGHTS_MAX_ROWS,
+  insightRunsQuery,
+  percentile,
+} from "../src/db";
 import * as s from "../src/db/schema";
 import { dispatch, registry } from "../src/ops";
 import { mintToken, seedWorld, type Tenant } from "./ops-helpers";
@@ -127,6 +134,28 @@ describe("run_insights", () => {
     });
     expect(bad.ok).toBe(false);
     expect(registry.get("run_insights")).toMatchObject({ effect: "read", mcp: true });
+  });
+
+  test("truncation keeps the newest rows and drops the tied cutoff millisecond", async () => {
+    const tie = D0 + 1000;
+    const id = await run(a, { at: tie, secs: 1 });
+    const [tpl] = await db.orm.select().from(s.runs).where(eq(s.runs.id, id));
+    const mk = (at: number, n: number) => ({ ...tpl!, id: `r_bulk_${at}_${n}`, createdAt: at });
+    // Two more runs at the tied millisecond, then enough newer runs that the cap cuts into the tie.
+    await db.orm.insert(s.runs).values([mk(tie, 1), mk(tie, 2)]);
+    const rows = Array.from({ length: INSIGHTS_MAX_ROWS - 1 }, (_, i) => mk(tie + 1 + i, 0));
+    for (let i = 0; i < rows.length; i += 200) {
+      await db.orm.insert(s.runs).values(rows.slice(i, i + 200));
+    }
+    const r = await call(a, {
+      from: new Date(D0).toISOString(),
+      to: new Date(D0 + DAY).toISOString(),
+    });
+    expect(r.ok).toBe(true);
+    expect(r.output.truncated).toBe(true);
+    // The tie at `tie` straddles the cap, so coverage starts just after it and no tied run is half-kept.
+    expect(r.output.covered_from).toBe(new Date(tie + 1).toISOString());
+    expect(r.output.totals.runs.count).toBe(INSIGHTS_MAX_ROWS - 1);
   });
 
   test("percentile is nearest-rank", () => {

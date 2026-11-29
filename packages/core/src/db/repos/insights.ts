@@ -63,7 +63,7 @@ export interface InsightRows {
 
 const jobMatch = (name: string): SQL => or(eq(s.jobs.name, name), eq(s.jobs.jobKey, name))!;
 
-const runWhere = (orm: Orm, scope: Required<Scope>, f: InsightsFilter): SQL =>
+const runWhere = (orm: Orm, scope: Required<Scope>, f: InsightsFilter, withJobExists = true): SQL =>
   and(
     eq(s.runs.orgId, scope.orgId),
     eq(s.runs.projectId, scope.projectId),
@@ -78,7 +78,7 @@ const runWhere = (orm: Orm, scope: Required<Scope>, f: InsightsFilter): SQL =>
           eq(s.runs.headBranch, f.branch),
         ),
     f.conclusion === undefined ? undefined : eq(s.runs.status, f.conclusion),
-    f.job === undefined
+    f.job === undefined || !withJobExists
       ? undefined
       : exists(
           orm
@@ -116,7 +116,7 @@ export async function insightRows(
   f: InsightsFilter,
 ): Promise<InsightRows> {
   const scope = requireProject(scopeIn);
-  const where = runWhere(orm, scope, f);
+  const where = runWhere(orm, scope, f, false);
   const jobRows = await orm
     .select({
       id: s.jobs.id,
@@ -148,9 +148,11 @@ export async function insightRows(
   let runs: InsightRun[] = runRows.slice(0, INSIGHTS_MAX_ROWS);
   // Newest rows are kept. Each table may stop at a different time, so when either was cut both
   // are trimmed to the newer cutoff: runs and jobs then describe the same span.
+  // Rows tied at the cutoff millisecond may have been cut by the LIMIT, so the cutoff
+  // millisecond itself is dropped and coverage starts just after it.
   let coveredFrom = f.from;
-  if (jobsCut) coveredFrom = Math.max(coveredFrom, jobs[jobs.length - 1]!.runCreatedAt);
-  if (runsCut) coveredFrom = Math.max(coveredFrom, runs[runs.length - 1]!.createdAt);
+  if (jobsCut) coveredFrom = Math.max(coveredFrom, jobs[jobs.length - 1]!.runCreatedAt + 1);
+  if (runsCut) coveredFrom = Math.max(coveredFrom, runs[runs.length - 1]!.createdAt + 1);
   if (jobsCut || runsCut) {
     jobs = jobs.filter((j) => j.runCreatedAt >= coveredFrom);
     runs = runs.filter((r) => r.createdAt >= coveredFrom);
