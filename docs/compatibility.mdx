@@ -28,6 +28,7 @@ Steps see the event as they do on GitHub where it matters: act is given a `githu
 | Feature | Status |
 | --- | --- |
 | Triggers: `push` (branch and tag filters, `paths`), `pull_request`, `merge_group` | Supported, see [Quickstart](/quickstart) |
+| `github.event.merge_group` | `head_sha`, `head_ref`, `base_sha`, `base_ref` and `head_commit` are set in the job from the ingested queue branch (head is the queue branch tip, base is the sha in the queue branch name), as on GitHub |
 | Triggers: `workflow_dispatch` | Supported through the `run_dispatch` operation (REST and MCP), see [Manual runs](#manual-runs-workflow_dispatch) |
 | Triggers: `schedule` | Supported by the poller, see [Scheduled runs](#scheduled-runs-schedule) |
 | `needs`, job outputs, `matrix` (with `fail-fast` and `max-parallel`), `if:`, `continue-on-error` | Supported |

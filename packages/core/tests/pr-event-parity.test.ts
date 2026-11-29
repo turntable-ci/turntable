@@ -261,3 +261,55 @@ describe("the repo archive and the checkout", () => {
     ).rejects.toThrow(/credentials/);
   });
 });
+
+describe("the merge_group event payload act is given", () => {
+  const QUEUE = "refs/heads/gh-readonly-queue/main/pr-7-" + BASE;
+  const mgRun = (stored: unknown): ActEventRun => ({
+    event: "merge_group",
+    ref: QUEUE,
+    sha: HEAD,
+    repo: "acme/web",
+    prNumber: null,
+    headBranch: QUEUE.slice("refs/heads/".length),
+    plan: JSON.stringify({ github: { event: stored } }),
+  });
+
+  test("head_sha, head_ref, base_sha, base_ref and head_commit reach the event JSON", () => {
+    const stored = {
+      action: "checks_requested",
+      merge_group: {
+        head_sha: HEAD,
+        head_ref: QUEUE,
+        base_ref: "refs/heads/main",
+        base_sha: BASE,
+        head_commit: { id: HEAD, message: "Merge pull request #7" },
+      },
+    };
+    expect(buildActEvent(mgRun(stored))).toEqual({
+      action: "checks_requested",
+      merge_group: {
+        head_sha: HEAD,
+        head_ref: QUEUE,
+        base_sha: BASE,
+        base_ref: "refs/heads/main",
+        head_commit: { id: HEAD, message: "Merge pull request #7" },
+      },
+      repository: { full_name: "acme/web" },
+    });
+  });
+
+  test("head facts come from the run row, a malformed base_sha is dropped, nothing extra passes", () => {
+    const out = buildActEvent(
+      mgRun({ merge_group: { base_sha: "nope", base_ref: "refs/heads/main", token: "x" } }),
+    );
+    expect(out).toEqual({
+      merge_group: {
+        head_sha: HEAD,
+        head_ref: QUEUE,
+        base_ref: "refs/heads/main",
+        head_commit: { id: HEAD },
+      },
+      repository: { full_name: "acme/web" },
+    });
+  });
+});

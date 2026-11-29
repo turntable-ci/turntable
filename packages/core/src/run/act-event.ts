@@ -106,6 +106,31 @@ export function buildActEvent(run: ActEventRun): Record<string, unknown> {
       ...repository,
     };
   }
+  if (run.event === "merge_group") {
+    // GitHub's merge_group payload: the queue branch tip (the run's own sha and ref) and the
+    // base it was built on, as read from the queue branch name at ingest.
+    const mg = isObj(stored.merge_group) ? stored.merge_group : {};
+    const headSha = run.sha ?? str(mg.head_sha);
+    const headRef = str(run.ref) ?? str(mg.head_ref);
+    const baseSha = str(mg.base_sha);
+    const baseRef = str(mg.base_ref);
+    const commit = isObj(mg.head_commit) ? mg.head_commit : {};
+    const message = typeof commit.message === "string" ? commit.message : undefined;
+    const action = str(stored.action);
+    return {
+      ...(action ? { action } : {}),
+      merge_group: {
+        ...(headSha ? { head_sha: headSha } : {}),
+        ...(headRef ? { head_ref: headRef } : {}),
+        ...(baseSha && SHA.test(baseSha) ? { base_sha: baseSha } : {}),
+        ...(baseRef ? { base_ref: baseRef } : {}),
+        ...(headSha
+          ? { head_commit: { id: headSha, ...(message === undefined ? {} : { message }) } }
+          : {}),
+      },
+      ...repository,
+    };
+  }
   if (run.event === "workflow_dispatch") {
     // `github.event.inputs`: the strings stored at dispatch. Act derives the typed `inputs`
     // context from them and the workflow's declared types.
