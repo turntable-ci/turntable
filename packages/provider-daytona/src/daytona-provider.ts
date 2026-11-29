@@ -989,9 +989,6 @@ export class DaytonaProvider implements Provider {
     };
     if (this.opts.target) body.target = this.opts.target;
     const r = spec.resources;
-    if (r?.cpus !== undefined) body.cpu = r.cpus;
-    if (r?.memoryMb !== undefined) body.memory = Math.max(1, Math.ceil(r.memoryMb / 1024));
-    if (r?.diskGb !== undefined) body.disk = r.diskGb;
 
     // Which image the sandbox starts from, in order: a named snapshot (the spec's, else the
     // configured one: the operator chose what runs, so an `image` name the scheduler adds is
@@ -999,8 +996,16 @@ export class DaytonaProvider implements Provider {
     // Daytona starts from the account's default snapshot. No snapshot is ever created by default.
     const snapshot = spec.snapshot ?? this.opts.snapshot;
     if (snapshot !== undefined) {
+      // A snapshot carries its own size: Daytona refuses cpu, memory or disk next to one ("Cannot
+      // specify Sandbox resources when using a snapshot"). The class's resources still drive the
+      // capacity wait (create()), so a class names a snapshot of the size it declares.
       body.snapshot = snapshot;
-    } else if (spec.image !== undefined && this.opts.allowImageBuild) {
+      return body;
+    }
+    if (r?.cpus !== undefined) body.cpu = r.cpus;
+    if (r?.memoryMb !== undefined) body.memory = Math.max(1, Math.ceil(r.memoryMb / 1024));
+    if (r?.diskGb !== undefined) body.disk = r.diskGb;
+    if (spec.image !== undefined && this.opts.allowImageBuild) {
       if (!/^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,255}$/.test(spec.image))
         throw new SpecError("invalid image reference");
       body.buildInfo = { dockerfileContent: `FROM ${spec.image}\n` };

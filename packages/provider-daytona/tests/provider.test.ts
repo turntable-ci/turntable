@@ -213,10 +213,20 @@ describe("what is sent on create", () => {
     expect(() => make({ maxTtlSeconds: 30 })).toThrow(RangeError);
   });
 
-  test("an existing snapshot can be named; resources are passed in Daytona units", async () => {
+  test("an existing snapshot can be named; it carries its own size, so no resources are sent", async () => {
     const p = make({ snapshot: "my-base" });
     const body = p.buildCreateBody(spec({ resources: { cpus: 2, memoryMb: 1536, diskGb: 5 } }));
-    expect(body).toMatchObject({ snapshot: "my-base", cpu: 2, memory: 2, disk: 5 });
+    expect(body).toMatchObject({ snapshot: "my-base" });
+    expect(body).not.toHaveProperty("cpu");
+    expect(body).not.toHaveProperty("memory");
+    expect(body).not.toHaveProperty("disk");
+  });
+
+  test("without a snapshot, resources are passed in Daytona units", async () => {
+    const p = make({});
+    const body = p.buildCreateBody(spec({ resources: { cpus: 2, memoryMb: 1536, diskGb: 5 } }));
+    expect(body).toMatchObject({ cpu: 2, memory: 2, disk: 5 });
+    expect(body).not.toHaveProperty("snapshot");
   });
 });
 
