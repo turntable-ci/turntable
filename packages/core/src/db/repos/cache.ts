@@ -219,6 +219,10 @@ export function evictCacheClass(
     keep?: number;
     /** Pending reservations created before this are abandoned and may be evicted. */
     staleBefore?: number;
+    /** Entries a live upload or download is using: never evicted, whatever their age. */
+    protect?: { has(id: number): boolean };
+    /** Evict what can go even if the class still does not fit (the quota sweep). */
+    bestEffort?: boolean;
   },
 ): Promise<{ removed: number[]; fits: boolean }> {
   return db.transaction(async (tx) => {
@@ -244,11 +248,12 @@ export function evictCacheClass(
     );
     // If evicting everything evictable still would not fit, evict nothing: a request that can
     // never fit must not empty the class on its way to being refused.
-    const evictable = rows.filter((e) => e.id !== o.keep).reduce((n, e) => n + e.size, 0);
-    if (used - evictable + o.needed > o.limit) return { removed, fits: false };
+    const skip = (id: number) => id === o.keep || o.protect?.has(id) === true;
+    const evictable = rows.filter((e) => !skip(e.id)).reduce((n, e) => n + e.size, 0);
+    if (!o.bestEffort && used - evictable + o.needed > o.limit) return { removed, fits: false };
     for (const e of rows) {
       if (used + o.needed <= o.limit) break;
-      if (e.id === o.keep) continue;
+      if (skip(e.id)) continue;
       await tx.run(async (h) => {
         await h.orm.delete(s.cacheEntries).where(eq(s.cacheEntries.id, e.id));
       });
@@ -256,6 +261,55 @@ export function evictCacheClass(
       removed.push(e.id);
     }
     return { removed, fits: used + o.needed <= o.limit };
+  });
+}
+
+export type CacheUsageRow = {
+  orgId: string;
+  klass: string;
+  /** Bytes of committed entries. */
+  committedBytes: number;
+  /** Bytes reserved by uploads that have not committed. */
+  pendingBytes: number;
+  entries: number;
+  pendingEntries: number;
+};
+
+/** Cache bytes per org and trust class, committed and pending, for capacity checks. */
+export function cacheUsageByOrgClass(db: Db): Promise<CacheUsageRow[]> {
+  return db.run(async (h) => {
+    const rows = await h.orm
+      .select({
+        orgId: s.cacheEntries.orgId,
+        klass: s.cacheEntries.klass,
+        committed:
+          sql<number>`coalesce(sum(case when ${s.cacheEntries.complete} = 1 then ${s.cacheEntries.size} else 0 end), 0)`.mapWith(
+            Number,
+          ),
+        pending:
+          sql<number>`coalesce(sum(case when ${s.cacheEntries.complete} = 1 then 0 else ${s.cacheEntries.size} end), 0)`.mapWith(
+            Number,
+          ),
+        entries:
+          sql<number>`coalesce(sum(case when ${s.cacheEntries.complete} = 1 then 1 else 0 end), 0)`.mapWith(
+            Number,
+          ),
+        pendingEntries:
+          sql<number>`coalesce(sum(case when ${s.cacheEntries.complete} = 1 then 0 else 1 end), 0)`.mapWith(
+            Number,
+          ),
+      })
+      .from(s.cacheEntries)
+      .groupBy(s.cacheEntries.orgId, s.cacheEntries.klass)
+      .orderBy(asc(s.cacheEntries.orgId), asc(s.cacheEntries.klass));
+    return rows.map((r) => ({
+      orgId: r.orgId,
+      klass: r.klass,
+      committedBytes: r.committed,
+      pendingBytes: r.pending,
+      entries: r.entries,
+      pendingEntries: r.pendingEntries,
+    }));
   });
 }
 
@@ -309,6 +363,34 @@ export function existingCacheIds(db: Db, ids: readonly number[]): Promise<Set<nu
         .from(s.cacheEntries)
         .where(inArray(s.cacheEntries.id, ids.slice(i, i + 500)));
       for (const r of rows) out.add(r.id);
+    }
+    return out;
+  });
+}
+
+/** Ids of every complete (committed) entry. */
+export function completeCacheIds(db: Db): Promise<number[]> {
+  return db.run(async (h) => {
+    const rows = await h.orm
+      .select({ id: s.cacheEntries.id })
+      .from(s.cacheEntries)
+      .where(eq(s.cacheEntries.complete, 1));
+    return rows.map((r) => r.id);
+  });
+}
+
+/** Deletes complete entries by id (their blob is gone). Returns the ids that were removed. */
+export function deleteCompleteCacheEntries(db: Db, ids: readonly number[]): Promise<number[]> {
+  return db.run(async (h) => {
+    const out: number[] = [];
+    for (let i = 0; i < ids.length; i += 500) {
+      const rows = await h.orm
+        .delete(s.cacheEntries)
+        .where(
+          and(eq(s.cacheEntries.complete, 1), inArray(s.cacheEntries.id, ids.slice(i, i + 500))),
+        )
+        .returning({ id: s.cacheEntries.id });
+      for (const r of rows) out.push(r.id);
     }
     return out;
   });

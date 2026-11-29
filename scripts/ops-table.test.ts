@@ -62,6 +62,8 @@ const MCP_OFF: Record<string, string> = {
     "instance administrator ops are REST only: the App's id, owner and unclaimed installations are the operator's",
   instance_doctor:
     "instance administrator ops are REST only: instance-wide readiness facts, never an agent's",
+  instance_cache_usage:
+    "instance administrator ops are REST only: cross-tenant cache sizes are the operator's view, never an agent's",
   instance_ingest_status:
     "instance administrator ops are REST only: cross-tenant poll health is the operator's view, never an agent's",
   instance_network_status:

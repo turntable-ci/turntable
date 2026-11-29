@@ -30,6 +30,8 @@ export interface CacheBlobStore {
   read(id: number, orgId: string, range?: { start: number; end: number }): Promise<Response | null>;
   /** Ids that have a file of any kind in the store, for the orphan sweep. */
   listIds(): Promise<number[]>;
+  /** Ids that have a served (promoted) blob, to find complete entries whose blob was lost. */
+  listServedIds(): Promise<number[]>;
   /** Removes both the staging and the served blob. */
   delete(id: number): Promise<void>;
 }
@@ -161,6 +163,18 @@ export class FsCacheStore implements CacheBlobStore {
         "content-length": String(end - range.start + 1),
       },
     });
+  }
+  async listServedIds(): Promise<number[]> {
+    try {
+      const ids: number[] = [];
+      for (const f of await readdir(this.#dir)) {
+        const m = /^(\d{1,15})\.blob$/.exec(f);
+        if (m) ids.push(Number(m[1]));
+      }
+      return ids;
+    } catch {
+      return [];
+    }
   }
   async listIds(): Promise<number[]> {
     try {
