@@ -1874,7 +1874,16 @@
         },
         "conclusion": {
           "type": "string",
-          "enum": ["success", "failure", "infra_error", "cancelled", "skipped", "running", "queued"]
+          "enum": [
+            "success",
+            "failure",
+            "infra_error",
+            "cancelled",
+            "skipped",
+            "running",
+            "queued",
+            "awaiting_approval"
+          ]
         },
         "bucket_start": {
           "description": "A bucket's start: also return the runs in it as `drilldown`.",

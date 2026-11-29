@@ -2,7 +2,7 @@
 // `jobs` tables. One bounded range read on `runs_project_created_idx` (org, project, created_at)
 // per table, never on the claim path, with a hard row cap; percentiles are computed in JS so the
 // result is the same on SQLite and Postgres. No schema change.
-import { and, asc, eq, gte, inArray, lt, type SQL } from "drizzle-orm";
+import { and, desc, eq, exists, gte, inArray, lt, or, type SQL } from "drizzle-orm";
 import type { Orm } from "..";
 import * as s from "../schema";
 import type { Scope } from "./scope";
@@ -47,6 +47,8 @@ export interface InsightJob {
   name: string;
   state: string;
   createdAt: number;
+  /** The run's creation time: the bucket a job counts in, so it always lies in the window. */
+  runCreatedAt: number;
   startedAt: number | null;
   finishedAt: number | null;
 }
@@ -55,9 +57,13 @@ export interface InsightRows {
   runs: InsightRun[];
   jobs: InsightJob[];
   truncated: boolean;
+  /** Epoch ms: when truncated, rows older than this were dropped (the newest data is kept). */
+  coveredFrom: number;
 }
 
-const runWhere = (scope: Required<Scope>, f: InsightsFilter): SQL =>
+const jobMatch = (name: string): SQL => or(eq(s.jobs.name, name), eq(s.jobs.jobKey, name))!;
+
+const runWhere = (orm: Orm, scope: Required<Scope>, f: InsightsFilter): SQL =>
   and(
     eq(s.runs.orgId, scope.orgId),
     eq(s.runs.projectId, scope.projectId),
@@ -65,8 +71,23 @@ const runWhere = (scope: Required<Scope>, f: InsightsFilter): SQL =>
     lt(s.runs.createdAt, f.to),
     f.workflow === undefined ? undefined : eq(s.runs.workflowPath, f.workflow),
     f.event === undefined ? undefined : eq(s.runs.event, f.event),
-    f.branch === undefined ? undefined : inArray(s.runs.ref, [f.branch, `refs/heads/${f.branch}`]),
+    f.branch === undefined
+      ? undefined
+      : or(
+          inArray(s.runs.ref, [f.branch, `refs/heads/${f.branch}`]),
+          eq(s.runs.headBranch, f.branch),
+        ),
     f.conclusion === undefined ? undefined : eq(s.runs.status, f.conclusion),
+    f.job === undefined
+      ? undefined
+      : exists(
+          orm
+            .select({ one: s.jobs.id })
+            .from(s.jobs)
+            .where(
+              and(eq(s.jobs.runId, s.runs.id), eq(s.jobs.orgId, s.runs.orgId), jobMatch(f.job)),
+            ),
+        ),
   )!;
 
 /** The runs read (exported so a test can ask the database for its plan). */
@@ -83,8 +104,8 @@ export function insightRunsQuery(orm: Orm, scope: Required<Scope>, f: InsightsFi
       finishedAt: s.runs.finishedAt,
     })
     .from(s.runs)
-    .where(runWhere(scope, f))
-    .orderBy(asc(s.runs.createdAt), asc(s.runs.id))
+    .where(runWhere(orm, scope, f))
+    .orderBy(desc(s.runs.createdAt), desc(s.runs.id))
     .limit(INSIGHTS_MAX_ROWS + 1);
 }
 
@@ -95,7 +116,7 @@ export async function insightRows(
   f: InsightsFilter,
 ): Promise<InsightRows> {
   const scope = requireProject(scopeIn);
-  const where = runWhere(scope, f);
+  const where = runWhere(orm, scope, f);
   const jobRows = await orm
     .select({
       id: s.jobs.id,
@@ -104,24 +125,37 @@ export async function insightRows(
       name: s.jobs.name,
       state: s.jobs.state,
       createdAt: s.jobs.createdAt,
+      runCreatedAt: s.runs.createdAt,
       startedAt: s.jobs.startedAt,
       finishedAt: s.jobs.finishedAt,
     })
     .from(s.jobs)
     .innerJoin(s.runs, and(eq(s.runs.id, s.jobs.runId), eq(s.runs.orgId, s.jobs.orgId)))
-    .where(and(where, eq(s.jobs.orgId, scope.orgId), eq(s.jobs.projectId, scope.projectId)))
-    .orderBy(asc(s.runs.createdAt), asc(s.jobs.id))
+    .where(
+      and(
+        where,
+        eq(s.jobs.orgId, scope.orgId),
+        eq(s.jobs.projectId, scope.projectId),
+        f.job === undefined ? undefined : jobMatch(f.job),
+      ),
+    )
+    .orderBy(desc(s.runs.createdAt), desc(s.jobs.id))
     .limit(INSIGHTS_MAX_ROWS + 1);
   const runRows = await insightRunsQuery(orm, scope, f);
-  const truncated = jobRows.length > INSIGHTS_MAX_ROWS || runRows.length > INSIGHTS_MAX_ROWS;
+  const jobsCut = jobRows.length > INSIGHTS_MAX_ROWS;
+  const runsCut = runRows.length > INSIGHTS_MAX_ROWS;
   let jobs: InsightJob[] = jobRows.slice(0, INSIGHTS_MAX_ROWS);
   let runs: InsightRun[] = runRows.slice(0, INSIGHTS_MAX_ROWS);
-  if (f.job !== undefined) {
-    jobs = jobs.filter((j) => j.name === f.job || j.jobKey === f.job);
-    const ids = new Set(jobs.map((j) => j.runId));
-    runs = runs.filter((r) => ids.has(r.id));
+  // Newest rows are kept. Each table may stop at a different time, so when either was cut both
+  // are trimmed to the newer cutoff: runs and jobs then describe the same span.
+  let coveredFrom = f.from;
+  if (jobsCut) coveredFrom = Math.max(coveredFrom, jobs[jobs.length - 1]!.runCreatedAt);
+  if (runsCut) coveredFrom = Math.max(coveredFrom, runs[runs.length - 1]!.createdAt);
+  if (jobsCut || runsCut) {
+    jobs = jobs.filter((j) => j.runCreatedAt >= coveredFrom);
+    runs = runs.filter((r) => r.createdAt >= coveredFrom);
   }
-  return { runs, jobs, truncated };
+  return { runs, jobs, truncated: jobsCut || runsCut, coveredFrom };
 }
 
 /** Nearest-rank percentile of an ascending list; null for an empty one. */

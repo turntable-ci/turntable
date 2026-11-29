@@ -1,7 +1,7 @@
 // run_insights (#844): bucketed run and job duration, filters, drill-down, bounds and the plan.
 import { beforeEach, describe, expect, test } from "bun:test";
 import { eq, sql } from "drizzle-orm";
-import { createRun, type Db, insightRunsQuery, percentile } from "../src/db";
+import { createJob, createRun, type Db, insightRunsQuery, percentile } from "../src/db";
 import * as s from "../src/db/schema";
 import { dispatch, registry } from "../src/ops";
 import { mintToken, seedWorld, type Tenant } from "./ops-helpers";
@@ -75,6 +75,35 @@ describe("run_insights", () => {
     expect((await call(a, w)).output.totals.runs).toMatchObject({ count: 3, finished: 2 });
   });
 
+  test("branch also matches a pull request's head branch; job filters in SQL; jobs bucket by their run", async () => {
+    const pr = await run(a, {
+      at: D0 + 10,
+      secs: 10,
+      event: "pull_request",
+      ref: "refs/pull/7/head",
+    });
+    await db.orm.update(s.runs).set({ headBranch: "feat" }).where(eq(s.runs.id, pr));
+    const other = await run(a, { at: D0 + 20, secs: 10 });
+    await createJob(db, a.scope, { runId: pr, jobKey: "build", name: "Build" });
+    await createJob(db, a.scope, { runId: other, jobKey: "lint", name: "Lint" });
+    // A job created long after its run still counts in the run's bucket.
+    await db.orm
+      .update(s.jobs)
+      .set({ createdAt: D0 + 3 * DAY })
+      .where(eq(s.jobs.runId, pr));
+    const w = { from: new Date(D0).toISOString(), to: new Date(D0 + DAY).toISOString() };
+    const byBranch = await call(a, { ...w, branch: "feat", event: "pull_request" });
+    expect(byBranch.output.totals.runs.count).toBe(1);
+    const byJob = await call(a, { ...w, job: "Build" });
+    expect(byJob.output.totals.runs.count).toBe(1);
+    expect(byJob.output.totals.jobs.count).toBe(1);
+    expect(byJob.output.series).toHaveLength(1);
+    expect(byJob.output.truncated).toBe(false);
+    expect(byJob.output.covered_from).toBe(w.from);
+    expect((await call(a, { ...w, job: "lint" })).output.totals.jobs.count).toBe(1);
+    expect((await call(a, { ...w, conclusion: "awaiting_approval" })).ok).toBe(true);
+  });
+
   test("drill-down returns the runs of the bucket with a web path", async () => {
     const id = await run(a, { at: D0 + 10, secs: 9 });
     await run(a, { at: D0 + DAY + 10, secs: 9 });
@@ -109,15 +138,18 @@ describe("run_insights", () => {
   test("the runs query plans a range scan on runs_project_created_idx", async () => {
     const q = insightRunsQuery(db.orm, a.scope, { from: D0, to: D0 + DAY });
     if (onPostgres) {
-      const pg = db.orm as unknown as { execute(q: unknown): Promise<unknown> };
-      await pg.execute(sql`set enable_seqscan = off`);
-      const res = (await pg.execute(sql`explain ${q.getSQL()}`)) as unknown as
-        Record<string, string>[] | { rows: Record<string, string>[] };
-      const text = (Array.isArray(res) ? res : res.rows)
-        .map((r) => Object.values(r).join(" "))
-        .join("\n");
+      // set, explain and reset share one transaction, so they use one connection and the
+      // setting cannot leak if the assertion throws.
+      const text = await db.transaction(async (h) => {
+        const pg = h.orm as unknown as { execute(q: unknown): Promise<unknown> };
+        await pg.execute(sql`set local enable_seqscan = off`);
+        const res = (await pg.execute(sql`explain ${q.getSQL()}`)) as unknown as
+          Record<string, string>[] | { rows: Record<string, string>[] };
+        return (Array.isArray(res) ? res : res.rows)
+          .map((r) => Object.values(r).join(" "))
+          .join("\n");
+      });
       expect(text).toContain("runs_project_created_idx");
-      await pg.execute(sql`set enable_seqscan = on`);
     } else {
       const rows = (await (db.orm as unknown as { all(q: unknown): unknown }).all(
         sql`explain query plan ${q.getSQL()}`,
