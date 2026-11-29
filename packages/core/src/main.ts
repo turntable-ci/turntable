@@ -363,11 +363,7 @@ async function startBackground(
       // Read at each create: the last value the claim loop read, never a restart's.
       limits: () => {
         const d = limits.last()?.daytona;
-        return {
-          maxLive: d?.maxLive,
-          cpuLimit: d?.cpuLimit,
-          createConcurrency: d?.createConcurrency,
-        };
+        return { maxLive: d?.maxLive, cpuLimit: d?.cpuLimit };
       },
     });
     workerProvider = provider;

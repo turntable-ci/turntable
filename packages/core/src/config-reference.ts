@@ -242,13 +242,6 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
       "vCPU in use in the Daytona org above which a create waits. The `provider_daytona_cpu_limit` setting (#661): set here it locks the setting; unset, it changes live from the instance settings page.",
   },
   {
-    name: "TURNTABLE_DAYTONA_CREATE_CONCURRENCY",
-    area: "Worker and provider",
-    default: "8",
-    description:
-      "Most Daytona sandbox creates in flight at once (1 to 64). The `provider_daytona_create_concurrency` setting (#831): set here it locks the setting; unset, it changes live from the instance settings page.",
-  },
-  {
     name: "TURNTABLE_LEASE_SECONDS",
     area: "Worker and provider",
     flag: "--lease-seconds",

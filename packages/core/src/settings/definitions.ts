@@ -664,34 +664,6 @@ export const providerDaytonaCpuLimitSetting = defineSetting({
   toml: "provider.daytona.cpu_limit",
 });
 
-const pickCreateConcurrency = (c: Record<string, unknown>): unknown => c.createConcurrency;
-
-/** The default of `provider_daytona_create_concurrency`: the provider's own default. */
-export const DEFAULT_DAYTONA_CREATE_CONCURRENCY = 8;
-
-export const providerDaytonaCreateConcurrencySetting = defineSetting({
-  key: "provider_daytona_create_concurrency",
-  scope: "instance",
-  type: z.int().min(1).max(64),
-  default: DEFAULT_DAYTONA_CREATE_CONCURRENCY,
-  role: "instance_admin",
-  instanceAdminOnly: true,
-  mcpEditable: false,
-  mcpReason:
-    "it decides how many create calls the instance makes to the provider's account at once",
-  description:
-    "Most Daytona sandbox creates in flight at once (1 to 64). Creates still wait on `provider_daytona_max_live` and `provider_daytona_cpu_limit`; this only bounds how many run side by side. Read at every create. `createConcurrency` in the provider config (`TURNTABLE_PROVIDER_CONFIG`, `TURNTABLE_PROVIDER_CONFIG_JSON`) or `TURNTABLE_DAYTONA_CREATE_CONCURRENCY` locks it.",
-  env: [
-    "TURNTABLE_DAYTONA_CREATE_CONCURRENCY",
-    "TURNTABLE_PROVIDER_CONFIG_JSON",
-    "TURNTABLE_PROVIDER_CONFIG",
-  ],
-  envDocument: true,
-  envParse: (raw) =>
-    /^\d+$/.test(raw) ? Number(raw) : providerConfigNumber(raw, pickCreateConcurrency),
-  toml: "provider.daytona.create_concurrency",
-});
-
 /** The shipped registry. */
 /**
  * Checkout size budgets (#677): what a checkout of a repository may fetch, unpack and pack. The
@@ -821,7 +793,6 @@ export const settingsRegistry = createSettingsRegistry([
   schedulerOrgCapSetting,
   providerDaytonaMaxLiveSetting,
   providerDaytonaCpuLimitSetting,
-  providerDaytonaCreateConcurrencySetting,
   sessionIdleHoursSetting,
   sessionAbsoluteDaysSetting,
   selfServeOrgsSetting,

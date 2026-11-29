@@ -200,6 +200,29 @@ describe("create concurrency", () => {
     expect(bigDone && smallDone).toBe(true);
   });
 
+  test("waiting creates share one usage reading per poll interval", async () => {
+    primed();
+    mock.usage.rows = [row(10)];
+    let usageReads = 0;
+    const f = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      if (String(input).includes("/usage")) usageReads++;
+      return fetch(input, init);
+    }) as typeof fetch;
+    const p = make({
+      fetch: f,
+      pollMs: 20,
+      sleep: (ms) => Bun.sleep(ms),
+      ownerCiPreflight: { cpuLimit: 10 },
+      capacityWaitMs: 30_000,
+    });
+    const waiting = Array.from({ length: 10 }, (_, i) => p.create(spec(`w${i}`)));
+    await Bun.sleep(300);
+    // Unshared, ten waiters read about every 20 ms each (150 reads); shared, about one per interval.
+    expect(usageReads).toBeLessThan(40);
+    mock.usage.rows = [row(0)];
+    await Promise.all(waiting);
+  });
+
   test("logs where a create's time went", async () => {
     const logs: string[] = [];
     const p = make({ ownerCiPreflight: false, log: (m) => logs.push(m) });

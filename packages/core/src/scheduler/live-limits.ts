@@ -6,7 +6,6 @@
 import type { Db } from "../db";
 import {
   providerDaytonaCpuLimitSetting,
-  providerDaytonaCreateConcurrencySetting,
   providerDaytonaMaxLiveSetting,
   schedulerGlobalCapSetting,
   schedulerOrgCapSetting,
@@ -17,7 +16,7 @@ import { resolveSetting, type SettingsRuntime } from "../settings/resolve";
 export type SandboxLimits = {
   globalCap: number;
   orgCap: number;
-  daytona: { maxLive: number; cpuLimit: number; createConcurrency: number };
+  daytona: { maxLive: number; cpuLimit: number };
 };
 
 /** How long a read is reused, in ms. */
@@ -54,7 +53,6 @@ export class LiveLimits {
       daytona: {
         maxLive: await get(providerDaytonaMaxLiveSetting.key),
         cpuLimit: await get(providerDaytonaCpuLimitSetting.key),
-        createConcurrency: await get(providerDaytonaCreateConcurrencySetting.key),
       },
     };
     this.#cache = { at: now, epoch, value };

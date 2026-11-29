@@ -292,8 +292,11 @@ export class DaytonaProvider implements Provider {
   private readonly reservations = new Map<number, SandboxNeed>();
   /** Creates waiting on capacity, by ticket, with when each began to wait (FIFO guard). */
   private readonly blocked = new Map<number, number>();
-  /** Tickets whose sandbox exists: it counts in `ownLive` now, so its live slot is not held twice. */
-  private readonly madeLive = new Set<number>();
+  /** One capacity reading per poll interval, shared by every waiting create (see `shared`). */
+  private readonly readings = new Map<
+    string,
+    { version: number; at: number; value: Promise<unknown> }
+  >();
   /** When each create first began to wait on capacity: kept across quota retries (starvation). */
   private readonly waitSince = new Map<number, number>();
   private nextTicket = 1;
@@ -314,14 +317,9 @@ export class DaytonaProvider implements Provider {
   /** Most creates in flight at once: the live limit, else the option, else the default. */
   private get createConcurrency(): number {
     const live = this.opts.limits?.().createConcurrency;
-    // A bad live value never throws (it would fail a create that worked): use the option.
-    if (
-      live !== undefined &&
-      Number.isInteger(live) &&
-      live >= 1 &&
-      live <= MAX_CREATE_CONCURRENCY
-    ) {
-      return live;
+    // A bad live value never throws (it would fail a create that worked): clamp it to 1-64.
+    if (typeof live === "number" && Number.isFinite(live)) {
+      return Math.min(MAX_CREATE_CONCURRENCY, Math.max(1, Math.trunc(live)));
     }
     return clampCreateConcurrency(this.opts.createConcurrency);
   }
@@ -723,9 +721,14 @@ export class DaytonaProvider implements Provider {
     }
     let usage: { regionUsage?: RegionUsageRow[] };
     try {
-      usage = await this.api.json("GET", `/organizations/${encodeURIComponent(this.orgId)}/usage`, {
-        timeoutMs: 20_000,
-      });
+      const orgId = this.orgId;
+      usage = await this.shared("usage", () =>
+        this.api.json<{ regionUsage?: RegionUsageRow[] }>(
+          "GET",
+          `/organizations/${encodeURIComponent(orgId)}/usage`,
+          { timeoutMs: 20_000 },
+        ),
+      );
     } catch (e) {
       // A key without the permission to read usage (403): the one failure that falls back, to
       // the own-fleet budget. A 401 is a bad key and still fails, like everything below.
@@ -809,6 +812,27 @@ export class DaytonaProvider implements Provider {
     return { ok: true };
   }
 
+  /**
+   * One reading per poll interval for all waiting creates, so API load does not grow with the
+   * concurrency. A reading is reused only while no reservation changed since it started: a change
+   * (a create reserved, or its sandbox came to exist) makes the next caller read afresh. A failed
+   * reading is never kept.
+   */
+  private shared<T>(key: string, read: () => Promise<T>): Promise<T> {
+    const hit = this.readings.get(key);
+    const at = Date.now();
+    if (hit && hit.version === this.reservationVersion && at - hit.at < this.pollMs) {
+      return hit.value as Promise<T>;
+    }
+    const value = read();
+    const entry = { version: this.reservationVersion, at, value };
+    this.readings.set(key, entry);
+    value.catch(() => {
+      if (this.readings.get(key) === entry) this.readings.delete(key);
+    });
+    return value;
+  }
+
   /** The need of every reservation but `ticket`'s, and how many there are. */
   private heldByOthers(ticket: number): SandboxNeed & { count: number } {
     const sum = { cpu: 0, memGiB: 0, diskGiB: 0, count: 0 };
@@ -817,7 +841,7 @@ export class DaytonaProvider implements Provider {
       sum.cpu += n.cpu;
       sum.memGiB += n.memGiB;
       sum.diskGiB += n.diskGiB;
-      if (!this.madeLive.has(t)) sum.count++;
+      sum.count++;
     }
     return sum;
   }
@@ -836,14 +860,17 @@ export class DaytonaProvider implements Provider {
         const version = this.reservationVersion;
         const held = this.heldByOthers(ticket);
         const [own, foreign, room] = await Promise.all([
-          this.ownLive(),
-          this.foreignLive(),
+          this.shared("own", () => this.ownLive()),
+          this.shared("foreign", () => this.foreignLive()),
           this.orgRoom(need, held),
         ]);
         // A reservation changed while we read: the reading is stale, judge again at once (unless
         // the wait is over: then fall through to the verdict, which never reserves on a stale one).
         const stale = version !== this.reservationVersion;
-        if (stale && this.now() < deadline) continue;
+        if (stale && this.now() < deadline) {
+          await this.sleep(this.pollMs);
+          continue;
+        }
         const ownTotal = own + held.count;
         const roomOk = room.ok;
         // An older create that has waited too long goes first: no starving a large one.
@@ -1212,7 +1239,6 @@ export class DaytonaProvider implements Provider {
       return await this.createInSlot(spec, body, ticket, queuedAt);
     } finally {
       this.waitSince.delete(ticket);
-      this.madeLive.delete(ticket);
       if (this.reservations.delete(ticket)) this.reservationVersion++;
       release();
     }
@@ -1267,10 +1293,9 @@ export class DaytonaProvider implements Provider {
       // Recorded the moment it exists, before anything can fail, so it is counted and cleaned up.
       this.recorded.add(sb.id);
       this.created.add(sb.id);
-      // It counts in `ownLive` from here on: stop holding a live slot for it (its CPU, memory and
-      // disk stay held until the create ends, as the usage reading may not show them yet).
-      this.madeLive.add(ticket);
-      this.reservationVersion++;
+      // It counts in `ownLive` and in the org usage from here on: release the reservation now, so
+      // the sandbox is not counted twice through its setup.
+      if (this.reservations.delete(ticket)) this.reservationVersion++;
       try {
         if (!this.fleet.isOwn(sb))
           throw new InfraError("Daytona created a sandbox without our label; refusing to continue");
