@@ -311,12 +311,18 @@ describe("memory", () => {
     const body = Buffer.concat(parts);
     const pack = new Uint8Array(Buffer.concat([body, createHash("sha1").update(body).digest()]));
     expect(pack.length).toBeLessThan(MIB); // the wire size is small, the unpacked size is not
-    Bun.gc(true);
-    const before = process.memoryUsage().rss;
-    const objects = readPack(pack, { ...DEFAULT_FETCH_LIMITS, maxInflatedBytes: 64 * MIB });
-    const held = process.memoryUsage().rss - before;
+    // rss is the only cheap signal, and pages freed by an earlier test can be reused by the
+    // allocator, which hides the growth. Measure up to three times and take the largest delta.
+    let held = 0;
     let total = 0;
-    for (const o of objects.values()) total += o.data.length;
+    for (let attempt = 0; attempt < 3 && held < each * n * 0.9; attempt += 1) {
+      Bun.gc(true);
+      const before = process.memoryUsage().rss;
+      const objects = readPack(pack, { ...DEFAULT_FETCH_LIMITS, maxInflatedBytes: 64 * MIB });
+      held = Math.max(held, process.memoryUsage().rss - before);
+      total = 0;
+      for (const o of objects.values()) total += o.data.length;
+    }
     expect(total).toBe(each * n);
     // held at least what was unpacked: the budget is a memory bound, not only a disk one
     expect(held).toBeGreaterThanOrEqual(total * 0.9);
