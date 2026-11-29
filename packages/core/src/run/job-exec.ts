@@ -100,6 +100,11 @@ export interface JobEnv {
    * the lease right after sets it.
    */
   detach?: AbortSignal | undefined;
+  /**
+   * Registers background work the job leaves behind (a sandbox whose create settled after a stop,
+   * destroyed by id) so a graceful drain can wait for it (#827).
+   */
+  track?: ((work: Promise<void>) => void) | undefined;
   /** Least time between two log checkpoints. Default 1000 ms. */
   checkpointMs?: number;
 }
@@ -327,10 +332,25 @@ export async function executeJob(
       const made = await Promise.race([createCall, aborted]);
       if (made === "abort") {
         creating = false;
-        void createCall.then(
-          (late) => env.provider.destroy(late.id).catch(() => {}),
+        // The create settles later: record the sandbox where the sweep and the orphan reaper look
+        // BEFORE destroying it, so a process that exits meanwhile leaves it findable on next boot.
+        const late = createCall.then(
+          async (lateSb) => {
+            try {
+              await env.store.setSandbox(ids.attemptId, lateSb.id, Date.now(), undefined);
+            } catch (e) {
+              env.out(`warning: could not record late sandbox ${lateSb.id}: ${String(e)}\n`);
+            }
+            try {
+              await env.provider.destroy(lateSb.id);
+              await env.store.setSandboxDestroyed?.(ids.attemptId, Date.now());
+            } catch (e) {
+              env.out(`warning: could not destroy late sandbox ${lateSb.id}: ${String(e)}\n`);
+            }
+          },
           () => {},
         );
+        env.track?.(late);
         return await settle("cancelled", "cancelled by user");
       }
       const sb = made;

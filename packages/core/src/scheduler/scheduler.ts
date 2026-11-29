@@ -528,6 +528,17 @@ export class Scheduler {
         opts.handoff ? Promise.all([this.idle(), handing()]) : this.idle(),
         timedOut,
       ]);
+      // Late sandboxes of cut attempts are recorded, then destroyed: wait for that too, within the
+      // same timeout (a process that exits anyway leaves them recorded for the next boot's sweep).
+      while (this.#pending.size > 0) {
+        const r = await Promise.race([Promise.all([...this.#pending]), timedOut]);
+        if (r === "timeout") {
+          this.#o.log(
+            `${this.#pending.size} sandbox cleanup(s) still pending at the drain timeout`,
+          );
+          break;
+        }
+      }
     } finally {
       stopped = true;
       clearTimeout(timer);
@@ -559,6 +570,17 @@ export class Scheduler {
       }
     }
     return n;
+  }
+
+  /** Background work runners leave behind (late sandboxes being destroyed); a drain waits for it. */
+  readonly #pending = new Set<Promise<void>>();
+
+  #track(work: Promise<void>): void {
+    const p = work.catch((err) => {
+      this.#o.log(`background sandbox cleanup failed: ${String(err)}`);
+    });
+    this.#pending.add(p);
+    void p.finally(() => this.#pending.delete(p));
   }
 
   /** Resolves when every attempt this worker started has finished. */
@@ -775,6 +797,7 @@ export class Scheduler {
             signal: controller.signal,
             leaseValid,
             detach: detach.signal,
+            track: (w) => this.#track(w),
             store,
             ...(resume ? { resume } : {}),
           };

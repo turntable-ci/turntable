@@ -107,6 +107,8 @@ export interface AttemptContext {
    * and return at once, leaving the exec running, the sandbox alive and any job token valid.
    */
   detach?: AbortSignal;
+  /** Registers background work the runner leaves behind, which a drain waits for (#827). */
+  track?: (work: Promise<void>) => void;
   store: AttemptStore;
 }
 

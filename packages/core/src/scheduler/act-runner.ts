@@ -589,6 +589,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
         ...(githubToken !== undefined || oidc ? { secretBearing: true } : {}),
         signal: ctx.signal,
         ...(ctx.detach ? { detach: ctx.detach } : {}),
+        ...(ctx.track ? { track: ctx.track } : {}),
         ...(ctx.notices ? { notices: ctx.notices } : {}),
         ...(ctx.resume || !repoTarball ? {} : { image: o.image ?? DEFAULT_IMAGE, repoTarball }),
         // `none` unless this run's plan (from the project's config) or the runner says `open`.

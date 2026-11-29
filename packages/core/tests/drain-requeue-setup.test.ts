@@ -259,3 +259,129 @@ describe("job-exec races the sandbox create against a stop (#827)", () => {
     expect(destroyed).toEqual([createdId!]);
   });
 });
+
+describe("drain waits for the late sandbox of a cut attempt (#827)", () => {
+  test("a create that settles 50 ms after the cut: the sandbox is recorded, then destroyed, before the drain returns", async () => {
+    const job = await queue("build");
+    const events: string[] = [];
+    const prov = world.provider();
+    const made = prov.create.bind(prov);
+    const destroy = prov.destroy.bind(prov);
+    let cutSeen: () => void = () => {};
+    const cut = new Promise<void>((r) => (cutSeen = r));
+    // A create that takes no signal: it finishes 50 ms after the drain cut stopped the attempt.
+    prov.create = async (spec) => {
+      await cut;
+      await Bun.sleep(50);
+      const sb = await made(spec);
+      events.push(`created ${sb.id}`);
+      return sb;
+    };
+    prov.destroy = async (id: string) => {
+      await Bun.sleep(30);
+      await destroy(id);
+      events.push(`destroyed ${id}`);
+    };
+    const runner: AttemptRunner = async (ctx) => {
+      await recordExec(db, scope, ctx.attempt.id, ctx.attempt.leaseOwner!, {
+        adoptSpec: '{"v":1}',
+      });
+      ctx.signal.addEventListener("abort", () => cutSeen());
+      const out = await executeJob(
+        {
+          provider: prov,
+          store: {
+            setSandbox: async (_a: string, id: string) => {
+              events.push(`recorded ${id}`);
+            },
+            setSandboxDestroyed: async (_a: string) => {
+              events.push("marked destroyed");
+            },
+            finishJob: async () => {},
+            appendLog: async () => {},
+            recordStep: async () => {},
+          },
+          out: () => {},
+          registry: new SecretRegistry(),
+          image: "img",
+          repoTarball: new Uint8Array(1),
+          egress: "none" as const,
+          signal: ctx.signal,
+          ...(ctx.track ? { track: ctx.track } : {}),
+        } as never,
+        { runId: ctx.run.id, jobId: ctx.job.id, attemptId: ctx.attempt.id },
+        {} as never,
+      );
+      return { state: out.state, reason: out.reason };
+    };
+    const sched = new Scheduler({
+      db,
+      runner,
+      providers: () => prov,
+      globalCap: 50,
+      perOrgCap: 50,
+      drain: new DrainState(),
+    });
+    expect(await sched.tick()).toBe(1);
+    await Bun.sleep(30);
+    const out = await sched.drainAndWait(30_000, "deploy", { handoff: true, handoffEveryMs: 20 });
+    expect(out.remaining).toBe(0);
+    // Returned only after the destroy, and the id was recorded first.
+    expect(events).toHaveLength(4);
+    expect(events[0]).toMatch(/^created /);
+    const id = events[0]!.slice("created ".length);
+    expect(events).toEqual([
+      `created ${id}`,
+      `recorded ${id}`,
+      `destroyed ${id}`,
+      "marked destroyed",
+    ]);
+    expect((await getJob(db, scope, job.id))?.state).toBe("queued");
+  });
+
+  test("a failed late destroy is logged with the sandbox id, not swallowed", async () => {
+    const prov = world.provider();
+    prov.destroy = async () => {
+      throw new Error("boom");
+    };
+    const lines: string[] = [];
+    let open: () => void = () => {};
+    const slow = new Promise<void>((r) => (open = r));
+    const made = prov.create.bind(prov);
+    let id = "";
+    prov.create = async (spec) => {
+      await slow;
+      const sb = await made(spec);
+      id = sb.id;
+      return sb;
+    };
+    const ac = new AbortController();
+    const tracked: Promise<void>[] = [];
+    const run = executeJob(
+      {
+        provider: prov,
+        store: {
+          setSandbox: async () => {},
+          finishJob: async () => {},
+          appendLog: async () => {},
+          recordStep: async () => {},
+        },
+        out: (s: string) => lines.push(s),
+        registry: new SecretRegistry(),
+        image: "img",
+        repoTarball: new Uint8Array(1),
+        egress: "none" as const,
+        signal: ac.signal,
+        track: (w: Promise<void>) => tracked.push(w),
+      } as never,
+      { runId: "r", jobId: "j", attemptId: "a" },
+      {} as never,
+    );
+    await Bun.sleep(20);
+    ac.abort("superseded or cancelled");
+    await run;
+    open();
+    await Promise.all(tracked);
+    expect(lines.join("")).toContain(`could not destroy late sandbox ${id}`);
+  });
+});
