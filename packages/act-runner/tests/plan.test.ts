@@ -363,3 +363,29 @@ describe("the control-plane artifact service", () => {
     expect(JSON.stringify(base)).not.toContain("a.b.c");
   });
 });
+
+describe("merge_group GITHUB_REF (#840)", () => {
+  const wf =
+    "name: t\non: merge_group\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n";
+  const q = "refs/heads/gh-readonly-queue/main/pr-7-0123456789abcdef0123456789abcdef01234567";
+  const mk = (event: string, ref?: string) =>
+    planJob(wf, "a", {
+      workflowPath: ".github/workflows/ci.yml",
+      readFile: () => undefined,
+      event,
+      ...(ref ? { ref } : {}),
+    });
+  test("a merge_group job passes the queue ref as GITHUB_REF", () => {
+    expect(mk("merge_group", q).argv).toContain(`GITHUB_REF=${q}`);
+  });
+  test("GITHUB_HEAD_REF and GITHUB_BASE_REF stay unset, empty as on GitHub for merge_group", () => {
+    const a = mk("merge_group", q).argv.join(" ");
+    expect(a).not.toContain("GITHUB_HEAD_REF");
+    expect(a).not.toContain("GITHUB_BASE_REF");
+  });
+  test("other events and non-queue refs pass none", () => {
+    expect(mk("push", q).argv.join(" ")).not.toContain("GITHUB_REF");
+    expect(mk("merge_group", "refs/heads/main").argv.join(" ")).not.toContain("GITHUB_REF");
+    expect(mk("merge_group").argv.join(" ")).not.toContain("GITHUB_REF");
+  });
+});

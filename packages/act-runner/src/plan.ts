@@ -52,6 +52,12 @@ export interface PlanOptions {
    */
   eventPayload?: Record<string, unknown>;
   /**
+   * The run's git ref. Only a `merge_group` job uses it: act has no merge_group case for
+   * `github.ref` and the checkout is detached, so without it act falls back to
+   * `refs/heads/master`. Passed as `GITHUB_REF` when it names a merge queue branch.
+   */
+  ref?: string;
+  /**
    * Run the job in act's container mode, for a job with `services:` or `container:` on a
    * Docker-capable sandbox: every runner label maps to `image` instead of host mode, and the host
    * step shims are not used. Set only by the scheduler for a job routed to the docker class.
@@ -162,6 +168,8 @@ export interface JobPlan {
   warnings: PlanWarning[];
   /** The event payload act reads from `layout.eventFile`; absent when there is none. */
   eventJson?: string;
+  /** `GITHUB_REF` for a merge_group job (a validated queue branch ref); absent otherwise. */
+  githubRef?: string;
   /**
    * Container mode (see PlanOptions.docker). `images` are the literal images the job names
    * (its runner image, `container:` and `services:`), for the sandbox preflight.
@@ -338,6 +346,9 @@ export function planJob(workflowYaml: string, jobId: string, opts: PlanOptions):
     labels,
     event: opts.event ?? "push",
     ...(opts.eventPayload ? { eventJson: JSON.stringify(opts.eventPayload) } : {}),
+    ...(event === "merge_group" && opts.ref && QUEUE_REF.test(opts.ref)
+      ? { githubRef: opts.ref }
+      : {}),
     ...(opts.docker
       ? { docker: { image: opts.docker.image, images: dockerImages(job, opts.docker.image) } }
       : {}),
@@ -367,6 +378,8 @@ function dockerImages(job: Obj, runner: string): string[] {
 export function rebuildArgv(plan: JobPlan): JobPlan {
   return withArgv(plan);
 }
+
+const QUEUE_REF = /^refs\/heads\/gh-readonly-queue\/[A-Za-z0-9._\/+-]+$/;
 
 function withArgv(plan: JobPlan): JobPlan {
   const argv = [
@@ -404,6 +417,7 @@ function withArgv(plan: JobPlan): JobPlan {
     "127.0.0.1",
     "--cache-server-addr",
     "127.0.0.1",
+    ...(plan.githubRef ? ["--env", `GITHUB_REF=${plan.githubRef}`] : []),
     // The control-plane cache, when the job has one: act then starts no cache server of its own.
     ...(plan.cacheUrl ? ["--env", `ACTIONS_CACHE_URL=${plan.cacheUrl}`] : []),
     ...(plan.artifacts
