@@ -70,6 +70,8 @@ export function createProvider(
     pins?: readonly PluginPin[];
     /** Limits read at each sandbox create (#661); the Daytona provider uses them. */
     limits?: () => { maxLive?: number | undefined; cpuLimit?: number | undefined };
+    /** Server log sink for the provider's own lines (Daytona create timing, retries, quota). */
+    log?: (message: string) => void;
   } = {},
 ): Provider {
   if (!isProviderName(name)) {
@@ -82,7 +84,7 @@ export function createProvider(
       `plugin ${name} (${path}) matches its pinned digest, but this build has no external provider loader; use one of: ${PROVIDER_NAMES.join(", ")}`,
     );
   }
-  const provider = build(name, config, opts.limits);
+  const provider = build(name, config, opts.limits, opts.log);
   // The declaration is checked at registration, before the scheduler relies on it.
   checkProviderInfo(name, provider.info, BUILTIN_CEILINGS[name]);
   return provider;
@@ -92,6 +94,7 @@ function build(
   name: ProviderName,
   config: Record<string, unknown>,
   limits?: () => { maxLive?: number | undefined; cpuLimit?: number | undefined },
+  log?: (message: string) => void,
 ): Provider {
   switch (name) {
     case "docker": {
@@ -109,7 +112,7 @@ function build(
       });
     }
     case "daytona":
-      return createDaytona(config, limits);
+      return createDaytona(config, limits, log);
   }
 }
 
@@ -236,6 +239,7 @@ function ownerCiPreflightOf(v: unknown): OwnerCiPreflight | false | undefined {
 function createDaytona(
   config: Record<string, unknown>,
   limits?: () => { maxLive?: number | undefined; cpuLimit?: number | undefined },
+  log?: (message: string) => void,
 ): Provider {
   const unknown = Object.keys(config).filter((k) => !DAYTONA_KEYS.has(k));
   if (unknown.length > 0) {
@@ -289,6 +293,7 @@ function createDaytona(
     ...(labels ? { ownerCiLabels: labels } : {}),
     ...(labelWaitAt !== undefined ? { ownerCiLabelWaitAt: labelWaitAt } : {}),
     ...(limits ? { limits } : {}),
+    ...(log ? { log } : {}),
     clampTtl: true,
     ...(ttl !== undefined ? { maxTtlSeconds: ttl } : {}),
   });

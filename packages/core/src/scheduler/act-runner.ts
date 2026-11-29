@@ -187,6 +187,8 @@ export function gitRepoSource(
      * read` and nothing more (CHECKOUT_PERMISSIONS). Absent: every checkout is anonymous.
      */
     installationToken?: (installationId: string, repo: string) => Promise<string>;
+    /** One timing line per checkout attempt (never a URL or token). Default silent. */
+    log?: (message: string) => void;
   } = {},
 ): RepoSource {
   const url = o.cloneUrl ?? ((owner, repo) => `https://github.com/${owner}/${repo}.git`);
@@ -217,7 +219,10 @@ export function gitRepoSource(
       // This checkout's budgets: the project's when the caller resolved them, else the source's.
       const base = { ...cfg.limits, ...opts?.limits };
       const lim = limitsFor(base, opts?.fullHistory === true, cfg.memoryMb);
+      const waitStart = Date.now();
       const release = await turns.acquire(opts?.signal);
+      const slotMs = Date.now() - waitStart;
+      let packMs: number | undefined;
       let token: string | undefined;
       const dir = mkdtempSync(join(tmpdir(), "tt-src-"));
       const out = join(tmpdir(), `tt-src-${crypto.randomUUID()}.tgz`);
@@ -263,6 +268,7 @@ export function gitRepoSource(
           signal: opts?.signal,
           ...(o.command ? { command: o.command } : {}),
         });
+        const fetchMs = Date.now() - startedAt;
         if (submodules) {
           if (res.sha !== sha)
             throw new Error("the checkout is of a different commit than the one asked for");
@@ -285,6 +291,7 @@ export function gitRepoSource(
           });
           const left = cfg.timeoutMs - (Date.now() - startedAt);
           if (left <= 1000) throw new Error("the checkout took too long");
+          const packStart = Date.now();
           res = await runCheckoutChild({
             stage: "pack",
             // The tarball cap is the full-history one when the tree was.
@@ -299,6 +306,7 @@ export function gitRepoSource(
             signal: opts?.signal,
             ...(o.command ? { command: o.command } : {}),
           });
+          packMs = Date.now() - packStart;
         }
         // The child is not trusted: what it says it fetched, and the file it wrote, are checked.
         if (res.sha !== sha)
@@ -311,6 +319,10 @@ export function gitRepoSource(
         const readFile = await tarballReader(tarball, {
           maxUnpackedBytes: 2 * lim.maxInflatedBytes + 64 * 1024 * 1024,
         });
+        // pack is "inline" when the one child call fetched and packed together.
+        o.log?.(
+          `checkout ${owner}/${repo}@${sha.slice(0, 8)}: slot wait ${slotMs}ms, fetch ${fetchMs}ms, pack ${packMs === undefined ? "inline" : `${packMs}ms`}, ${tarball.byteLength} bytes`,
+        );
         void cleanup(); // the tree and the file are not needed any more
         return { tarball, readFile, dispose: () => {} };
       } catch (err) {
