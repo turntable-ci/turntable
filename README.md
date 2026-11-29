@@ -9,7 +9,7 @@ Turntable is an open source CI system. It runs GitHub Actions workflows outside 
 
 ## Bring your own compute
 
-Jobs run in sandboxes on your own Docker host or in your own account with a sandbox provider. You pay that provider directly, and Turntable adds no compute charge. Providers are plugins that pass a shared conformance suite ([`packages/provider-conformance`](packages/provider-conformance)). See [Providers](docs/providers.mdx).
+Jobs run in sandboxes on your own Docker host or in your own account with a sandbox provider. You pay that provider directly. Providers are plugins that pass a shared conformance suite ([`packages/provider-conformance`](packages/provider-conformance)). See [Providers](docs/providers.mdx).
 
 ### Supported providers
 
@@ -50,7 +50,6 @@ One rule shapes the design: **a job holds untrusted code or usable credentials, 
 **Built for agents, runs anywhere**
 
 - **MCP, REST, CLI and web UI** from one operations registry, with events over SSE, signed webhooks and WebSocket.
-- **Your compute.** Docker and Daytona are built in, and providers are plugins with a conformance suite.
 - **Your workflows.** GitHub Actions YAML runs through [act](https://github.com/nektos/act). See [Compatibility](docs/compatibility.mdx).
 - **Adopt beside your current CI.** Shadow checks never block, and `turntable parity` compares results job by job.
 - **One binary** with a built-in web UI, on SQLite or Postgres. Settings work in the UI, `turntable.toml` or the environment.
