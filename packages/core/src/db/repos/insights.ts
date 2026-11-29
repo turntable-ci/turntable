@@ -137,7 +137,7 @@ export function insightJobsQuery(orm: Orm, scope: Required<Scope>, f: InsightsFi
     .limit(INSIGHTS_MAX_ROWS + 1);
 }
 
-/** The runs of the window and the jobs of those runs, newest bucket data last. */
+/** The runs of the window and the jobs of those runs, newest first. */
 export async function insightRows(
   orm: Orm,
   scopeIn: Scope,
