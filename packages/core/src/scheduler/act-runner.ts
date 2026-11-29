@@ -961,11 +961,12 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
           }
           docker = { image: o.sizes?.dockerJobImage ?? DEFAULT_DOCKER_JOB_IMAGE };
         }
+        const needResults = planned ? await needResultsFor(o, ctx, planned) : {};
         const jobPlan = planned
           ? // A whole-workflow job: a generated single-job workflow whose stub need jobs carry the
             // real results and outputs of its dependencies.
             planJob(
-              splitJob(workflowYaml, planned, await needResultsFor(o, ctx, planned), {
+              splitJob(workflowYaml, planned, needResults, {
                 event: dbRun.event,
                 ...root,
               }),
@@ -975,6 +976,9 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
                 event: dbRun.event,
                 readFile: checkout.readFile,
                 split: true,
+                failedStubs: Object.entries(needResults)
+                  .filter(([, r]) => r.result === "failure" || r.result === "cancelled")
+                  .map(([id]) => id),
                 failOnLint,
                 ...(planned.vars ? { vars: planned.vars } : {}),
                 ...(docker ? { docker } : {}),

@@ -20,6 +20,11 @@ describe("decide with stub need jobs (#841)", () => {
     );
   });
 
+  test("all needs succeeded (no failed stub): a non-zero exit after a recorded success is infra_error", () => {
+    const r = decide({ state: "exited", exitCode: 1 }, summarize(ev("success")), false);
+    expect(r.state).toBe("infra_error");
+  });
+
   test("without stubs a non-zero exit with a success result is still not trusted", () => {
     expect(decide({ state: "exited", exitCode: 1 }, summarize(ev("success"))).state).toBe(
       "infra_error",
