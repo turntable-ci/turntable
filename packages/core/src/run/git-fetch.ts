@@ -190,7 +190,7 @@ export interface FetchOptions {
    */
   fullHistory?: boolean;
   /**
-   * Deliver the commit and its `depth - 1` ancestors (`deepen N`), without tags or other refs, as
+   * Deliver the commit and its `depth - 1` ancestors (`deepen N`), plus the default branch at the same depth (no tags), as
    * `fetch-depth: N` does. A whole number above 1; ignored with `fullHistory`. The cut commits are
    * written to `.git/shallow`.
    */
@@ -322,9 +322,13 @@ export async function fetchCommit(o: FetchOptions): Promise<FetchedCommit> {
 
   // 2. Which refs to want. A full delivery asks the server for HEAD (the default branch) and the
   // tags; the commit itself is always wanted by sha.
+  const deepen =
+    o.depth !== undefined && Number.isSafeInteger(o.depth) && o.depth > 1 ? o.depth : 1;
   const wants = new Set<string>([o.sha]);
   const refs: { name: string; oid: string }[] = [];
-  if (o.fullHistory) {
+  // A depth-N delivery also takes the default branch at depth N (what a full history gives), but
+  // no tags.
+  if (o.fullHistory || deepen > 1) {
     if (!caps.some((c) => c === "ls-refs" || c.startsWith("ls-refs=")))
       throw new GitFetchError("the server does not offer git protocol v2 ls-refs");
     const lsRes = await f(`${base}/git-upload-pack`, {
@@ -342,7 +346,7 @@ export async function fetchCommit(o: FetchOptions): Promise<FetchedCommit> {
         DELIM,
         pkt("symrefs\n"),
         pkt("ref-prefix HEAD\n"),
-        pkt("ref-prefix refs/tags/\n"),
+        ...(o.fullHistory ? [pkt("ref-prefix refs/tags/\n")] : []),
         FLUSH,
       ]),
       timeoutMs: left(),
@@ -366,7 +370,7 @@ export async function fetchCommit(o: FetchOptions): Promise<FetchedCommit> {
         headOid = oid;
         const target = attrs.find((a) => a.startsWith("symref-target:"))?.slice(14);
         if (target?.startsWith("refs/heads/")) defaultBranch = target.slice("refs/heads/".length);
-      } else if (name.startsWith("refs/tags/")) {
+      } else if (o.fullHistory && name.startsWith("refs/tags/")) {
         if (!validRefName(name))
           throw new GitFetchError(
             `the repository has a tag with an unsafe name: ${JSON.stringify(clean(name, 60))}`,
@@ -390,8 +394,6 @@ export async function fetchCommit(o: FetchOptions): Promise<FetchedCommit> {
   }
 
   // 3. The fetch: the commit at depth 1 (or N), or (full) every want with no depth.
-  const deepen =
-    o.depth !== undefined && Number.isSafeInteger(o.depth) && o.depth > 1 ? o.depth : 1;
   const body = concat([
     pkt(`command=${GIT_FETCH_COMMAND}\n`),
     pkt("agent=turntable\n"),
@@ -478,7 +480,7 @@ export async function fetchCommit(o: FetchOptions): Promise<FetchedCommit> {
     // Depth N: every tree and blob of the delivered commits must be present, and a commit may lack
     // its parents only where the history was cut; those commits are the `.git/shallow` roots.
     const shallow: string[] = [];
-    const reachable = assertConnected(objects, [o.sha], limits, o.checkpoint, shallow);
+    const reachable = assertConnected(objects, [...wants], limits, o.checkpoint, shallow);
     return {
       sha: o.sha,
       objects,
@@ -487,7 +489,7 @@ export async function fetchCommit(o: FetchOptions): Promise<FetchedCommit> {
       subject,
       full: false,
       shallow,
-      refs: [],
+      refs,
       reachable,
       usage,
     };

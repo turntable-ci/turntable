@@ -546,6 +546,8 @@ async function startBackground(
       ),
       leaseMs,
       ...(observer ? { observer } : {}),
+      // A finished run's kept shared checkouts go at once, not at the hour or the cap.
+      onRunFinished: (runId) => repoSource?.forgetRun?.(runId),
       // The caps are the `scheduler_global_cap` and `scheduler_org_cap` settings, read at each claim.
       ...(liveLimits ? { limits: liveLimits } : {}),
       log,

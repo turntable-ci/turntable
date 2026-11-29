@@ -23,6 +23,7 @@ import {
   CONTROLLER_LOST,
   finishAttempt,
   getAttempt,
+  getRun,
   handOffAttempt,
   heartbeatAttempt,
   ifLeaseHeld,
@@ -93,6 +94,12 @@ export type SchedulerOptions = {
   readiness?: Readiness;
   /** Told when attempts start and finish (check runs). Never awaited; its errors are logged. */
   observer?: AttemptObserver;
+  /**
+   * Called with a run's id once the run has reached a terminal state (success, failure, cancelled,
+   * infra_error), after an attempt of it finished here: frees what is kept for the run (shared
+   * checkouts). Never awaited; its errors are logged.
+   */
+  onRunFinished?: (runId: string) => void;
   /** Run only this run's attempts (see ClaimOptions.onlyRun): `turntable run`'s own scheduler. */
   onlyRun?: string;
   /** The settings layers (env, `turntable.toml`): where the preemption limits come from. Default: the process's own (`ambientSettings`). */
@@ -165,6 +172,7 @@ export class Scheduler {
       | "readiness"
       | "onlyRun"
       | "observer"
+      | "onRunFinished"
       | "settings"
       | "drain"
       | "network"
@@ -177,6 +185,7 @@ export class Scheduler {
     perOrgCap?: number | undefined;
     limits: LiveLimits;
     observer?: AttemptObserver | undefined;
+    onRunFinished?: ((runId: string) => void) | undefined;
     onlyRun?: string | undefined;
     settings?: SettingsRuntime | undefined;
     log: (message: string) => void;
@@ -224,6 +233,7 @@ export class Scheduler {
       onlyRun: o.onlyRun,
       settings: o.settings,
       observer: o.observer,
+      onRunFinished: o.onRunFinished,
       drain: o.drain ?? processDrain,
       network: o.network ?? processNetwork,
       infraRetryBackoffMs: o.infraRetryBackoffMs ?? INFRA_RETRY_BACKOFF_MS,
@@ -603,6 +613,19 @@ export class Scheduler {
     return true;
   }
 
+  /** Tells `onRunFinished` when the attempt's run is in a terminal state. */
+  async #runFinished(claim: Claim): Promise<void> {
+    const cb = this.#o.onRunFinished;
+    if (!cb) return;
+    try {
+      const run = await getRun(this.#o.db, claim.scope, claim.run.id);
+      if (run && ["success", "failure", "cancelled", "infra_error"].includes(run.status))
+        cb(run.id);
+    } catch (err) {
+      this.#o.log(`run-finished hook failed: ${String(err)}`);
+    }
+  }
+
   /** Calls the observer without letting it affect the run. */
   #notify(f: (o: AttemptObserver) => void): void {
     const obs = this.#o.observer;
@@ -922,7 +945,10 @@ export class Scheduler {
             this.#o.log(`could not record the drain cut of ${attempt.id}: ${String(err)}`);
             return false;
           });
-          if (done) this.#notify((o) => o.finished(claim, { ...outcome, state: "cancelled" }));
+          if (done) {
+            this.#notify((o) => o.finished(claim, { ...outcome, state: "cancelled" }));
+            await this.#runFinished(claim);
+          }
           return;
         }
         const requeued = await requeueLostAttemptOnce(db, scope, {
@@ -999,6 +1025,7 @@ export class Scheduler {
         this.#o.log(`could not record outcome of ${attempt.id}: ${String(err)}`);
       }
       this.#notify((o) => o.finished(claim, outcome));
+      await this.#runFinished(claim);
     };
 
     const done = run().finally(() => this.#active.delete(attempt.id));

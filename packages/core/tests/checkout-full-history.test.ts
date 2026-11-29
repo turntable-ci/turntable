@@ -514,6 +514,33 @@ describe("an exact fetch-depth N (#855)", () => {
     }
   });
 
+  test("depth 3 also delivers the default branch at depth 3, so origin/main works", async () => {
+    const f = makeRepo();
+    const server = serveGitRepo(f.dir);
+    try {
+      const into = join(base, `into${n++}`);
+      await performCheckout({
+        owner: "acme",
+        repo: "web",
+        sha: f.head,
+        url: server.url,
+        dir: into,
+        out: join(base, `o${n++}.tgz`),
+        allowHosts: ["127.0.0.1"],
+        fetch: server.fetch,
+        depth: 3,
+      });
+      expect(git(into, "rev-parse", "origin/main")).toBe(f.mainTip);
+      expect(git(into, "rev-parse", "main")).toBe(f.mainTip);
+      expect(git(into, "merge-base", f.head, "origin/main")).toBe(f.base);
+      expect(git(into, "rev-list", "--count", "origin/main")).toBe("3");
+      expect(git(into, "tag")).toBe("");
+      git(into, "fsck", "--full", "--no-dangling");
+    } finally {
+      server.stop();
+    }
+  });
+
   test("end to end: a shallow checkout, then a depth-3 one, each shared and kept for a later job", async () => {
     const f = makeRepo();
     const server = serveGitRepo(f.dir);

@@ -7,3 +7,4 @@ packages/core/tests/checkout-limits.test.ts
 packages/core/tests/checkout-submodules.test.ts
 packages/core/tests/checkout-timing.test.ts
 packages/core/tests/checkout-share.test.ts
+packages/core/tests/checkout-keep-run.test.ts

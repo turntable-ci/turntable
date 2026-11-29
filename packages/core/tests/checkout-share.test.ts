@@ -209,3 +209,25 @@ describe("shared checkout", () => {
     }
   });
 });
+
+describe("a finished run frees its kept checkouts (#855)", () => {
+  test("forgetRun drops that run's kept checkouts at once and leaves other runs' alone", async () => {
+    const c = counting();
+    c.release();
+    const co = sharedCheckout(c.fn);
+    const keep = async (): Promise<boolean> => true;
+    const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 5));
+    (await co(run("r1", SHA_A), repo, { keep })).dispose?.();
+    (await co(run("r1", SHA_A), repo, { keep, depth: 3 })).dispose?.();
+    (await co(run("r2", SHA_A), repo, { keep })).dispose?.();
+    await settle();
+    expect(c.disposed()).toBe(0);
+    co.forgetRun("r1");
+    await settle();
+    expect(c.disposed()).toBe(2);
+    co.forgetRun("r2");
+    await settle();
+    expect(c.disposed()).toBe(3);
+    co.close();
+  });
+});

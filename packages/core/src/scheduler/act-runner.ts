@@ -31,7 +31,7 @@ import { CONTROLLER_LOST } from "../db/repos/lease";
 import { type AdoptSpec, invalidSpec, parseAdoptSpec } from "./adopt-credentials";
 import type { JobCacheProvider } from "../cache/job";
 import { egressForRun } from "./egress";
-import type { Db } from "../db";
+import type { Db, Scope } from "../db";
 import { effectiveChecksMode } from "../ops/setting-guard";
 import { ambientSettings } from "../settings/ambient";
 import type { SettingsRuntime } from "../settings/resolve";
@@ -105,6 +105,8 @@ export interface Checkout {
 export interface RepoSource {
   /** Drops what the source keeps and stops its timers (shutdown). */
   close?(): void;
+  /** Drops the checkouts kept for a run that has finished (see `sharedCheckout`). */
+  forgetRun?(runId: string): void;
   /** `repo` is undefined for a local run (`turntable run`), which has no bound repo. */
   checkout(
     run: Run,
@@ -368,7 +370,11 @@ export function gitRepoSource(
     }
   };
   const shared = sharedCheckout(doCheckout, { keepMax: cfg.keepMax });
-  return { checkout: shared, close: () => shared.close() };
+  return {
+    checkout: shared,
+    close: () => shared.close(),
+    forgetRun: (runId) => shared.forgetRun(runId),
+  };
 }
 
 /**
@@ -385,8 +391,9 @@ export function gitRepoSource(
 export function sharedCheckout(
   inner: RepoSource["checkout"],
   o: { keepMax?: number; keepTtlMs?: number; now?: () => number; sweepMs?: number } = {},
-): RepoSource["checkout"] & { close(): void } {
+): RepoSource["checkout"] & { close(): void; forgetRun(runId: string): void } {
   interface Entry {
+    runId: string;
     refs: number;
     ctl: AbortController;
     done: Promise<Checkout>;
@@ -453,6 +460,7 @@ export function sharedCheckout(
     if (!e) {
       const ctl = new AbortController();
       const fresh: Entry = {
+        runId: run.id,
         refs: 0,
         ctl,
         settled: false,
@@ -505,11 +513,33 @@ export function sharedCheckout(
     }
   };
   return Object.assign(fn, {
+    // The run is over: nothing will ask for its kept checkouts again. A held one goes when its
+    // holder lets go (its `keep` then finds no job left to start).
+    forgetRun: (runId: string): void => {
+      for (const [k, e] of [...entries])
+        if (e.runId === runId && e.refs === 0 && e.keptAt !== undefined) drop(k, e);
+      if (!hasKept()) stopSweeper();
+    },
     close: (): void => {
       stopSweeper();
       for (const [k, e] of [...entries]) if (e.refs === 0 && e.keptAt !== undefined) drop(k, e);
     },
   });
+}
+
+/**
+ * Whether jobs of the run other than this one have yet to start (queued, or waiting on an
+ * approval): the answer that keeps a shared checkout for them.
+ */
+export async function laterJobsPending(
+  db: Db,
+  scope: Scope,
+  runId: string,
+  jobId: string,
+): Promise<boolean> {
+  return (await listJobs(db, scope, runId)).some(
+    (j) => j.id !== jobId && (j.state === "queued" || j.state === "awaiting_approval"),
+  );
 }
 
 let sweptOnce = false;
@@ -1012,10 +1042,8 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
 
     let checkout: Checkout;
     // A shared checkout is kept past this job while jobs of the run have yet to start (#855).
-    const keepForLater = async (): Promise<boolean> =>
-      (await listJobs(o.db, ctx.scope, dbRun.id)).some(
-        (j) => j.id !== job.id && (j.state === "queued" || j.state === "awaiting_approval"),
-      );
+    const keepForLater = (): Promise<boolean> =>
+      laterJobsPending(o.db, ctx.scope, dbRun.id, job.id);
     // The project's checkout budgets (#677), read once for both fetches of this job.
     const checkoutLimits =
       repo && !dbRun.local
