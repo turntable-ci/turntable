@@ -1,20 +1,37 @@
 import { getInstanceApi, type ProviderInfo } from "@/api/instance";
 import { sanitize } from "@/log/parser";
 import { useAsync } from "@/lib/use-async";
-import daytonaIcon from "./provider-icons/daytona.png";
+import { BERTH_LOGOS } from "./berth-logos.generated";
 import dockerIcon from "./provider-icons/docker.svg";
 import { Page, PageHeader, Refusal } from "./parts";
 
-const ICONS: Record<string, string> = { daytona: daytonaIcon, docker: dockerIcon };
+// Docker is not in berth yet: a local icon (simple-icons, CC0) until berth#30 lands and the
+// generated index carries it.
+const LOCAL_LOGOS: typeof BERTH_LOGOS = { docker: { opaque: dockerIcon } };
 
 const when = (ms: number | null): string =>
   ms === null ? "" : new Date(ms).toISOString().replace("T", " ").slice(0, 19);
 
-/** The icon of a provider kind; a kind with no bundled icon gets a neutral box. */
+/** The logo of a provider kind (its berth id); a kind with none gets a neutral box. */
 export function ProviderIcon({ kind }: { kind: string }) {
-  const src = Object.hasOwn(ICONS, kind) ? ICONS[kind] : undefined;
-  return src ? (
-    <img src={src} alt="" width={32} height={32} className="size-8 rounded-md" data-icon={kind} />
+  const f = Object.hasOwn(BERTH_LOGOS, kind)
+    ? BERTH_LOGOS[kind]
+    : Object.hasOwn(LOCAL_LOGOS, kind)
+      ? LOCAL_LOGOS[kind]
+      : undefined;
+  const cls = "size-8 rounded-md";
+  const img = (src: string, extra = "") => (
+    <img src={src} alt="" width={32} height={32} className={`${cls} ${extra}`} data-icon={kind} />
+  );
+  return f?.opaque ? (
+    img(f.opaque)
+  ) : f?.light && f.dark ? (
+    <>
+      {img(f.light, "berth-logo-light")}
+      {img(f.dark, "berth-logo-dark")}
+    </>
+  ) : f?.light || f?.dark ? (
+    img((f.light ?? f.dark)!)
   ) : (
     <svg
       viewBox="0 0 24 24"
@@ -46,6 +63,52 @@ function healthText(h: ProviderInfo["health"]): string {
   return "unknown (no create or preflight yet)";
 }
 
+/** A link from the catalog, shown only when it is a plain https URL. */
+function Link({ href, children }: { href: string | null; children: React.ReactNode }) {
+  return href && /^https:\/\//.test(href) ? (
+    <a href={href} target="_blank" rel="noopener noreferrer" className="underline">
+      {children}
+    </a>
+  ) : null;
+}
+
+function Links({ p }: { p: ProviderInfo }) {
+  return (
+    <p className="mt-1 flex gap-3 text-xs" data-links={p.kind}>
+      <Link href={p.website}>Website</Link>
+      <Link href={p.docsUrl}>Docs</Link>
+      <Link href={p.pricingUrl}>Pricing</Link>
+    </p>
+  );
+}
+
+/** One berth auth method. Each input is only set or missing; a value is never held here. */
+function AuthMethod({ m }: { m: ProviderInfo["authMethods"][number] }) {
+  return (
+    <li data-auth-method={m.id} className="text-[13px]">
+      <span className="font-medium">{sanitize(m.label)}</span>
+      {m.default ? <span className="text-dim"> (default)</span> : null}{" "}
+      <Link href={m.docsUrl}>docs</Link>
+      <ul className="mt-0.5">
+        {m.fields.map((f) => (
+          <li key={f.name} className="flex flex-wrap gap-x-2" data-auth-field={f.name}>
+            <span className="font-mono">{sanitize(f.env ?? f.name)}</span>
+            <span className="text-dim">
+              {f.sensitive ? "secret" : "plain"}, {f.required ? "required" : "optional"}
+            </span>
+            <span
+              data-state={f.state}
+              className={f.state === "missing" && f.required ? "font-medium text-st-failure" : ""}
+            >
+              {f.state}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </li>
+  );
+}
+
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="flex flex-wrap gap-x-3 py-1.5 text-sm">
@@ -70,6 +133,8 @@ export function ProviderCard({ p }: { p: ProviderInfo }) {
           <p className="font-mono text-xs text-dim">{sanitize(p.kind)}</p>
         </div>
       </div>
+      {p.description ? <p className="mt-3 text-sm text-dim">{sanitize(p.description)}</p> : null}
+      <Links p={p} />
       <dl className="mt-3 divide-y divide-line">
         <Row label="Isolation">
           <span className="font-mono text-[13px]">{sanitize(p.isolation)}</span>
@@ -114,15 +179,24 @@ export function ProviderCard({ p }: { p: ProviderInfo }) {
             </ul>
           </Row>
         ) : null}
-        <Row label="Credentials">
+        <Row label="Access">
           <span
-            data-credentials={p.credentials}
-            className={p.credentials === "missing" ? "font-medium text-st-failure" : ""}
+            data-auth={p.authState}
+            className={p.authState === "missing" ? "font-medium text-st-failure" : ""}
           >
-            {p.credentials}
+            {p.authState}
           </span>
-          {!p.credentialsRequired ? <span className="text-dim"> (none needed)</span> : null}
+          {!p.authRequired ? <span className="text-dim"> (none needed)</span> : null}
         </Row>
+        {p.authMethods.length > 0 ? (
+          <Row label="Auth methods">
+            <ul className="space-y-2">
+              {p.authMethods.map((m) => (
+                <AuthMethod key={m.id} m={m} />
+              ))}
+            </ul>
+          </Row>
+        ) : null}
         <Row label="Live sandboxes">
           {p.liveSandboxes === null ? <span className="text-dim">unknown</span> : p.liveSandboxes}
         </Row>

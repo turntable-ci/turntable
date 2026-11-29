@@ -18274,7 +18274,7 @@
       "get": {
         "operationId": "instance_list_providers",
         "summary": "The compute providers this instance runs jobs on, with config source, limits and health.",
-        "description": "Lists each configured sandbox provider (#866): kind, isolation class, the size classes it serves and their snapshot or image, whether the environment or TOML locks its config, its limits with the setting keys that hold them, whether its credential is `set` or `missing` (never the value), the live sandbox count of this instance's fleet, and the health from the last create or preflight (an error shows its class only). Empty on a process with no provider (web-only). Only the instance administrator can call it. Read-only. Not an MCP tool.\n\nInstance administrator only: a `tti_` token minted on the host with `turntable token create --instance`. No org token of any role can call it. Not an MCP tool. Read-only.",
+        "description": "Lists each configured sandbox provider (#866): kind, isolation class, the size classes it serves and their snapshot or image, whether the environment or TOML locks its config, its limits with the setting keys that hold them, its name, links and auth methods from the berth catalog (each input is `set` or `missing`, never the value; `auth_state` is the key's), the live sandbox count of this instance's fleet, and the health from the last create or preflight (an error shows its class only). Empty on a process with no provider (web-only). Only the instance administrator can call it. Read-only. Not an MCP tool.\n\nInstance administrator only: a `tti_` token minted on the host with `turntable token create --instance`. No org token of any role can call it. Not an MCP tool. Read-only.",
         "parameters": [],
         "responses": {
           "200": {
@@ -18296,10 +18296,88 @@
                         "properties": {
                           "kind": {
                             "type": "string",
-                            "description": "The provider kind: docker or daytona."
+                            "description": "The provider kind, which is its berth id: docker or daytona."
                           },
                           "name": {
-                            "type": "string"
+                            "type": "string",
+                            "description": "The provider's name from the berth catalog."
+                          },
+                          "website": {
+                            "type": ["string", "null"]
+                          },
+                          "docs_url": {
+                            "type": ["string", "null"]
+                          },
+                          "pricing_url": {
+                            "type": ["string", "null"]
+                          },
+                          "description": {
+                            "type": ["string", "null"]
+                          },
+                          "auth_methods": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "string"
+                                },
+                                "kind": {
+                                  "type": "string"
+                                },
+                                "label": {
+                                  "type": "string"
+                                },
+                                "default": {
+                                  "type": "boolean"
+                                },
+                                "docs_url": {
+                                  "type": "string"
+                                },
+                                "fields": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "name": {
+                                        "type": "string"
+                                      },
+                                      "env": {
+                                        "description": "The environment variable the vendor documents, if any.",
+                                        "type": ["string", "null"]
+                                      },
+                                      "sensitive": {
+                                        "type": "boolean",
+                                        "description": "Whether the input holds a secret."
+                                      },
+                                      "required": {
+                                        "type": "boolean"
+                                      },
+                                      "description": {
+                                        "type": "string"
+                                      },
+                                      "state": {
+                                        "type": "string",
+                                        "enum": ["set", "missing"],
+                                        "description": "Only whether it is present, never the value."
+                                      }
+                                    },
+                                    "required": [
+                                      "name",
+                                      "env",
+                                      "sensitive",
+                                      "required",
+                                      "description",
+                                      "state"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                }
+                              },
+                              "required": ["id", "kind", "label", "default", "docs_url", "fields"],
+                              "additionalProperties": false
+                            },
+                            "description": "How the provider authenticates (berth), each input only set or missing."
                           },
                           "isolation": {
                             "type": "string",
@@ -18364,13 +18442,13 @@
                               "additionalProperties": false
                             }
                           },
-                          "credentials_required": {
+                          "auth_required": {
                             "type": "boolean"
                           },
-                          "credentials": {
+                          "auth_state": {
                             "type": "string",
                             "enum": ["set", "missing"],
-                            "description": "Whether the credential is present. The value, a prefix, a length or a hash is never returned."
+                            "description": "Whether the provider's key is present. The value, a prefix, a length or a hash is never returned."
                           },
                           "live_sandboxes": {
                             "anyOf": [
@@ -18436,13 +18514,18 @@
                         "required": [
                           "kind",
                           "name",
+                          "website",
+                          "docs_url",
+                          "pricing_url",
+                          "description",
+                          "auth_methods",
                           "isolation",
                           "classes",
                           "config_source",
                           "locked",
                           "limits",
-                          "credentials_required",
-                          "credentials",
+                          "auth_required",
+                          "auth_state",
                           "live_sandboxes",
                           "health"
                         ],

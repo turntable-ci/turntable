@@ -365,8 +365,13 @@ describe("compute providers page (#866)", () => {
     configSource: "env" as const,
     locked: true,
     limits: [],
-    credentialsRequired: false,
-    credentials: "set" as const,
+    website: null,
+    docsUrl: null,
+    pricingUrl: null,
+    description: null,
+    authMethods: [],
+    authRequired: false,
+    authState: "set" as const,
     liveSandboxes: 2,
     health: { state: "unknown" as const },
   };
@@ -375,8 +380,39 @@ describe("compute providers page (#866)", () => {
     kind: "daytona",
     name: "daytona",
     isolation: "microvm",
-    credentialsRequired: true,
-    credentials: "missing",
+    website: "https://www.daytona.io",
+    docsUrl: "https://www.daytona.io/docs/en/sandboxes/",
+    pricingUrl: "https://www.daytona.io/pricing",
+    description: "Sandboxes in three classes.",
+    authMethods: [
+      {
+        id: "api-key",
+        kind: "api_key",
+        label: "Daytona API key",
+        default: true,
+        docsUrl: "https://www.daytona.io/docs/en/authentication",
+        fields: [
+          {
+            name: "api-key",
+            env: "DAYTONA_API_KEY",
+            sensitive: true,
+            required: true,
+            description: "Daytona API key.",
+            state: "missing",
+          },
+          {
+            name: "target",
+            env: "DAYTONA_TARGET",
+            sensitive: false,
+            required: false,
+            description: "Region.",
+            state: "set",
+          },
+        ],
+      },
+    ],
+    authRequired: true,
+    authState: "missing",
     limits: [
       {
         name: "max_live",
@@ -398,10 +434,27 @@ describe("compute providers page (#866)", () => {
     expect(html).toContain('data-icon="daytona"');
     expect(html).toContain('data-icon="docker"');
     expect(html).toContain("Configured by environment, change it there.");
-    expect(html).toContain('data-credentials="missing"');
+    expect(html).toContain('data-auth="missing"');
     expect(html).toContain("InfraError");
     expect(html).toContain("provider_daytona_max_live");
     expect(html).toContain('href="/-/instance/settings"');
+  });
+
+  test("berth data: description, links, auth methods with secret, required and set or missing", () => {
+    const html = renderToStaticMarkup(<ProvidersView providers={[daytona]} />);
+    expect(html).toContain("Sandboxes in three classes.");
+    expect(html).toContain('href="https://www.daytona.io/pricing"');
+    expect(html).toContain('href="https://www.daytona.io/docs/en/sandboxes/"');
+    expect(html).toContain('data-auth-method="api-key"');
+    expect(html).toMatch(/DAYTONA_API_KEY.*secret, required.*data-state="missing"/);
+    expect(html).toMatch(/DAYTONA_TARGET.*plain, optional.*data-state="set"/);
+  });
+
+  test("a link that is not https is not rendered", () => {
+    const html = renderToStaticMarkup(
+      <ProvidersView providers={[{ ...daytona, website: "javascript:alert(1)" }]} />,
+    );
+    expect(html).not.toContain("javascript:");
   });
 
   test("an unlocked provider has no locked note; an unknown kind gets the fallback icon", () => {
@@ -427,14 +480,37 @@ describe("compute providers page (#866)", () => {
         providers: [
           {
             kind: "daytona",
-            name: "daytona",
+            name: "Daytona",
+            website: "https://www.daytona.io",
+            docs_url: null,
+            pricing_url: null,
+            description: null,
+            auth_methods: [
+              {
+                id: "api-key",
+                kind: "api_key",
+                label: "Daytona API key",
+                default: true,
+                docs_url: "https://www.daytona.io/docs/en/authentication",
+                fields: [
+                  {
+                    name: "api-key",
+                    env: "DAYTONA_API_KEY",
+                    sensitive: true,
+                    required: true,
+                    description: "key",
+                    state: "set",
+                  },
+                ],
+              },
+            ],
             isolation: "microvm",
             classes: [],
             config_source: "env",
             locked: true,
             limits: [],
-            credentials_required: true,
-            credentials: "set",
+            auth_required: true,
+            auth_state: "set",
             live_sandboxes: null,
             health: { state: "ok", at: "2026-01-01T00:00:00.000Z" },
           },
@@ -442,7 +518,13 @@ describe("compute providers page (#866)", () => {
       }),
     );
     const [p] = await api.listProviders();
-    expect(p).toMatchObject({ credentials: "set", health: { state: "ok" }, liveSandboxes: null });
+    expect(p).toMatchObject({
+      authState: "set",
+      name: "Daytona",
+      health: { state: "ok" },
+      liveSandboxes: null,
+    });
+    expect(p!.authMethods[0]!.fields[0]).toMatchObject({ sensitive: true, state: "set" });
     expect(Object.keys(p!)).not.toContain("apiKey");
   });
 });

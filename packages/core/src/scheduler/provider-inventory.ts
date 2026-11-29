@@ -3,6 +3,7 @@
 // "set" or "missing" here, so nothing downstream can leak what it never holds.
 import { statSync } from "node:fs";
 import type { IsolationClass, Provider } from "@turntable/provider-sdk";
+import { berthProvider } from "../berth-catalog";
 import type { SandboxSizes } from "./sandbox-size";
 
 type Env = Record<string, string | undefined>;
@@ -21,6 +22,25 @@ export interface ProviderClassView {
   image: string | null;
 }
 
+/** One input of an auth method: whether it holds a secret, whether it is needed, and set or missing. */
+export interface AuthFieldView {
+  name: string;
+  env: string | null;
+  sensitive: boolean;
+  required: boolean;
+  description: string;
+  state: "set" | "missing";
+}
+
+export interface AuthMethodView {
+  id: string;
+  kind: string;
+  label: string;
+  default: boolean;
+  docs_url: string;
+  fields: AuthFieldView[];
+}
+
 /** One provider as the instance ops report it. The limits are added by the op, from the settings. */
 export interface ProviderFacts {
   kind: string;
@@ -29,8 +49,14 @@ export interface ProviderFacts {
   classes: ProviderClassView[];
   config_source: ProviderConfigSource;
   locked: boolean;
-  credentials_required: boolean;
-  credentials: "set" | "missing";
+  website: string | null;
+  docs_url: string | null;
+  pricing_url: string | null;
+  description: string | null;
+  /** The berth auth methods, each field only set or missing. */
+  auth_methods: AuthMethodView[];
+  auth_required: boolean;
+  auth_state: "set" | "missing";
   live_sandboxes: number | null;
   health: ProviderHealth;
 }
@@ -120,6 +146,38 @@ export function classViews(
     .filter((c): c is ProviderClassView => c !== null);
 }
 
+const present = (v: string | undefined): boolean => Boolean(v?.trim());
+
+/** The berth auth methods of a provider with each field reduced to set or missing. */
+export function authMethodViews(
+  kind: string,
+  config: Record<string, unknown>,
+  env: Env,
+): AuthMethodView[] {
+  return (berthProvider(kind)?.auth ?? []).map((m) => ({
+    id: m.id,
+    kind: m.kind,
+    label: m.label,
+    default: m.default === true,
+    docs_url: m.docsUrl,
+    fields: m.fields.map((f) => ({
+      name: f.name,
+      env: f.env ?? null,
+      sensitive: f.secret,
+      required: f.required,
+      description: f.description,
+      // The daytona key may come from a file or a renamed variable, so it is read the way the
+      // provider reads it. Every other field is its own environment variable.
+      state:
+        kind === "daytona" && m.default === true && f.name === "api-key"
+          ? daytonaCredentials(config, env)
+          : f.env !== undefined && present(env[f.env])
+            ? "set"
+            : "missing",
+    })),
+  }));
+}
+
 export interface ProviderFactsInput {
   provider: Provider;
   config: Record<string, unknown>;
@@ -133,15 +191,21 @@ export interface ProviderFactsInput {
 export function providerFacts(i: ProviderFactsInput): ProviderFacts {
   const kind = i.provider.info.name;
   const needsKey = kind === "daytona";
+  const b = berthProvider(kind);
   return {
     kind,
-    name: kind,
+    name: b?.name ?? kind,
+    website: b?.website || null,
+    docs_url: b?.docs || null,
+    pricing_url: b?.pricingUrl || null,
+    description: b?.description || null,
+    auth_methods: authMethodViews(kind, i.config, i.env),
     isolation: i.provider.info.isolation,
     classes: classViews(i.provider, i.config, i.sizes),
     config_source: i.configSource,
     locked: i.configSource === "env" || i.configSource === "toml",
-    credentials_required: needsKey,
-    credentials: needsKey ? daytonaCredentials(i.config, i.env) : "set",
+    auth_required: needsKey,
+    auth_state: needsKey ? daytonaCredentials(i.config, i.env) : "set",
     live_sandboxes: i.live,
     health: i.health,
   };

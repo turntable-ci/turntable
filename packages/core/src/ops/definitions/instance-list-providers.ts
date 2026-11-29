@@ -25,9 +25,34 @@ const health = z.discriminatedUnion("state", [
   z.object({ state: z.literal("unknown") }),
 ]);
 
-const provider = z.object({
-  kind: z.string().describe("The provider kind: docker or daytona."),
+const authField = z.object({
   name: z.string(),
+  env: z.string().nullable().describe("The environment variable the vendor documents, if any."),
+  sensitive: z.boolean().describe("Whether the input holds a secret."),
+  required: z.boolean(),
+  description: z.string(),
+  state: z.enum(["set", "missing"]).describe("Only whether it is present, never the value."),
+});
+
+const authMethod = z.object({
+  id: z.string(),
+  kind: z.string(),
+  label: z.string(),
+  default: z.boolean(),
+  docs_url: z.string(),
+  fields: z.array(authField),
+});
+
+const provider = z.object({
+  kind: z.string().describe("The provider kind, which is its berth id: docker or daytona."),
+  name: z.string().describe("The provider's name from the berth catalog."),
+  website: z.string().nullable(),
+  docs_url: z.string().nullable(),
+  pricing_url: z.string().nullable(),
+  description: z.string().nullable(),
+  auth_methods: z
+    .array(authMethod)
+    .describe("How the provider authenticates (berth), each input only set or missing."),
   isolation: z.string().describe("The isolation class its sandboxes declare."),
   classes: z
     .array(
@@ -43,11 +68,11 @@ const provider = z.object({
     .boolean()
     .describe("True when the environment or TOML sets the config: change it there."),
   limits: z.array(limit),
-  credentials_required: z.boolean(),
-  credentials: z
+  auth_required: z.boolean(),
+  auth_state: z
     .enum(["set", "missing"])
     .describe(
-      "Whether the credential is present. The value, a prefix, a length or a hash is never returned.",
+      "Whether the provider's key is present. The value, a prefix, a length or a hash is never returned.",
     ),
   live_sandboxes: z
     .int()
@@ -70,8 +95,8 @@ export const instanceListProvidersOp = defineOp({
   description:
     "Lists each configured sandbox provider (#866): kind, isolation class, the size classes it " +
     "serves and their snapshot or image, whether the environment or TOML locks its config, its " +
-    "limits with the setting keys that hold them, whether its credential is `set` or `missing` " +
-    "(never the value), the live sandbox count of this instance's fleet, and the health from the " +
+    "limits with the setting keys that hold them, its name, links and auth methods from the berth " +
+    "catalog (each input is `set` or `missing`, never the value; `auth_state` is the key's), the live sandbox count of this instance's fleet, and the health from the " +
     "last create or preflight (an error shows its class only). Empty on a process with no " +
     "provider (web-only). Only the instance administrator can call it. Read-only. Not an MCP tool.",
   input: z.object({}),

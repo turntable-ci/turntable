@@ -14,6 +14,7 @@ import {
   providerFacts,
   type ProviderFacts,
 } from "../src/scheduler/provider-inventory";
+import { BERTH_SHA, berthProvider } from "../src/berth-catalog";
 import { parseSandboxSizes } from "../src/scheduler/sandbox-size";
 import { createSettingsRuntime } from "../src/settings/resolve";
 import { settingsRegistry } from "../src/settings/definitions";
@@ -65,7 +66,7 @@ beforeEach(async () => {
 });
 
 describe("instance_list_providers", () => {
-  test("a daytona config: kind, isolation, classes, source, lock, limits, credentials, live count, health", async () => {
+  test("a daytona config: kind, isolation, classes, source, lock, limits, auth, live count, health", async () => {
     const r = await asAdmin(envWith(async () => facts()));
     expect(r.ok).toBe(true);
     if (!r.ok) return;
@@ -73,11 +74,12 @@ describe("instance_list_providers", () => {
     expect(p).toHaveLength(1);
     expect(p[0]).toMatchObject({
       kind: "daytona",
-      name: "daytona",
+      name: "Daytona",
+      website: "https://www.daytona.io",
       config_source: "env",
       locked: true,
-      credentials_required: true,
-      credentials: "set",
+      auth_required: true,
+      auth_state: "set",
       live_sandboxes: 3,
       health: { state: "error", error_class: "InfraError" },
     });
@@ -94,7 +96,7 @@ describe("instance_list_providers", () => {
     const r = await asAdmin(envWith(async () => facts({ env: {}, sizes: undefined })));
     if (!r.ok) throw new Error("refused");
     const p = (r.output as { providers: Record<string, unknown>[] }).providers[0]!;
-    expect(p.credentials).toBe("missing");
+    expect(p.auth_state).toBe("missing");
     expect(p.classes).toEqual([{ class: "default", snapshot: "base-snap", image: null }]);
   });
 
@@ -103,10 +105,10 @@ describe("instance_list_providers", () => {
     writeFileSync(file, FAKE_KEY);
     const mk = (apiKeyFile: string) =>
       facts({ config: { apiKeyFile }, provider: createProvider("daytona", { apiKeyFile }) })[0]!;
-    expect(mk(file).credentials).toBe("set");
+    expect(mk(file).auth_state).toBe("set");
     writeFileSync(file, "");
-    expect(mk(file).credentials).toBe("missing");
-    expect(mk(`${file}-nope`).credentials).toBe("missing");
+    expect(mk(file).auth_state).toBe("missing");
+    expect(mk(`${file}-nope`).auth_state).toBe("missing");
   });
 
   test("a docker config: no credential needed, no limits, file source is not locked", async () => {
@@ -127,7 +129,7 @@ describe("instance_list_providers", () => {
       kind: "docker",
       locked: false,
       config_source: "file",
-      credentials_required: false,
+      auth_required: false,
       live_sandboxes: null,
       limits: [],
       health: { state: "unknown" },
@@ -137,6 +139,60 @@ describe("instance_list_providers", () => {
   test("no provider in this process: an empty list", async () => {
     const r = await asAdmin({ ...envWith(async () => []), providerInventory: undefined });
     expect(r.ok && (r.output as { providers: unknown[] }).providers).toEqual([]);
+  });
+
+  test("berth data: links, description and every auth method with each input set or missing", async () => {
+    const r = await asAdmin(
+      envWith(async () => facts({ env: { TT_TEST_KEY: FAKE_KEY, DAYTONA_TARGET: "us" } })),
+    );
+    if (!r.ok) throw new Error("refused");
+    const p = (r.output as { providers: Record<string, any>[] }).providers[0]!;
+    expect(p.docs_url).toContain("daytona.io");
+    expect(p.pricing_url).toContain("daytona.io");
+    expect(p.description).toBeTruthy();
+    const methods = p.auth_methods as { id: string; default: boolean; fields: any[] }[];
+    expect(methods.length).toBeGreaterThan(1);
+    expect(methods.filter((m) => m.default)).toHaveLength(1);
+    const key = methods[0]!.fields.find((f) => f.name === "api-key");
+    expect(key).toMatchObject({ sensitive: true, required: true, state: "set" });
+    expect(methods[0]!.fields.find((f) => f.name === "target")).toMatchObject({
+      sensitive: false,
+      required: false,
+      state: "set",
+    });
+    const jwt = methods.find((m) => m.id === "jwt")!;
+    expect(jwt.fields.find((f) => f.name === "jwt-token")?.state).toBe("missing");
+    for (const f of methods.flatMap((m) => m.fields))
+      expect(Object.keys(f).toSorted()).toEqual([
+        "description",
+        "env",
+        "name",
+        "required",
+        "sensitive",
+        "state",
+      ]);
+  });
+
+  test("docker uses the local fallback record and has no auth methods", async () => {
+    const config = {};
+    const f = providerFacts({
+      provider: createProvider("docker", config),
+      config,
+      configSource: "env",
+      sizes: undefined,
+      env: {},
+      health: { state: "unknown" },
+      live: null,
+    });
+    expect(f).toMatchObject({ name: "Docker", auth_methods: [], auth_required: false });
+    expect(f.website).toBe("https://www.docker.com");
+  });
+
+  test("the catalog snapshot records a full berth sha", () => {
+    expect(BERTH_SHA).toMatch(/^[0-9a-f]{40}$/);
+    expect(berthProvider("daytona")?.id).toBe("daytona");
+    expect(berthProvider("nope")).toBeUndefined();
+    expect(berthProvider("constructor")).toBeUndefined();
   });
 
   test("no credential material in the response body", async () => {

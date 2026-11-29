@@ -48,10 +48,32 @@ export type NetworkStatus = {
     error: string | null;
   }[];
 };
-/** One compute provider (#866). Never carries a credential: `credentials` is set or missing. */
+export type AuthFieldInfo = {
+  name: string;
+  env: string | null;
+  sensitive: boolean;
+  required: boolean;
+  description: string;
+  state: "set" | "missing";
+};
+export type AuthMethodInfo = {
+  id: string;
+  kind: string;
+  label: string;
+  default: boolean;
+  docsUrl: string;
+  fields: AuthFieldInfo[];
+};
+/** One compute provider (#866). Never carries a secret: each auth input is only set or missing. */
 export type ProviderInfo = {
+  /** The provider kind, which is its berth id. */
   kind: string;
   name: string;
+  website: string | null;
+  docsUrl: string | null;
+  pricingUrl: string | null;
+  description: string | null;
+  authMethods: AuthMethodInfo[];
   isolation: string;
   classes: { class: string; snapshot: string | null; image: string | null }[];
   configSource: "env" | "toml" | "file";
@@ -63,8 +85,8 @@ export type ProviderInfo = {
     source: string;
     locked: boolean;
   }[];
-  credentialsRequired: boolean;
-  credentials: "set" | "missing";
+  authRequired: boolean;
+  authState: "set" | "missing";
   liveSandboxes: number | null;
   health:
     | { state: "ok"; at: number | null }
@@ -200,6 +222,18 @@ export function createInstanceApi(options: InstanceApiOptions): InstanceApi {
         providers: {
           kind: string;
           name: string;
+          website: string | null;
+          docs_url: string | null;
+          pricing_url: string | null;
+          description: string | null;
+          auth_methods: {
+            id: string;
+            kind: string;
+            label: string;
+            default: boolean;
+            docs_url: string;
+            fields: AuthFieldInfo[];
+          }[];
           isolation: string;
           classes: ProviderInfo["classes"];
           config_source: ProviderInfo["configSource"];
@@ -211,8 +245,8 @@ export function createInstanceApi(options: InstanceApiOptions): InstanceApi {
             source: string;
             locked: boolean;
           }[];
-          credentials_required: boolean;
-          credentials: "set" | "missing";
+          auth_required: boolean;
+          auth_state: "set" | "missing";
           live_sandboxes: number | null;
           health:
             | { state: "ok"; at: string }
@@ -223,6 +257,18 @@ export function createInstanceApi(options: InstanceApiOptions): InstanceApi {
       return w.providers.map((p) => ({
         kind: p.kind,
         name: p.name,
+        website: p.website,
+        docsUrl: p.docs_url,
+        pricingUrl: p.pricing_url,
+        description: p.description,
+        authMethods: p.auth_methods.map((m) => ({
+          id: m.id,
+          kind: m.kind,
+          label: m.label,
+          default: m.default,
+          docsUrl: m.docs_url,
+          fields: m.fields,
+        })),
         isolation: p.isolation,
         classes: p.classes,
         configSource: p.config_source,
@@ -234,8 +280,8 @@ export function createInstanceApi(options: InstanceApiOptions): InstanceApi {
           source: l.source,
           locked: l.locked,
         })),
-        credentialsRequired: p.credentials_required,
-        credentials: p.credentials,
+        authRequired: p.auth_required,
+        authState: p.auth_state,
         liveSandboxes: p.live_sandboxes,
         health:
           p.health.state === "unknown"

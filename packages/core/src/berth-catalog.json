@@ -1,0 +1,90 @@
+{
+  "berthSha": "dcbd351b465bc075ea9b59c20f9812be0d23c997",
+  "providers": {
+    "daytona": {
+      "auth": [
+        {
+          "default": true,
+          "docsUrl": "https://www.daytona.io/docs/en/authentication",
+          "fields": [
+            {
+              "description": "Daytona API key.",
+              "env": "DAYTONA_API_KEY",
+              "name": "api-key",
+              "required": true,
+              "secret": true
+            },
+            {
+              "default": "https://app.daytona.io/api",
+              "description": "URL of the Daytona API.",
+              "env": "DAYTONA_API_URL",
+              "name": "api-url",
+              "required": false,
+              "secret": false
+            },
+            {
+              "description": "Default region for sandboxes and snapshots.",
+              "env": "DAYTONA_TARGET",
+              "name": "target",
+              "required": false,
+              "secret": false
+            }
+          ],
+          "id": "api-key",
+          "kind": "api_key",
+          "label": "Daytona API key",
+          "status": "verified",
+          "verifiedAt": "2026-11-26"
+        },
+        {
+          "docsUrl": "https://www.daytona.io/docs/en/authentication",
+          "fields": [
+            {
+              "description": "JWT token from daytona-v0 login.",
+              "env": "DAYTONA_JWT_TOKEN",
+              "name": "jwt-token",
+              "required": true,
+              "secret": true
+            },
+            {
+              "description": "Organization id, needed with a JWT.",
+              "env": "DAYTONA_ORGANIZATION_ID",
+              "name": "organization-id",
+              "required": true,
+              "secret": false
+            },
+            {
+              "default": "https://app.daytona.io/api",
+              "description": "URL of the Daytona API.",
+              "env": "DAYTONA_API_URL",
+              "name": "api-url",
+              "required": false,
+              "secret": false
+            },
+            {
+              "description": "Default region for sandboxes and snapshots.",
+              "env": "DAYTONA_TARGET",
+              "name": "target",
+              "required": false,
+              "secret": false
+            }
+          ],
+          "id": "jwt",
+          "kind": "other",
+          "label": "Daytona JWT and organization",
+          "status": "verified",
+          "verifiedAt": "2026-11-26"
+        }
+      ],
+      "description": "Sandboxes in three classes (container, linux-vm, windows) with GPU, snapshots and the widest discovery API of the set. The product moved to a closed core. Container-class isolation technology is not named; windows isolation is recorded as the weakest class because it is not documented. macOS appears on the pricing page with an odd unit (unverified) and is not modelled. GPU prices are the preemptible rates; on-demand rates are not shown.",
+      "docs": "https://www.daytona.io/docs/en/sandboxes/",
+      "id": "daytona",
+      "logo": {
+        "opaque": "daytona-opaque.png"
+      },
+      "name": "Daytona",
+      "pricingUrl": "https://www.daytona.io/pricing",
+      "website": "https://www.daytona.io"
+    }
+  }
+}
