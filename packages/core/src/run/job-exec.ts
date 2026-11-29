@@ -66,6 +66,8 @@ export interface JobEnv {
   fetchAction?: ActionFetcher;
   pollMs?: number;
   timeoutSeconds?: number;
+  /** The sandbox's `$HOME`, once known (for the cache's archive base). */
+  onHome?: (home: string) => void | Promise<void>;
   /**
    * Prove the sandbox cannot reach out before the job runs, when egress is `none`: a probe tries a
    * public IP and the metadata IP. A breach is infra_error. If the probe cannot run (no tool in the
@@ -494,6 +496,7 @@ export async function executeJob(
           ...(env.timeoutSeconds ? { timeoutSeconds: env.timeoutSeconds } : {}),
           // As soon as the exec exists, record it: a restarted controller needs it to re-attach.
           onExec: ({ execId }) => env.store.setExec?.(ids.attemptId, execId) ?? Promise.resolve(),
+          ...(env.onHome ? { onHome: env.onHome } : {}),
         },
       );
     }

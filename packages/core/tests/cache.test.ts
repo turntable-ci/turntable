@@ -1402,7 +1402,9 @@ describe("entries at denied paths are dropped, not the whole archive", () => {
         data: () => {},
       });
       expect(names).toEqual(["pkg/index.js", "pkg/lib.js"]);
-      expect(notices).toEqual(["cache: 2 entries dropped (denied paths)"]);
+      expect(notices.filter((n) => n.includes("dropped"))).toEqual([
+        "cache: 2 entries dropped (denied paths)",
+      ]);
       expect(notices.join(" ")).not.toContain("ssh");
     } finally {
       await w.server.stop(true);

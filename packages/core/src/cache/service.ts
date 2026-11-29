@@ -23,7 +23,13 @@ import { type CacheGrant, CacheGrants } from "./grants";
 import { CLASS_SHARE, readableNamespaces } from "./namespace";
 import type { CacheBlobStore } from "./store";
 import { canonicalizeArchive } from "./canon";
-import { ArchiveError, ArchiveTooLargeError, DEFAULT_RULES, type ArchiveRules } from "./tar";
+import {
+  ArchiveError,
+  ArchiveTooLargeError,
+  DEFAULT_BASE,
+  DEFAULT_RULES,
+  type ArchiveRules,
+} from "./tar";
 
 export const CACHE_PREFIX = "/_cache/";
 const API = "/_apis/artifactcache";
@@ -124,6 +130,21 @@ export function createCacheService(o: CacheOptions): CacheService {
     return g;
   }
 
+  // Keys whose archive was refused at commit, so a later miss can say why (bounded, in memory).
+  const refused = new Map<string, string>();
+  const refusedKey = (g: CacheGrant, key: string, version: string) =>
+    [g.own.orgId, g.own.projectId, g.own.klass, g.own.refScope, key, version].join("\0");
+
+  // Lookups are client-driven and unbounded, so each distinct hit/miss line is noted once per grant.
+  const looked = new WeakMap<CacheGrant, Set<string>>();
+  const noteLookup = (g: CacheGrant, message: string): void => {
+    let seen = looked.get(g);
+    if (!seen) looked.set(g, (seen = new Set()));
+    if (seen.has(message)) return;
+    seen.add(message);
+    o.onNotice?.(g, message);
+  };
+
   async function find(g: CacheGrant, url: URL, token: string): Promise<Response> {
     const keys = (url.searchParams.get("keys") ?? "")
       .split(",")
@@ -136,6 +157,7 @@ export function createCacheService(o: CacheOptions): CacheService {
     for (const ns of readableNamespaces(g.own, { releaseRestore: g.releaseRestore })) {
       const hit = await findCacheEntry(o.db, ns, keys, version);
       if (hit) {
+        noteLookup(g, "cache: hit");
         return json(200, {
           result: "hit",
           archiveLocation: `${base}${CACHE_PREFIX}${token}${API}/artifacts/${hit.id}`,
@@ -143,6 +165,10 @@ export function createCacheService(o: CacheOptions): CacheService {
         });
       }
     }
+    const why = keys.some((k) => refused.has(refusedKey(g, k, version)))
+      ? "entry refused at validation"
+      : "no entry";
+    noteLookup(g, `cache: miss (${why})`);
     return json(204);
   }
 
@@ -288,6 +314,8 @@ export function createCacheService(o: CacheOptions): CacheService {
           scratch,
           {
             ...rules,
+            // What the client's tar ran in, so `../../.cache/x` resolves the way it does there.
+            base: rules.base ?? g.workspace ?? DEFAULT_BASE,
             maxUncompressed: Math.min(rules.maxUncompressed, e.size * (o.maxExpansion ?? 8)),
           },
           { maxOutputBytes: o.maxEntryBytes },
@@ -299,7 +327,12 @@ export function createCacheService(o: CacheOptions): CacheService {
           );
       } catch (err) {
         if (err instanceof ArchiveTooLargeError) return await bad(413, err.message);
-        if (err instanceof ArchiveError) return await bad(400, `archive refused: ${err.message}`);
+        if (err instanceof ArchiveError) {
+          if (refused.size >= 1000) refused.delete(refused.keys().next().value!);
+          refused.set(refusedKey(g, e.key, e.version), err.message);
+          o.onNotice?.(g, "cache: save refused at validation");
+          return await bad(400, `archive refused: ${err.message}`);
+        }
         throw err;
       }
       const canonSize = (await o.store.scratchSize(id)) ?? 0;

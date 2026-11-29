@@ -34,16 +34,23 @@ const CACHE_ACTION = "actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809";
 const tmp = mkdtempSync(join(tmpdir(), "tt-cache-e2e-"));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 
-const WORKFLOW = (key: string, payload: string): string => `name: cache-e2e
+// `outside` caches a path under the home directory (#850): actions/cache then tars it with
+// `-P -C <workspace>` as a `../../..` path, which validation must resolve against the workspace.
+const WORKFLOW = (key: string, payload: string, outside = false): string => `name: cache-e2e
 on: [push, pull_request]
 jobs:
   save:
     runs-on: ubuntu-latest
     steps:
-      - run: mkdir -p cache-dir && echo "${payload}" > cache-dir/file.txt
+      - run: mkdir -p cache-dir && echo "${payload}" > cache-dir/file.txt${
+        outside
+          ? ' && mkdir -p "$HOME/.cache/tt-e2e-outside" && echo "${payload}" > "$HOME/.cache/tt-e2e-outside/file.txt"'
+          : ""
+      }
       - uses: ${CACHE_ACTION.replace("cache@", "cache/save@")}
         with:
-          path: cache-dir
+          path: |
+            cache-dir${outside ? "\n            ~/.cache/tt-e2e-outside" : ""}
           key: ${key}
   restore:
     runs-on: ubuntu-latest
@@ -51,10 +58,12 @@ jobs:
       - id: c
         uses: ${CACHE_ACTION.replace("cache@", "cache/restore@")}
         with:
-          path: cache-dir
+          path: |
+            cache-dir${outside ? "\n            ~/.cache/tt-e2e-outside" : ""}
           key: ${key}
       - run: |
-          if [ -f cache-dir/file.txt ]; then echo "restored-file=$(cat cache-dir/file.txt)"; else echo "restored-file=none"; fi
+          f=cache-dir/file.txt${outside ? '; [ -f "$HOME/.cache/tt-e2e-outside/file.txt" ] || f=/nonexistent' : ""}
+          if [ -f "$f" ]; then echo "restored-file=$(cat "$f")"; else echo "restored-file=none"; fi
 `;
 
 async function freePort(): Promise<number> {
@@ -103,9 +112,10 @@ describe.skipIf(!enabled)("job cache end to end (real act, real actions/cache, d
     jobId: "save" | "restore",
     key: string,
     payload: string,
+    outside = false,
   ): Promise<string> {
     const { db, svc, scope, repoTarball } = await setup;
-    const yaml = WORKFLOW(key, payload);
+    const yaml = WORKFLOW(key, payload, outside);
     const planned = planJob(yaml, jobId, {
       workflowPath: ".github/workflows/cache.yml",
       readFile: () => undefined,
@@ -174,6 +184,14 @@ describe.skipIf(!enabled)("job cache end to end (real act, real actions/cache, d
     // And a third job with another key finds nothing.
     const miss = await runAs("protected", push, "restore", "e2e-other-key", payload);
     expect(miss).toContain("restored-file=none");
+  }, 900_000);
+
+  test("a path outside the workspace (~/.cache/x) saved in one job is restored in another (#850)", async () => {
+    const payload = `payload-${crypto.randomUUID()}`;
+    const saved = await runAs("protected", push, "save", "e2e-outside", payload, true);
+    expect(saved).not.toContain("Failed to save");
+    const log = await runAs("protected", push, "restore", "e2e-outside", payload, true);
+    expect(log).toContain(`restored-file=${payload}`);
   }, 900_000);
 
   test("a trusted PR cannot restore a key written only by another PR, and an untrusted PR cannot read protected caches", async () => {

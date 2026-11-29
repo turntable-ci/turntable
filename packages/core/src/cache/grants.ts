@@ -10,6 +10,8 @@ export type CacheGrant = {
   attemptId: string;
   own: CacheNamespace;
   releaseRestore: boolean;
+  /** The job's GITHUB_WORKSPACE (absolute), when known: the base its archives are resolved from. */
+  workspace?: string;
   expiresAt: number;
 };
 
@@ -48,6 +50,13 @@ export class CacheGrants {
       return undefined;
     }
     return g;
+  }
+
+  /** Records the base the attempt's archives are resolved from. No-op for an unknown attempt. */
+  setWorkspace(attemptId: string, workspace: string): void {
+    const h = this.#byAttempt.get(attemptId);
+    const g = h ? this.#byHash.get(h) : undefined;
+    if (g) g.workspace = workspace;
   }
 
   /** Ends the job's access. Idempotent. */

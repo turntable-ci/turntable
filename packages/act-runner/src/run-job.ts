@@ -114,6 +114,11 @@ export interface RunOptions {
    */
   onExec?: (info: { sandboxId: string; execId: string }) => void | Promise<void>;
   /**
+   * Called with the sandbox's `$HOME` (an absolute path) before act starts. act's workspace sits
+   * under it, so the cache service resolves an archive's `../..` entries against it. Best effort.
+   */
+  onHome?: (home: string) => void | Promise<void>;
+  /**
    * Re-attach from a checkpoint (#761): output before this exec offset is still read and parsed
    * (the verdict needs every event) but its events carry `replay`, and the first read stops
    * exactly at it, so the caller renders only what comes after.
@@ -434,6 +439,21 @@ export async function* runJob(
       await withRetry(() => provider.files.put(sandboxId, path, tgz), maxErr, pollMs);
       const x = await execShort(provider, sandboxId, EXTRACT_ACTION_SH, [path, a.dir], retry);
       if (x.exitCode !== 0) return fail(`cannot unpack ${a.uses}: ${x.output.trim()}`);
+    }
+
+    if (opts.onHome) {
+      try {
+        const h = await execShort(provider, sandboxId, 'printf %s "$HOME"', [], retry);
+        const home = h.output.trim();
+        const clean = home.replace(/\/+$/, "") || "/";
+        const dotted = clean
+          .split("/")
+          .some((c, i) => i > 0 && (c === "." || c === ".." || c === ""));
+        if (h.exitCode === 0 && /^\/[\w@%+=:,./-]*$/.test(home) && home.length < 256 && !dotted)
+          await opts.onHome(clean);
+      } catch {
+        // the cache service falls back to its default base
+      }
     }
 
     const { execId } = await withRetry(

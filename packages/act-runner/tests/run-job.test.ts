@@ -472,6 +472,18 @@ describe("onExec and resumeJob: a controller that restarts gets the real result"
     );
   });
 
+  test("onHome reports the sandbox's HOME before act starts (#850)", async () => {
+    const { p, id, plan, repoTarball } = await setup();
+    const act = await fakeAct(await fixture("success.jsonl"), 0);
+    const homes: string[] = [];
+    const result = await drain(
+      runJob(p, id, plan, { repoTarball, act }, { pollMs: 50, onHome: (h) => void homes.push(h) }),
+    );
+    expect(result.state).toBe("success");
+    expect(homes).toHaveLength(1);
+    expect(homes[0]).toMatch(/^\/\S+$/);
+  });
+
   test("a failure resumes as the same failure", async () => {
     const { result, resumed } = await runThenResume(await fixture("failure.jsonl"), 1);
     expect(result.state).toBe("failure");
