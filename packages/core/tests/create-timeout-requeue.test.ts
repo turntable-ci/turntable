@@ -13,6 +13,7 @@ import {
   getJob,
   listAttempts,
   openDatabase,
+  rerunJobs,
   type Scope,
 } from "../src/db";
 import { checkCreateTimeouts } from "../src/doctor/checks";
@@ -128,6 +129,25 @@ describe("create timeout requeue", () => {
     const last = all.at(-1)!;
     expect(last.errorClass ?? "").not.toStartWith("sandbox_create_timeout");
     expect(last.errorClass ?? "").toContain("after repeated timeouts");
+  });
+
+  test("a rerun after an exhausted wait starts a fresh wait", async () => {
+    const t = await setup(40_000);
+    const s1 = t.sched(async () => {
+      t.clock.t += 15_000;
+      return timeout;
+    });
+    await t.drive(s1);
+    expect((await getJob(t.db, t.scope, t.job.id))?.state).toBe("infra_error");
+    const run = (await getJob(t.db, t.scope, t.job.id))!.runId;
+    await rerunJobs(t.db, t.scope, { runId: run, jobs: "failed", reason: "retry" });
+    const outcomes = [timeout, ok];
+    let n = 0;
+    const s2 = t.sched(async () => outcomes[n++]!);
+    await t.drive(s2);
+    const all = await listAttempts(t.db, t.scope, t.job.id);
+    expect(all.at(-1)!.state).toBe("success");
+    expect(all.at(-2)!.errorClass).toStartWith("sandbox_create_timeout");
   });
 
   test("a failure that is not a timeout keeps the old path", async () => {

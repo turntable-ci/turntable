@@ -1338,16 +1338,29 @@ export const CREATE_TIMEOUT_MAX_WAIT_MS = 10 * 60_000;
 /** Why a requeue happens: a degraded network (#698) or a sandbox create that timed out (#814). */
 export type RequeueCause = "network" | "create_timeout";
 
+/** The attempts of the current chain: a rerun starts a fresh wait, so earlier ones do not count. */
+export function sinceLastRerun<T extends { rerunReason?: string | null }>(
+  attempts: ReadonlyArray<T>,
+): ReadonlyArray<T> {
+  const i = attempts.findLastIndex((a) => a.rerunReason != null);
+  return i < 0 ? attempts : attempts.slice(i);
+}
+
 /**
  * Whether a job's create-timeout wait is spent (#814). The wait runs from the start of the attempt
  * that followed the job's first create timeout, so the first attempt's own create time (and any
  * capacity wait before it) is not charged and a job always gets at least one requeue.
  */
 export function createTimeoutWaitSpent(
-  attempts: ReadonlyArray<{ errorClass?: string | null; startedAt?: number | null }>,
+  allAttempts: ReadonlyArray<{
+    errorClass?: string | null;
+    startedAt?: number | null;
+    rerunReason?: string | null;
+  }>,
   now: number,
   maxWaitMs: number,
 ): boolean {
+  const attempts = sinceLastRerun(allAttempts);
   const i = attempts.findIndex((a) => a.errorClass?.startsWith(CREATE_TIMEOUT_REQUEUE));
   const base = i < 0 ? undefined : attempts[i + 1]?.startedAt;
   return base != null && now - base >= maxWaitMs;
@@ -1415,7 +1428,7 @@ export async function requeuePreSandbox(
       .limit(1);
     if (started) return false;
     const all = await listAttempts(tx, scope, cur.jobId);
-    const mine = all.filter((a) => a.errorClass?.startsWith(klass));
+    const mine = sinceLastRerun(all).filter((a) => a.errorClass?.startsWith(klass));
     if (cause === "network") {
       if (mine.length >= MAX_NETWORK_REQUEUES) return false;
     } else {

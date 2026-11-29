@@ -18,6 +18,7 @@ import {
   createTimeoutWaitSpent,
   CREATE_TIMEOUT_REQUEUE,
   NETWORK_REQUEUE,
+  sinceLastRerun,
   requeuePreSandbox,
   CONTROLLER_LOST,
   finishAttempt,
@@ -573,7 +574,9 @@ export class Scheduler {
     signal: AbortSignal,
   ): Promise<"requeued" | "exhausted" | "no"> {
     const all = await listAttempts(this.#o.db, claim.scope, claim.job.id);
-    const earlier = all.filter((a) => a.errorClass?.startsWith(CREATE_TIMEOUT_REQUEUE)).length;
+    const earlier = sinceLastRerun(all).filter((a) =>
+      a.errorClass?.startsWith(CREATE_TIMEOUT_REQUEUE),
+    ).length;
     // Already past the total wait: end now rather than holding the lease for one more backoff.
     if (earlier > 0 && createTimeoutWaitSpent(all, this.#o.now(), this.#o.createTimeoutMaxWaitMs)) {
       return "exhausted";
