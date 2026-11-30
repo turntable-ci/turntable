@@ -950,6 +950,26 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
       "Days a stored artifact is kept. Past it the bytes are removed and downloads fail; the recorded digest stays.",
   },
   {
+    name: "TURNTABLE_RESULT_CACHE",
+    area: "Job cache",
+    default: "off",
+    description:
+      "Job result cache mode for the instance default: `off`, `shadow` (record what reuse would have done; every job still runs) or `on` (not available yet). Also read as a workflow or job `env:` entry: `TURNTABLE_RESULT_CACHE: off` opts that job out. See [Cache](/cache).",
+  },
+  {
+    name: "TURNTABLE_RESULT_CACHE_UPLIFT",
+    area: "Job cache",
+    default: "off",
+    description:
+      "Whether a passed merge_group result may satisfy the following push to a protected ref: `off` or `merge_group_to_push`. See [Cache](/cache).",
+  },
+  {
+    name: "TURNTABLE_RESULT_CACHE_TTL_DAYS",
+    area: "Job cache",
+    default: "14",
+    description: "Days a recorded job result stays usable by the result cache (1 to 30).",
+  },
+  {
     name: "TURNTABLE_PUBLISH_CHANNEL_KEY_FILE",
     area: "Release lane",
     description:

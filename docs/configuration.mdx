@@ -359,6 +359,9 @@ Every environment variable Turntable reads, grouped by area. A variable that sta
 | `TURNTABLE_ARTIFACTS_URL` |  |  | The base URL jobs reach the control plane at for `actions/upload-artifact` and `download-artifact` (v4 and up), no trailing slash. Setting it turns the artifact store on. A job with open egress reaches it directly; one with egress `none` can upload through the secrets proxy (an `https` URL on a public address). Point `TURNTABLE_RELEASE_ARTIFACT_DIR` at `<data dir>/artifacts` for the release lane to sign from it. See [Compatibility](/compatibility#artifacts). |
 | `TURNTABLE_ARTIFACT_MAX_GIB` |  | 2 | GiB of the largest single artifact. The org's stored-bytes quota applies as well. |
 | `TURNTABLE_ARTIFACT_RETENTION_DAYS` |  | 90 | Days a stored artifact is kept. Past it the bytes are removed and downloads fail; the recorded digest stays. |
+| `TURNTABLE_RESULT_CACHE` |  | off | Job result cache mode for the instance default: `off`, `shadow` (record what reuse would have done; every job still runs) or `on` (not available yet). Also read as a workflow or job `env:` entry: `TURNTABLE_RESULT_CACHE: off` opts that job out. See [Cache](/cache). |
+| `TURNTABLE_RESULT_CACHE_UPLIFT` |  | off | Whether a passed merge_group result may satisfy the following push to a protected ref: `off` or `merge_group_to_push`. See [Cache](/cache). |
+| `TURNTABLE_RESULT_CACHE_TTL_DAYS` |  | 14 | Days a recorded job result stays usable by the result cache (1 to 30). |
 
 ### Release lane
 
