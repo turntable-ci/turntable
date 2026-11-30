@@ -173,7 +173,7 @@ describe("instance_list_providers", () => {
       ]);
   });
 
-  test("docker uses the local fallback record and has no auth methods", async () => {
+  test("docker comes from the berth catalog: an optional host input and no credential", async () => {
     const config = {};
     const f = providerFacts({
       provider: createProvider("docker", config),
@@ -184,7 +184,11 @@ describe("instance_list_providers", () => {
       health: { state: "unknown" },
       live: null,
     });
-    expect(f).toMatchObject({ name: "Docker", auth_methods: [], auth_required: false });
+    expect(f).toMatchObject({ name: "Docker", auth_required: false, auth_state: "set" });
+    expect(f.auth_methods).toHaveLength(1);
+    expect(f.auth_methods[0]?.fields).toMatchObject([
+      { name: "host", env: "DOCKER_HOST", sensitive: false, required: false, state: "missing" },
+    ]);
     expect(f.website).toBe("https://www.docker.com");
   });
 

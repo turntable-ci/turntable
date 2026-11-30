@@ -433,6 +433,9 @@ describe("compute providers page (#866)", () => {
     );
     expect(html).toContain('data-icon="daytona"');
     expect(html).toContain('data-icon="docker"');
+    expect(html).toContain("berth-logo-light");
+    expect(html).toContain("berth-logo-dark");
+    expect(html).not.toContain(".png");
     expect(html).toContain("Configured by environment, change it there.");
     expect(html).toContain('data-auth="missing"');
     expect(html).toContain("InfraError");

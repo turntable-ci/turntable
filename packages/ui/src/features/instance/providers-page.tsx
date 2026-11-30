@@ -1,37 +1,31 @@
 import { getInstanceApi, type ProviderInfo } from "@/api/instance";
 import { sanitize } from "@/log/parser";
 import { useAsync } from "@/lib/use-async";
-import { BERTH_LOGOS } from "./berth-logos.generated";
-import dockerIcon from "./provider-icons/docker.svg";
+import { logos } from "./berth-logos.generated";
 import { Page, PageHeader, Refusal } from "./parts";
-
-// Docker is not in berth yet: a local icon (simple-icons, CC0) until berth#30 lands and the
-// generated index carries it.
-const LOCAL_LOGOS: typeof BERTH_LOGOS = { docker: { opaque: dockerIcon } };
 
 const when = (ms: number | null): string =>
   ms === null ? "" : new Date(ms).toISOString().replace("T", " ").slice(0, 19);
 
 /** The logo of a provider kind (its berth id); a kind with none gets a neutral box. */
 export function ProviderIcon({ kind }: { kind: string }) {
-  const f = Object.hasOwn(BERTH_LOGOS, kind)
-    ? BERTH_LOGOS[kind]
-    : Object.hasOwn(LOCAL_LOGOS, kind)
-      ? LOCAL_LOGOS[kind]
-      : undefined;
+  const f: Partial<Record<"icon-light" | "icon-dark", string>> | undefined = Object.hasOwn(
+    logos,
+    kind,
+  )
+    ? logos[kind as keyof typeof logos]
+    : undefined;
   const cls = "size-8 rounded-md";
   const img = (src: string, extra = "") => (
     <img src={src} alt="" width={32} height={32} className={`${cls} ${extra}`} data-icon={kind} />
   );
-  return f?.opaque ? (
-    img(f.opaque)
-  ) : f?.light && f.dark ? (
+  return f?.["icon-light"] && f["icon-dark"] ? (
     <>
-      {img(f.light, "berth-logo-light")}
-      {img(f.dark, "berth-logo-dark")}
+      {img(f["icon-light"], "berth-logo-light")}
+      {img(f["icon-dark"], "berth-logo-dark")}
     </>
-  ) : f?.light || f?.dark ? (
-    img((f.light ?? f.dark)!)
+  ) : f?.["icon-light"] || f?.["icon-dark"] ? (
+    img((f["icon-light"] ?? f["icon-dark"])!)
   ) : (
     <svg
       viewBox="0 0 24 24"
