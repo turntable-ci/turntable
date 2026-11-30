@@ -41,6 +41,7 @@ import {
   recordLateSandboxDestroyed,
   recordLogCheckpoint,
   recordPlan,
+  recordCapacityWait,
   recordTrustClass,
   DRAIN_CUT_NOT_RETRIED,
   requeueInfraFailureOnce,
@@ -756,6 +757,9 @@ export class Scheduler {
       },
       setLateSandboxDestroyed: async (sandboxId, at) => {
         await recordLateSandboxDestroyed(db, scope, attempt.id, { sandboxId, at });
+      },
+      setCapacityWait: async (event, at) => {
+        await recordCapacityWait(db, scope, attempt.id, owner, event, at);
       },
       setPlan: async (planJson) => {
         await recordPlan(db, scope, attempt.id, owner, planJson);

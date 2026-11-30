@@ -16,6 +16,10 @@ import {
   updateAttempt,
 } from "../src/db";
 import { dispatch, registry } from "../src/ops";
+import { eq } from "drizzle-orm";
+import * as s from "../src/db/schema";
+import { recordCapacityWait } from "../src/db/repos/lease";
+import { workerStore } from "../src/scheduler/act-runner";
 import { dbRunStore } from "../src/run/store";
 import { runLocal } from "../src/run/run-local";
 import { mintToken, seedWorld } from "./ops-helpers";
@@ -122,4 +126,35 @@ test("job-exec: a provider that waits reports start and end once each, and no wr
   expect(att!.id).toBe(result.attemptId);
   expect(att!.waitingReason).toBeNull();
   expect(JSON.parse(att!.waitedMs ?? "{}").provider_capacity).toBeGreaterThanOrEqual(50);
+});
+
+test("scheduler path: the lease-fenced store records edges, and workerStore maps it", async () => {
+  const { db, a } = await seedWorld();
+  const attempt = (await createAttempt(db, a.scope, { jobId: a.jobId, provider: "fake" }))!;
+  await updateAttempt(db, a.scope, attempt.id, { state: "running" });
+  await db.run((h) =>
+    h.orm.update(s.jobAttempts).set({ leaseOwner: "w1" }).where(eq(s.jobAttempts.id, attempt.id)),
+  );
+  const t0 = Date.now() - 4000;
+  // another owner's write is dropped
+  expect(await recordCapacityWait(db, a.scope, attempt.id, "w2", "start", t0)).toBe(false);
+  expect((await getAttempt(db, a.scope, attempt.id))!.waitingReason).toBeNull();
+
+  const ctxStore = {
+    setCapacityWait: async (ev: "start" | "end", at: number) => {
+      await recordCapacityWait(db, a.scope, attempt.id, "w1", ev, at);
+    },
+  };
+  const ws = workerStore({ store: ctxStore } as unknown as Parameters<typeof workerStore>[0]);
+  expect(typeof ws.setCapacityWait).toBe("function");
+  await ws.setCapacityWait!(attempt.id, "start", t0);
+  expect((await getAttempt(db, a.scope, attempt.id))!.waitingReason).toBe("provider_capacity");
+  await ws.setCapacityWait!(attempt.id, "end", t0 + 3000);
+  const done = (await getAttempt(db, a.scope, attempt.id))!;
+  expect(done.waitingReason).toBeNull();
+  expect(JSON.parse(done.waitedMs ?? "{}").provider_capacity).toBe(3000);
+  // a store without the method yields none, so job-exec skips the hook
+  expect(
+    workerStore({ store: {} } as unknown as Parameters<typeof workerStore>[0]).setCapacityWait,
+  ).toBeUndefined();
 });

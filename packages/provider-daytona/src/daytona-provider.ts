@@ -1454,6 +1454,8 @@ export class DaytonaProvider implements Provider {
       const before = await this.readSnapshot(snapName);
       for (;;) {
         await this.waitForCapacity(need, ticket, wait);
+        // Capacity is reserved: the wait is over; the slot queue and the POST are not capacity time.
+        wait.end();
         // Capacity is reserved: now queue for a slot (POST and setup are what the slots bound).
         slot.release = await this.takeSlot();
         startedAt = this.now();
@@ -1482,8 +1484,6 @@ export class DaytonaProvider implements Provider {
           await this.sleep(this.pollMs);
         }
       }
-      // One wait spans every capacity and quota round up to here: reported at its edges only.
-      wait.end();
       const createdAt = this.now();
       // Recorded the moment it exists, before anything can fail, so it is counted and cleaned up.
       this.recorded.add(sb.id);

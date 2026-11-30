@@ -12,7 +12,7 @@ export const waitingFields = {
   queued_ms_by_reason: z
     .record(z.string(), z.int())
     .describe(
-      "Queued time in ms by reason: closed when the attempt starts, and still counting while it is queued. Empty for an attempt that never queued under a recording scheduler.",
+      "Queued time in ms by reason: closed when the attempt starts (plus any `provider_capacity` wait inside create), and still counting while it is queued. Empty for an attempt that never queued under a recording scheduler.",
     ),
 };
 
