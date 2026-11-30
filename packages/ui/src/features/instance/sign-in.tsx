@@ -65,6 +65,13 @@ export function InstanceSignIn() {
           </code>
           . It stays in this tab only and is never sent to an org route.
         </p>
+        <p className="mb-5 text-sm text-dim">
+          An instance administrator listed by GitHub login can{" "}
+          <a href="/auth/github/login" className="underline">
+            sign in with GitHub
+          </a>{" "}
+          instead.
+        </p>
         <label htmlFor="instance-token" className="mb-1.5 block text-sm font-medium">
           Instance token
         </label>

@@ -8,6 +8,7 @@ import type { Db } from "../db";
 import {
   appendAudit,
   findApiTokenByHash,
+  getChallenge,
   getIdentityByUserId,
   findInstanceTokenByHash,
   getOrgById,
@@ -38,6 +39,7 @@ import type {
   DefaultBranchRunner,
   RepoReaderFactory,
 } from "../poll/onboarding-forge";
+import { isInstanceAdminLogin } from "../auth/instance-admins";
 import { OpError } from "./errors";
 import { authenticateSigned } from "./signed";
 import { type Credential, orgRole, type Principal, principalId } from "./principal";
@@ -49,6 +51,9 @@ import {
   inputTarget,
   LANE_CONFIG_READ_OPS,
   LANE_CONFIG_WRITE_OPS,
+  INSTANCE_SESSION_STEP_UP_OPS,
+  INSTANCE_STEP_UP_CHALLENGE_OP,
+  instanceSessionMayCall,
   SESSION_STEP_UP_OPS,
   verifyStepUp,
   type VerifiedStepUp,
@@ -359,6 +364,68 @@ async function authenticateInstance(env: DispatchEnv, token: string): Promise<Pr
   return { kind: "instance", id: row.id, orgId: await systemOrgId(env.db), role: "instance_admin" };
 }
 
+/**
+ * A web session for an instance op (#902): the signed-in GitHub user, if their login is on
+ * `instance_admin_logins` and the op is one a session may call. Anyone else gets a plain
+ * `forbidden`, never an invitation to paste a token.
+ */
+async function authenticateInstanceSession(
+  env: DispatchEnv,
+  cookie: string,
+  opName: string,
+): Promise<Principal> {
+  const live = await env.sessions?.resolve(cookie);
+  if (!live) throw new AuthFailure();
+  const identity = await getIdentityByUserId(env.db, live.userId);
+  if (!identity) throw new AuthFailure();
+  const systemOrg = await systemOrgId(env.db);
+  if (!(await isInstanceAdminLogin(env.settings, env.db, identity.login))) {
+    await auditFailure(env.db, {
+      orgId: systemOrg,
+      principalKind: "session",
+      principalId: identity.githubUserId,
+      source: `session:${identity.githubUserId}`,
+      trackFirst: false,
+      op: opName,
+      outcome: "error:forbidden",
+      detail: { reason: "not_instance_admin_login" },
+    });
+    throw new OpError("forbidden", "this account is not an instance administrator", {
+      reason: "not_instance_admin",
+    });
+  }
+  if (!instanceSessionMayCall(opName)) {
+    throw new OpError(
+      "forbidden",
+      `${opName} needs the instance token: a web session may only use instance settings and providers`,
+      { reason: "instance_token_required" },
+    );
+  }
+  return {
+    kind: "instance",
+    id: `github:${identity.githubUserId}`,
+    orgId: systemOrg,
+    role: "instance_admin",
+    web: { sessionHash: live.hash, userId: live.userId, login: identity.login },
+  };
+}
+
+/** The org of this person's whose chain holds the step-up challenge a call names, else `fallback`. */
+async function stepUpOrgOf(
+  db: Db,
+  userId: string,
+  raw: unknown,
+  fallback: string,
+): Promise<string> {
+  const id = raw !== null && typeof raw === "object" ? (raw as { id?: unknown }).id : undefined;
+  if (typeof id !== "string") return fallback;
+  for (const m of await listMembershipsOfUser(db, userId)) {
+    const row = await getChallenge(db, m.orgId, id);
+    if (row) return m.orgId;
+  }
+  return fallback;
+}
+
 const NO_SUCH_SCOPE = "org or project not found";
 
 /**
@@ -543,6 +610,11 @@ export async function dispatch(
             ? (rawInput as Record<string, unknown>).org
             : undefined,
         );
+      } else if (
+        credential.kind === "session" &&
+        env.registry.get(name)?.auth.type === "instance"
+      ) {
+        principal = await authenticateInstanceSession(env, credential.cookie, name);
       } else {
         principal = await authenticate(
           env,
@@ -600,7 +672,11 @@ export async function dispatch(
     if (stepUpRaw !== undefined && credential.kind !== "session") {
       throw new OpError("invalid_input", "step_up is only for web sessions");
     }
-    if (stepUpRaw !== undefined && !SESSION_STEP_UP_OPS.has(op.name)) {
+    if (
+      stepUpRaw !== undefined &&
+      !SESSION_STEP_UP_OPS.has(op.name) &&
+      !INSTANCE_SESSION_STEP_UP_OPS.has(op.name)
+    ) {
       throw new OpError("invalid_input", `${op.name} does not take a step-up`);
     }
     // Instance ops and org ops never meet: an instance op takes the instance administrator and
@@ -626,6 +702,8 @@ export async function dispatch(
       credential.kind === "session" &&
       op.effect !== "read" &&
       !SESSION_WRITE_OPS.has(op.name) &&
+      // The instance administrator's own challenge (#902) only issues a challenge row.
+      op.name !== INSTANCE_STEP_UP_CHALLENGE_OP &&
       stepUpRaw === undefined
     ) {
       await appendAudit(
@@ -642,7 +720,7 @@ export async function dispatch(
       ).catch(() => {});
       throw new OpError(
         "forbidden",
-        SESSION_STEP_UP_OPS.has(op.name)
+        SESSION_STEP_UP_OPS.has(op.name) || INSTANCE_SESSION_STEP_UP_OPS.has(op.name)
           ? `${op.name} needs a fresh passkey step-up (step_up_required): call session_step_up_challenge`
           : `${op.name} needs a passkey step-up, which this operation does not take for a web session: use a token`,
         { reason: "step_up_required" },
@@ -685,16 +763,27 @@ export async function dispatch(
       throw err;
     }
     let stepUp: VerifiedStepUp | undefined;
-    if (stepUpRaw !== undefined && principal.kind === "session") {
+    const stepUpActor =
+      principal.kind === "session"
+        ? { sessionHash: principal.sessionHash, userId: principal.id, orgId: scope.orgId }
+        : principal.kind === "instance" && principal.web
+          ? {
+              sessionHash: principal.web.sessionHash,
+              userId: principal.web.userId,
+              // The passkey lives in an org the person belongs to: the one holding this challenge.
+              orgId: await stepUpOrgOf(env.db, principal.web.userId, stepUpRaw, scope.orgId),
+            }
+          : undefined;
+    if (stepUpRaw !== undefined && stepUpActor) {
       try {
         stepUp = await verifyStepUp(
           {
             db: env.db,
             rp: env.webauthn,
             now: (env.now ?? Date.now)(),
-            orgId: scope.orgId,
-            sessionHash: principal.sessionHash,
-            userId: principal.id,
+            orgId: stepUpActor.orgId,
+            sessionHash: stepUpActor.sessionHash,
+            userId: stepUpActor.userId,
             action: op.name,
             target: inputTarget(boundInput(input, op.secretInputFields), scope.projectId),
           },

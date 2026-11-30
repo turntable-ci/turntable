@@ -17,3 +17,4 @@ packages/core/tests/approval-policy-web.test.ts
 packages/core/tests/project-egress.test.ts
 packages/core/tests/project-pr-policy.test.ts
 packages/core/tests/sandbox-images.test.ts
+packages/core/tests/instance-admin-session.test.ts

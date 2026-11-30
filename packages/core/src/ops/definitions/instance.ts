@@ -97,6 +97,9 @@ export const instanceWhoami = defineOp({
   http: { method: "GET", path: "/instance/whoami" },
   mcp: false,
   async handler(ctx) {
+    // A web session (#902) is no token row: it is named by its GitHub login and ends with the session.
+    const p = ctx.principal;
+    if (p.kind === "instance" && p.web) return { id: p.id, name: p.web.login, expires_at: null };
     const row = await getInstanceToken(ctx.db, ctx.principal.id);
     if (!row) throw new OpError("not_found", "instance token not found");
     return { id: row.id, name: row.name, expires_at: iso(row.expiresAt) };

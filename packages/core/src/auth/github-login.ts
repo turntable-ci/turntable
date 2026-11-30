@@ -26,6 +26,7 @@ import {
 import { SECRET_CLIENT } from "../github/app-auth";
 import { esc, pageResponse } from "../pages/server-pages";
 import { KeyCache } from "../secrets/ensure-key";
+import { isInstanceAdminLogin } from "./instance-admins";
 import type { SettingsRuntime } from "../settings/resolve";
 import { selfServeAllows } from "./self-serve";
 import { parseTokenResponse, type UserTokens, type UserTokenSet } from "./user-tokens";
@@ -372,7 +373,14 @@ export function createAuthHandler(o: AuthHandlerOptions): AuthHandler {
   async function info(req: Request): Promise<Response> {
     const me = await current(req);
     const body = me
-      ? { signed_in: true, github_login: me.login, orgs: me.orgs, csrf: csrfToken(me.cookie) }
+      ? {
+          signed_in: true,
+          github_login: me.login,
+          orgs: me.orgs,
+          csrf: csrfToken(me.cookie),
+          // Whether the instance area is open to this login (#902): shows the nav link only.
+          instance_admin: await isInstanceAdminLogin(o.settings, o.db, me.login),
+        }
       : { signed_in: false };
     return Response.json(body, {
       headers: {

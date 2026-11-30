@@ -504,6 +504,30 @@ export const selfServeOrgLoginsSetting = defineSetting({
   toml: "auth.self_serve_org_logins",
 });
 
+export const MAX_INSTANCE_ADMIN_LOGINS = 50;
+
+export const instanceAdminLoginsSetting = defineSetting({
+  key: "instance_admin_logins",
+  scope: "instance",
+  type: z.array(z.string().regex(/^[A-Za-z0-9-]{1,39}$/)).max(MAX_INSTANCE_ADMIN_LOGINS),
+  default: [] as string[],
+  role: "instance_admin",
+  instanceAdminOnly: true,
+  mcpEditable: false,
+  mcpReason: "it decides who administers this instance, so only a person changes it",
+  description:
+    "GitHub logins (at most 50, compared without regard to case) whose signed-in web session may open the instance area: reads need the session, writes need a passkey step-up. Empty means only the `tti_` instance token holder administers. In the environment, a comma-separated list.",
+  warning:
+    "Every login listed administers this instance (settings, providers). A GitHub login can be renamed and reused: remove a login when its person leaves.",
+  env: ["TURNTABLE_INSTANCE_ADMIN_LOGINS"],
+  envParse: (raw) =>
+    raw
+      .split(",")
+      .map((v) => v.trim())
+      .filter((v) => v !== ""),
+  toml: "auth.instance_admin_logins",
+});
+
 /** Web sessions (#430): how long one may sit idle, and how long it lives at most. */
 export const DEFAULT_SESSION_IDLE_HOURS = 12;
 export const DEFAULT_SESSION_ABSOLUTE_DAYS = 7;
@@ -889,6 +913,7 @@ export const settingsRegistry = createSettingsRegistry([
   sessionAbsoluteDaysSetting,
   selfServeOrgsSetting,
   selfServeOrgLoginsSetting,
+  instanceAdminLoginsSetting,
   orgRunnerLabelsSetting,
   projectRunnerLabelsSetting,
   ...checkoutBudgetSettingList,

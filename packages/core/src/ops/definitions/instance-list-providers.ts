@@ -5,9 +5,9 @@ import {
   providerDaytonaMaxLiveSetting,
   settingsRegistry,
 } from "../../settings/definitions";
-import { defineOp } from "../define";
+import { defineOp, type OpContext } from "../define";
 
-const limit = z.object({
+export const limitView = z.object({
   name: z.enum(["max_live", "cpu_limit"]),
   setting_key: z.string().describe("The instance setting that holds it, editable when not locked."),
   value: z.int(),
@@ -15,7 +15,7 @@ const limit = z.object({
   locked: z.boolean(),
 });
 
-const health = z.discriminatedUnion("state", [
+export const healthView = z.discriminatedUnion("state", [
   z.object({ state: z.literal("ok"), at: z.string() }),
   z.object({
     state: z.literal("error"),
@@ -43,7 +43,7 @@ const authMethod = z.object({
   fields: z.array(authField),
 });
 
-const provider = z.object({
+export const providerView = z.object({
   kind: z.string().describe("The provider kind, which is its berth id: docker or daytona."),
   name: z.string().describe("The provider's name from the berth catalog."),
   website: z.string().nullable(),
@@ -67,7 +67,7 @@ const provider = z.object({
   locked: z
     .boolean()
     .describe("True when the environment or TOML sets the config: change it there."),
-  limits: z.array(limit),
+  limits: z.array(limitView),
   auth_required: z.boolean(),
   auth_state: z
     .enum(["set", "missing"])
@@ -78,7 +78,7 @@ const provider = z.object({
     .int()
     .nullable()
     .describe("Sandboxes of this instance's fleet now; null when the provider could not be asked."),
-  health,
+  health: healthView,
 });
 
 const LIMITS = {
@@ -87,6 +87,40 @@ const LIMITS = {
     { name: "cpu_limit", def: providerDaytonaCpuLimitSetting },
   ],
 } as const;
+
+/** The configured providers with their limits and health, as the instance administrator sees them. */
+export async function providerViews(
+  ctx: Pick<OpContext, "providerInventory" | "settings" | "db">,
+): Promise<z.infer<typeof providerView>[]> {
+  const facts = (await ctx.providerInventory?.()) ?? [];
+  const rt = ctx.settings ?? createSettingsRuntime(settingsRegistry);
+  const providers: z.infer<typeof providerView>[] = [];
+  for (const f of facts) {
+    const limits = [];
+    for (const l of LIMITS[f.kind as keyof typeof LIMITS] ?? []) {
+      const r = await resolveSetting(rt, ctx.db, l.def.key);
+      limits.push({
+        name: l.name,
+        setting_key: l.def.key,
+        value: r.value as number,
+        source: r.source,
+        locked: r.locked,
+      });
+    }
+    const h = f.health;
+    providers.push({
+      ...f,
+      limits,
+      health:
+        h.state === "unknown"
+          ? h
+          : h.state === "ok"
+            ? { state: "ok" as const, at: new Date(h.at).toISOString() }
+            : { ...h, at: new Date(h.at).toISOString() },
+    });
+  }
+  return providers;
+}
 
 export const instanceListProvidersOp = defineOp({
   name: "instance_list_providers",
@@ -100,7 +134,7 @@ export const instanceListProvidersOp = defineOp({
     "last create or preflight (an error shows its class only). Empty on a process with no " +
     "provider (web-only). Only the instance administrator can call it. Read-only. Not an MCP tool.",
   input: z.object({}),
-  output: z.object({ providers: z.array(provider) }),
+  output: z.object({ providers: z.array(providerView) }),
   effect: "read",
   auth: { type: "instance", minRole: "admin" },
   untrustedOutput: false,
@@ -108,33 +142,54 @@ export const instanceListProvidersOp = defineOp({
   http: { method: "GET", path: "/instance/providers" },
   mcp: false,
   async handler(ctx) {
-    const facts = (await ctx.providerInventory?.()) ?? [];
-    const rt = ctx.settings ?? createSettingsRuntime(settingsRegistry);
-    const providers = [];
-    for (const f of facts) {
-      const limits = [];
-      for (const l of LIMITS[f.kind as keyof typeof LIMITS] ?? []) {
-        const r = await resolveSetting(rt, ctx.db, l.def.key);
-        limits.push({
-          name: l.name,
-          setting_key: l.def.key,
-          value: r.value as number,
-          source: r.source,
-          locked: r.locked,
-        });
-      }
-      const h = f.health;
-      providers.push({
-        ...f,
-        limits,
-        health:
-          h.state === "unknown"
-            ? h
-            : h.state === "ok"
-              ? { state: "ok" as const, at: new Date(h.at).toISOString() }
-              : { ...h, at: new Date(h.at).toISOString() },
-      });
-    }
-    return { providers };
+    return { providers: await providerViews(ctx) };
+  },
+});
+
+const orgProvider = providerView
+  .omit({
+    auth_methods: true,
+    config_source: true,
+    locked: true,
+    live_sandboxes: true,
+    limits: true,
+  })
+  .extend({
+    limits: z.array(limitView.omit({ setting_key: true, locked: true, source: true })),
+    inherited: z
+      .literal(true)
+      .describe("Always true until org overrides exist: the instance's default."),
+  });
+
+export const getOrgProvidersOp = defineOp({
+  name: "get_org_providers",
+  summary: "The compute providers this org's jobs may run on, inherited from the instance.",
+  description:
+    "Lists the instance's sandbox providers the calling org may use (#902), each marked " +
+    "`inherited` (the instance default): name, links, isolation class, the size classes it serves " +
+    "and their snapshot or image, limits, whether its key is `set` or `missing` (never a value) and " +
+    "its health (an error shows its class only). It leaves out what is the operator's: config " +
+    "source and lock, setting keys, auth input names and the instance-wide live sandbox count, " +
+    "which would show other orgs' activity. Empty on a process with no provider (web-only). " +
+    "Read-only. Not an MCP tool.",
+  input: z.object({}),
+  output: z.object({ providers: z.array(orgProvider) }),
+  effect: "read",
+  auth: { type: "token", minRole: "reader" },
+  untrustedOutput: false,
+  scope: "org",
+  http: { method: "GET", path: "/providers" },
+  mcp: false,
+  async handler(ctx) {
+    const providers = await providerViews(ctx);
+    return {
+      providers: providers.map(
+        ({ auth_methods: _a, config_source: _c, locked: _l, live_sandboxes: _s, ...p }) => ({
+          ...p,
+          limits: p.limits.map(({ name, value }) => ({ name, value })),
+          inherited: true as const,
+        }),
+      ),
+    };
   },
 });

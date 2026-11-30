@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { getInstanceApi, type InstanceWhoami } from "@/api/instance";
 import { Button } from "@/components/ui/button";
 import { disconnectInstance, useInstanceAuth } from "@/lib/instance-auth";
+import { loadSession, useSession } from "@/lib/session";
 import { NetworkStatusBar } from "./network-status";
 import { InstanceSignIn } from "./sign-in";
 import { RotatedNotice } from "./rotated-notice";
@@ -21,6 +22,12 @@ const SECTIONS = [
   { to: "/-/instance/backups", label: "Backups" },
   { to: "/-/instance/token", label: "Token" },
 ] as const;
+
+/** The pages a web session opens: settings and providers. The rest take the instance token. */
+const SESSION_SECTIONS: ReadonlySet<string> = new Set([
+  "/-/instance/settings",
+  "/-/instance/providers",
+]);
 
 function Who() {
   const [who, setWho] = useState<InstanceWhoami | null>(null);
@@ -41,15 +48,50 @@ function Who() {
   ) : null;
 }
 
+/** The 403 page for a signed-in session that is not an instance administrator (#902). */
+export function InstanceForbidden({ login }: { login: string | null }) {
+  return (
+    <main className="flex min-h-dvh items-center justify-center px-4 py-10">
+      <div className="w-full max-w-sm" role="alert" data-instance="forbidden">
+        <h1 className="text-xl font-semibold tracking-tight">403: not an instance administrator</h1>
+        <p className="mt-3 text-sm text-dim">
+          {login ? <span className="font-mono">{login}</span> : "This account"} is not on this
+          instance's administrator list. Ask an instance administrator to add the login, or use the
+          API and CLI with an instance token.
+        </p>
+        <p className="mt-4 text-sm">
+          <a href="/" className="underline">
+            Back to your orgs
+          </a>
+        </p>
+      </div>
+    </main>
+  );
+}
+
 /**
- * The instance-administrator area. It renders instead of the org shell, so none of the org
- * session, the org client or the realtime socket is involved: only the `tti_` token is.
+ * The instance-administrator area. It renders instead of the org shell, so the org client and the
+ * realtime socket are not involved. It opens for a pasted `tti_` token, or (#902) for the
+ * signed-in GitHub session of a login on `instance_admin_logins`. A session that is not on the
+ * list gets a 403 page, not the token prompt; only a signed-out visitor sees the token prompt.
  */
 export function InstanceShell() {
   const auth = useInstanceAuth();
+  const session = useSession();
   const path = useRouterState({ select: (s) => s.location.pathname });
+  const useToken = Boolean(auth.token);
+  useEffect(() => {
+    if (!useToken && session.status === "unknown") void loadSession();
+  }, [useToken, session.status]);
   if (auth.rotated) return <RotatedNotice secret={auth.rotated} />;
-  if (!auth.token) return <InstanceSignIn />;
+  if (!useToken) {
+    if (session.status === "unknown") return <div className="min-h-dvh" aria-busy="true" />;
+    if (session.status === "signed-in" && !session.instanceAdmin) {
+      return <InstanceForbidden login={session.login} />;
+    }
+    if (session.status !== "signed-in") return <InstanceSignIn />;
+  }
+  const viaSession = !useToken;
   return (
     <div className="flex min-h-dvh flex-col">
       <header className="sticky top-0 z-30 flex h-12 items-center gap-3 border-b border-line bg-background/90 px-4 backdrop-blur">
@@ -58,7 +100,7 @@ export function InstanceShell() {
         </span>
         <Who />
         <nav aria-label="Instance" className="ml-2 flex flex-wrap gap-1">
-          {SECTIONS.map((s) => (
+          {SECTIONS.filter((s) => !viaSession || SESSION_SECTIONS.has(s.to)).map((s) => (
             <Link
               key={s.to}
               to={s.to}
@@ -69,9 +111,20 @@ export function InstanceShell() {
             </Link>
           ))}
         </nav>
-        <Button variant="ghost" size="sm" className="ml-auto" onClick={() => disconnectInstance()}>
-          Sign out
-        </Button>
+        {viaSession ? (
+          <a href="/" className="ml-auto text-[13px] text-dim underline">
+            Back to your orgs
+          </a>
+        ) : (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="ml-auto"
+            onClick={() => disconnectInstance()}
+          >
+            Sign out
+          </Button>
+        )}
       </header>
       <NetworkStatusBar />
       <main id="main" className="min-w-0 flex-1">

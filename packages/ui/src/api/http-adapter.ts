@@ -36,6 +36,7 @@ import type {
   LaneSecretStatus,
   ApprovalPolicy,
   StepUpChallenge,
+  OrgProvider,
   Whoami,
   JobAttempt,
   JobState,
@@ -833,6 +834,52 @@ export function createHttpApi(options: HttpApiOptions): TurntableApi {
           },
         ),
       );
+    },
+
+    async listProviders(): Promise<OrgProvider[]> {
+      const w = await call<{
+        providers: {
+          kind: string;
+          name: string;
+          website: string | null;
+          docs_url: string | null;
+          pricing_url: string | null;
+          description: string | null;
+          isolation: string;
+          classes: OrgProvider["classes"];
+          limits: OrgProvider["limits"];
+          auth_required: boolean;
+          auth_state: "set" | "missing";
+          health:
+            | { state: "ok"; at: string }
+            | { state: "error"; at: string; error_class: string }
+            | { state: "unknown" };
+        }[];
+      }>("GET", "/providers", { org: org() });
+      const at = (iso: string): number | null => {
+        const t = Date.parse(iso);
+        return Number.isFinite(t) ? t : null;
+      };
+      return w.providers.map((p) => ({
+        kind: p.kind,
+        name: p.name,
+        website: p.website,
+        docsUrl: p.docs_url,
+        pricingUrl: p.pricing_url,
+        description: p.description,
+        isolation: p.isolation,
+        classes: p.classes,
+        limits: p.limits,
+        authRequired: p.auth_required,
+        authState: p.auth_state,
+        health:
+          p.health.state === "ok"
+            ? { state: "ok", at: at(p.health.at) }
+            : p.health.state === "error"
+              ? { state: "error", at: at(p.health.at), errorClass: p.health.error_class }
+              : { state: "unknown" },
+        inherited: true,
+      }));
     },
 
     async getApprovalPolicy(): Promise<ApprovalPolicy> {

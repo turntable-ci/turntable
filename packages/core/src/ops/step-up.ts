@@ -109,6 +109,28 @@ export const SESSION_STEP_UP_OPS: ReadonlySet<string> = new Set([
   "instance_replace_app_private_key",
 ]);
 
+/**
+ * The instance ops a signed-in GitHub web session on `instance_admin_logins` may call (#902). A
+ * session is an instance administrator for settings and providers only: every other instance op
+ * (token rotation, backups, quotas, the App secrets) stays on the `tti_` token. Reads need the
+ * session alone; the writes need a fresh passkey step-up (`instance_step_up_challenge`).
+ */
+export const INSTANCE_SESSION_READ_OPS: ReadonlySet<string> = new Set([
+  "instance_whoami",
+  "instance_list_providers",
+  "instance_list_settings",
+  "instance_get_setting",
+  "instance_sandbox_limits",
+  "instance_list_orgs",
+]);
+export const INSTANCE_SESSION_STEP_UP_OPS: ReadonlySet<string> = new Set(["instance_set_setting"]);
+/** The challenge op itself: a session may call it, and it changes nothing but a challenge row. */
+export const INSTANCE_STEP_UP_CHALLENGE_OP = "instance_step_up_challenge";
+export const instanceSessionMayCall = (op: string): boolean =>
+  INSTANCE_SESSION_READ_OPS.has(op) ||
+  INSTANCE_SESSION_STEP_UP_OPS.has(op) ||
+  op === INSTANCE_STEP_UP_CHALLENGE_OP;
+
 /** The principal a step-up challenge row is issued to. */
 export const stepUpHolder = (id: string): string => `session:${id}`;
 

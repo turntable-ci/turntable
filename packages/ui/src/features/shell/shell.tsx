@@ -9,6 +9,7 @@ import {
   Search,
   Settings,
   Gauge,
+  ShieldAlert,
   ShieldCheck,
   Sun,
   Wifi,
@@ -109,6 +110,7 @@ function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
   const path = useRouterState({ select: (s) => s.location.pathname });
   const { orgSlug, projectSlug } = scope;
   const who = useWhoami();
+  const session = useSession();
   if (!orgSlug) return null;
   const base = `/${orgSlug}`;
   return (
@@ -177,6 +179,16 @@ function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
         >
           Org settings
         </NavLink>
+        {session.instanceAdmin ? (
+          <NavLink
+            to="/-/instance/settings"
+            icon={<ShieldAlert />}
+            active={path.startsWith("/-/instance")}
+            {...(onNavigate ? { onNavigate } : {})}
+          >
+            Instance settings
+          </NavLink>
+        ) : null}
         {canConfigureLane(who.data ?? undefined) && who.data?.org === orgSlug ? (
           <NavLink
             to="/$org/-/release-lane"

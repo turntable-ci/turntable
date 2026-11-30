@@ -21,6 +21,8 @@ export type SessionState = {
   orgs: SessionOrg[];
   /** The per-session CSRF token from `GET /auth/session`; sent with writes the server checks. */
   csrf: string | null;
+  /** Whether this GitHub login may open the instance area (`instance_admin_logins`, #902). */
+  instanceAdmin: boolean;
   notice: string | null;
 };
 
@@ -29,13 +31,20 @@ const UNKNOWN: SessionState = {
   login: null,
   orgs: [],
   csrf: null,
+  instanceAdmin: false,
   notice: null,
 };
 
 /** The `GET /auth/session` body, validated. Anything unexpected is treated as signed out. */
 export function parseSession(body: unknown): SessionState {
   if (!body || typeof body !== "object") return { ...UNKNOWN, status: "anonymous" };
-  const b = body as { signed_in?: unknown; github_login?: unknown; orgs?: unknown; csrf?: unknown };
+  const b = body as {
+    signed_in?: unknown;
+    github_login?: unknown;
+    orgs?: unknown;
+    csrf?: unknown;
+    instance_admin?: unknown;
+  };
   if (b.signed_in !== true || !Array.isArray(b.orgs)) return { ...UNKNOWN, status: "anonymous" };
   const orgs: SessionOrg[] = [];
   for (const o of b.orgs) {
@@ -54,6 +63,7 @@ export function parseSession(body: unknown): SessionState {
     login: typeof b.github_login === "string" ? b.github_login : null,
     orgs,
     csrf: typeof b.csrf === "string" && b.csrf ? b.csrf : null,
+    instanceAdmin: b.instance_admin === true,
     notice: null,
   };
 }

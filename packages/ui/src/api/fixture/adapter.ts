@@ -236,6 +236,7 @@ export function createFixture(options: FixtureOptions = {}): Fixture {
     getQuotas: () => delay(() => world.getQuotas()),
     listSettings: (a) => delay(() => settings.list(a?.project)),
     setSetting: (a) => delay(() => settings.set(a)),
+    listProviders: () => delay(() => []),
     getApprovalPolicy: () => delay(() => structuredClone(demoPolicy)),
     getProjectPrPolicy: () => delay(() => structuredClone(demoPr)),
     changeProjectPrPolicy: ({ prMode, authors }) =>

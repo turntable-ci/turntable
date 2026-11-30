@@ -299,6 +299,7 @@ describe("no org principal reaches an instance op, and the instance token reache
       "instance_sandbox_limits",
       "instance_set_setting",
       "instance_start_installation_claim",
+      "instance_step_up_challenge",
       "instance_whoami",
       "log_store_migrate",
       "move_repo_binding",
