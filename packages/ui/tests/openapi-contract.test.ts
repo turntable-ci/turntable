@@ -311,6 +311,7 @@ test("failure_digest", () => {
       attempt: true,
       step: true,
       basis: true,
+      annotations: true,
       excerpt: true,
       truncated: true,
       infra_error_reason: true,

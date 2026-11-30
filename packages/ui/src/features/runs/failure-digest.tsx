@@ -48,6 +48,28 @@ export function FailureDigestPanel({ job, attempt }: { job: Job; attempt: JobAtt
       {d.infraErrorReason ? (
         <p className="px-3.5 pt-2 text-[13px] text-foreground">{sanitize(d.infraErrorReason)}</p>
       ) : null}
+      {d.annotations.length > 0 ? (
+        <ul aria-label="Annotations" className="mx-3 mt-2 space-y-1 text-[13px]">
+          {d.annotations.slice(0, 10).map((a, i) => (
+            <li
+              key={i}
+              data-level={a.level}
+              className={a.level === "error" ? "text-st-failure" : "text-dim"}
+            >
+              <span className="font-medium">{a.level}</span>
+              {a.file ? (
+                <span className="font-mono text-xs">
+                  {" "}
+                  {sanitize(a.file)}
+                  {a.line ? `:${a.line}` : ""}
+                </span>
+              ) : null}
+              {": "}
+              {sanitize(a.title ? `${a.title}: ${a.message}` : a.message)}
+            </li>
+          ))}
+        </ul>
+      ) : null}
       {d.excerpt ? (
         <pre className="m-3 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md border border-line bg-background p-3 font-mono text-xs leading-5 text-foreground">
           {sanitize(d.excerpt)}
