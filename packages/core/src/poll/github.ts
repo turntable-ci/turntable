@@ -356,6 +356,27 @@ export class GithubClient {
   }
 
   /**
+   * Branch heads whose name starts with `prefix`, as the matching refs API lists them. The caller
+   * filters by glob and must treat every name as untrusted text.
+   */
+  async branchRefs(repo: string, prefix: string): Promise<{ ref: string; sha: string }[]> {
+    if (!/^[A-Za-z0-9._/-]{1,100}$/.test(prefix)) return [];
+    try {
+      const body = (await this.#get(
+        `/repos/${repo}/git/matching-refs/heads/${prefix.split("/").map(encodeURIComponent).join("/")}`,
+      )) as { ref?: string; object?: { sha?: string } }[];
+      return (Array.isArray(body) ? body : []).flatMap((r) =>
+        typeof r.ref === "string" && typeof r.object?.sha === "string"
+          ? [{ ref: r.ref, sha: r.object.sha.toLowerCase() }]
+          : [],
+      );
+    } catch (err) {
+      if (err instanceof GithubError && err.status === 404) return [];
+      throw err;
+    }
+  }
+
+  /**
    * Tag refs whose name starts with `prefix` (empty: all), as the matching refs API lists them:
    * the ref and what it points at, with NO dereferencing. Filtering by pattern happens before an
    * annotated tag costs a request (see `peelTag`). Conditional like every read.

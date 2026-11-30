@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
-import { splitRuleProblem } from "@turntable/act-runner";
+import { matchesPatterns, splitRuleProblem } from "@turntable/act-runner";
 import { z } from "zod";
+import { DEFAULT_PROTECTED_REFS, normalizeRef } from "../trust";
 
 /**
  * Tags the poller turns into runs: patterns over full tag refs, for example `refs/tags/v*`. Empty
@@ -24,6 +25,76 @@ export const tagRefsSchema = z
   })
   .max(10)
   .default([]);
+
+/**
+ * Branches whose pushes the poller turns into runs besides the default branch (an external merge
+ * queue builds `<tool>/queue/<n>` stack branches and waits for the check). A glob is an exact
+ * branch name, or `<literal prefix>*` or `<literal prefix>**` with at least one literal letter or
+ * digit first: nothing broader, so one setting cannot make every branch a run. A push to a
+ * branch that is not protected is `trusted_pr` (no secrets, no write token). A glob that could
+ * match the default branch, a protected ref or a release ref is refused when the config loads.
+ */
+export const pushBranchesSchema = z
+  .array(
+    z
+      .string()
+      .regex(
+        /^[A-Za-z0-9][A-Za-z0-9._\-/]{0,99}(\*{1,2})?$/,
+        "an exact branch name or <literal prefix>* or <literal prefix>**, with a prefix of at least one letter or digit: a bare * or ** is refused",
+      ),
+  )
+  .refine((all) => all.every((p) => !p.split("/").some((s) => s === ".." || s === ".")), {
+    message: "a branch glob has no . or .. segment",
+  })
+  .max(5)
+  .default([]);
+
+/** The merge queue's own branches are ingested through `mergeQueue`, with its commit checks. */
+const QUEUE_REFS = ["refs/heads/gh-readonly-queue/**"] as const;
+
+/** A push-branch glob as a full ref pattern. */
+export const pushBranchRef = (glob: string): string => `refs/heads/${glob}`;
+
+/** The literal text before the first wildcard of a ref pattern. */
+const literalPrefix = (pattern: string): string => {
+  const cut = pattern.search(/[*?[{]/);
+  return cut < 0 ? pattern : pattern.slice(0, cut);
+};
+
+/**
+ * Whether some ref could match both patterns. Conservative: a wildcard pattern is compared by its
+ * literal prefix, so an overlap that cannot happen may be reported, never one that can be missed.
+ */
+function patternsOverlap(a: string, b: string): boolean {
+  const wa = a.search(/[*?[{]/) >= 0;
+  const wb = b.search(/[*?[{]/) >= 0;
+  if (!wa) return matchesPatterns([b], a);
+  if (!wb) return matchesPatterns([a], b);
+  const pa = literalPrefix(a);
+  const pb = literalPrefix(b);
+  return pa.startsWith(pb) || pb.startsWith(pa);
+}
+
+/** The ref patterns a push-branch glob may never reach: the default branch and every protected or release ref. */
+export function pushBranchForbidden(r: {
+  defaultBranch: string;
+  protectedRefs: readonly string[];
+}): string[] {
+  return [
+    `refs/heads/${r.defaultBranch}`,
+    ...r.protectedRefs.map(normalizeRef),
+    ...DEFAULT_PROTECTED_REFS,
+    ...QUEUE_REFS,
+  ];
+}
+
+/** The first forbidden ref pattern a glob can match, or undefined when the glob is allowed. */
+export function pushBranchConflict(
+  glob: string,
+  r: { defaultBranch: string; protectedRefs: readonly string[] },
+): string | undefined {
+  return pushBranchForbidden(r).find((f) => patternsOverlap(pushBranchRef(glob), f));
+}
 
 /**
  * Non-secret variables for `${{ vars.NAME }}` in a workflow's `if:` and expressions (what GitHub
@@ -177,6 +248,11 @@ export const pollConfigSchema = z
             /** Tag ref patterns to ingest as release runs (refs/tags/v*). Default none: tags are not ingested. */
             tagRefs: tagRefsSchema,
             /**
+             * Other branches whose pushes become `push` runs (see pushBranchesSchema), for an
+             * external merge queue. Default none. Class `trusted_pr`.
+             */
+            pushBranches: pushBranchesSchema,
+            /**
              * Sandbox egress for this repo's runs: `none`, `open` or `allowlist`. Unset: the
              * project's setting (`projects.egress`), which defaults to `none`.
              */
@@ -200,7 +276,18 @@ export const pollConfigSchema = z
             /** Jobs to run as several shards (see splitsSchema). */
             splits: splitsSchema.optional(),
           })
-          .strict(),
+          .strict()
+          .superRefine((r, ctx) => {
+            r.pushBranches.forEach((g, i) => {
+              const hit = pushBranchConflict(g, r);
+              if (hit)
+                ctx.addIssue({
+                  code: "custom",
+                  path: ["pushBranches", i],
+                  message: `${g} could match ${hit}, a protected, release or default branch ref: a push-branch run never gets secrets, so such a glob is refused`,
+                });
+            });
+          }),
       )
       .min(1),
   })

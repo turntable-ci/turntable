@@ -239,6 +239,7 @@ export class Poller {
         org: b.orgSlug,
         project: b.projectSlug,
         ...parsed.data,
+        pushBranches: [], // static poll entries only
         untrustedEgress: "none",
         maxNewPrsPerPoll: 5,
         maxWaitingRuns: 20,
@@ -560,7 +561,7 @@ export class Poller {
         ...(this.#o.now ? { now: this.#o.now } : {}),
         ...(this.#o.log ? { log: this.#o.log } : {}),
       },
-      { ...cfg, prMode: "off", tagRefs: [], mergeQueue: false, everyPush: false },
+      { ...cfg, prMode: "off", tagRefs: [], pushBranches: [], mergeQueue: false, everyPush: false },
     );
     if (out.superseded.length > 0) this.#o.onSuperseded?.(out.superseded);
     if (out.created.length > 0) this.#o.onQueued?.();

@@ -14,6 +14,7 @@ import {
   appendAudit,
   cancelRunJobs,
   listActivePrRuns,
+  listActivePushRuns,
   bindRepo,
   findRepoBindingByName,
   countPolledSince,
@@ -37,7 +38,13 @@ import {
 } from "../db/repos";
 import { assertRepoRelative, MAX_REPO_FILE_BYTES } from "../run/safe-read";
 import { checkScopeFor } from "../checks/mapping";
-import type { PollConfig, PollRepoConfig } from "./config";
+import {
+  pushBranchConflict,
+  pushBranchForbidden,
+  pushBranchRef,
+  type PollConfig,
+  type PollRepoConfig,
+} from "./config";
 import { decideRun, type ForgePermission, needsApproval } from "../trust";
 import { type GithubClient, type PullRequest, RateLimited, type TagRuleset } from "./github";
 import { patternProtected, protectingRulesets, type TagProtection } from "./tag-protection";
@@ -74,6 +81,8 @@ export type Candidate = {
   forgeProtected?: boolean;
   /** The tag name, for a run made from a tag ref. */
   tag?: string;
+  /** The branch name, for a push run made from a `pushBranches` branch. */
+  pushBranch?: string;
   /** Whether a ruleset restricts creating this tag; a tag that is not protected waits for approval. */
   tagProtection?: TagProtection;
   /** The annotated tag's tagger name: display only (see `facts.taggerLabel`), never the actor. */
@@ -629,6 +638,110 @@ async function queueCandidates(
   }
 }
 
+/** Most branch heads one poll turns into candidates for `pushBranches`. */
+const MAX_PUSH_BRANCHES_PER_POLL = 20;
+
+/**
+ * The live branches `pushBranches` covers: each glob's literal prefix is listed (matching refs),
+ * then filtered by the glob and by the forbidden refs again, so a name can never reach a
+ * protected or release ref even if the config check were bypassed. Newest listing order, at most
+ * 20, each branch once.
+ */
+async function pushBranchHeads(
+  deps: IngestDeps,
+  cfg: PollRepoConfig,
+): Promise<{ ref: string; sha: string }[]> {
+  const forbidden = pushBranchForbidden(cfg);
+  const found = new Map<string, string>();
+  for (const glob of cfg.pushBranches) {
+    if (pushBranchConflict(glob, cfg)) continue;
+    const cut = glob.search(/\*/);
+    const prefix = cut < 0 ? glob : glob.slice(0, cut);
+    for (const b of await deps.github.branchRefs(cfg.repo, prefix)) {
+      if (!matchesPatterns([pushBranchRef(glob)], b.ref)) continue;
+      if (matchesPatterns(forbidden, b.ref)) continue;
+      found.set(b.ref, b.sha);
+    }
+  }
+  return [...found].slice(0, MAX_PUSH_BRANCHES_PER_POLL).map(([ref, sha]) => ({ ref, sha }));
+}
+
+/**
+ * Push candidates for `pushBranches`, for an external merge queue that builds branches such as
+ * `<tool>/queue/<n>`. Each poll lists the matching branch heads and makes a `push` run for each
+ * head not seen (keyed by branch and sha). Anyone with write access can create such a branch, which
+ * is why the class is `trusted_pr` (no secrets, no write token); a branch the forge reports as
+ * protected is refused. The workflow's own `on.push.branches` still applies at planning.
+ */
+async function pushBranchCandidates(
+  deps: IngestDeps,
+  cfg: PollRepoConfig,
+  scope: Required<Scope>,
+  out: Candidate[],
+  result: IngestResult,
+  heads: { ref: string; sha: string }[],
+): Promise<void> {
+  const repo = cfg.repo;
+  for (const b of heads) {
+    const name = b.ref.slice("refs/heads/".length);
+    const seen = {
+      repo,
+      workflowPath: cfg.workflow,
+      event: `branch:${name}`,
+      sha: b.sha,
+    };
+    if (await pollSeen(deps.db, scope, seen)) continue;
+    const what = `push ${b.sha.slice(0, 7)} ${name}`;
+    if ((await deps.github.branchProtected(repo, name)) === true) {
+      result.refused.push({ what, reason: "the forge reports this branch as protected" });
+      continue;
+    }
+    const info = await deps.github.commitInfo(repo, b.sha);
+    out.push({
+      event: "push",
+      ref: b.ref,
+      sha: b.sha,
+      actor: info.author,
+      message: info.message,
+      headBranch: name,
+      pushBranch: name,
+      sameRepo: true,
+    });
+  }
+}
+
+/**
+ * Cancels the active runs of `pushBranches` branches that no longer exist. A branch is judged
+ * gone only when its own ref lookup says so, never by missing from a capped listing. Audited.
+ */
+async function cancelDeletedBranchRuns(
+  deps: IngestDeps,
+  cfg: PollRepoConfig,
+  scope: Required<Scope>,
+  live: { ref: string }[],
+): Promise<void> {
+  const liveRefs = new Set(live.map((b) => b.ref));
+  const forbidden = pushBranchForbidden(cfg);
+  const globs = cfg.pushBranches.map(pushBranchRef);
+  for (const { ref, runIds } of (await listActivePushRuns(deps.db, scope, cfg.repo)).slice(0, 20)) {
+    if (liveRefs.has(ref) || !matchesPatterns(globs, ref) || matchesPatterns(forbidden, ref))
+      continue;
+    const name = ref.slice("refs/heads/".length);
+    if ((await deps.github.refObject(cfg.repo, "heads", name)) !== undefined) continue;
+    for (const runId of runIds) {
+      if (!(await cancelRunJobs(deps.db, scope, runId))) continue;
+      await appendAudit(deps.db, scope, {
+        principalKind: "system",
+        principalId: "poller",
+        op: "cancel",
+        effect: "destructive",
+        outcome: "ok",
+        input: { run_id: runId, reason: "branch deleted", repo: cfg.repo, ref },
+      }).catch(() => {});
+    }
+  }
+}
+
 /** Most UNSEEN tags one poll turns into candidates. Seen ones cost nothing and are not counted. */
 const MAX_UNSEEN_TAGS_PER_POLL = 10;
 /** Most forge requests (tag objects, history pages, rulesets) one poll spends on tags. */
@@ -1131,6 +1244,14 @@ export async function pollRepo(deps: IngestDeps, cfg: PollRepoConfig): Promise<I
 
   if (cfg.tagRefs.length > 0) await tagCandidates(deps, cfg, scope, head.sha, candidates, result);
   if (cfg.mergeQueue) await queueCandidates(deps, cfg, scope, candidates, result);
+  if (cfg.pushBranches.length > 0) {
+    const heads = await pushBranchHeads(deps, cfg);
+    await pushBranchCandidates(deps, cfg, scope, candidates, result, heads);
+    await cancelDeletedBranchRuns(deps, cfg, scope, heads).catch((err) => {
+      if (err instanceof RateLimited) throw err;
+      log(`poll ${repo}: deleted-branch cancel failed: ${String(err)}`);
+    });
+  }
 
   // The events API is read at most once a poll, and only when a push run is about to be planned.
   let eventsMemo: Promise<{ ref: string; head: string; before: string }[]> | undefined;
@@ -1144,9 +1265,11 @@ export async function pollRepo(deps: IngestDeps, cfg: PollRepoConfig): Promise<I
         ? scheduleEvent(c.tick)
         : c.tag !== undefined
           ? `tag:${c.tag}`
-          : c.action
-            ? `${c.event}:${c.action}`
-            : c.event;
+          : c.pushBranch !== undefined
+            ? `branch:${c.pushBranch}`
+            : c.action
+              ? `${c.event}:${c.action}`
+              : c.event;
     const key = { repo, workflowPath: cfg.workflow, event: seenEvent, sha: c.sha };
     if (await pollSeen(deps.db, scope, key)) continue;
     const used = await countPolledSince(deps.db, scope, repo, cfg.workflow, now - 3_600_000);
@@ -1170,7 +1293,7 @@ export async function pollRepo(deps: IngestDeps, cfg: PollRepoConfig): Promise<I
 
     // Changed files, for path filters: base..head for a PR, before..after for a push. Unknown
     // (no base, a force push, too many files) means the filters are not applied.
-    if (c.event === "push" && c.tag === undefined) {
+    if (c.event === "push" && c.tag === undefined && c.pushBranch === undefined) {
       const r = await resolveBefore(deps, cfg, scope, pushEvents, c.sha);
       c.before = r.before;
       c.beforeSource = r.source;
@@ -1183,6 +1306,9 @@ export async function pollRepo(deps: IngestDeps, cfg: PollRepoConfig): Promise<I
         changedFiles = c.baseRef
           ? await deps.github.changedFiles(repo, c.baseRef, c.sha)
           : undefined;
+      } else if (c.pushBranch !== undefined) {
+        // Against the default branch (the compare is from the merge base), as there is no `before`.
+        changedFiles = await deps.github.changedFiles(repo, cfg.defaultBranch, c.sha);
       } else if (c.event === "push" && c.tag === undefined) {
         changedFiles =
           c.before && c.before !== c.sha && !/^0+$/.test(c.before)
