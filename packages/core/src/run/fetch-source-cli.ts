@@ -11,7 +11,7 @@
 //     same deadline and ceilings) and reports what came back: the image's smoke test of a real
 //     checkout, and a way to check that a host can reach GitHub without starting a run.
 import { parseArgs } from "node:util";
-import { readTarGz } from "@turntable/act-runner";
+import { readTarGz, repoTarballBytes, repoTarballContents } from "@turntable/act-runner";
 import { gitRepoSource } from "../scheduler/act-runner";
 import { isRepoPart, packCheckout, performCheckout } from "./checkout";
 import { checkoutConfigFromEnv, EXIT_MEMORY_STOP } from "./checkout-child";
@@ -216,14 +216,16 @@ export async function fetchSourceCommand(
       { owner, repo: name },
     );
     try {
-      const files = readTarGz(co.tarball).filter((e) => e.type === "file").length;
+      const files = readTarGz(await repoTarballContents(co.tarball)).filter(
+        (e) => e.type === "file",
+      ).length;
       let extra = "";
       if (values.file !== undefined) {
         const text = co.readFile(values.file);
         if (text === undefined) throw new Error(`${values.file} is not in the repository`);
         extra = ` file=${values.file}:${text.length}`;
       }
-      out(`ok ${sha.toLowerCase()} files=${files} tarball=${co.tarball.length}${extra}`);
+      out(`ok ${sha.toLowerCase()} files=${files} tarball=${repoTarballBytes(co.tarball)}${extra}`);
       return 0;
     } finally {
       co.dispose?.();

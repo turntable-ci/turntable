@@ -1,3 +1,4 @@
+import { repoTarballContents } from "@turntable/act-runner";
 // Submodules (#685): a job that asks for `submodules: true|recursive` gets each gitlink's pinned
 // commit, fetched by the control plane (depth 1, under the checkout's own caps and scan) and
 // delivered under `.git/modules`, so the stub's offline `git submodule update --init --no-fetch`
@@ -156,7 +157,7 @@ describe("submodules: true", () => {
         submodules: "true",
         submoduleCredentials: true,
       });
-      const delivered = extract(co.tarball);
+      const delivered = extract(await repoTarballContents(co.tarball));
       expect(existsSync(join(delivered, ".git/modules/deps/lib/HEAD"))).toBe(true);
       const ws = stub(delivered, "true");
       expect(git(ws, "submodule", "status").trim().startsWith(lib.sha)).toBe(true);
@@ -186,7 +187,7 @@ describe("submodules: true", () => {
       const libReqs = w.servers["acme/lib"]?.requests ?? [];
       expect(libReqs.length).toBeGreaterThan(0);
       for (const r of libReqs) expect(r.authorization).toBe(basic(w.token));
-      expect(Buffer.from(co.tarball).includes(w.token)).toBe(false);
+      expect(Buffer.from(await repoTarballContents(co.tarball)).includes(w.token)).toBe(false);
     } finally {
       w.stop();
     }
@@ -203,7 +204,7 @@ describe("submodules: true", () => {
         submodules: "true",
         submoduleCredentials: true,
       });
-      stub(extract(co.tarball), "true");
+      stub(extract(await repoTarballContents(co.tarball)), "true");
       expect(w.minted.map((m) => m[1])).toEqual(["web", "lib"]);
     } finally {
       w.stop();
@@ -221,7 +222,7 @@ describe("submodules: true", () => {
         submodules: "true",
         submoduleCredentials: true,
       });
-      stub(extract(co.tarball), "true");
+      stub(extract(await repoTarballContents(co.tarball)), "true");
       expect(w.minted).toEqual([["inst-1", "web"]]);
       for (const r of w.servers["other/lib"]?.requests ?? []) expect(r.authorization).toBeNull();
     } finally {
@@ -323,7 +324,7 @@ describe("an untrusted run's submodules", () => {
         submodules: "true",
         submoduleCredentials: false,
       });
-      stub(extract(co.tarball), "true");
+      stub(extract(await repoTarballContents(co.tarball)), "true");
       expect(w.minted).toEqual([["inst-1", "web"]]);
       for (const r of w.servers["other/lib"]?.requests ?? []) expect(r.authorization).toBeNull();
     } finally {
@@ -348,7 +349,7 @@ describe("submodules: recursive", () => {
         submoduleCredentials: true,
       });
       expect(w.servers["acme/inner"]?.requests.length).toBe(0);
-      const ws1 = stub(extract(flat.tarball), "true");
+      const ws1 = stub(extract(await repoTarballContents(flat.tarball)), "true");
       expect(existsSync(join(ws1, "deps/lib/l.txt"))).toBe(true);
       expect(existsSync(join(ws1, "deps/lib/vendor/inner/i.txt"))).toBe(false);
 
@@ -356,7 +357,7 @@ describe("submodules: recursive", () => {
         submodules: "recursive",
         submoduleCredentials: true,
       });
-      const ws2 = stub(extract(deep.tarball), "recursive");
+      const ws2 = stub(extract(await repoTarballContents(deep.tarball)), "recursive");
       expect(existsSync(join(ws2, "deps/lib/vendor/inner/i.txt"))).toBe(true);
       expect(w.minted.map((m) => m[1])).toContain("inner");
     } finally {
@@ -375,7 +376,11 @@ describe("submodules: false (the default)", () => {
     try {
       for (const opts of [undefined, { submodules: undefined }]) {
         const co = await w.src.checkout(run(web.sha), bound, opts);
-        expect(readTarGz(co.tarball).some((e) => e.path.startsWith(".git/modules"))).toBe(false);
+        expect(
+          readTarGz(await repoTarballContents(co.tarball)).some((e) =>
+            e.path.startsWith(".git/modules"),
+          ),
+        ).toBe(false);
         co.dispose?.(); // the last holder is done, so the next call fetches afresh
       }
       expect(w.servers["acme/lib"]?.requests.length).toBe(0);

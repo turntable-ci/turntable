@@ -299,6 +299,8 @@ async function startBackground(
     seeds?: AttemptSeeds;
     /** The supervised lane's channel client (no channel files: its keys are made at boot). */
     laneChannel?: ChannelClient;
+    /** The data directory: the checkout's working files go in `<data>/tmp`. */
+    dataDir?: string;
   } = {},
 ): Promise<{
   stop(): Promise<void>;
@@ -551,6 +553,7 @@ async function startBackground(
                 source: (repoSource = gitRepoSource({
                   allowHosts: allowHostsFromEnv(),
                   config: checkoutConfigFromEnv(),
+                  ...(extras.dataDir ? { tmpDir: join(extras.dataDir, "tmp") } : {}),
                   log,
                   ...(extras.auth
                     ? {
@@ -1507,6 +1510,7 @@ async function serve(args: string[]): Promise<void> {
       ...(jobOidc ? { jobOidc } : {}),
       ...(masterKeys ? { seeds: attemptSeeds(masterKeys.key) } : {}),
       ...(preparedLane ? { laneChannel: preparedLane.channel } : {}),
+      dataDir,
     },
   );
 

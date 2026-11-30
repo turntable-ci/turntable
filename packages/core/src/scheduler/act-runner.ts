@@ -1,7 +1,7 @@
 // The production AttemptRunner: plans the claimed job from the workflow at the run's sha and runs
 // it with act in a provider sandbox. It shares executeJob with `turntable run`, so a job behaves
 // the same from the CLI and from the worker.
-import { mkdtempSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync } from "node:fs";
 import { rm as rmAsync } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,6 +24,7 @@ import {
   workflowFullHistoryJobs,
   workflowSubmodulesJobs,
   workflowHeadCheckouts,
+  type RepoTarball,
 } from "@turntable/act-runner";
 import { UPLOAD_GRANT_MS } from "../artifacts/grants";
 import type { JobArtifactProvider, JobArtifacts } from "../artifacts/job";
@@ -53,7 +54,7 @@ import {
   type CheckoutConfig,
   DEFAULT_CHECKOUT_CONFIG,
   limitsFor,
-  readChildTarball,
+  checkChildTarball,
   runCheckoutChild,
   Semaphore,
   sweepOldCheckouts,
@@ -61,7 +62,7 @@ import {
 import { clean, type FetchLimits } from "../run/git-fetch";
 import { deliverSubmodules } from "../run/submodule-fetch";
 import { scrubToken } from "../run/scrub-token";
-import { tarballReader } from "../run/tarball-reader";
+import { tarballFileReader } from "../run/tarball-reader";
 import { treeScanOutcome } from "./tree-scan-outcome";
 import { fetchLimitOutcome } from "./fetch-limit-outcome";
 import { effectiveCheckoutLimits } from "../run/checkout-limits";
@@ -105,7 +106,8 @@ import type { AttemptContext, AttemptOutcome, AttemptRunner } from "./types";
 
 /** The source of a run: a tarball to deliver and the files the planner reads. */
 export interface Checkout {
-  tarball: Uint8Array;
+  /** Bytes in memory (a local run), or a file on disk the server scans and uploads as streams. */
+  tarball: RepoTarball;
   /** The checked-out commit's tree sha, when the source knows it (the result cache's key input). */
   treeSha?: string;
   readFile(path: string): string | undefined;
@@ -208,6 +210,12 @@ export function gitRepoSource(
     /** The program that runs a checkout, default this binary (a test seam). */
     command?: string[];
     /**
+     * Where the checkout's working files live: the tree, the tarball and the manifests, owner-only.
+     * The server's data directory passes `<data>/tmp`. Default the system temporary directory.
+     * Leftovers of an earlier process are swept at start.
+     */
+    tmpDir?: string;
+    /**
      * Mints the token for a repo bound to an App installation: that one repository, `contents:
      * read` and nothing more (CHECKOUT_PERMISSIONS). Absent: every checkout is anonymous.
      */
@@ -232,10 +240,16 @@ export function gitRepoSource(
       /* ignored */
     }
   };
-  // What an earlier process left in the temporary directory is cleared once, at start.
-  if (!sweptOnce) {
-    sweptOnce = true;
-    void sweepOldCheckouts().catch(() => {});
+  const tmp = o.tmpDir ?? tmpdir();
+  if (o.tmpDir) {
+    mkdirSync(tmp, { recursive: true, mode: 0o700 });
+    chmodSync(tmp, 0o700);
+  }
+  // What an earlier process left in the temporary directory is cleared once, at start. A directory
+  // that is this server's own holds nothing of a live checkout yet, so everything in it goes.
+  if (!sweptDirs.has(tmp)) {
+    sweptDirs.add(tmp);
+    void sweepOldCheckouts(tmp, o.tmpDir ? 0 : undefined).catch(() => {});
   }
   const doCheckout: RepoSource["checkout"] = async (run, bound, opts) => {
     if (!bound) throw new Error("run has no repo binding");
@@ -262,8 +276,8 @@ export function gitRepoSource(
     let packMs: number | undefined;
     let submoduleMs: number | undefined;
     let token: string | undefined;
-    const dir = mkdtempSync(join(tmpdir(), "tt-src-"));
-    const out = join(tmpdir(), `tt-src-${crypto.randomUUID()}.tgz`);
+    const dir = mkdtempSync(join(tmp, "tt-src-"));
+    const out = join(tmp, `tt-src-${crypto.randomUUID()}.tgz`);
     // Removed in the background: a recursive delete of a large tree must not hold the event loop.
     const manifests: string[] = [];
     const cleanup = async (): Promise<void> => {
@@ -287,7 +301,7 @@ export function gitRepoSource(
       }
       const startedAt = Date.now();
       const submodules = opts?.submodules;
-      const manifest = join(tmpdir(), `tt-src-${crypto.randomUUID()}.json`);
+      const manifest = join(tmp, `tt-src-${crypto.randomUUID()}.json`);
       manifests.push(manifest);
       let res = await runCheckoutChild({
         ...(token ? { token } : {}),
@@ -355,20 +369,37 @@ export function gitRepoSource(
       // The child is not trusted: what it says it fetched, and the file it wrote, are checked.
       if (res.sha !== sha)
         throw new Error("the checkout is of a different commit than the one asked for");
-      const tarball = await readChildTarball(out, {
+      const size = await checkChildTarball(out, {
         maxBytes: lim.maxTarballBytes,
         expectBytes: res.tarballBytes,
       });
-      // Planned from the bytes that will be delivered, never from the directory the child also wrote.
-      const readFile = await tarballReader(tarball, {
+      chmodSync(out, 0o600);
+      // Planned from the bytes that will be delivered, never from the directory the child also
+      // wrote. The scan streams the file and records its hash; delivery streams the same file and
+      // checks that hash.
+      const scanned = await tarballFileReader(out, {
         maxUnpackedBytes: 2 * lim.maxInflatedBytes + 64 * 1024 * 1024,
       });
+      if (scanned.bytes !== size)
+        throw new Error("the checkout's tarball is not the size the child reported");
+      const tarball: RepoTarball = { path: out, bytes: scanned.bytes, sha256: scanned.sha256 };
+      const readFile = scanned.readFile;
       // pack is "inline" when the one child call fetched and packed together.
       say(
-        `checkout ${owner}/${repo}@${sha.slice(0, 8)}: slot wait ${slotMs}ms, fetch ${fetchMs}ms, ${submoduleMs === undefined ? "" : `submodules ${submoduleMs}ms, `}pack ${packMs === undefined ? "inline" : `${packMs}ms`}, ${tarball.byteLength} bytes, total ${Date.now() - waitStart}ms`,
+        `checkout ${owner}/${repo}@${sha.slice(0, 8)}: slot wait ${slotMs}ms, fetch ${fetchMs}ms, ${submoduleMs === undefined ? "" : `submodules ${submoduleMs}ms, `}pack ${packMs === undefined ? "inline" : `${packMs}ms`}, ${scanned.bytes} bytes, total ${Date.now() - waitStart}ms`,
       );
-      void cleanup(); // the tree and the file are not needed any more
-      return { tarball, ...(treeSha ? { treeSha } : {}), readFile, dispose: () => {} };
+      // The tree is not needed any more. The tarball file is: it goes when the last job that
+      // delivers it lets go (`dispose`), and the boot sweep takes it after a crash.
+      void Promise.all([
+        rmAsync(dir, { recursive: true, force: true }),
+        ...manifests.map((m) => rmAsync(m, { force: true })),
+      ]).catch(() => {});
+      return {
+        tarball,
+        ...(treeSha ? { treeSha } : {}),
+        readFile,
+        dispose: () => void rmAsync(out, { force: true }).catch(() => {}),
+      };
     } catch (err) {
       say(
         `checkout ${owner}/${repo}@${sha.slice(0, 8)}: failed after ${Date.now() - waitStart}ms (slot wait ${slotMs}ms)`,
@@ -605,7 +636,7 @@ export async function laterJobsPending(
   );
 }
 
-let sweptOnce = false;
+const sweptDirs = new Set<string>();
 
 export type ActRunnerOptions = {
   db: Db;
@@ -854,7 +885,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
   const run = async (
     ctx: AttemptContext,
     plan: JobPlan,
-    repoTarball: Uint8Array | undefined,
+    repoTarball: RepoTarball | undefined,
     githubToken?: string,
     secrets: readonly string[] = [],
     oidc?: { requestUrl: string; requestToken: string },

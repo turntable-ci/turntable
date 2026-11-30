@@ -1080,6 +1080,27 @@ export function checkCheckoutMemory(i: DoctorInputs): DoctorCheck {
 }
 
 /** Every check, in a fixed order. A check that throws is reported as a fail, never as a crash. */
+/** Above this much in `<data>/tmp` the doctor warns: checkouts are piling up or not being cleaned. */
+export const CHECKOUT_TMP_WARN_BYTES = 8 * 1024 ** 3;
+
+/** The checkout working files under `<data>/tmp`: how many and how large (disk use is bounded). */
+export function checkCheckoutTmp(i: DoctorInputs): DoctorCheck {
+  const dir = join(i.dataDir, "tmp");
+  if (!i.fs.stat(dir)) return pass("checkout_tmp", "limits", "no checkout files on disk");
+  const names = i.fs.list?.(dir) ?? [];
+  let bytes = 0;
+  for (const n of names) bytes += i.fs.stat(join(dir, n))?.size ?? 0;
+  const size = `${(bytes / 1024 ** 2).toFixed(1)} MiB in ${names.length} entr${names.length === 1 ? "y" : "ies"}`;
+  if (bytes > CHECKOUT_TMP_WARN_BYTES)
+    return warn(
+      "checkout_tmp",
+      "limits",
+      `checkout files in the data directory's tmp use ${size}`,
+      "Checkout tarballs are removed when their run finishes and swept at start. Lower the checkout tarball cap or the number of concurrent checkouts, or restart to sweep leftovers.",
+    );
+  return pass("checkout_tmp", "limits", `checkout files in the data directory's tmp: ${size}`);
+}
+
 export async function runDoctor(i: DoctorInputs): Promise<DoctorReport> {
   const safe = async (
     id: string,
@@ -1118,6 +1139,7 @@ export async function runDoctor(i: DoctorInputs): Promise<DoctorReport> {
     ...(await safe("release_lane_process", "release", () => checkReleaseLane(i))),
     ...(await safe("quotas", "limits", () => checkQuotas(i))),
     ...(await safe("checkout_budgets", "limits", () => checkCheckoutBudgets(i))),
+    ...(await safe("checkout_tmp", "limits", () => checkCheckoutTmp(i))),
     ...(await safe("limit_locks", "limits", () => checkLimitLocks(i))),
     ...(await safe("incomplete_logs", "logs", () => checkIncompleteLogs(i))),
     ...(await safe("checkout_memory", "limits", () => checkCheckoutMemory(i))),

@@ -1,3 +1,4 @@
+import { repoTarballContents } from "@turntable/act-runner";
 // Private repositories (#576): the parent mints a one-repository `contents: read` installation
 // token and hands it to the checkout child on stdin; the child sends it only to the repository's
 // own origin and path. Real git is the server (git-http-server.ts); the App is a fake.
@@ -96,10 +97,14 @@ describe("a private repository", () => {
       expect(server.requests.length).toBeGreaterThanOrEqual(2);
       for (const r of server.requests) expect(r.authorization).toBe(basic(token));
       // the delivered tarball, raw and unpacked, holds no token
-      expect(Buffer.from(co.tarball).includes(token)).toBe(false);
-      expect(Buffer.from(gunzipSafe(co.tarball)).includes(token)).toBe(false);
+      expect(Buffer.from(await repoTarballContents(co.tarball)).includes(token)).toBe(false);
+      expect(Buffer.from(gunzipSafe(await repoTarballContents(co.tarball))).includes(token)).toBe(
+        false,
+      );
       expect(
-        Buffer.from(gunzipSafe(co.tarball)).includes(Buffer.from(token).toString("base64")),
+        Buffer.from(gunzipSafe(await repoTarballContents(co.tarball))).includes(
+          Buffer.from(token).toString("base64"),
+        ),
       ).toBe(false);
       expect(logs.join("\n")).not.toContain(token);
     } finally {

@@ -9,7 +9,7 @@
 //   - the child holds no secret: its environment is scrubbed, and it gets everything it needs as
 //     arguments.
 import { constants, readFileSync } from "node:fs";
-import { lstat, open, readdir, rm, stat } from "node:fs/promises";
+import { lstat, open, readdir, rm, stat, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { scrubbedEnv } from "@turntable/provider-sdk";
@@ -542,15 +542,15 @@ async function runChild(r: ChildRequest): Promise<ChildResult> {
 }
 
 /**
- * Reads the tarball the child wrote, trusting nothing about it: the path must be a regular file
+ * Checks the tarball the child wrote, trusting nothing about it: the path must be a regular file
  * (not a link, not a directory) owned by this user and no larger than the cap, it is opened
- * without following links and checked again through the descriptor, and what it holds must be as
- * long as the child said. Returns the bytes.
+ * without following links and checked again through the descriptor, and it must be as long as the
+ * child said. Returns the open descriptor; the caller closes it.
  */
-export async function readChildTarball(
+async function openChildTarball(
   path: string,
   o: { maxBytes: number; expectBytes: number; uid?: number | undefined },
-): Promise<Uint8Array> {
+): Promise<{ fh: FileHandle; size: number }> {
   const uid = o.uid ?? process.getuid?.();
   const before = await lstat(path);
   if (!before.isFile()) throw new Error("the checkout's tarball is not a regular file");
@@ -567,14 +567,38 @@ export async function readChildTarball(
     if (st.size > o.maxBytes) throw new Error("the checkout's tarball is larger than the cap");
     if (st.size !== o.expectBytes)
       throw new Error("the checkout's tarball is not the size the child reported");
-    const buf = Buffer.alloc(st.size);
+    return { fh, size: st.size };
+  } catch (e) {
+    await fh.close();
+    throw e;
+  }
+}
+
+/** Runs the checks of `readChildTarball` without reading the file. Returns its size. */
+export async function checkChildTarball(
+  path: string,
+  o: { maxBytes: number; expectBytes: number; uid?: number | undefined },
+): Promise<number> {
+  const { fh, size } = await openChildTarball(path, o);
+  await fh.close();
+  return size;
+}
+
+/** Reads the tarball the child wrote into memory, after the checks. */
+export async function readChildTarball(
+  path: string,
+  o: { maxBytes: number; expectBytes: number; uid?: number | undefined },
+): Promise<Uint8Array> {
+  const { fh, size } = await openChildTarball(path, o);
+  try {
+    const buf = Buffer.alloc(size);
     let off = 0;
-    while (off < st.size) {
-      const { bytesRead } = await fh.read(buf, off, st.size - off, off);
+    while (off < size) {
+      const { bytesRead } = await fh.read(buf, off, size - off, off);
       if (bytesRead === 0) break;
       off += bytesRead;
     }
-    if (off !== st.size) throw new Error("the checkout's tarball was cut short");
+    if (off !== size) throw new Error("the checkout's tarball was cut short");
     return new Uint8Array(buf.buffer, buf.byteOffset, buf.length);
   } finally {
     await fh.close();
