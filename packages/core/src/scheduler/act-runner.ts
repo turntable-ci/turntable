@@ -26,6 +26,7 @@ import {
   workflowHeadCheckouts,
   type RepoTarball,
   repoTarballBytes,
+  type RemoteTarball,
 } from "@turntable/act-runner";
 import { UPLOAD_GRANT_MS } from "../artifacts/grants";
 import type { JobArtifactProvider, JobArtifacts } from "../artifacts/job";
@@ -64,6 +65,8 @@ import { clean, type FetchLimits } from "../run/git-fetch";
 import { deliverSubmodules } from "../run/submodule-fetch";
 import { scrubToken } from "../run/scrub-token";
 import { tarballFileReader } from "../run/tarball-reader";
+import { withBlobCheckout } from "../blob/checkout";
+import type { BlobBucket } from "../blob/s3";
 import { treeScanOutcome } from "./tree-scan-outcome";
 import { fetchLimitOutcome } from "./fetch-limit-outcome";
 import { effectiveCheckoutLimits } from "../run/checkout-limits";
@@ -109,6 +112,11 @@ import type { AttemptContext, AttemptOutcome, AttemptRunner } from "./types";
 export interface Checkout {
   /** Bytes in memory (a local run), or a file on disk the server scans and uploads as streams. */
   tarball: RepoTarball;
+  /**
+   * Set when the tarball is in the object store (#911): a fresh presigned URL for it, to hand to a
+   * sandbox that can reach the bucket (egress `open`) in place of the bytes.
+   */
+  remote?(): RemoteTarball;
   /** The checked-out commit's tree sha, when the source knows it (the result cache's key input). */
   treeSha?: string;
   readFile(path: string): string | undefined;
@@ -228,6 +236,8 @@ export function gitRepoSource(
      * because every waiter left logs "failed after". A throwing sink is ignored. Default silent.
      */
     log?: (message: string) => void;
+    /** Object store for the tarball (`blob_store=s3`): uploaded once per run, jobs fetch it. */
+    blobs?: BlobBucket;
   } = {},
 ): RepoSource {
   const url = o.cloneUrl ?? ((owner, repo) => `https://github.com/${owner}/${repo}.git`);
@@ -417,7 +427,7 @@ export function gitRepoSource(
       release();
     }
   };
-  const shared = sharedCheckout(doCheckout, {
+  const shared = sharedCheckout(o.blobs ? withBlobCheckout(doCheckout, o.blobs) : doCheckout, {
     keepMax: cfg.keepMax,
     keepMaxBytes: cfg.keepMaxBytes,
   });
@@ -830,6 +840,31 @@ type ShadowSeed = {
 };
 
 /** Builds the runner for the scheduler. Deterministic plan problems are infra_error with a reason. */
+/**
+ * Registers what must never reach a job log when the blob store is a bucket (#911): the bucket
+ * credential from the environment (never given to a sandbox, registered all the same) and a
+ * presigned checkout URL with its signature (a short-lived capability).
+ */
+export function registerBlobSecrets(
+  registry: SecretRegistry,
+  repoTarball: RepoTarball | RemoteTarball | undefined,
+  env: Record<string, string | undefined>,
+): void {
+  for (const n of ["TURNTABLE_BLOB_S3_ACCESS_KEY_ID", "TURNTABLE_BLOB_S3_SECRET_ACCESS_KEY"]) {
+    const v = env[n];
+    if (v) registry.register(v);
+  }
+  if (repoTarball && "url" in repoTarball) {
+    if (typeof repoTarball.url === "string") registerBlobUrl(registry, repoTarball.url);
+  }
+}
+
+function registerBlobUrl(registry: SecretRegistry, url: string): void {
+  registry.register(url);
+  const sig = new URL(url).searchParams.get("X-Amz-Signature");
+  if (sig) registry.register(sig);
+}
+
 export function createActRunner(o: ActRunnerOptions): AttemptRunner {
   // Attempts whose sandbox has been handed to `executeJob`, which destroys it however it ends.
   const handedOff = new Set<string>();
@@ -892,7 +927,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
   const run = async (
     ctx: AttemptContext,
     plan: JobPlan,
-    repoTarball: RepoTarball | undefined,
+    repoTarball: RepoTarball | RemoteTarball | undefined,
     githubToken?: string,
     secrets: readonly string[] = [],
     oidc?: { requestUrl: string; requestToken: string },
@@ -907,6 +942,22 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
     }
     // Values that must never reach the job log: act echoes env and URLs when it is verbose.
     for (const v of secrets) registry.register(v);
+    // The bucket credential (#911) is never given to a sandbox; it is registered all the same, so
+    // it is redacted from any log line it somehow reached.
+    registerBlobSecrets(registry, repoTarball, process.env);
+    if (repoTarball && "url" in repoTarball) {
+      // The URL is minted just before the download; register it then, and say when the job fell
+      // back to the server (the egress saving is lost for it).
+      const inner = repoTarball;
+      repoTarball = {
+        ...inner,
+        onMint: (u) => registerBlobUrl(registry, u),
+        onFallback: (why) =>
+          console.warn(
+            `checkout bucket download failed for run ${ctx.run.id} job ${ctx.job.jobKey}; delivering from the server: ${why.slice(0, 200)}`,
+          ),
+      };
+    }
     // An adopted attempt behind the proxy (#787): the proxy URL's password is still in the job's
     // environment, and this controller's registry has not seen it (the first one registered it
     // when it created the sandbox).
@@ -1768,7 +1819,10 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
                   : {}),
               })
             : plan,
-          checkout.tarball,
+          // The bucket's presigned URL replaces the bytes only for a sandbox that can reach it.
+          (checkout.remote && egressForRun(ctx.run.plan, o.egress) === "open"
+            ? checkout.remote()
+            : undefined) ?? checkout.tarball,
           githubToken,
           [...(jobCache ? [jobCache.secret] : []), ...(jobArtifacts ? [jobArtifacts.token] : [])],
           oidcVars,

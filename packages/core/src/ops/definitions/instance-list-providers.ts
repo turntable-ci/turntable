@@ -2,13 +2,14 @@ import { z } from "zod";
 import { createSettingsRuntime, resolveSetting } from "../../settings/resolve";
 import {
   providerDaytonaCpuLimitSetting,
+  providerDaytonaCreateConcurrencySetting,
   providerDaytonaMaxLiveSetting,
   settingsRegistry,
 } from "../../settings/definitions";
 import { defineOp } from "../define";
 
 const limit = z.object({
-  name: z.enum(["max_live", "cpu_limit"]),
+  name: z.enum(["max_live", "cpu_limit", "create_concurrency"]),
   setting_key: z.string().describe("The instance setting that holds it, editable when not locked."),
   value: z.int(),
   source: z.enum(["env", "toml", "db", "default"]),
@@ -85,6 +86,7 @@ const LIMITS = {
   daytona: [
     { name: "max_live", def: providerDaytonaMaxLiveSetting },
     { name: "cpu_limit", def: providerDaytonaCpuLimitSetting },
+    { name: "create_concurrency", def: providerDaytonaCreateConcurrencySetting },
   ],
 } as const;
 

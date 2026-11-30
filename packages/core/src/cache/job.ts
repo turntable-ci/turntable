@@ -42,6 +42,7 @@ export function jobCacheProvider(db: Db, service: CacheService): JobCacheProvide
       attemptId: req.attemptId,
       own,
       releaseRestore,
+      egress: req.egress,
     });
     return {
       url: service.urlFor(token),

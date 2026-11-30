@@ -21,11 +21,13 @@ import { mcpTools } from "../src/ops/mcp";
 import { DrainState, Scheduler, type AttemptRunner } from "../src/scheduler";
 import {
   providerDaytonaCpuLimitSetting,
+  providerDaytonaCreateConcurrencySetting,
   providerDaytonaMaxLiveSetting,
   schedulerGlobalCapSetting,
   schedulerOrgCapSetting,
   settingsRegistry,
 } from "../src/settings/definitions";
+import { LiveLimits } from "../src/scheduler/live-limits";
 import { createSettingsRuntime, resolveSetting } from "../src/settings/resolve";
 
 let db: Db;
@@ -240,6 +242,25 @@ describe("surfaces and audit", () => {
     expect((await setKey("provider_daytona_max_live", 501)).ok).toBe(false);
     expect((await setKey("provider_daytona_max_live", 50)).ok).toBe(true);
     expect((await setKey("provider_daytona_cpu_limit", "many")).ok).toBe(false);
+  });
+
+  test("provider_daytona_create_concurrency is 1 to 64, default 8, live and lockable (#834)", async () => {
+    const key = providerDaytonaCreateConcurrencySetting.key;
+    expect((await resolveSetting(createSettingsRuntime(settingsRegistry, {}), db, key)).value).toBe(
+      8,
+    );
+    expect((await setKey(key, 0)).ok).toBe(false);
+    expect((await setKey(key, 65)).ok).toBe(false);
+    expect((await setKey(key, 12)).ok).toBe(true);
+    expect((await new LiveLimits(db).read()).daytona.createConcurrency).toBe(12);
+    const env = createSettingsRuntime(settingsRegistry, {
+      TURNTABLE_DAYTONA_CREATE_CONCURRENCY: "3",
+    });
+    expect(await resolveSetting(env, db, key)).toMatchObject({ value: 3, locked: true });
+    const doc = createSettingsRuntime(settingsRegistry, {
+      TURNTABLE_PROVIDER_CONFIG_JSON: JSON.stringify({ createConcurrency: 5 }),
+    });
+    expect((await resolveSetting(doc, db, key)).value).toBe(5);
   });
 });
 

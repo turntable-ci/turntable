@@ -312,6 +312,22 @@ describe.skipIf(onPostgres)("the CLI waits for another connection's write lock",
     return { out, err, code, ms: Date.now() - started };
   };
 
+  // The child may briefly hold a SHARED lock while it waits to switch the journal mode. COMMIT then
+  // needs an EXCLUSIVE lock and SQLite reports SQLITE_BUSY at once (a lock-order conflict skips the
+  // busy handler), so retry for a bounded time; the child backs off and releases its lock.
+  const commitWithRetry = (db: { run: (sql: string) => unknown }): void => {
+    const deadline = Date.now() + 10_000;
+    for (;;) {
+      try {
+        db.run("COMMIT");
+        return;
+      } catch (e) {
+        if (Date.now() > deadline || !/database is locked|SQLITE_BUSY/i.test(String(e))) throw e;
+        Bun.sleepSync(20);
+      }
+    }
+  };
+
   test(
     "a fresh file another connection holds a write lock on (WAL switch): the CLI waits and succeeds",
     { timeout: 30_000 },
@@ -329,7 +345,7 @@ describe.skipIf(onPostgres)("the CLI waits for another connection's write lock",
             holder.run("BEGIN IMMEDIATE");
             holder.run("INSERT INTO held VALUES (1)");
           },
-          () => holder.run("COMMIT"),
+          () => commitWithRetry(holder),
         );
         if (r.code !== 0) throw new Error(`token create exited ${r.code}\nstderr: ${r.err}`);
         expect(r.out.trim()).toMatch(/^tt_[A-Za-z0-9_-]{43}$/);

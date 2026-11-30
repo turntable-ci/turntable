@@ -8,7 +8,12 @@ import {
   MAX_REQUIRED_APPROVALS,
 } from "../approvals/policy-setting";
 import { readFileSync } from "node:fs";
-import { DEFAULT_ORG_CPU_LIMIT, HARD_MAX_LIVE } from "@turntable/provider-daytona";
+import {
+  DEFAULT_CREATE_CONCURRENCY,
+  DEFAULT_ORG_CPU_LIMIT,
+  HARD_MAX_LIVE,
+  MAX_CREATE_CONCURRENCY,
+} from "@turntable/provider-daytona";
 import { refuseLabelMap } from "../scheduler/sandbox-size";
 import { FULL_HISTORY_FACTOR } from "../run/git-fetch";
 import { createSettingsRegistry, defineSetting, type SettingDef } from "./define";
@@ -748,6 +753,7 @@ function providerConfigNumber(raw: string, pick: (c: Record<string, unknown>) =>
 }
 
 const pickMaxLive = (c: Record<string, unknown>): unknown => c.maxLive;
+const pickCreateConcurrency = (c: Record<string, unknown>): unknown => c.createConcurrency;
 const pickCpuLimit = (c: Record<string, unknown>): unknown => {
   const o = c.ownerCiPreflight;
   return typeof o === "object" && o !== null ? (o as Record<string, unknown>).cpuLimit : undefined;
@@ -795,6 +801,27 @@ export const providerDaytonaCpuLimitSetting = defineSetting({
   envDocument: true,
   envParse: (raw) => (/^\d+$/.test(raw) ? Number(raw) : providerConfigNumber(raw, pickCpuLimit)),
   toml: "provider.daytona.cpu_limit",
+});
+
+export const providerDaytonaCreateConcurrencySetting = defineSetting({
+  key: "provider_daytona_create_concurrency",
+  scope: "instance",
+  type: z.int().min(1).max(MAX_CREATE_CONCURRENCY),
+  default: DEFAULT_CREATE_CONCURRENCY,
+  role: "instance_admin",
+  instanceAdminOnly: true,
+  mcpEditable: false,
+  mcpReason: "it decides how many sandbox create calls the instance sends to the provider at once",
+  description: `Most Daytona sandbox creates in flight at once (1 to ${MAX_CREATE_CONCURRENCY}). A create waiting on capacity holds no slot: only the create call and the sandbox setup do. Read at every create: lowering it never stops a running create. \`createConcurrency\` in the provider config (\`TURNTABLE_PROVIDER_CONFIG\`, \`TURNTABLE_PROVIDER_CONFIG_JSON\`) or \`TURNTABLE_DAYTONA_CREATE_CONCURRENCY\` locks it.`,
+  env: [
+    "TURNTABLE_DAYTONA_CREATE_CONCURRENCY",
+    "TURNTABLE_PROVIDER_CONFIG_JSON",
+    "TURNTABLE_PROVIDER_CONFIG",
+  ],
+  envDocument: true,
+  envParse: (raw) =>
+    /^\d+$/.test(raw) ? Number(raw) : providerConfigNumber(raw, pickCreateConcurrency),
+  toml: "provider.daytona.create_concurrency",
 });
 
 /** The shipped registry. */
@@ -932,6 +959,7 @@ export const settingsRegistry = createSettingsRegistry([
   schedulerOrgCapSetting,
   providerDaytonaMaxLiveSetting,
   providerDaytonaCpuLimitSetting,
+  providerDaytonaCreateConcurrencySetting,
   sessionIdleHoursSetting,
   sessionAbsoluteDaysSetting,
   selfServeOrgsSetting,
