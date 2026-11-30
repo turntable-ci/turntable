@@ -8,7 +8,8 @@ const when = (ms: number): string => new Date(ms).toISOString().replace("T", " "
 
 /** The network state and the recent degraded windows. Presentational, so a test can render it. */
 export function NetworkView({ status }: { status: NetworkStatus }) {
-  const degraded = status.state === "degraded";
+  const gaveUp = status.state === "gave_up";
+  const degraded = status.state === "degraded" || gaveUp;
   return (
     <section
       aria-label="Network"
@@ -16,11 +17,13 @@ export function NetworkView({ status }: { status: NetworkStatus }) {
       className={`border-b px-4 py-2 text-xs ${degraded ? "border-st-failure/40 bg-st-failure-bg text-st-failure" : "border-line text-dim"}`}
     >
       <p role="status">
-        {degraded
-          ? `Network degraded since ${status.since ? when(status.since) : "boot"} UTC: no new attempt starts and check posts wait.`
-          : status.state === "unknown"
-            ? "Network state unknown: this server has not run a probe."
-            : "Network healthy."}
+        {gaveUp
+          ? `Network still failing since ${status.since ? when(status.since) : "boot"} UTC: gave up waiting, new attempts start again but may fail.`
+          : degraded
+            ? `Network degraded since ${status.since ? when(status.since) : "boot"} UTC: no new attempt starts and check posts wait.`
+            : status.state === "unknown"
+              ? "Network state unknown: this server has not run a probe."
+              : "Network healthy."}
       </p>
       {status.targets.length > 0 ? (
         <ul aria-label="Last probe" className="mt-1 flex flex-wrap gap-x-4 font-mono">
