@@ -695,11 +695,26 @@ export class CheckReporter {
       const found = await this.#retry("find check run", () =>
         this.#o.api.findByExternalId(token, repo, sha, name, attemptId),
       );
-      if (found !== undefined) {
-        await this.#retry("update check run", () => this.#o.api.update(token, repo, found, body));
-        return found;
-      }
-      return this.#retry("create check run", () => this.#o.api.create(token, repo, body));
+      // GitHub refuses a malformed annotation with 422: retry once without them.
+      const send = async (b: CheckRunBody): Promise<string> => {
+        const go = (x: CheckRunBody): Promise<string> =>
+          found !== undefined
+            ? this.#retry("update check run", () => this.#o.api.update(token, repo, found, x)).then(
+                () => found,
+              )
+            : this.#retry("create check run", () => this.#o.api.create(token, repo, x));
+        try {
+          return await go(b);
+        } catch (err) {
+          if (!(err instanceof CheckRunsError && err.status === 422 && b.output?.annotations)) {
+            throw err;
+          }
+          this.#log(`annotations for ${attemptId} refused (${msg(err)}); posting without them`);
+          const { annotations: _dropped, ...output } = b.output;
+          return go({ ...b, output });
+        }
+      };
+      return send(body);
     });
   }
 

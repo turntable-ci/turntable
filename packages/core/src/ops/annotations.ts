@@ -23,7 +23,7 @@ export const MAX_ANNOTATIONS = 50;
 const SCAN_BYTES = 1024 * 1024;
 const MESSAGE_CHARS = 1000;
 
-const LINE = /^\s*::(error|warning|notice)(?: ([^\n]*?))?::(.*)$/;
+const LINE = /^::(error|warning|notice)(?: ([^\n]*?))?::(.*)$/;
 
 /** GitHub's escapes in a command's data and properties. */
 function unescape(s: string, prop: boolean): string {

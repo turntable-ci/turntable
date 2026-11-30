@@ -112,3 +112,17 @@ test("registering thousands of add-mask values stays within a time budget", () =
   for (let i = 0; i < 50; i++) redactString("a line of ordinary output\n", reg);
   expect(Date.now() - t).toBeLessThan(5000);
 });
+
+test("command lines are only recognised at the start of a line", () => {
+  const secret = ["svc", "p@ss-9876"].join(":");
+  const text = `::error::real\n  ::error::${esc(secret)}\n`;
+  const a = parseAnnotations(text);
+  expect(a.map((x) => x.message)).toEqual(["real"]);
+});
+
+test("a short escaped add-mask form made only of escapes is not registered", () => {
+  const reg = new SecretRegistry({ warn: () => {} });
+  reg.registerMasked("%%");
+  reg.registerMasked("%");
+  expect(redactString("100%25 and %25%25 done", reg)).toBe("100%25 and %25%25 done");
+});

@@ -60,7 +60,7 @@ export class SecretRegistry {
   registerMasked(value: string): void {
     if (value.length >= MIN_SECRET_LENGTH) this.register(value);
     for (const form of [escapeCommandData(value), escapeCommandProperty(value)]) {
-      if (form !== value && !this.#forms.has(form)) this.#add(form);
+      if (form !== value && escapedFormOk(form) && !this.#forms.has(form)) this.#add(form);
     }
   }
 
@@ -115,4 +115,12 @@ function escapeCommandData(v: string): string {
 /** The same for a command property (`title=`, `file=`), which also escapes `:` and `,`. */
 function escapeCommandProperty(v: string): string {
   return escapeCommandData(v).replaceAll(":", "%3A").replaceAll(",", "%2C");
+}
+
+/**
+ * A short escaped form is only safe to redact when it is not just escape sequences (`%25`, `%0A`
+ * would blank every such sequence in the log): it must be long enough or hold other content.
+ */
+function escapedFormOk(form: string): boolean {
+  return form.length >= MIN_SECRET_LENGTH || form.replace(/%(?:25|0A|0D|3A|2C)/g, "") !== "";
 }

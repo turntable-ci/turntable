@@ -304,6 +304,11 @@ export async function executeJob(
       } else {
         // Fail safe: act still masks the plain value in output, but stop storing command lines
         // (their escaped forms are no longer covered) for the rest of the job.
+        if (!maskCapped && !replay) {
+          log.push(
+            "[turntable] too many ::add-mask:: values; workflow commands are no longer logged\n",
+          );
+        }
         maskCapped = true;
       }
     }
