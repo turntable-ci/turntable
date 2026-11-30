@@ -8,8 +8,11 @@ import {
   createAttempt,
   createJob,
   type Db,
+  usageCacheStats,
   NO_QUOTAS,
   sandboxSeconds,
+  sandboxSpans,
+  spanMs,
   setOrgQuotas,
   spanRowsQuery,
 } from "../src/db";
@@ -29,17 +32,24 @@ beforeEach(async () => {
 });
 
 describe("sandbox-span query at hosted size", () => {
-  // 200k attempts over 30 days (6.7k a day); 24 h window.
+  // The hosted shape (#891): one org, 200k attempts over 30 days, but 40% of them in the last 48 h
+  // (many jobs, long error_class text, a mix of states), the rest finished history outside it.
   const TOTAL = 200_000;
+  const RECENT = 80_000;
+  const LONG = "infra: ".padEnd(600, "provider capacity exhausted; ");
   const W = { from: NOW - DAY, to: NOW, now: NOW };
 
   async function fill(): Promise<void> {
     const att = (await createAttempt(db, a.scope, { jobId: a.jobId, provider: "test" }))!;
     const [tpl] = await db.orm.select().from(s.jobAttempts).where(eq(s.jobAttempts.id, att.id));
-    const gap = (30 * DAY) / TOTAL;
+    const gapRecent = (2 * DAY) / RECENT;
+    const gapOld = (28 * DAY) / (TOTAL - RECENT);
+    const at = (n: number): number =>
+      Math.floor(n < RECENT ? NOW - n * gapRecent : NOW - 2 * DAY - (n - RECENT) * gapOld);
     for (let i = 0; i < TOTAL; i += 1000) {
       const rows = Array.from({ length: Math.min(1000, TOTAL - i) }, (_, k) => {
-        const created = Math.floor(NOW - (i + k) * gap);
+        const n = i + k;
+        const created = at(n);
         return {
           ...tpl!,
           id: `big${(i + k).toString().padStart(8, "0")}`,
@@ -48,6 +58,7 @@ describe("sandbox-span query at hosted size", () => {
           sandboxDestroyedAt: created + 5 * MIN,
           finishedAt: created + 5 * MIN,
           state: "success" as const,
+          errorClass: n % 3 === 0 ? `${LONG}${n}` : null,
           sandboxTtlSeconds: null,
         };
       });
@@ -91,10 +102,58 @@ describe("sandbox-span query at hosted size", () => {
     const out = await sandboxSeconds(db, { orgId: a.orgId }, W);
     const ms = performance.now() - t0;
     // 6667 attempts a day, 5 minutes each, created inside the last 24 h or ending inside it.
-    expect(out.seconds / 60).toBeGreaterThan(30_000);
-    expect(out.seconds / 60).toBeLessThan(35_000);
+    // 40k attempts a day, 5 minutes each, created inside the last 24 h or ending inside it.
+    expect(out.seconds / 60).toBeGreaterThan(190_000);
+    expect(out.seconds / 60).toBeLessThan(210_000);
     expect(ms).toBeLessThan(50);
+    // The SQL sum is the JS span arithmetic (usage.ts), not a second definition.
+    const spans = await sandboxSpans(db, { orgId: a.orgId }, W);
+    expect(out.seconds).toBe(Math.round(spanMs(spans, W.from, W.to)) / 1000);
   }, 120_000);
+});
+
+describe("the SQL sum matches the span arithmetic on every shape", () => {
+  test("destroyed, finished, running, ttl-capped, lost and clipped attempts", async () => {
+    const att = (await createAttempt(db, a.scope, { jobId: a.jobId, provider: "test" }))!;
+    const [tpl] = await db.orm.select().from(s.jobAttempts).where(eq(s.jobAttempts.id, att.id));
+    const W = { from: NOW - DAY, to: NOW, now: NOW };
+    type Shape = Partial<typeof s.jobAttempts.$inferInsert>;
+    const shapes: Shape[] = [
+      { sandboxCreatedAt: NOW - 3 * H, sandboxDestroyedAt: NOW - 2 * H, state: "success" },
+      { sandboxCreatedAt: NOW - 3 * H, finishedAt: NOW - 150 * MIN, state: "failure" },
+      { sandboxCreatedAt: NOW - 3 * H, finishedAt: null, state: "running" },
+      { sandboxCreatedAt: NOW - 3 * H, finishedAt: null, state: "running", sandboxTtlSeconds: 600 },
+      { sandboxCreatedAt: NOW - 3 * H, finishedAt: null, state: "queued" },
+      { sandboxCreatedAt: NOW - 25 * H, sandboxDestroyedAt: NOW - 23 * H, state: "success" },
+      { sandboxCreatedAt: NOW - 30 * H, sandboxDestroyedAt: NOW - 29 * H, state: "success" },
+      { sandboxCreatedAt: NOW - 2 * H, sandboxDestroyedAt: NOW - 3 * H, state: "success" },
+      {
+        sandboxCreatedAt: NOW - 5 * H,
+        finishedAt: NOW - H,
+        sandboxTtlSeconds: 1800,
+        state: "success",
+      },
+    ];
+    await db.orm.insert(s.jobAttempts).values(
+      shapes.map((x, i) => ({
+        ...tpl!,
+        id: `shape${i}`,
+        attempt: 500 + i,
+        sandboxDestroyedAt: null,
+        finishedAt: null,
+        sandboxTtlSeconds: null,
+        ...x,
+      })),
+    );
+    const spans = await sandboxSpans(db, { orgId: a.orgId }, W);
+    const out = await sandboxSeconds(db, { orgId: a.orgId }, W);
+    expect(out.seconds).toBe(Math.round(spanMs(spans, W.from, W.to)) / 1000);
+    expect(out.seconds).toBeGreaterThan(0);
+    expect(out.estimated).toBe(
+      spans.filter((sp) => !sp.confirmed && spanMs([sp], W.from, W.to) > 0).length,
+    );
+    expect(out.estimated).toBe(2);
+  });
 });
 
 describe("the usage cache is shared across claim transactions", () => {
@@ -114,6 +173,7 @@ describe("the usage cache is shared across claim transactions", () => {
       })
       .where(eq(s.jobAttempts.id, att.id));
     expect((await read(NOW + 1_000)).sandboxMinutesLastDay).toBe(0); // cache hit
+    expect(usageCacheStats.hit).toBeGreaterThan(0);
     expect((await read(NOW + 6_000)).sandboxMinutesLastDay).toBe(30); // expired
   });
 });
