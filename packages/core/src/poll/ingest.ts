@@ -28,6 +28,7 @@ import {
   clearPollMarker,
   markPollSkipped,
   pollMarkedAt,
+  pollMarkerEvent,
   pollSeen,
   type Superseded,
   ensureLocalTenant,
@@ -81,7 +82,9 @@ export type Candidate = {
   /** For a pull request: the PR object's facts for `github.event.pull_request` (data only). */
   pr?: PullRequest;
   /** The activity type of a draft transition seen at an already handled head (#633). */
-  action?: "ready_for_review" | "converted_to_draft";
+  action?: "ready_for_review" | "converted_to_draft" | "labeled" | "unlabeled";
+  /** For a `labeled` / `unlabeled` action: the key of the label set seen (one run per head and set). */
+  labelKey?: string;
   /** Forge facts for the trust decision, re-fetched at ingest. */
   sameRepo?: boolean;
   permission?: ForgePermission | "unknown";
@@ -197,17 +200,80 @@ const draftMarker = (cfg: PollRepoConfig, pr: PullRequest, draft: boolean) => ({
   sha: pr.headSha,
 });
 
+type PrAction = "ready_for_review" | "converted_to_draft" | "labeled" | "unlabeled";
+
+const LABELS_CURRENT = "pr-labels-current:";
+
+/** The sorted, distinct label names of a PR, and the short key that names that set. */
+function labelSet(pr: PullRequest): { names: string[]; key: string } {
+  const names = [...new Set(pr.labels)].sort();
+  const key = createHash("sha256").update(JSON.stringify(names)).digest("hex").slice(0, 16);
+  return { names, key };
+}
+
+/**
+ * A bounded form of a label set for the rolling marker: `poll_seen.event` is in a primary key, so
+ * raw names could overflow a Postgres btree row. 8 hex chars per label, at most 150 labels.
+ */
+function labelHashes(names: string[]): string[] {
+  return names
+    .map((n) => createHash("sha256").update(n).digest("hex").slice(0, 8))
+    .sort()
+    .slice(0, 150);
+}
+
+/** Whether a workflow's text reads the PR's labels (the trigger then ignores `types` for a label change). */
+const readsLabels = (yaml: string): boolean =>
+  /github\.event\.(pull_request\.labels|label)\b/.test(yaml);
+
+const labelKeyMarker = (cfg: PollRepoConfig, pr: PullRequest, key: string) => ({
+  repo: cfg.repo,
+  workflowPath: cfg.workflow,
+  event: `pr-labels:${key}`,
+  sha: pr.headSha,
+});
+
+/**
+ * Records the label set a PR head was last judged with: a permanent per-set marker (so toggling
+ * back to a set that already ran does not run it again) and one rolling marker holding the set
+ * itself (so the next change can be told `labeled` from `unlabeled`). Allowlist mode only.
+ */
+async function markLabelState(
+  deps: IngestDeps,
+  cfg: PollRepoConfig,
+  scope: Scope,
+  pr: PullRequest,
+  now: number,
+): Promise<void> {
+  if (cfg.prMode !== "allowlist") return;
+  const { names, key } = labelSet(pr);
+  await markPollSkipped(deps.db, scope, { ...labelKeyMarker(cfg, pr, key), now });
+  const cur = {
+    repo: cfg.repo,
+    workflowPath: cfg.workflow,
+    sha: pr.headSha,
+  };
+  const old = await pollMarkerEvent(deps.db, scope, { ...cur, prefix: LABELS_CURRENT });
+  const event = `${LABELS_CURRENT}${labelHashes(names).join(",")}`;
+  if (old === event) return;
+  if (old !== undefined) await clearPollMarker(deps.db, scope, { ...cur, event: old });
+  await markPollSkipped(deps.db, scope, { ...cur, event, now });
+}
+
 /**
  * Whether the poller is done with this PR head. A head already handled is seen, except when its
- * draft flag is now the opposite of the state it was ingested in: that is a ready_for_review or
- * converted_to_draft, run once per head (the workflow's `types` decide, at plan time).
+ * draft flag is now the opposite of the state it was ingested in (a ready_for_review or
+ * converted_to_draft), or, in allowlist mode, its label set is one not yet judged at this head (a
+ * labeled or unlabeled, #838). Each runs once per head (and label set); the workflow's `types`
+ * decide, at plan time.
  */
 async function prHandled(
   deps: IngestDeps,
   cfg: PollRepoConfig,
   scope: Scope,
   pr: PullRequest,
-): Promise<{ seen: boolean; action?: "ready_for_review" | "converted_to_draft" }> {
+  now: number,
+): Promise<{ seen: boolean; action?: PrAction; labelKey?: string }> {
   const plain = {
     repo: cfg.repo,
     workflowPath: cfg.workflow,
@@ -215,16 +281,37 @@ async function prHandled(
     sha: pr.headSha,
   };
   if (!(await pollSeen(deps.db, scope, plain))) return { seen: false };
-  const now = pr.draft === true;
+  const draft = pr.draft === true;
   if (
-    !(await pollSeen(deps.db, scope, draftMarker(cfg, pr, !now))) ||
-    (await pollSeen(deps.db, scope, draftMarker(cfg, pr, now)))
+    (await pollSeen(deps.db, scope, draftMarker(cfg, pr, !draft))) &&
+    !(await pollSeen(deps.db, scope, draftMarker(cfg, pr, draft)))
   ) {
+    const action = draft ? "converted_to_draft" : "ready_for_review";
+    if (!(await pollSeen(deps.db, scope, { ...plain, event: `pull_request:${action}` }))) {
+      return { seen: false, action };
+    }
+  }
+  if (cfg.prMode !== "allowlist") return { seen: true };
+  const { names, key } = labelSet(pr);
+  if (await pollSeen(deps.db, scope, labelKeyMarker(cfg, pr, key))) {
+    // Keep the rolling baseline on the set now shown, so the next change is diffed against it.
+    await markLabelState(deps, cfg, scope, pr, now);
     return { seen: true };
   }
-  const action = now ? "converted_to_draft" : "ready_for_review";
-  const seen = await pollSeen(deps.db, scope, { ...plain, event: `pull_request:${action}` });
-  return seen ? { seen: true } : { seen: false, action };
+  const prev = await pollMarkerEvent(deps.db, scope, {
+    repo: cfg.repo,
+    workflowPath: cfg.workflow,
+    sha: pr.headSha,
+    prefix: LABELS_CURRENT,
+  });
+  if (prev === undefined) {
+    // A head handled before labels were tracked: take its labels as the baseline, no run.
+    await markLabelState(deps, cfg, scope, pr, now);
+    return { seen: true };
+  }
+  const before = prev.slice(LABELS_CURRENT.length).split(",");
+  const action = labelHashes(names).some((h) => !before.includes(h)) ? "labeled" : "unlabeled";
+  return { seen: false, action, labelKey: key };
 }
 
 const allowed = (cfg: Pick<PollRepoConfig, "authors">, login: string | null): boolean =>
@@ -1283,7 +1370,7 @@ async function pollRepoInner(
     let budget = cfg.maxNewPrsPerPoll;
     let taken = 0;
     for (const pr of await openPulls()) {
-      const handled = await prHandled(deps, cfg, scope, pr);
+      const handled = await prHandled(deps, cfg, scope, pr, now);
       if (handled.seen) continue;
       if (lower(pr.baseRepo) !== lower(repo)) {
         result.refused.push({
@@ -1333,6 +1420,7 @@ async function pollRepoInner(
         prNumber: pr.number,
         pr,
         ...(handled.action ? { action: handled.action } : {}),
+        ...(handled.labelKey ? { labelKey: handled.labelKey } : {}),
         baseRef: pr.baseRef,
         ...(pr.baseSha ? { baseSha: pr.baseSha } : {}),
         sameRepo,
@@ -1345,7 +1433,7 @@ async function pollRepoInner(
   if (cfg.prMode === "allowlist") {
     for (const pr of await openPulls()) {
       // Already handled: no API call at all.
-      const handled = await prHandled(deps, cfg, scope, pr);
+      const handled = await prHandled(deps, cfg, scope, pr, now);
       if (handled.seen) continue;
       let verdict = gatePullRequestOpener(cfg, pr);
       let message = pr.title;
@@ -1370,6 +1458,7 @@ async function pollRepoInner(
         prNumber: pr.number,
         pr,
         ...(handled.action ? { action: handled.action } : {}),
+        ...(handled.labelKey ? { labelKey: handled.labelKey } : {}),
         baseRef: pr.baseRef,
         ...(pr.baseSha ? { baseSha: pr.baseSha } : {}),
         sameRepo: true,
@@ -1404,7 +1493,7 @@ async function pollRepoInner(
           : c.pushBranch !== undefined
             ? `branch:${c.pushBranch}`
             : c.action
-              ? `${c.event}:${c.action}`
+              ? `${c.event}:${c.action}${c.labelKey ? `:${c.labelKey}` : ""}`
               : c.event;
     const key = { repo, workflowPath: cfg.workflow, event: seenEvent, sha: c.sha };
     if (await pollSeen(deps.db, scope, key)) continue;
@@ -1495,17 +1584,30 @@ async function pollRepoInner(
       const localFiles = /uses:\s*['"]?\.\.?\//.test(yaml)
         ? await fetchLocalActions(deps.github, repo, c.sha, yaml)
         : new Map<string, string>();
-      wp = planWorkflow(yaml, event, {
-        readFile: (p) => {
-          assertRepoRelative(p);
-          return localFiles.get(p);
-        },
-        github: githubExtra,
-        vars: cfg.vars ?? {},
-        ...(cfg.splits ? { splits: cfg.splits } : {}),
-        ...(shardFiles ? { shardChangedFiles: shardFiles } : {}),
-        ...(changedSource ? { changedSource } : {}),
-      });
+      const planWith = (ev: WorkflowEvent) =>
+        planWorkflow(yaml, ev, {
+          readFile: (p) => {
+            assertRepoRelative(p);
+            return localFiles.get(p);
+          },
+          github: githubExtra,
+          vars: cfg.vars ?? {},
+          ...(cfg.splits ? { splits: cfg.splits } : {}),
+          ...(shardFiles ? { shardChangedFiles: shardFiles } : {}),
+          ...(changedSource ? { changedSource } : {}),
+        });
+      wp = planWith(event);
+      // A workflow whose jobs read the labels runs on a label change even when `types` omits
+      // labeled/unlabeled (#838); branch and path filters still apply.
+      if (
+        !wp.trigger.matched &&
+        (c.action === "labeled" || c.action === "unlabeled") &&
+        wp.trigger.reason.startsWith("activity type") &&
+        readsLabels(yaml)
+      ) {
+        const { action: _action, ...noAction } = event;
+        wp = planWith(noAction);
+      }
     } catch (err) {
       const reason = `plan rejected: ${err instanceof Error ? err.message : String(err)}`;
       await markPollSkipped(deps.db, scope, { ...key, now });
@@ -1515,11 +1617,13 @@ async function pollRepoInner(
     if (!wp.trigger.matched) {
       // Deterministic for this sha: remember it so the compare call is not repeated.
       await markPollSkipped(deps.db, scope, { ...key, now });
-      if (c.pr)
+      if (c.pr) {
         await markPollSkipped(deps.db, scope, {
           ...draftMarker(cfg, c.pr, c.pr.draft === true),
           now,
         });
+        await markLabelState(deps, cfg, scope, c.pr, now);
+      }
       result.refused.push({ what, reason: `not triggered: ${wp.trigger.reason}` });
       log(`poll ${repo}: ${what} not triggered (${wp.trigger.reason})`);
       continue;
@@ -1676,6 +1780,7 @@ async function pollRepoInner(
         ...draftMarker(cfg, c.pr, c.pr.draft === true),
         now,
       });
+      await markLabelState(deps, cfg, scope, c.pr, now);
     }
     if (created) {
       result.created.push(created.run.id);
