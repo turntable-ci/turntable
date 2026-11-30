@@ -361,10 +361,22 @@ await Bun.sleep(600_000);`,
     const reader = p.stdout.getReader();
     const first = await reader.read();
     const pid = Number(new TextDecoder().decode(first.value).trim().split("\n")[0]);
-    // A loaded machine can take a long while to boot the child; wait for it, never kill early.
-    await Promise.race([hit, Bun.sleep(90_000)]);
+    // A loaded machine can take a long while to boot the child; give it up to 90 s to reach the server.
+    const reachedServer = await Promise.race([
+      hit.then(() => true),
+      Bun.sleep(90_000).then(() => false),
+    ]);
     p.kill("SIGKILL");
     await p.exited;
+    if (!reachedServer) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {}
+      void stall.stop(true);
+      throw new Error(
+        "the child never reached the server within 90 s, so the orphan check did not run",
+      );
+    }
     expect(Number.isInteger(pid) && pid > 1).toBe(true);
     const alive = (): boolean => {
       try {
