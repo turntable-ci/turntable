@@ -584,6 +584,22 @@ describe("npm: the artifact, not a file name", () => {
     expect(npmPut).toEqual([]);
   });
 
+  test("a dry run resolves an auto dist-tag from the version", async () => {
+    attest.setPublishTarget(
+      a.orgId,
+      a.projectId,
+      "npm",
+      { ...NPM_TARGET, tag: "auto" } as PublishTarget,
+      0,
+    );
+    const { result } = await release(goodSigs(), { dry: true });
+    expect(result.plan!.targets[1]).toMatchObject({
+      kind: "npm",
+      version: "1.0.0",
+      dist_tag: "latest",
+    });
+  });
+
   test("the old meaning (the tarball file's own name) still works", async () => {
     attest.setPublishTarget(
       a.orgId,
