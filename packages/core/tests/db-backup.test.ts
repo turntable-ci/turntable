@@ -365,8 +365,8 @@ sqliteOnly("the backup worker (#310)", () => {
   test("the main thread stays responsive and healthz answers while the copy is held over 1 s", async () => {
     const server = Bun.serve({ port: 0, fetch: () => new Response("ok") });
     // No tight wall-clock bound: a loaded CI box can stall the main thread for hundreds of ms.
-    // The proof is ordering: the health check and timer ticks complete while the worker is still
-    // held, which can only happen if the copy is not running on the main thread.
+    // The proof is the largest gap between 10 ms timer ticks, checked mid-hold and again after the
+    // copy settles: a copy and hold on the main thread would stall the loop for about 2 s.
     let ticks = 0;
     let maxGap = 0;
     let last = performance.now();
@@ -399,6 +399,7 @@ sqliteOnly("the backup worker (#310)", () => {
       // A copy and 2 s hold on the main thread would stall the 10 ms ticks for about 2 s.
       expect(maxGap).toBeLessThan(1000);
       const r = await copy;
+      expect(maxGap).toBeLessThan(1000);
       expect(performance.now() - started).toBeGreaterThan(1500);
       const out = new Database(r.path, { readonly: true });
       expect(out.query("PRAGMA quick_check").get()).toEqual({ quick_check: "ok" });
