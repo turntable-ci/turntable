@@ -1065,6 +1065,9 @@ export function listAttemptsNeedingQueuedCheck(
           isNull(s.jobAttempts.checkDismissedAt),
           eq(s.runs.local, false),
           gte(s.jobAttempts.createdAt, opts.since),
+          // A dynamic matrix placeholder is renamed when it expands (#797): its legs get their own
+          // checks, so a queued one under the template name would never be completed.
+          sql`(${s.jobs.planned} IS NULL OR ${s.jobs.planned} NOT LIKE '%"dynamicMatrix"%')`,
         ),
       )
       .orderBy(desc(s.jobAttempts.id))
