@@ -198,7 +198,7 @@ export async function startProxy(o: ProxyOptions): Promise<RunningProxy> {
     upstreamTimeoutMs: 30_000,
     ...o.limits,
   };
-  const client = o.upstream && o.tunnel ? undefined : createHttpClient();
+  const client = o.upstream && o.tunnel ? undefined : createHttpClient({ watch: false });
   const upstream: SafeFetch = o.upstream ?? client!.fetch;
   // A test that injects its own upstream and no tunnel gets no passthrough: nothing real is dialled.
   const dialTunnel = o.tunnel ?? (o.upstream ? undefined : client!.tunnel);

@@ -141,6 +141,7 @@ import {
 import { withoutRefusals } from "./settings/define";
 import { resolveSetting } from "./settings/resolve";
 import { cachedDoctor } from "./doctor/cache";
+import { runtimeHealth } from "./health/monitor";
 import { runDoctor } from "./doctor/checks";
 import { countHumanWithAnyKeyPolicy, countHumanWithoutApprover } from "./ops/setting-guard";
 import { ForwardedObserver } from "./doctor/observe";
@@ -831,6 +832,8 @@ async function serve(args: string[]): Promise<void> {
     get: (target, key) =>
       typeof key === "string" && key in cliOverrides ? cliOverrides[key] : target[key as string],
   });
+  // Event-loop lag, the outbound-call watchdog and the 60 s heartbeat line (#693).
+  runtimeHealth.start();
   const roles = resolveRoles(values.roles, { worker: values.worker, poll: values.poll });
   // The release lane applies the approval policy and nothing that depends on the server's size
   // classes: it must boot on any config the server boots on, so it skips those refusals.

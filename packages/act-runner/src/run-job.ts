@@ -124,6 +124,10 @@ export interface RunOptions {
    * exactly at it, so the caller renders only what comes after.
    */
   replayBefore?: number;
+  /** Called after every successful log read (even an empty one): the log reader's heartbeat. */
+  onLogRead?: () => void;
+  /** Called once the log has been read to its end: no further reads are due, so no lag. */
+  onLogDone?: () => void;
 }
 
 /** @deprecated The step environment lives in step-env.ts; kept for importers of the old name. */
@@ -474,6 +478,7 @@ export async function* runJob(
     );
     await opts.onExec?.({ sandboxId, execId });
     const result = yield* watchExec(provider, sandboxId, execId, opts, plan);
+    opts.onLogDone?.();
     if (plan.vars) {
       // Best effort: the sandbox is torn down after the job anyway.
       await execShort(provider, sandboxId, 'rm -f "$1"', [L.varsFile], retry).catch(() => {});
@@ -533,6 +538,7 @@ export async function* watchExec(
         pollMs,
       );
       const flag = replay ? ({ replay: true } as const) : {};
+      opts.onLogRead?.();
       if (r.cut) {
         if (!replay) {
           yield { kind: "cut", offset, omittedBytes: r.cut.omittedBytes };
@@ -607,7 +613,11 @@ export function resumeJob(
   opts: RunOptions = {},
   plan?: JobPlan,
 ): AsyncGenerator<RunEvent, JobResult> {
-  return watchExec(provider, sandboxId, execId, opts, plan);
+  return (async function* () {
+    const result = yield* watchExec(provider, sandboxId, execId, opts, plan);
+    opts.onLogDone?.();
+    return result;
+  })();
 }
 
 /** Turns the authoritative exec status plus parsed events into a verdict. */

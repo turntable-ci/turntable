@@ -152,6 +152,7 @@ import { instanceListProvidersOp } from "./definitions/instance-list-providers";
 import { instanceNetworkStatusOp, networkStatusOp } from "./definitions/network-status";
 import { instanceIngestStatusOp } from "./definitions/instance-ingest-status";
 import { instanceCacheUsageOp } from "./definitions/instance-cache-usage";
+import { instanceRuntimeHealthOp } from "./definitions/instance-runtime-health";
 import { jobCuts } from "./definitions/job-cuts";
 import { jobLog } from "./definitions/job-log";
 import { jobSteps } from "./definitions/job-steps";
@@ -258,6 +259,7 @@ export const registry = createRegistry([
   instanceListProvidersOp,
   instanceAuditListOp,
   auditListOp,
+  instanceRuntimeHealthOp,
   instanceAuditVerifyOp,
   setQuotas,
   bootstrapApprover,
