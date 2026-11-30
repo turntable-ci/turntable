@@ -150,6 +150,29 @@ describe("#733 queued checks", () => {
     expect(check?.conclusion).toBe("skipped");
   });
 
+  test("live, shadow, live flip: a newer run's queued check of another mode does not cover the old name", async () => {
+    const { api, runs } = fakeApi();
+    const a = await makeRun();
+    const r = reporter(api);
+    await r.sweepQueued();
+    await r.idle();
+    const idA = (await getAttemptCheckRunId(db, world.scope, a.attempt.id))!;
+    await setProjectChecksMode(db, world.scope, "shadow");
+    const b = await makeRun();
+    await r.sweepQueued();
+    await r.idle();
+    await setProjectChecksMode(db, world.scope, "live");
+    await setState(a.attempt.id, "cancelled", "superseded by a newer run");
+    await r.sweepQueued();
+    await r.idle();
+    expect(runs.get(idA)?.name).toBe("turntable / build");
+    expect(runs.get(idA)?.conclusion).not.toBe("neutral");
+    await setState(b.attempt.id, "cancelled", "cancelled by user");
+    await r.sweepQueued();
+    await r.idle();
+    expect(runs.get(idA)?.conclusion).not.toBe("neutral");
+  });
+
   test("a superseded run's queued check stays queued until a newer run holds a check, then is neutral", async () => {
     const { api, runs } = fakeApi();
     const a = await makeRun();

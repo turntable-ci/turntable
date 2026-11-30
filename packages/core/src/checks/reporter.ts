@@ -432,7 +432,14 @@ export class CheckReporter {
     const kind = await supersedeKind(db, run);
     if (kind === "same_sha") {
       const newer = await listNewerCheckedJobs(db, run);
-      if (!newer.some((n) => checkName(mode, n.job, checkScopeOf(n.run.plan)) === name)) return;
+      // A newer holder still queued under another mode posted a different name (a live, shadow,
+      // live flip): it does not cover this one, so this check stays queued (fails closed).
+      const covers = newer.some(
+        (n) =>
+          checkName(mode, n.job, checkScopeOf(n.run.plan)) === name &&
+          !(n.queued && n.queuedMode !== mode),
+      );
+      if (!covers) return;
     }
     const result = (
       members.length > 1

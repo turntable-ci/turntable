@@ -815,10 +815,18 @@ export async function supersedeKind(db: Db, run: Run): Promise<"none" | "same_sh
  * (#648). A check for a (sha, name) one of them holds must not be created by an older run: GitHub
  * shows the most recently created check run per name.
  */
-export function listNewerCheckedJobs(db: Db, run: Run): Promise<{ job: Job; run: Run }[]> {
+export function listNewerCheckedJobs(
+  db: Db,
+  run: Run,
+): Promise<{ job: Job; run: Run; queuedMode: string | null; queued: boolean }[]> {
   return db.run((h) =>
     h.orm
-      .selectDistinct({ job: s.jobs, run: s.runs })
+      .select({
+        job: s.jobs,
+        run: s.runs,
+        queuedAt: s.jobAttempts.checkQueuedAt,
+        queuedMode: s.jobAttempts.checkQueuedMode,
+      })
       .from(s.jobAttempts)
       .innerJoin(s.jobs, eq(s.jobs.id, s.jobAttempts.jobId))
       .innerJoin(s.runs, eq(s.runs.id, s.jobs.runId))
@@ -831,6 +839,14 @@ export function listNewerCheckedJobs(db: Db, run: Run): Promise<{ job: Job; run:
           sql`${s.runs.id} > ${run.id}`,
           sql`${s.jobAttempts.checkRunId} is not null`,
         ),
+      )
+      .then((rows) =>
+        rows.map((r) => ({
+          job: r.job,
+          run: r.run,
+          queued: r.queuedAt !== null,
+          queuedMode: r.queuedMode,
+        })),
       ),
   );
 }
