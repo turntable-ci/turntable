@@ -817,10 +817,14 @@ export function registerBlobSecrets(
     if (v) registry.register(v);
   }
   if (repoTarball && !(repoTarball instanceof Uint8Array)) {
-    registry.register(repoTarball.url);
-    const sig = new URL(repoTarball.url).searchParams.get("X-Amz-Signature");
-    if (sig) registry.register(sig);
+    if (typeof repoTarball.url === "string") registerBlobUrl(registry, repoTarball.url);
   }
+}
+
+function registerBlobUrl(registry: SecretRegistry, url: string): void {
+  registry.register(url);
+  const sig = new URL(url).searchParams.get("X-Amz-Signature");
+  if (sig) registry.register(sig);
 }
 
 export function createActRunner(o: ActRunnerOptions): AttemptRunner {
@@ -903,6 +907,19 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
     // The bucket credential (#911) is never given to a sandbox; it is registered all the same, so
     // it is redacted from any log line it somehow reached.
     registerBlobSecrets(registry, repoTarball, process.env);
+    if (repoTarball && !(repoTarball instanceof Uint8Array)) {
+      // The URL is minted just before the download; register it then, and say when the job fell
+      // back to the server (the egress saving is lost for it).
+      const inner = repoTarball;
+      repoTarball = {
+        ...inner,
+        onMint: (u) => registerBlobUrl(registry, u),
+        onFallback: (why) =>
+          console.warn(
+            `checkout bucket download failed for run ${ctx.run.id} job ${ctx.job.jobKey}; delivering from the server: ${why.slice(0, 200)}`,
+          ),
+      };
+    }
     // An adopted attempt behind the proxy (#787): the proxy URL's password is still in the job's
     // environment, and this controller's registry has not seen it (the first one registered it
     // when it created the sandbox).

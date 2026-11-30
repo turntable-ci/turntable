@@ -72,11 +72,15 @@ export type RunEvent =
  * delivered: no bucket credential ever enters the sandbox.
  */
 export interface RemoteTarball {
-  url: string;
+  /** A function is called right before the download, so the URL's ten minutes start then. */
+  url: string | (() => string);
   sha256: string;
   bytes: number;
   /** Sent the usual way if the sandbox cannot fetch the URL (no curl, the bucket unreachable). */
   fallback?: Uint8Array;
+  /** Called with the minted URL (to register it for redaction) and when the job falls back. */
+  onMint?: (url: string) => void;
+  onFallback?: (reason: string) => void;
 }
 
 export interface RunInput {
@@ -193,7 +197,7 @@ export const FETCH_SH = `set -eu
 p=$1; cfg=$2; want=$3
 trap 'rm -f "$cfg"' EXIT
 command -v curl >/dev/null 2>&1 || { echo "curl is not installed" >&2; exit 4; }
-curl -fsS --retry 2 --max-time 900 -K "$cfg" -o "$p" || { rm -f "$p"; echo "download failed" >&2; exit 5; }
+curl -q -fsS --retry 2 --connect-timeout 10 --max-time 300 --speed-limit 1048576 --speed-time 30 -K "$cfg" -o "$p" || { rm -f "$p"; echo "download failed" >&2; exit 5; }
 if command -v sha256sum >/dev/null 2>&1; then got=$(sha256sum "$p" | cut -d' ' -f1)
 else got=$(shasum -a 256 "$p" | cut -d' ' -f1); fi
 [ "$got" = "$want" ] || { rm -f "$p"; echo "downloaded file checksum mismatch" >&2; exit 3; }
@@ -335,20 +339,33 @@ export async function* runJob(
       delivered = await putChunked(provider, sandboxId, L.repoTarball, tar, retry);
     } else {
       const cfg = `${L.repoTarball}.curl`;
+      // Mint the URL now: the sandbox, act and the config are all in place.
+      const url = typeof tar.url === "function" ? tar.url() : tar.url;
+      tar.onMint?.(url);
       await withRetry(
-        () => provider.files.put(sandboxId, cfg, enc.encode(`url = "${tar.url}"\n`)),
+        () => provider.files.put(sandboxId, cfg, enc.encode(`url = "${url}"\n`)),
         maxErr,
         pollMs,
       );
+      // A timeout or kill of the fetch step is a failed download, not a failed job.
       const got = await execShort(
         provider,
         sandboxId,
         FETCH_SH,
         [L.repoTarball, cfg, tar.sha256],
         retry,
-      );
+      ).catch((e: unknown) => {
+        if (e instanceof InfraError && /^setup command (timed out|killed)/.test(e.message)) {
+          return { exitCode: 124, output: e.message };
+        }
+        throw e;
+      });
       if (got.exitCode !== 0) {
         if (!tar.fallback) return fail(`cannot download the checkout: ${got.output.trim()}`);
+        tar.onFallback?.(got.output.trim() || `exit ${got.exitCode}`);
+        await execShort(provider, sandboxId, 'rm -f "$1" "$2"', [L.repoTarball, cfg], retry).catch(
+          () => {},
+        );
         delivered = await putChunked(provider, sandboxId, L.repoTarball, tar.fallback, retry);
       }
     }

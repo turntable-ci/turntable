@@ -255,7 +255,9 @@ describe("checkout tarball on the bucket", () => {
       const co = (await wrapped(run, { owner: "o", repo: "r" })) as Checkout;
       expect(fetched).toBe(1);
       expect(s3.log.filter((l) => l.method === "PUT")).toHaveLength(1);
-      expect([...s3.objects.keys()][0]).toMatch(/^checkout\/run1\/ab12-[0-9a-f]{16}\.tar\.gz$/);
+      expect([...s3.objects.keys()][0]).toMatch(
+        /^checkout\/run1\/ab12-[0-9a-f]{16}-[0-9a-f]{12}\.tar\.gz$/,
+      );
 
       let tarballBytesFromServer = 0;
       const act = await fakeAct();
@@ -363,6 +365,95 @@ describe("checkout tarball on the bucket", () => {
         () => {},
       );
       expect(result.state).not.toBe("infra_error");
+    } finally {
+      s3.stop();
+    }
+  }, 60_000);
+
+  test("a stalled or killed fetch step falls back to the server; the URL is minted just before it", async () => {
+    const s3 = startFakeS3();
+    try {
+      const tar = await tarball();
+      const p = world.provider();
+      const { id } = await p.create({
+        name: "act",
+        labels: { t: "act" },
+        ttlSeconds: 300,
+        network: { egress: "open" },
+      });
+      const plan = planJob(WF, "hello", {
+        workflowPath: ".github/workflows/ci.yml",
+        readFile: () => undefined,
+        root: `${world.sandboxDir(id)}/tt`,
+      });
+      // The provider kills the fetch step (what a stalled bucket ends in once the exec deadline hits).
+      const start = p.exec.start.bind(p.exec);
+      const status = p.exec.status.bind(p.exec);
+      const fetchExecs = new Set<string>();
+      p.exec.start = async (sid, o) => {
+        const r = await start(sid, o);
+        if (o.argv.join(" ").includes("--speed-limit")) fetchExecs.add(r.execId);
+        return r;
+      };
+      p.exec.status = async (sid, eid) =>
+        fetchExecs.has(eid) ? ({ state: "killed", exitCode: null } as never) : status(sid, eid);
+      const bucket = mkBucket(s3);
+      const order: string[] = [];
+      const put = p.files.put.bind(p.files);
+      p.files.put = (sid, path, bytes) => {
+        order.push(`put ${path.split("/").pop()}`);
+        return put(sid, path, bytes);
+      };
+      const reasons: string[] = [];
+      const result = await drain(
+        runJob(
+          p,
+          id,
+          plan,
+          {
+            repoTarball: {
+              url: () => (order.push("mint"), bucket.presignGet("checkout/none")),
+              sha256: sha256Hex(tar),
+              bytes: tar.length,
+              fallback: tar,
+              onFallback: (w) => void reasons.push(w),
+            },
+            act: await fakeAct(),
+          },
+          { pollMs: 50 },
+        ),
+        () => {},
+      );
+      expect(result.state).not.toBe("infra_error");
+      expect(reasons).toHaveLength(1);
+      // Minted after the act tarball was delivered, right before the curl config was written.
+      expect(order.indexOf("mint")).toBeGreaterThan(order.indexOf("put act.tgz"));
+      expect(order.filter((x) => x === "mint")).toHaveLength(1);
+    } finally {
+      s3.stop();
+    }
+  }, 60_000);
+
+  test("each upload has its own object: a dispose never deletes another entry's object", async () => {
+    const s3 = startFakeS3();
+    try {
+      const tar = await tarball();
+      const inner: RepoSource["checkout"] = async () => ({
+        tarball: tar,
+        treeSha: "ab12",
+        readFile: () => undefined,
+        dispose: () => {},
+      });
+      const w = withBlobCheckout(inner, mkBucket(s3));
+      const run = { id: "run1", sha: "cd34", local: false } as never;
+      const a = (await w(run, { owner: "o", repo: "r" })) as Checkout;
+      const b = (await w(run, { owner: "o", repo: "r" })) as Checkout;
+      expect(s3.objects.size).toBe(2);
+      a.dispose?.();
+      await Bun.sleep(50);
+      expect(s3.objects.size).toBe(1);
+      const res = await tfetch((b.remote!().url as () => string)());
+      expect(res.status).toBe(200);
     } finally {
       s3.stop();
     }
