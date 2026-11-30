@@ -95,3 +95,20 @@ jobs:
     expect(p.jobs[0]?.verdict).toBe("fail");
   });
 });
+
+describe("preview of a schedule-only workflow (#825)", () => {
+  test("`if: github.event_name == 'schedule'` previews as run", () => {
+    const wf = `on:
+  schedule:
+    - cron: '0 2 * * *'
+jobs:
+  nightly:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo hi
+`;
+    const p = previewWorkflow(wf, { defaultBranch: "main", vars: {} })!;
+    expect(p.jobs.find((j) => j.job_id === "nightly")?.verdict).toBe("run");
+  });
+});

@@ -114,3 +114,12 @@ describe("workflowCrons and dueSchedule", () => {
     expect(due?.cron).toBe("0 2 * * *");
   });
 });
+
+describe("workflowCrons with a YAML 1.1 document", () => {
+  test("reads `on` through the `true` key fallback", () => {
+    const y = "%YAML 1.1\n---\non:\n  schedule:\n    - cron: '0 2 * * *'\njobs: {}\n";
+    expect(workflowCrons(y)).toEqual(["0 2 * * *"]);
+    const bare = "%YAML 1.1\n---\ntrue:\n  schedule:\n    - cron: '0 3 * * *'\njobs: {}\n";
+    expect(workflowCrons(bare)).toEqual(["0 3 * * *"]);
+  });
+});

@@ -28,7 +28,9 @@ export function workflowCrons(yaml: string, bad?: (cron: string, why: string) =>
   } catch {
     return [];
   }
-  const on = (doc as { on?: unknown } | null)?.on;
+  // YAML 1.1 reads a bare `on` key as boolean true (the planner falls back the same way).
+  const root = doc as { on?: unknown; true?: unknown } | null;
+  const on = root?.on ?? root?.true;
   const list =
     on !== null && typeof on === "object" ? (on as { schedule?: unknown }).schedule : undefined;
   if (!Array.isArray(list)) return [];
