@@ -1451,10 +1451,20 @@ export async function requeueInfraFailureOnce(
     });
     const next = await createAttempt(tx, scope, { jobId: cur.jobId, provider: cur.provider });
     if (next && cur.checkRunId) {
+      // The retry inherits the check, and its queued mark (#733): the old attempt must not close
+      // a check the retry now owns.
       await tx.orm
         .update(s.jobAttempts)
-        .set({ checkRunId: cur.checkRunId })
+        .set({
+          checkRunId: cur.checkRunId,
+          checkQueuedAt: cur.checkQueuedAt,
+          checkQueuedMode: cur.checkQueuedMode,
+        })
         .where(eq(s.jobAttempts.id, next.id));
+      await tx.orm
+        .update(s.jobAttempts)
+        .set({ checkQueuedAt: null, checkQueuedMode: null })
+        .where(eq(s.jobAttempts.id, cur.id));
     }
     if (job) {
       const states = effectiveStates(await listJobs(tx, scope, job.runId));
@@ -1617,10 +1627,20 @@ export async function requeuePreSandbox(
       sortLike: cur.id,
     });
     if (next && cur.checkRunId) {
+      // The retry inherits the check, and its queued mark (#733): the old attempt must not close
+      // a check the retry now owns.
       await tx.orm
         .update(s.jobAttempts)
-        .set({ checkRunId: cur.checkRunId })
+        .set({
+          checkRunId: cur.checkRunId,
+          checkQueuedAt: cur.checkQueuedAt,
+          checkQueuedMode: cur.checkQueuedMode,
+        })
         .where(eq(s.jobAttempts.id, next.id));
+      await tx.orm
+        .update(s.jobAttempts)
+        .set({ checkQueuedAt: null, checkQueuedMode: null })
+        .where(eq(s.jobAttempts.id, cur.id));
     }
     if (job) {
       const states = effectiveStates(await listJobs(tx, scope, job.runId));

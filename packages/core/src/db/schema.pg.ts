@@ -445,6 +445,7 @@ export const jobAttempts = pgTable(
      * on a settled attempt means a check still pending on the forge, which a sweep completes.
      */
     checkQueuedAt: bigint("check_queued_at", { mode: "number" }),
+    checkQueuedMode: text("check_queued_mode"),
     /**
      * The resolved job plan (actions pinned to shas, layout, argv, files) as JSON text, stored
      * when the attempt starts, so a restarted controller can re-attach with no repo fetch.

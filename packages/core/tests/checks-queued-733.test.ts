@@ -3,10 +3,22 @@
 // as neutral only once a newer run holds a check of the same name.
 import { beforeEach, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
-import { createAttempt, createJob, createRun, type Db, setProjectChecksMode } from "../src/db";
+import {
+  createAttempt,
+  createJob,
+  createProject,
+  createRun,
+  type Db,
+  setProjectChecksMode,
+} from "../src/db";
 import * as s from "../src/db/schema";
-import { getAttemptCheckRunId, listAttempts, setAttemptCheckRunId } from "../src/db/repos";
-import { CheckReporter, type TokenMinter } from "../src/checks/reporter";
+import {
+  getAttemptCheckRunId,
+  listAttempts,
+  setAttemptCheckRunId,
+  SUPERSEDED_BY_RUN,
+} from "../src/db/repos";
+import { CheckReporter, SKIP_BATCH, type TokenMinter } from "../src/checks/reporter";
 import type { CheckRunBody, CheckRunsApi } from "../src/checks/client";
 import { setupChecksWorld } from "./checks-helpers";
 
@@ -41,12 +53,12 @@ beforeEach(async () => {
 
 const reporter = (api: CheckRunsApi) => new CheckReporter({ db, auth, api, sleep: async () => {} });
 
-async function makeRun() {
+async function makeRun(sha: string = world.sha) {
   const run = await createRun(db, world.scope, {
     workflowPath: ".github/workflows/ci.yml",
     event: "push",
     ref: "refs/heads/main",
-    sha: world.sha,
+    sha,
     repo: "acme/web",
   });
   const job = (await createJob(db, world.scope, {
@@ -179,5 +191,198 @@ describe("#733 queued checks", () => {
     await r.sweepQueued();
     await r.idle();
     expect(runs.size).toBe(0);
+  });
+
+  test("a run cancelled by a concurrency group from another sha completes its queued check as cancelled", async () => {
+    const { api, runs } = fakeApi();
+    const a = await makeRun();
+    const r = reporter(api);
+    await r.sweepQueued();
+    await r.idle();
+    const idA = (await getAttemptCheckRunId(db, world.scope, a.attempt.id))!;
+    const b = await makeRun("b".repeat(40));
+    await setState(
+      a.attempt.id,
+      "cancelled",
+      `${SUPERSEDED_BY_RUN} ${b.run.id} (concurrency group "g")`,
+    );
+    await r.sweepQueued();
+    await r.idle();
+    expect(runs.get(idA)?.status).toBe("completed");
+    expect(runs.get(idA)?.conclusion).toBe("cancelled");
+  });
+
+  test("a same-sha supersede by a concurrency group stays neutral", async () => {
+    const { api, runs } = fakeApi();
+    const a = await makeRun();
+    const r = reporter(api);
+    await r.sweepQueued();
+    await r.idle();
+    const idA = (await getAttemptCheckRunId(db, world.scope, a.attempt.id))!;
+    const b = await makeRun();
+    await setAttemptCheckRunId(db, world.scope, b.attempt.id, "5555");
+    await setState(
+      a.attempt.id,
+      "cancelled",
+      `${SUPERSEDED_BY_RUN} ${b.run.id} (concurrency group "g")`,
+    );
+    await r.sweepQueued();
+    await r.idle();
+    expect(runs.get(idA)?.conclusion).toBe("neutral");
+  });
+
+  test("live to shadow flip while queued: a failed job never completes turntable / build as neutral", async () => {
+    const { api, runs } = fakeApi();
+    const { claim, job } = await makeRun();
+    const r = reporter(api);
+    await r.sweepQueued();
+    await r.idle();
+    const id = (await getAttemptCheckRunId(db, world.scope, claim.attempt.id))!;
+    await setProjectChecksMode(db, world.scope, "shadow");
+    await setState(claim.attempt.id, "running");
+    r.started({ ...claim, attempt: await latest(job.id) });
+    await r.idle();
+    await setState(claim.attempt.id, "failure");
+    r.finished(
+      { ...claim, attempt: await latest(job.id) },
+      { state: "failure", exitCode: 1, reason: "x" },
+    );
+    await r.idle();
+    expect(runs.get(id)?.name).toBe("turntable / build");
+    expect(runs.get(id)?.conclusion).toBe("cancelled");
+    const shadow = [...runs.values()].find((b) => b.name === "shadow / build");
+    expect(shadow?.conclusion).toBe("neutral");
+  });
+
+  test("live to shadow flip, cancelled before start: the old check is cancelled, not neutral", async () => {
+    const { api, runs } = fakeApi();
+    const { claim } = await makeRun();
+    const r = reporter(api);
+    await r.sweepQueued();
+    await r.idle();
+    const id = (await getAttemptCheckRunId(db, world.scope, claim.attempt.id))!;
+    await setProjectChecksMode(db, world.scope, "shadow");
+    await setState(claim.attempt.id, "cancelled", "cancelled by user");
+    await r.sweepQueued();
+    await r.idle();
+    expect(runs.get(id)?.conclusion).toBe("cancelled");
+  });
+
+  test("shadow to live flip while queued: start creates turntable / build", async () => {
+    const { api, runs } = fakeApi();
+    await setProjectChecksMode(db, world.scope, "shadow");
+    const { claim, job } = await makeRun();
+    const r = reporter(api);
+    await r.sweepQueued();
+    await r.idle();
+    await setProjectChecksMode(db, world.scope, "live");
+    await setState(claim.attempt.id, "running");
+    r.started({ ...claim, attempt: await latest(job.id) });
+    await r.idle();
+    await setState(claim.attempt.id, "success");
+    r.finished(
+      { ...claim, attempt: await latest(job.id) },
+      { state: "success", exitCode: 0, reason: "ok" },
+    );
+    await r.idle();
+    const live = [...runs.values()].find((b) => b.name === "turntable / build");
+    expect(live?.conclusion).toBe("success");
+  });
+
+  test("a requeued attempt takes the check and its queued mark; the old attempt never closes it", async () => {
+    const { api, runs } = fakeApi();
+    const { claim, job } = await makeRun();
+    const r = reporter(api);
+    await r.sweepQueued();
+    await r.idle();
+    const id = (await getAttemptCheckRunId(db, world.scope, claim.attempt.id))!;
+    // What lease.ts does for a network requeue: the mark moves to the new attempt.
+    await setState(claim.attempt.id, "infra_error", "network_degraded: x");
+    const next = (await createAttempt(db, world.scope, { jobId: job.id, provider: "fake" }))!;
+    await db.run(async (h) => {
+      const [old] = await h.orm
+        .select()
+        .from(s.jobAttempts)
+        .where(eq(s.jobAttempts.id, claim.attempt.id));
+      await h.orm
+        .update(s.jobAttempts)
+        .set({
+          checkRunId: id,
+          checkQueuedAt: old!.checkQueuedAt,
+          checkQueuedMode: old!.checkQueuedMode,
+        })
+        .where(eq(s.jobAttempts.id, next.id));
+      await h.orm
+        .update(s.jobAttempts)
+        .set({ checkQueuedAt: null, checkQueuedMode: null })
+        .where(eq(s.jobAttempts.id, claim.attempt.id));
+    });
+    await r.sweepQueued();
+    await r.idle();
+    expect(runs.get(id)?.status).toBe("queued");
+    await setState(next.id, "running");
+    r.started({ ...claim, attempt: await latest(job.id) });
+    await r.idle();
+    expect(runs.get(id)?.status).toBe("in_progress");
+  });
+
+  test("a retry that inherited the check without the mark is not closed by the old attempt's mark", async () => {
+    const { api, runs } = fakeApi();
+    const { claim, job } = await makeRun();
+    const r = reporter(api);
+    await r.sweepQueued();
+    await r.idle();
+    const id = (await getAttemptCheckRunId(db, world.scope, claim.attempt.id))!;
+    await setState(claim.attempt.id, "infra_error", "network_degraded: x");
+    const next = (await createAttempt(db, world.scope, { jobId: job.id, provider: "fake" }))!;
+    await setAttemptCheckRunId(db, world.scope, next.id, id);
+    await r.sweepQueued();
+    await r.idle();
+    expect(runs.get(id)?.status).toBe("queued");
+  });
+
+  test("a reused check of a waiting attempt keeps the queued mark, so start moves it to running", async () => {
+    const { api, runs } = fakeApi();
+    const { claim, job } = await makeRun();
+    const r = reporter(api);
+    await r.sweepQueued();
+    await r.idle();
+    await db.run((h) =>
+      h.orm
+        .update(s.jobAttempts)
+        .set({ checkRunId: null, checkQueuedAt: null, checkQueuedMode: null })
+        .where(eq(s.jobAttempts.id, claim.attempt.id)),
+    );
+    await r.sweepQueued();
+    await r.idle();
+    const id = (await getAttemptCheckRunId(db, world.scope, claim.attempt.id))!;
+    await setState(claim.attempt.id, "running");
+    r.started({ ...claim, attempt: await latest(job.id) });
+    await r.idle();
+    expect(runs.get(id)?.status).toBe("in_progress");
+  });
+
+  test("queued attempts of a checks-off project are dismissed and never starve a live project", async () => {
+    const { api, runs } = fakeApi();
+    await makeRun(); // live project, oldest attempt
+    const off = await createProject(db, { orgId: world.scope.orgId }, { slug: "off", name: "Off" });
+    const offScope = { orgId: world.scope.orgId, projectId: off.id };
+    for (let i = 0; i < SKIP_BATCH; i++) {
+      const run = await createRun(db, offScope, {
+        workflowPath: ".github/workflows/ci.yml",
+        event: "push",
+        ref: "refs/heads/main",
+        sha: (i.toString(16) + "c".repeat(40)).slice(0, 40),
+        repo: "acme/other",
+      });
+      const job = (await createJob(db, offScope, { runId: run.id, jobKey: "b", name: "b" }))!;
+      await createAttempt(db, offScope, { jobId: job.id, provider: "fake" });
+    }
+    const r = reporter(api);
+    for (let i = 0; i < 3; i++) {
+      await r.sweepQueued();
+      await r.idle();
+    }
+    expect([...runs.values()].map((b) => b.name)).toEqual(["turntable / build"]);
   });
 });
