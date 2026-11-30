@@ -288,6 +288,22 @@ export async function effectivePrCodeScanningUpload(
   return r.value === true;
 }
 
+/** Whether a project runs a step again after a transient failure (`step_retry`, #741; default off). */
+export async function effectiveStepRetry(
+  rt: SettingsRuntime | undefined,
+  db: Db,
+  orgId: string,
+  projectId: string,
+): Promise<boolean> {
+  const r = await resolveSetting(
+    rt ?? createSettingsRuntime(settingsRegistry),
+    db,
+    "step_retry",
+    await projectSubject(db, orgId, projectId),
+  );
+  return r.value === true;
+}
+
 /**
  * The effective `run_dispatch_agents` of one project (environment, `turntable.toml`, stored value,
  * default). A value that is not a known policy reads as `none` (fail closed).

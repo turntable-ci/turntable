@@ -2,6 +2,7 @@ import type { AttemptCredential } from "@turntable/proxy";
 import { probeEgress, probeProxy } from "./egress-canary";
 import {
   EXPORT_STEP_NAME,
+  RETRY_MARKER,
   missingTool,
   missingToolNotice,
   resumeJob,
@@ -105,6 +106,8 @@ export interface JobEnv {
   githubToken?: string;
   /** GitHub's OIDC request variables for the steps; the token is a placeholder (see oidc/job-delivery). */
   oidc?: { requestUrl: string; requestToken: string };
+  /** Run a `run:` step once more after a transient failure (the project's `step_retry`, #741). */
+  stepRetry?: boolean;
   /** Seconds to wait for the sandbox's Docker daemon (a container-mode plan). Default 30. */
   dockerWaitSeconds?: number;
   /**
@@ -269,6 +272,14 @@ export async function executeJob(
       return;
     }
     if ((e.type === "output" || e.type === "command") && hidden.has(e.stepKey)) return;
+    if (e.type === "output" && e.text.trimStart().startsWith(RETRY_MARKER)) {
+      // The retry wrapper's line (#741). A step is retried at most once, so a repeated or forged
+      // line never counts for more. It lands in the record at the step's end.
+      const open = [...steps.values()].findLast(
+        (r) => r.stepKey === e.stepKey && r.result === undefined,
+      );
+      if (open) open.retries = 1;
+    }
     if (e.type === "step-start") {
       const was = replay ? kept.get(`${e.stepKey}\0${storedStage(e.stage)}`) : undefined;
       const rec: StepRecord = {
@@ -594,6 +605,7 @@ export async function executeJob(
             : {}),
           ...(env.githubToken !== undefined ? { githubToken: env.githubToken } : {}),
           ...(env.oidc ? { oidc: env.oidc } : {}),
+          ...(env.stepRetry && !plan.docker ? { stepRetry: true } : {}),
           ...(plan.docker
             ? {
                 docker: {

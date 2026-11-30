@@ -395,6 +395,19 @@ export const prCodeScanningUploadSetting = defineSetting({
   toml: "pr_code_scanning_upload",
 });
 
+/** Runs a step again once after a transient failure (#741). Off unless a project opts in. */
+export const stepRetrySetting = defineSetting({
+  key: "step_retry",
+  scope: "project",
+  type: z.boolean(),
+  default: false,
+  role: "admin",
+  mcpEditable: true,
+  description:
+    "When on, a `run:` step that fails with a known transient signature (a connection reset or timeout, a TLS handshake timeout, a registry or gateway 502, 503 or 504) is run once more, at most once. Anything else is never retried: a test assertion, a policy refusal, a timeout or cancel, or a step with a custom `shell:`. Each retry is recorded as `retries` on the step in `job_steps` and listed in the check summary. Off by default. Host mode only: steps in a container (docker mode) are not retried. A step with side effects must be safe to run twice.",
+  toml: "step_retry",
+});
+
 /** How long after an org's last approver revocation `bootstrap_approver` stays refused. */
 export const DEFAULT_APPROVER_REBOOTSTRAP_DELAY_HOURS = 24;
 
@@ -947,6 +960,7 @@ export const settingsRegistry = createSettingsRegistry([
   resultCacheUpliftSetting,
   resultCacheTtlDaysSetting,
   prCodeScanningUploadSetting,
+  stepRetrySetting,
   runDispatchAgentsSetting,
   cancelProtectedSetting,
   approvalPolicySetting,

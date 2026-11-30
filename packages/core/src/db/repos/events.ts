@@ -176,6 +176,8 @@ export type StepInput = {
   startedAt?: number | null | undefined;
   finishedAt?: number | null | undefined;
   logOffset?: number | undefined;
+  /** Times the step was run again after a transient failure (#741). */
+  retries?: number | undefined;
 };
 
 /**
@@ -213,6 +215,7 @@ export function upsertStep(
       startedAt: input.startedAt ?? null,
       finishedAt: input.finishedAt ?? null,
       logOffset: input.logOffset ?? 0,
+      retries: input.retries ?? 0,
     };
     await tx.orm
       .insert(s.attemptSteps)
@@ -226,6 +229,7 @@ export function upsertStep(
           startedAt: values.startedAt,
           finishedAt: values.finishedAt,
           logOffset: values.logOffset,
+          retries: values.retries,
         },
       });
     await appendEvent(tx, scope, {
@@ -238,6 +242,7 @@ export function upsertStep(
         index: input.index,
         name: input.name,
         result: input.result ?? null,
+        retries: values.retries,
       },
     });
     const [row] = await tx.orm
