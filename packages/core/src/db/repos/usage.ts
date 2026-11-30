@@ -89,6 +89,29 @@ export function spanRowsQuery(orm: Orm, scope: Partial<Scope>, w: SandboxUsageWi
 }
 
 /**
+ * Where an attempt's sandbox life ends: the confirmed destroy, else the finish, else now for a
+ * running attempt (`live`: an estimate), else its start (lost: counts 0). An estimate never
+ * outlives the recorded TTL.
+ */
+export function sandboxEnd(
+  r: {
+    created: number | null;
+    destroyed: number | null;
+    finished: number | null;
+    state: string;
+    ttl: number | null;
+  },
+  now: number,
+): { end: number; live: boolean } {
+  const begin = r.created as number;
+  if (r.destroyed !== null) return { end: r.destroyed, live: false };
+  const live = r.finished === null && r.state === "running";
+  let end = r.finished ?? (live ? now : begin);
+  if (r.ttl !== null && r.ttl > 0) end = Math.min(end, begin + r.ttl * 1000);
+  return { end, live };
+}
+
+/**
  * The sandbox lives of attempts that overlap the window, for an org, a project or (no org) the
  * whole instance. Only attempts with a recorded sandbox create time have one.
  */
@@ -100,17 +123,8 @@ export async function sandboxSpans(
   const rows = await db.run((h) => spanRowsQuery(h.orm, scope, w));
   return rows.flatMap((r) => {
     const begin = r.created as number;
-    let end: number;
-    let live = false;
-    if (r.destroyed !== null) end = r.destroyed;
-    else {
-      live = r.finished === null && r.state === "running";
-      // A finished attempt ends at its finish; a running one at now; one that is neither (lost,
-      // never finished) has no known end and counts 0. An estimate never outlives the TTL.
-      end = r.finished ?? (live ? w.now : begin);
-      if (r.ttl !== null && r.ttl > 0) end = Math.min(end, begin + r.ttl * 1000);
-    }
-    end = Math.max(begin, end);
+    const { end: e, live } = sandboxEnd(r, w.now);
+    const end = Math.max(begin, e);
     return [
       {
         orgId: r.orgId,
