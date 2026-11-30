@@ -6,3 +6,4 @@ packages/ui/tests/notifications.test.ts
 packages/ui/tests/release-lane.test.tsx
 packages/ui/tests/add-repositories.test.tsx
 packages/ui/tests/approval-note.test.tsx
+packages/ui/tests/insights.test.ts

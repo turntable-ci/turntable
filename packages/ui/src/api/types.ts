@@ -748,3 +748,55 @@ export type LaneKey = { keyid: string; publicKeyPem: string; createdAt: string }
 
 /** Whether a lane secret was set, when and by whom. Never the value. */
 export type LaneSecretStatus = { set: boolean; setAt: string | null; setBy: string | null };
+
+/** Duration stats for runs or jobs created in one bucket, from the `run_insights` op. */
+export type InsightsStats = {
+  count: number;
+  finished: number;
+  p50Ms: number | null;
+  p95Ms: number | null;
+  avgMs: number | null;
+};
+
+export type InsightsBucket = {
+  /** ISO start of the bucket (UTC). */
+  start: string;
+  partial: boolean;
+  runs: InsightsStats;
+  jobs: InsightsStats;
+};
+
+export type InsightsRun = {
+  runId: string;
+  workflowPath: string;
+  event: string;
+  ref: string;
+  state: string;
+  createdAt: string;
+  durationMs: number | null;
+};
+
+export type RunInsights = {
+  bucket: "hour" | "day";
+  from: string;
+  to: string;
+  truncated: boolean;
+  coveredFrom: string;
+  series: InsightsBucket[];
+  totals: { runs: InsightsStats; jobs: InsightsStats };
+  /** Present only when a bucket was asked for. */
+  drilldown?: InsightsRun[];
+};
+
+export type InsightsQuery = {
+  project: string;
+  /** Window length in days, ending now. */
+  days: number;
+  bucket: "hour" | "day";
+  workflow?: string | undefined;
+  job?: string | undefined;
+  event?: string | undefined;
+  branch?: string | undefined;
+  conclusion?: string | undefined;
+  bucketStart?: string | undefined;
+};

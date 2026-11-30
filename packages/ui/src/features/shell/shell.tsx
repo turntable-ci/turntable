@@ -223,6 +223,15 @@ function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
           >
             Settings
           </NavLink>
+          <NavLink
+            to="/$org/$project/insights"
+            params={{ org: orgSlug, project: projectSlug }}
+            icon={<ChartColumn />}
+            active={path.endsWith("/insights")}
+            {...(onNavigate ? { onNavigate } : {})}
+          >
+            Insights
+          </NavLink>
         </div>
       ) : null}
     </nav>

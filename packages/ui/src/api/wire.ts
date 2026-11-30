@@ -513,3 +513,30 @@ export type WireNotificationPrefs = {
     operator_only: boolean;
   }[];
 };
+
+export type WireInsightsStats = {
+  count: number;
+  finished: number;
+  p50_ms: number | null;
+  p95_ms: number | null;
+  avg_ms: number | null;
+};
+
+export type WireRunInsights = {
+  bucket: "hour" | "day";
+  from: string;
+  to: string;
+  truncated: boolean;
+  covered_from: string;
+  series: { start: string; partial: boolean; runs: WireInsightsStats; jobs: WireInsightsStats }[];
+  totals: { runs: WireInsightsStats; jobs: WireInsightsStats };
+  drilldown?: {
+    run_id: string;
+    workflow_path: string;
+    event: string;
+    ref: string;
+    state: string;
+    created_at: string;
+    duration_ms: number | null;
+  }[];
+};

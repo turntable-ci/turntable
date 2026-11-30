@@ -14,6 +14,8 @@ import type {
   NotificationPrefs,
   PendingApproval,
   SandboxUsage,
+  InsightsStats,
+  RunInsights,
   PolicyStatement,
   ApproveResult,
   EnrolStatement,
@@ -53,6 +55,8 @@ import type {
 import type {
   WireActivity,
   WireSandboxUsage,
+  WireInsightsStats,
+  WireRunInsights,
   WireApprovalStatus,
   WireReleaseChallenge,
   WireApprovers,
@@ -1047,6 +1051,57 @@ export function createHttpApi(options: HttpApiOptions): TurntableApi {
           usefulMinutes: p.useful_minutes ?? p.total_minutes,
         })),
         limitMinutesPerDay: limit,
+      };
+    },
+
+    async runInsights(q): Promise<RunInsights> {
+      const to = Date.now();
+      const stats = (s: WireInsightsStats): InsightsStats => ({
+        count: s.count,
+        finished: s.finished,
+        p50Ms: s.p50_ms,
+        p95Ms: s.p95_ms,
+        avgMs: s.avg_ms,
+      });
+      const w = await call<WireRunInsights>("GET", "/insights/runs", {
+        org: org(),
+        project: q.project,
+        from: new Date(to - q.days * 86_400_000).toISOString(),
+        to: new Date(to).toISOString(),
+        bucket: q.bucket,
+        workflow: q.workflow,
+        job: q.job,
+        event: q.event,
+        branch: q.branch,
+        conclusion: q.conclusion,
+        bucket_start: q.bucketStart,
+      });
+      return {
+        bucket: w.bucket,
+        from: w.from,
+        to: w.to,
+        truncated: w.truncated,
+        coveredFrom: w.covered_from,
+        series: w.series.map((b) => ({
+          start: b.start,
+          partial: b.partial,
+          runs: stats(b.runs),
+          jobs: stats(b.jobs),
+        })),
+        totals: { runs: stats(w.totals.runs), jobs: stats(w.totals.jobs) },
+        ...(w.drilldown
+          ? {
+              drilldown: w.drilldown.map((r) => ({
+                runId: r.run_id,
+                workflowPath: r.workflow_path,
+                event: r.event,
+                ref: r.ref,
+                state: r.state,
+                createdAt: r.created_at,
+                durationMs: r.duration_ms,
+              })),
+            }
+          : {}),
       };
     },
 

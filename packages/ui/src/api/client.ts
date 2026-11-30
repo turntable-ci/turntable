@@ -13,6 +13,8 @@ import type {
   NotificationPrefs,
   PendingApproval,
   SandboxUsage,
+  InsightsQuery,
+  RunInsights,
   PolicyStatement,
   EnrolStatement,
   EnvironmentApprovalResult,
@@ -146,6 +148,8 @@ export interface TurntableApi {
   }): Promise<void>;
   /** Sandbox minutes per UTC day for the last `days` days, with the quota limit if one is set. */
   sandboxUsage(args: { days: number; byProject?: boolean }): Promise<SandboxUsage>;
+  /** Run and job duration over time for one project (`run_insights`). */
+  runInsights(q: InsightsQuery): Promise<RunInsights>;
   /** The statement to sign for a run and environment, with its single-use challenge. */
   approvalChallenge(args: {
     runId: string;
