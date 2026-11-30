@@ -290,27 +290,29 @@ function overlapSql(w: SandboxUsageWindow): { ms: SQL; live: SQL } {
  * JS, so the claim and poll paths cost one aggregate however many attempts the window holds (#891).
  * `estimated` counts the running spans that overlap it.
  */
+export function sandboxMsQuery(orm: Orm, scope: Partial<Scope>, w: SandboxUsageWindow) {
+  const { ms, live } = overlapSql(w);
+  return orm
+    .select({
+      orgId: s.jobAttempts.orgId,
+      projectId: s.jobAttempts.projectId,
+      ms: sql<number>`coalesce(sum(${ms}), 0)`.mapWith(Number),
+      estimated:
+        sql<number>`coalesce(sum(case when ${live} and ${ms} > 0 then 1 else 0 end), 0)`.mapWith(
+          Number,
+        ),
+    })
+    .from(s.jobAttempts)
+    .where(spanWhere(scope, w))
+    .groupBy(s.jobAttempts.orgId, s.jobAttempts.projectId);
+}
+
 export async function sandboxMsByProject(
   db: Db,
   scope: Partial<Scope>,
   w: SandboxUsageWindow,
 ): Promise<{ orgId: string; projectId: string; ms: number; estimated: number }[]> {
-  const { ms, live } = overlapSql(w);
-  return db.run((h) =>
-    h.orm
-      .select({
-        orgId: s.jobAttempts.orgId,
-        projectId: s.jobAttempts.projectId,
-        ms: sql<number>`coalesce(sum(${ms}), 0)`.mapWith(Number),
-        estimated:
-          sql<number>`coalesce(sum(case when ${live} and ${ms} > 0 then 1 else 0 end), 0)`.mapWith(
-            Number,
-          ),
-      })
-      .from(s.jobAttempts)
-      .where(spanWhere(scope, w))
-      .groupBy(s.jobAttempts.orgId, s.jobAttempts.projectId),
-  );
+  return db.run((h) => sandboxMsQuery(h.orm, scope, w));
 }
 
 /** Total sandbox seconds in a window, for a quota that limits a rolling period. */

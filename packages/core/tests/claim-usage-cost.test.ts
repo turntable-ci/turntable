@@ -1,7 +1,7 @@
 // The claim path's quota figure (#815): the sandbox-span query is index-served on a hosted-sized
 // table and fast, and the per-org usage cache survives from one claim transaction to the next.
 import { beforeEach, describe, expect, test } from "bun:test";
-import { eq, sql } from "drizzle-orm";
+import { eq, sql, type SQL } from "drizzle-orm";
 import {
   cachedUsage,
   claimNextAttempt,
@@ -14,6 +14,7 @@ import {
   sandboxSpans,
   spanMs,
   setOrgQuotas,
+  sandboxMsQuery,
   spanRowsQuery,
 } from "../src/db";
 import * as s from "../src/db/schema";
@@ -76,7 +77,14 @@ describe("sandbox-span query at hosted size", () => {
 
   test("the plan ranges over the sandbox index with both bounds", async () => {
     await fill();
-    const q = spanRowsQuery(db.orm, { orgId: a.orgId }, W);
+    for (const q of [
+      spanRowsQuery(db.orm, { orgId: a.orgId }, W),
+      sandboxMsQuery(db.orm, { orgId: a.orgId }, W),
+    ])
+      await checkPlan(q);
+  }, 120_000);
+
+  async function checkPlan(q: { getSQL(): SQL }): Promise<void> {
     let text: string;
     if (onPostgres) {
       // With 40% of the rows inside the 48 h lead-in, Postgres rightly prefers a sequential scan
@@ -105,7 +113,7 @@ describe("sandbox-span query at hosted size", () => {
     }
     expect(text).toContain("job_attempts_sandbox_idx");
     expect(text).not.toMatch(/SCAN job_attempts|Seq Scan/);
-  }, 120_000);
+  }
 
   test("one figure reads in under 50 ms and counts the right minutes", async () => {
     await fill();
@@ -119,14 +127,14 @@ describe("sandbox-span query at hosted size", () => {
       out = await sandboxSeconds(db, { orgId: a.orgId }, W);
       ms = Math.min(ms, performance.now() - t0);
     }
-    // 6667 attempts a day, 5 minutes each, created inside the last 24 h or ending inside it.
     // 40k attempts a day, 5 minutes each, created inside the last 24 h or ending inside it.
     expect(out.seconds / 60).toBeGreaterThan(190_000);
     expect(out.seconds / 60).toBeLessThan(210_000);
     console.log(
       `bench: sandboxSeconds over ${TOTAL} attempts took ${ms.toFixed(1)} ms (best of 5)`,
     );
-    expect(ms).toBeLessThan(50);
+    // PGlite is single-threaded WASM, not the hosted engine: it gets a wider bound.
+    expect(ms).toBeLessThan(process.env.TURNTABLE_TEST_DB === "pglite" ? 150 : 50);
     // The SQL sum is the JS span arithmetic (usage.ts), not a second definition.
     const spans = await sandboxSpans(db, { orgId: a.orgId }, W);
     expect(out.seconds).toBe(Math.round(spanMs(spans, W.from, W.to)) / 1000);
@@ -193,8 +201,9 @@ describe("the usage cache is shared across claim transactions", () => {
         finishedAt: NOW - 10 * MIN,
       })
       .where(eq(s.jobAttempts.id, att.id));
+    const hitsBefore = usageCacheStats.hit;
     expect((await read(NOW + 1_000)).sandboxMinutesLastDay).toBe(0); // cache hit
-    expect(usageCacheStats.hit).toBeGreaterThan(0);
+    expect(usageCacheStats.hit - hitsBefore).toBe(1);
     expect((await read(NOW + 6_000)).sandboxMinutesLastDay).toBe(30); // expired
   });
 });
