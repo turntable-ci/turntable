@@ -15,6 +15,7 @@ export const isInstancePath = (path: string): boolean =>
 
 const SECTIONS = [
   { to: "/-/instance/settings", label: "Settings" },
+  { to: "/-/instance/providers", label: "Compute providers" },
   { to: "/-/instance/quotas", label: "Orgs and quotas" },
   { to: "/-/instance/projects", label: "Projects" },
   { to: "/-/instance/backups", label: "Backups" },

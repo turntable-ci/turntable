@@ -287,6 +287,7 @@ describe("no org principal reaches an instance op, and the instance token reache
       "instance_infra_errors",
       "instance_ingest_status",
       "instance_list_orgs",
+      "instance_list_providers",
       "instance_list_settings",
       "instance_network_status",
       "instance_org_summary",

@@ -1,0 +1,884 @@
+{
+  "berthSha": "031097128c842e12ef43b800490af6ad254324db",
+  "providers": [
+    {
+      "meta": {
+        "auth": [
+          {
+            "default": true,
+            "docsUrl": "https://www.daytona.io/docs/en/authentication",
+            "fields": [
+              {
+                "description": "Daytona API key.",
+                "env": "DAYTONA_API_KEY",
+                "name": "api-key",
+                "required": true,
+                "secret": true
+              },
+              {
+                "default": "https://app.daytona.io/api",
+                "description": "URL of the Daytona API.",
+                "env": "DAYTONA_API_URL",
+                "name": "api-url",
+                "required": false,
+                "secret": false
+              },
+              {
+                "description": "Default region for sandboxes and snapshots.",
+                "env": "DAYTONA_TARGET",
+                "name": "target",
+                "required": false,
+                "secret": false
+              }
+            ],
+            "id": "api-key",
+            "kind": "api_key",
+            "label": "Daytona API key",
+            "status": "verified",
+            "verifiedAt": "2026-11-26"
+          },
+          {
+            "docsUrl": "https://www.daytona.io/docs/en/authentication",
+            "fields": [
+              {
+                "description": "JWT token from daytona-v0 login.",
+                "env": "DAYTONA_JWT_TOKEN",
+                "name": "jwt-token",
+                "required": true,
+                "secret": true
+              },
+              {
+                "description": "Organization id, needed with a JWT.",
+                "env": "DAYTONA_ORGANIZATION_ID",
+                "name": "organization-id",
+                "required": true,
+                "secret": false
+              },
+              {
+                "default": "https://app.daytona.io/api",
+                "description": "URL of the Daytona API.",
+                "env": "DAYTONA_API_URL",
+                "name": "api-url",
+                "required": false,
+                "secret": false
+              },
+              {
+                "description": "Default region for sandboxes and snapshots.",
+                "env": "DAYTONA_TARGET",
+                "name": "target",
+                "required": false,
+                "secret": false
+              }
+            ],
+            "id": "jwt",
+            "kind": "other",
+            "label": "Daytona JWT and organization",
+            "status": "verified",
+            "verifiedAt": "2026-11-26"
+          }
+        ],
+        "capabilities": {
+          "createFrom": [
+            "snapshot"
+          ],
+          "discovery": {
+            "pricing": "docs",
+            "regions": true,
+            "types": true
+          },
+          "egress": {
+            "cidrMax": 10,
+            "domainMax": 100,
+            "mutuallyExclusive": true,
+            "policies": [
+              "open",
+              "none",
+              "allowlist"
+            ]
+          },
+          "labels": true,
+          "list": true,
+          "snapshots": {
+            "fork": true,
+            "fs": true,
+            "memory": true
+          }
+        },
+        "description": "Sandboxes in three classes (container, linux-vm, windows) with GPU, snapshots and the widest discovery API of the set. The product moved to a closed core. Container-class isolation technology is not named; windows isolation is recorded as the weakest class because it is not documented. macOS appears on the pricing page with an odd unit (unverified) and is not modelled. GPU prices are the preemptible rates; on-demand rates are not shown.",
+        "docs": "https://www.daytona.io/docs/en/sandboxes/",
+        "envVars": [
+          "DAYTONA_API_KEY",
+          "DAYTONA_API_URL",
+          "DAYTONA_TARGET"
+        ],
+        "freeTier": "$200 free compute",
+        "id": "daytona",
+        "isolation": [
+          "container",
+          "linux-vm"
+        ],
+        "logo": {
+          "brandUrl": "https://www.daytona.io",
+          "files": [
+            {
+              "domain": "www.daytona.io",
+              "file": "../../ui/assets/berth/daytona/icon-dark.svg",
+              "kind": "icon",
+              "licence": "unverified: trademark of its owner, identification only",
+              "mode": "dark",
+              "source": "vendor",
+              "sourceUrl": "https://framerusercontent.com/images/JjrFl7J2k84ANwYg3pD9Hwilc.svg"
+            },
+            {
+              "domain": "www.daytona.io",
+              "file": "../../ui/assets/berth/daytona/icon-light.svg",
+              "kind": "icon",
+              "licence": "unverified: trademark of its owner, identification only",
+              "mode": "light",
+              "source": "vendor",
+              "sourceUrl": "https://framerusercontent.com/images/k2z1jCEWqymEd7reVoRseEVMFHU.svg"
+            }
+          ]
+        },
+        "name": "Daytona",
+        "pricingUrl": "https://www.daytona.io/pricing",
+        "regions": [
+          {
+            "geo": "us",
+            "id": "us",
+            "name": "US (shared)",
+            "selectable": true
+          },
+          {
+            "geo": "eu",
+            "id": "eu",
+            "name": "EU (shared)",
+            "selectable": true
+          },
+          {
+            "geo": "unverified",
+            "id": "earth",
+            "name": "Earth (reserved, GPU)",
+            "selectable": false
+          }
+        ],
+        "sizingMode": "free-form",
+        "status": "closed-core",
+        "verifiedAt": "2026-11-26",
+        "website": "https://www.daytona.io"
+      },
+      "types": [
+        {
+          "arch": [],
+          "diskGiB": {
+            "max": 10,
+            "min": 3
+          },
+          "id": "container",
+          "isolation": "container",
+          "kind": "free-form",
+          "memoryMiB": {
+            "max": 8192,
+            "min": 1024
+          },
+          "os": [
+            "linux"
+          ],
+          "price": {
+            "billing": "wall-clock",
+            "currency": "USD",
+            "granularity": "s",
+            "rates": [
+              {
+                "dimension": "vcpu",
+                "raw": {
+                  "unit": "usd/vCPU-hour",
+                  "value": 0.0504
+                },
+                "sourceUrl": "https://www.daytona.io/pricing",
+                "unit": "per-vcpu-hour",
+                "usd": 0.0504,
+                "verifiedAt": "2026-11-26"
+              },
+              {
+                "dimension": "memory",
+                "raw": {
+                  "unit": "usd/GiB-hour",
+                  "value": 0.0162
+                },
+                "sourceUrl": "https://www.daytona.io/pricing",
+                "unit": "per-gib-hour",
+                "usd": 0.0162,
+                "verifiedAt": "2026-11-26"
+              },
+              {
+                "dimension": "disk",
+                "raw": {
+                  "unit": "usd/GiB-hour (first 5 GiB free)",
+                  "value": 0.000108
+                },
+                "sourceUrl": "https://www.daytona.io/pricing",
+                "unit": "per-gib-hour",
+                "usd": 0.000108,
+                "verifiedAt": "2026-11-26"
+              }
+            ]
+          },
+          "provider": "daytona",
+          "regions": [
+            "us",
+            "eu"
+          ],
+          "vcpu": {
+            "max": 4,
+            "min": 1
+          }
+        },
+        {
+          "arch": [],
+          "capabilities": {
+            "pause": {
+              "keepsMemory": false,
+              "supported": true
+            }
+          },
+          "diskGiB": {
+            "max": 10,
+            "min": 3
+          },
+          "id": "linux-vm",
+          "isolation": "linux-vm",
+          "kind": "free-form",
+          "memoryMiB": {
+            "max": 8192,
+            "min": 1024
+          },
+          "os": [
+            "linux"
+          ],
+          "price": {
+            "billing": "wall-clock",
+            "currency": "USD",
+            "granularity": "s",
+            "rates": [
+              {
+                "dimension": "vcpu",
+                "raw": {
+                  "unit": "usd/vCPU-hour",
+                  "value": 0.0504
+                },
+                "sourceUrl": "https://www.daytona.io/pricing",
+                "unit": "per-vcpu-hour",
+                "usd": 0.0504,
+                "verifiedAt": "2026-11-26"
+              },
+              {
+                "dimension": "memory",
+                "raw": {
+                  "unit": "usd/GiB-hour",
+                  "value": 0.0162
+                },
+                "sourceUrl": "https://www.daytona.io/pricing",
+                "unit": "per-gib-hour",
+                "usd": 0.0162,
+                "verifiedAt": "2026-11-26"
+              },
+              {
+                "dimension": "disk",
+                "raw": {
+                  "unit": "usd/GiB-hour (first 5 GiB free)",
+                  "value": 0.000108
+                },
+                "sourceUrl": "https://www.daytona.io/pricing",
+                "unit": "per-gib-hour",
+                "usd": 0.000108,
+                "verifiedAt": "2026-11-26"
+              }
+            ]
+          },
+          "provider": "daytona",
+          "regions": [
+            "us",
+            "eu"
+          ],
+          "vcpu": {
+            "max": 4,
+            "min": 1
+          }
+        },
+        {
+          "arch": [],
+          "diskGiB": {
+            "max": 10,
+            "min": 3
+          },
+          "id": "windows",
+          "isolation": "container",
+          "kind": "free-form",
+          "memoryMiB": {
+            "max": 8192,
+            "min": 1024
+          },
+          "os": [
+            "windows"
+          ],
+          "price": {
+            "billing": "wall-clock",
+            "currency": "USD",
+            "granularity": "s",
+            "rates": [
+              {
+                "dimension": "vcpu",
+                "raw": {
+                  "unit": "usd/vCPU-hour",
+                  "value": 0.0858
+                },
+                "sourceUrl": "https://www.daytona.io/pricing",
+                "unit": "per-vcpu-hour",
+                "usd": 0.0858,
+                "verifiedAt": "2026-11-26"
+              }
+            ]
+          },
+          "provider": "daytona",
+          "regions": [
+            "us",
+            "eu"
+          ],
+          "vcpu": {
+            "max": 4,
+            "min": 1
+          }
+        },
+        {
+          "arch": [],
+          "diskGiB": {
+            "max": 512,
+            "min": 3
+          },
+          "gpu": [
+            {
+              "count": 1,
+              "preemptible": true,
+              "type": "b300"
+            }
+          ],
+          "id": "gpu-b300",
+          "isolation": "container",
+          "kind": "free-form",
+          "memoryMiB": {
+            "max": 196608,
+            "min": 1024
+          },
+          "os": [
+            "linux"
+          ],
+          "price": {
+            "billing": "wall-clock",
+            "currency": "USD",
+            "granularity": "s",
+            "rates": [
+              {
+                "dimension": "gpu",
+                "gpuType": "b300",
+                "raw": {
+                  "unit": "usd/GPU-hour (preemptible)",
+                  "value": 5.17
+                },
+                "sourceUrl": "https://www.daytona.io/pricing",
+                "unit": "per-gpu-hour",
+                "usd": 5.17,
+                "verifiedAt": "2026-11-26"
+              }
+            ]
+          },
+          "provider": "daytona",
+          "regions": [
+            "earth"
+          ],
+          "vcpu": {
+            "max": 16,
+            "min": 1
+          }
+        },
+        {
+          "arch": [],
+          "diskGiB": {
+            "max": 512,
+            "min": 3
+          },
+          "gpu": [
+            {
+              "count": 1,
+              "preemptible": true,
+              "type": "b200"
+            }
+          ],
+          "id": "gpu-b200",
+          "isolation": "container",
+          "kind": "free-form",
+          "memoryMiB": {
+            "max": 196608,
+            "min": 1024
+          },
+          "os": [
+            "linux"
+          ],
+          "price": {
+            "billing": "wall-clock",
+            "currency": "USD",
+            "granularity": "s",
+            "rates": [
+              {
+                "dimension": "gpu",
+                "gpuType": "b200",
+                "raw": {
+                  "unit": "usd/GPU-hour (preemptible)",
+                  "value": 4.3
+                },
+                "sourceUrl": "https://www.daytona.io/pricing",
+                "unit": "per-gpu-hour",
+                "usd": 4.3,
+                "verifiedAt": "2026-11-26"
+              }
+            ]
+          },
+          "provider": "daytona",
+          "regions": [
+            "earth"
+          ],
+          "vcpu": {
+            "max": 16,
+            "min": 1
+          }
+        },
+        {
+          "arch": [],
+          "diskGiB": {
+            "max": 512,
+            "min": 3
+          },
+          "gpu": [
+            {
+              "count": 1,
+              "preemptible": true,
+              "type": "mi355x"
+            }
+          ],
+          "id": "gpu-mi355x",
+          "isolation": "container",
+          "kind": "free-form",
+          "memoryMiB": {
+            "max": 196608,
+            "min": 1024
+          },
+          "os": [
+            "linux"
+          ],
+          "price": {
+            "billing": "wall-clock",
+            "currency": "USD",
+            "granularity": "s",
+            "rates": [
+              {
+                "dimension": "gpu",
+                "gpuType": "mi355x",
+                "raw": {
+                  "unit": "usd/GPU-hour (preemptible)",
+                  "value": 3.56
+                },
+                "sourceUrl": "https://www.daytona.io/pricing",
+                "unit": "per-gpu-hour",
+                "usd": 3.56,
+                "verifiedAt": "2026-11-26"
+              }
+            ]
+          },
+          "provider": "daytona",
+          "regions": [
+            "earth"
+          ],
+          "vcpu": {
+            "max": 16,
+            "min": 1
+          }
+        },
+        {
+          "arch": [],
+          "diskGiB": {
+            "max": 512,
+            "min": 3
+          },
+          "gpu": [
+            {
+              "count": 1,
+              "preemptible": true,
+              "type": "h200"
+            }
+          ],
+          "id": "gpu-h200",
+          "isolation": "container",
+          "kind": "free-form",
+          "memoryMiB": {
+            "max": 196608,
+            "min": 1024
+          },
+          "os": [
+            "linux"
+          ],
+          "price": {
+            "billing": "wall-clock",
+            "currency": "USD",
+            "granularity": "s",
+            "rates": [
+              {
+                "dimension": "gpu",
+                "gpuType": "h200",
+                "raw": {
+                  "unit": "usd/GPU-hour (preemptible)",
+                  "value": 2.87
+                },
+                "sourceUrl": "https://www.daytona.io/pricing",
+                "unit": "per-gpu-hour",
+                "usd": 2.87,
+                "verifiedAt": "2026-11-26"
+              }
+            ]
+          },
+          "provider": "daytona",
+          "regions": [
+            "earth"
+          ],
+          "vcpu": {
+            "max": 16,
+            "min": 1
+          }
+        },
+        {
+          "arch": [],
+          "diskGiB": {
+            "max": 512,
+            "min": 3
+          },
+          "gpu": [
+            {
+              "count": 1,
+              "preemptible": true,
+              "type": "h100"
+            }
+          ],
+          "id": "gpu-h100",
+          "isolation": "container",
+          "kind": "free-form",
+          "memoryMiB": {
+            "max": 196608,
+            "min": 1024
+          },
+          "os": [
+            "linux"
+          ],
+          "price": {
+            "billing": "wall-clock",
+            "currency": "USD",
+            "granularity": "s",
+            "rates": [
+              {
+                "dimension": "gpu",
+                "gpuType": "h100",
+                "raw": {
+                  "unit": "usd/GPU-hour (preemptible)",
+                  "value": 2.47
+                },
+                "sourceUrl": "https://www.daytona.io/pricing",
+                "unit": "per-gpu-hour",
+                "usd": 2.47,
+                "verifiedAt": "2026-11-26"
+              }
+            ]
+          },
+          "provider": "daytona",
+          "regions": [
+            "earth"
+          ],
+          "vcpu": {
+            "max": 16,
+            "min": 1
+          }
+        },
+        {
+          "arch": [],
+          "diskGiB": {
+            "max": 512,
+            "min": 3
+          },
+          "gpu": [
+            {
+              "count": 1,
+              "preemptible": true,
+              "type": "rtx-pro-6000"
+            }
+          ],
+          "id": "gpu-rtx-pro-6000",
+          "isolation": "container",
+          "kind": "free-form",
+          "memoryMiB": {
+            "max": 196608,
+            "min": 1024
+          },
+          "os": [
+            "linux"
+          ],
+          "price": {
+            "billing": "wall-clock",
+            "currency": "USD",
+            "granularity": "s",
+            "rates": [
+              {
+                "dimension": "gpu",
+                "gpuType": "rtx-pro-6000",
+                "raw": {
+                  "unit": "usd/GPU-hour (preemptible)",
+                  "value": 1.95
+                },
+                "sourceUrl": "https://www.daytona.io/pricing",
+                "unit": "per-gpu-hour",
+                "usd": 1.95,
+                "verifiedAt": "2026-11-26"
+              }
+            ]
+          },
+          "provider": "daytona",
+          "regions": [
+            "earth"
+          ],
+          "vcpu": {
+            "max": 16,
+            "min": 1
+          }
+        },
+        {
+          "arch": [],
+          "diskGiB": {
+            "max": 512,
+            "min": 3
+          },
+          "gpu": [
+            {
+              "count": 1,
+              "preemptible": true,
+              "type": "l40s"
+            }
+          ],
+          "id": "gpu-l40s",
+          "isolation": "container",
+          "kind": "free-form",
+          "memoryMiB": {
+            "max": 196608,
+            "min": 1024
+          },
+          "os": [
+            "linux"
+          ],
+          "price": {
+            "billing": "wall-clock",
+            "currency": "USD",
+            "granularity": "s",
+            "rates": [
+              {
+                "dimension": "gpu",
+                "gpuType": "l40s",
+                "raw": {
+                  "unit": "usd/GPU-hour (preemptible)",
+                  "value": 1.14
+                },
+                "sourceUrl": "https://www.daytona.io/pricing",
+                "unit": "per-gpu-hour",
+                "usd": 1.14,
+                "verifiedAt": "2026-11-26"
+              }
+            ]
+          },
+          "provider": "daytona",
+          "regions": [
+            "earth"
+          ],
+          "vcpu": {
+            "max": 16,
+            "min": 1
+          }
+        },
+        {
+          "arch": [],
+          "diskGiB": {
+            "max": 512,
+            "min": 3
+          },
+          "gpu": [
+            {
+              "count": 1,
+              "preemptible": true,
+              "type": "rtx-5090"
+            }
+          ],
+          "id": "gpu-rtx-5090",
+          "isolation": "container",
+          "kind": "free-form",
+          "memoryMiB": {
+            "max": 196608,
+            "min": 1024
+          },
+          "os": [
+            "linux"
+          ],
+          "price": {
+            "billing": "wall-clock",
+            "currency": "USD",
+            "granularity": "s",
+            "rates": [
+              {
+                "dimension": "gpu",
+                "gpuType": "rtx-5090",
+                "raw": {
+                  "unit": "usd/GPU-hour (preemptible)",
+                  "value": 0.74
+                },
+                "sourceUrl": "https://www.daytona.io/pricing",
+                "unit": "per-gpu-hour",
+                "usd": 0.74,
+                "verifiedAt": "2026-11-26"
+              }
+            ]
+          },
+          "provider": "daytona",
+          "regions": [
+            "earth"
+          ],
+          "vcpu": {
+            "max": 16,
+            "min": 1
+          }
+        },
+        {
+          "arch": [],
+          "diskGiB": {
+            "max": 512,
+            "min": 3
+          },
+          "gpu": [
+            {
+              "count": 1,
+              "preemptible": true,
+              "type": "rtx-4090"
+            }
+          ],
+          "id": "gpu-rtx-4090",
+          "isolation": "container",
+          "kind": "free-form",
+          "memoryMiB": {
+            "max": 196608,
+            "min": 1024
+          },
+          "os": [
+            "linux"
+          ],
+          "price": {
+            "billing": "wall-clock",
+            "currency": "USD",
+            "granularity": "s",
+            "rates": [
+              {
+                "dimension": "gpu",
+                "gpuType": "rtx-4090",
+                "raw": {
+                  "unit": "usd/GPU-hour (preemptible)",
+                  "value": 0.57
+                },
+                "sourceUrl": "https://www.daytona.io/pricing",
+                "unit": "per-gpu-hour",
+                "usd": 0.57,
+                "verifiedAt": "2026-11-26"
+              }
+            ]
+          },
+          "provider": "daytona",
+          "regions": [
+            "earth"
+          ],
+          "vcpu": {
+            "max": 16,
+            "min": 1
+          }
+        }
+      ]
+    },
+    {
+      "meta": {
+        "auth": [
+          {
+            "default": true,
+            "docsUrl": "https://docs.docker.com/reference/cli/docker/",
+            "fields": [
+              {
+                "default": "unix:///var/run/docker.sock",
+                "description": "Daemon socket to connect to. A local or self-run Docker host needs no secret.",
+                "env": "DOCKER_HOST",
+                "name": "host",
+                "required": false,
+                "secret": false
+              }
+            ],
+            "id": "host",
+            "kind": "other",
+            "label": "Docker host (no credentials)",
+            "notes": "The CLI page documents DOCKER_HOST (daemon socket to connect to). The default socket path was not stated on the page read, so it is unverified. Remote hosts that need TLS client certificates are not modelled.",
+            "status": "unverified",
+            "verifiedAt": "2026-11-26"
+          }
+        ],
+        "description": "A local or self-run Docker host. Containers run on the consumer's own machine or server; sizes, regions and costs are whatever that host provides.",
+        "docs": "https://docs.docker.com/engine/",
+        "envVars": [
+          "DOCKER_HOST"
+        ],
+        "freeTier": "unverified (self-hosted: no vendor billing for container time)",
+        "id": "docker",
+        "isolation": [
+          "container"
+        ],
+        "logo": {
+          "brandUrl": "https://www.docker.com",
+          "files": [
+            {
+              "domain": "www.docker.com",
+              "file": "../../ui/assets/berth/docker/icon-dark.svg",
+              "kind": "icon",
+              "licence": "unverified: trademark of its owner, identification only",
+              "mode": "dark",
+              "source": "simple-icons",
+              "sourceUrl": "https://raw.githubusercontent.com/simple-icons/simple-icons/16.39.0/icons/docker.svg"
+            },
+            {
+              "domain": "www.docker.com",
+              "file": "../../ui/assets/berth/docker/icon-light.svg",
+              "kind": "icon",
+              "licence": "unverified: trademark of its owner, identification only",
+              "mode": "light",
+              "source": "simple-icons",
+              "sourceUrl": "https://raw.githubusercontent.com/simple-icons/simple-icons/16.39.0/icons/docker.svg"
+            }
+          ],
+          "simpleIcons": "docker"
+        },
+        "name": "Docker",
+        "pricingUrl": "https://www.docker.com/pricing/",
+        "regions": [],
+        "selfHosted": true,
+        "sizingMode": "free-form",
+        "status": "unverified",
+        "verifiedAt": "2026-11-26",
+        "website": "https://www.docker.com"
+      },
+      "types": []
+    }
+  ]
+}

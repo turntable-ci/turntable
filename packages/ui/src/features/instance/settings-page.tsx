@@ -35,6 +35,12 @@ export function InstanceSettingsPage() {
         A value set by the environment or <span className="font-mono">turntable.toml</span> is
         locked here. Change it there.
       </PageHeader>
+      <p className="mt-2 text-sm">
+        <a href="/-/instance/providers" className="underline">
+          Compute providers
+        </a>{" "}
+        <span className="text-dim">: where jobs run, and how each one authenticates.</span>
+      </p>
       {eff.data ? <EffectiveConcurrencyNote c={eff.data} /> : null}
       <div className="mt-6">
         <SettingsList

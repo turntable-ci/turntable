@@ -612,3 +612,22 @@ textarea {
     display: none;
   }
 }
+
+/* Provider logos with a light and a dark file: show the one for the active theme (#866). */
+.berth-logo-dark {
+  display: none;
+}
+:root[data-theme="dark"] .berth-logo-light {
+  display: none;
+}
+:root[data-theme="dark"] .berth-logo-dark {
+  display: inline;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .berth-logo-light {
+    display: none;
+  }
+  :root:not([data-theme="light"]) .berth-logo-dark {
+    display: inline;
+  }
+}

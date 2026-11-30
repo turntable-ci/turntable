@@ -1,5 +1,6 @@
 // The single enforcement point for operations. Authentication, scope, role, validation and audit
 // all happen here; adapters (REST, MCP, CLI) only translate transport and never decide access.
+import type { ProviderFacts } from "../scheduler/provider-inventory";
 import { auditFailure, systemOrgId } from "../audit/failures";
 import type { BackupConfig } from "../db/backup";
 import type { SettingsRuntime } from "../settings/resolve";
@@ -88,6 +89,8 @@ export type DispatchEnv = {
   providerEgress?: (() => readonly string[] | undefined) | undefined;
   /** The provider's image registration, for `register_sandbox_image`; absent without one. */
   imageRegistrar?: (() => ImageRegistrar | undefined) | undefined;
+  /** The configured providers as plain facts; absent without a provider in this process. */
+  providerInventory?: (() => Promise<ProviderFacts[]>) | undefined;
   /** The instance's per-org concurrency cap (`--org-cap`), the ceiling `set_quotas` clamps to. */
   instanceOrgCap?: number | undefined;
   staticPollProjects?: readonly string[] | undefined;
@@ -725,6 +728,7 @@ export async function dispatch(
       transport: env.transport,
       providerEgress: env.providerEgress,
       imageRegistrar: env.imageRegistrar,
+      providerInventory: env.providerInventory,
       instanceOrgCap: env.instanceOrgCap,
       staticPollProjects: env.staticPollProjects,
       backup: env.backup,

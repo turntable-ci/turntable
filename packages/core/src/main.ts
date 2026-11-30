@@ -96,11 +96,18 @@ import type {
   RepoReaderFactory,
 } from "./poll/onboarding-forge";
 import {
+  ENV_PROVIDER_SOURCE,
   resolvePollConfig,
   resolveProviderConfig,
   resolveSandboxSizes,
   serveDefaults,
 } from "./serve-config";
+import {
+  ProviderHealthLog,
+  configSourceOf,
+  providerFacts,
+  type ProviderFacts,
+} from "./scheduler/provider-inventory";
 import {
   createActRunner,
   createProvider,
@@ -301,6 +308,8 @@ async function startBackground(
   containerJobs: ContainerJobs | undefined;
   /** Egress modes the worker's provider can enforce; undefined without a worker role. */
   providerEgress(): readonly string[] | undefined;
+  /** The worker's provider as plain facts for `instance_list_providers`; undefined without one. */
+  providerInventory(): (() => Promise<ProviderFacts[]>) | undefined;
   /** The worker's provider's image registration; undefined without one. */
   imageRegistrar(): ImageRegistrar | undefined;
 }> {
@@ -356,6 +365,7 @@ async function startBackground(
   let reconcileTimer: ReturnType<typeof setInterval> | undefined;
   let poller: Poller | undefined;
   let workerProvider: Provider | undefined;
+  let providerInventory: (() => Promise<ProviderFacts[]>) | undefined;
   // The size map read at startup, the same snapshot the scheduler routes with (#796).
   let startupSizes: ReturnType<typeof resolveSandboxSizes>;
   let secretsProxy: SecretsProxy | undefined;
@@ -365,7 +375,8 @@ async function startBackground(
     // One live-limits reader for the claim loop and the provider's create-time hook (#661).
     liveLimits = new LiveLimits(db);
     const limits = liveLimits;
-    const provider = createProvider(providerName, resolveProviderConfig(v["provider-config"]), {
+    const providerConfig = resolveProviderConfig(v["provider-config"]);
+    const provider = createProvider(providerName, providerConfig, {
       hosted: v.hosted === true || process.env.TURNTABLE_HOSTED === "1",
       log,
       // Read at each create: the last value the claim loop read, never a restart's.
@@ -375,13 +386,24 @@ async function startBackground(
       },
     });
     workerProvider = provider;
+    // The last preflight outcome, for the admin's provider list: an error class, never its text.
+    const health = new ProviderHealthLog();
+    const checked = async (): Promise<void> => {
+      try {
+        await provider.healthcheck();
+        health.ok();
+      } catch (err) {
+        health.fail(err);
+        throw err;
+      }
+    };
     if (providerName === "daytona") {
-      probeChecks.push({ label: "provider", run: () => provider.healthcheck() });
+      probeChecks.push({ label: "provider", run: checked });
     }
     if (netCfg.enabled) processNetwork.start();
     // Fail at startup, with the provider named, instead of at the first job.
     try {
-      await provider.healthcheck();
+      await checked();
     } catch (err) {
       throw new Error(
         `provider ${providerName} is not usable: ${err instanceof Error ? err.message : "error"}`,
@@ -469,6 +491,31 @@ async function startBackground(
     // The operator's map from runs-on labels to a sandbox size (none: providers' default size).
     const sandboxSizes = resolveSandboxSizes();
     startupSizes = sandboxSizes;
+    const configSource = configSourceOf(v["provider-config"], ENV_PROVIDER_SOURCE);
+    let liveCache: { at: number; n: number | null } | undefined;
+    // Counted at most every 10 s: the page polls, and a provider count is an API call.
+    const liveCount = async (): Promise<number | null> => {
+      if (liveCache && Date.now() - liveCache.at < 10_000) return liveCache.n;
+      let n: number | null = null;
+      try {
+        n = (await provider.listFleet?.())?.length ?? (await provider.count({}));
+      } catch {
+        n = null;
+      }
+      liveCache = { at: Date.now(), n };
+      return n;
+    };
+    providerInventory = async () => [
+      providerFacts({
+        provider,
+        config: providerConfig,
+        configSource,
+        sizes: sandboxSizes,
+        env: process.env,
+        health: health.get(),
+        live: await liveCount(),
+      }),
+    ];
     if (sandboxSizes)
       console.log(
         `sandbox sizes: ${Object.keys(sandboxSizes.classes).length} class(es), ${Object.keys(sandboxSizes.labels).length} label(s)`,
@@ -666,6 +713,7 @@ async function startBackground(
       : undefined,
     runDefaultBranch: poller ? (scope, repo) => poller!.runDefaultBranch(scope, repo) : undefined,
     providerEgress: () => workerProvider?.info.network.egressPolicy,
+    providerInventory: () => providerInventory,
     imageRegistrar: () => {
       const p = workerProvider;
       return p?.registerImage
@@ -1357,6 +1405,7 @@ async function serve(args: string[]): Promise<void> {
         ...(artifactStore ? { artifactBlobs: artifactStore } : {}),
         operatorOrgSlug: process.env.TURNTABLE_BOOTSTRAP_ORG?.trim() || "local",
         providerEgress: () => background.providerEgress(),
+        providerInventory: async () => (await background.providerInventory()?.()) ?? [],
         imageRegistrar: () => background.imageRegistrar(),
         ...(oidc ? { oidc } : {}),
         ...(outboundWebhooks ? { outboundWebhooks } : {}),

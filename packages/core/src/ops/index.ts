@@ -146,6 +146,7 @@ import { secretUsage } from "./definitions/secret-usage";
 import { addProject, removeProject } from "./definitions/projects";
 import { resyncInstallation } from "./definitions/resync-installation";
 import { ingestStatusOp } from "./definitions/ingest-status";
+import { instanceListProvidersOp } from "./definitions/instance-list-providers";
 import { instanceNetworkStatusOp, networkStatusOp } from "./definitions/network-status";
 import { instanceIngestStatusOp } from "./definitions/instance-ingest-status";
 import { instanceCacheUsageOp } from "./definitions/instance-cache-usage";
@@ -252,6 +253,7 @@ export const registry = createRegistry([
   instanceIngestStatusOp,
   instanceCacheUsageOp,
   instanceNetworkStatusOp,
+  instanceListProvidersOp,
   instanceAuditVerifyOp,
   setQuotas,
   bootstrapApprover,

@@ -1,3 +1,4 @@
+import type { ProviderFacts } from "./scheduler/provider-inventory";
 import type { AppAuth } from "./github/app-auth";
 import type { ArtifactService } from "./artifacts/service";
 import type { CacheService } from "./cache/service";
@@ -166,6 +167,7 @@ export type ServeOptions = {
   providerEgress?: (() => readonly string[] | undefined) | undefined;
   /** The provider's image registration, for `register_sandbox_image`. */
   imageRegistrar?: (() => ImageRegistrar | undefined) | undefined;
+  providerInventory?: (() => Promise<ProviderFacts[]>) | undefined;
   /** The instance's per-org concurrency cap, the ceiling `set_quotas` clamps to. */
   instanceOrgCap?: number | undefined;
   /** `org-slug/project-slug` pairs the poll config names statically, for `list_projects`. */
@@ -224,6 +226,7 @@ export function startServer(options: ServeOptions) {
     operatorOrgSlug: options.operatorOrgSlug,
     providerEgress: options.providerEgress,
     imageRegistrar: options.imageRegistrar,
+    providerInventory: options.providerInventory,
     instanceOrgCap: options.instanceOrgCap,
     staticPollProjects: options.staticPollProjects,
     doctor: options.doctor,

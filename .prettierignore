@@ -8,3 +8,5 @@ packages/core/drizzle
 packages/core/drizzle-pg
 packages/core/src/db/schema.pg.ts
 packages/core/src/db/schema.ts
+packages/core/src/berth-catalog.json
+packages/ui/src/features/instance/berth-logos.generated.ts

@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ApiError } from "../src/api/http-adapter";
-import { createInstanceApi } from "../src/api/instance";
+import { createInstanceApi, type ProviderInfo } from "../src/api/instance";
+import { ProvidersView } from "../src/features/instance/providers-page";
 import { RotatedNotice } from "../src/features/instance/rotated-notice";
 import { EffectiveConcurrencyNote } from "../src/features/instance/settings-page";
 import { NetworkView } from "../src/features/instance/network-status";
@@ -355,5 +356,178 @@ describe("network status (#698)", () => {
     );
     expect(html).toContain("Network healthy.");
     expect(html).toContain("2026-01-01 00:00:00 to 2026-01-01 00:10:00");
+  });
+});
+
+describe("compute providers page (#866)", () => {
+  const base = {
+    classes: [{ class: "default", snapshot: null, image: null }],
+    configSource: "env" as const,
+    locked: true,
+    limits: [],
+    website: null,
+    docsUrl: null,
+    pricingUrl: null,
+    description: null,
+    authMethods: [],
+    authRequired: false,
+    authState: "set" as const,
+    liveSandboxes: 2,
+    health: { state: "unknown" as const },
+  };
+  const daytona: ProviderInfo = {
+    ...base,
+    kind: "daytona",
+    name: "daytona",
+    isolation: "microvm",
+    website: "https://www.daytona.io",
+    docsUrl: "https://www.daytona.io/docs/en/sandboxes/",
+    pricingUrl: "https://www.daytona.io/pricing",
+    description: "Sandboxes in three classes.",
+    authMethods: [
+      {
+        id: "api-key",
+        kind: "api_key",
+        label: "Daytona API key",
+        default: true,
+        docsUrl: "https://www.daytona.io/docs/en/authentication",
+        fields: [
+          {
+            name: "api-key",
+            env: "DAYTONA_API_KEY",
+            sensitive: true,
+            required: true,
+            description: "Daytona API key.",
+            state: "missing",
+          },
+          {
+            name: "target",
+            env: "DAYTONA_TARGET",
+            sensitive: false,
+            required: false,
+            description: "Region.",
+            state: "set",
+          },
+        ],
+      },
+    ],
+    authRequired: true,
+    authState: "missing",
+    limits: [
+      {
+        name: "max_live",
+        settingKey: "provider_daytona_max_live",
+        value: 2,
+        source: "default",
+        locked: false,
+      },
+    ],
+    health: { state: "error", at: 1_700_000_000_000, errorClass: "InfraError" },
+  };
+
+  test("a card per provider: icon, fields, locked note, settings link, set or missing only", () => {
+    const html = renderToStaticMarkup(
+      <ProvidersView
+        providers={[daytona, { ...base, kind: "docker", name: "docker", isolation: "container" }]}
+      />,
+    );
+    expect(html).toContain('data-icon="daytona"');
+    expect(html).toContain('data-icon="docker"');
+    expect(html).toContain("berth-logo-light");
+    expect(html).toContain("berth-logo-dark");
+    expect(html).not.toContain(".png");
+    expect(html).toContain("Configured by environment, change it there.");
+    expect(html).toContain('data-auth="missing"');
+    expect(html).toContain("InfraError");
+    expect(html).toContain("provider_daytona_max_live");
+    expect(html).toContain('href="/-/instance/settings"');
+  });
+
+  test("berth data: description, links, auth methods with secret, required and set or missing", () => {
+    const html = renderToStaticMarkup(<ProvidersView providers={[daytona]} />);
+    expect(html).toContain("Sandboxes in three classes.");
+    expect(html).toContain('href="https://www.daytona.io/pricing"');
+    expect(html).toContain('href="https://www.daytona.io/docs/en/sandboxes/"');
+    expect(html).toContain('data-auth-method="api-key"');
+    expect(html).toMatch(/DAYTONA_API_KEY.*secret, required.*data-state="missing"/);
+    expect(html).toMatch(/DAYTONA_TARGET.*plain, optional.*data-state="set"/);
+  });
+
+  test("a link that is not https is not rendered", () => {
+    const html = renderToStaticMarkup(
+      <ProvidersView providers={[{ ...daytona, website: "javascript:alert(1)" }]} />,
+    );
+    expect(html).not.toContain("javascript:");
+  });
+
+  test("an unlocked provider has no locked note; an unknown kind gets the fallback icon", () => {
+    const html = renderToStaticMarkup(
+      <ProvidersView
+        providers={[{ ...base, kind: "novel", name: "novel", isolation: "x", locked: false }]}
+      />,
+    );
+    expect(html).not.toContain("change it there");
+    expect(html).toContain('data-icon="fallback"');
+  });
+
+  test("the empty state names the env variables and #662", () => {
+    const html = renderToStaticMarkup(<ProvidersView providers={[]} />);
+    expect(html).toContain('data-empty="providers"');
+    expect(html).toContain("TURNTABLE_PROVIDER_CONFIG_JSON");
+    expect(html).toContain("#662");
+  });
+
+  test("the client maps the wire and never has a credential field", async () => {
+    const { api } = make(() =>
+      json({
+        providers: [
+          {
+            kind: "daytona",
+            name: "Daytona",
+            website: "https://www.daytona.io",
+            docs_url: null,
+            pricing_url: null,
+            description: null,
+            auth_methods: [
+              {
+                id: "api-key",
+                kind: "api_key",
+                label: "Daytona API key",
+                default: true,
+                docs_url: "https://www.daytona.io/docs/en/authentication",
+                fields: [
+                  {
+                    name: "api-key",
+                    env: "DAYTONA_API_KEY",
+                    sensitive: true,
+                    required: true,
+                    description: "key",
+                    state: "set",
+                  },
+                ],
+              },
+            ],
+            isolation: "microvm",
+            classes: [],
+            config_source: "env",
+            locked: true,
+            limits: [],
+            auth_required: true,
+            auth_state: "set",
+            live_sandboxes: null,
+            health: { state: "ok", at: "2026-01-01T00:00:00.000Z" },
+          },
+        ],
+      }),
+    );
+    const [p] = await api.listProviders();
+    expect(p).toMatchObject({
+      authState: "set",
+      name: "Daytona",
+      health: { state: "ok" },
+      liveSandboxes: null,
+    });
+    expect(p!.authMethods[0]!.fields[0]).toMatchObject({ sensitive: true, state: "set" });
+    expect(Object.keys(p!)).not.toContain("apiKey");
   });
 });
