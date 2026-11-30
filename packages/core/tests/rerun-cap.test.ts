@@ -1,5 +1,5 @@
 import { beforeEach, expect, test } from "bun:test";
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import {
   createAttempt,
   createJob,
@@ -52,7 +52,7 @@ async function end(state: string, errorClass: string | null = null): Promise<voi
   await db.orm
     .update(schema.jobs)
     .set({ state } as never)
-    .where(and(eq(schema.jobs.id, jobId)));
+    .where(eq(schema.jobs.id, jobId));
 }
 
 const rerun = () => rerunJobs(db, scope, { runId, jobs: ["build"], reason: "again" });
@@ -136,4 +136,40 @@ test("a cancel with the stored superseded reason does not use the rerun cap", as
   await end("failure");
   await rerun();
   expect((await listAttempts(db, scope, jobId)).length).toBe(6);
+});
+
+test("the hard limit refuses past the attempt limit, automatic retries included", async () => {
+  // Automatic retries carry no rerun reason, so they spend neither budget.
+  for (let i = 1; i < MAX_ATTEMPTS_PER_JOB_PER_SHA; i++) {
+    await end("infra_error");
+    await createAttempt(db, scope, { jobId, provider: "fake" });
+  }
+  expect((await listAttempts(db, scope, jobId)).length).toBe(MAX_ATTEMPTS_PER_JOB_PER_SHA);
+  await end("failure");
+  await expect(rerun()).rejects.toThrow(/already has 8 attempts.*whatever ended them/);
+});
+
+test("other runs on the same commit do not use this job's attempt limit", async () => {
+  for (const wf of ["a.yml", "b.yml", "c.yml", "d.yml", "e.yml"]) {
+    const r = await createRun(db, scope, {
+      workflowPath: wf,
+      event: "push",
+      ref: "main",
+      sha: "a".repeat(40),
+    });
+    const j = (await createJob(db, scope, {
+      runId: r.id,
+      jobKey: "build",
+      name: "build",
+      needs: [],
+    }))!;
+    await createAttempt(db, scope, { jobId: j.id, provider: "fake" });
+  }
+  await end("infra_error");
+  await rerun();
+  await end("infra_error");
+  await rerun();
+  await end("infra_error");
+  await rerun(); // a third rerun still works: 7 rows on the sha, 3 attempts of this job
+  expect((await listAttempts(db, scope, jobId)).length).toBe(4);
 });

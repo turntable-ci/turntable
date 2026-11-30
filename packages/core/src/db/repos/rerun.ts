@@ -30,10 +30,10 @@ export const MAX_RERUNS_PER_JOB_PER_SHA = 2;
 export const MAX_INFRA_RERUNS_PER_JOB_PER_SHA = 5;
 
 /**
- * Hard backstop on attempts per job key on one commit, whatever ended them. It bounds the sum of
- * both budgets above, so a job cannot loop through mixed reasons: the first attempt, plus every
- * user rerun, plus every infra rerun (1 + 2 + 5 = 8). A lower value would cut the infra budget
- * short once a user rerun had been spent.
+ * Hard backstop on attempts of one job (one run's job row), whatever ended them, automatic infra
+ * retries and drain requeues included. Those spend neither budget above, so this is what bounds
+ * them. The value is the first attempt plus both budgets (1 + 2 + 5 = 8): a lower one would cut
+ * the infra budget short once a user rerun had been spent.
  */
 export const MAX_ATTEMPTS_PER_JOB_PER_SHA =
   1 + MAX_RERUNS_PER_JOB_PER_SHA + MAX_INFRA_RERUNS_PER_JOB_PER_SHA;
@@ -99,7 +99,13 @@ export function isInfraCaused(a: {
  * A rerun counts against the infra budget when the attempt it replaced was infra-caused (the
  * instance's fault), and against the user budget otherwise.
  */
-async function rerunsUsed(db: Db, scope: Scope, run: Run, jobKey: string): Promise<RerunCounts> {
+async function rerunsUsed(
+  db: Db,
+  scope: Scope,
+  run: Run,
+  job: { id: string; jobKey: string },
+): Promise<RerunCounts> {
+  const jobKey = job.jobKey;
   const rows = await db.orm
     .select({
       jobId: s.jobAttempts.jobId,
@@ -122,7 +128,13 @@ async function rerunsUsed(db: Db, scope: Scope, run: Run, jobKey: string): Promi
     );
   const prev = new Map<string, (typeof rows)[number]>();
   for (const r of rows) prev.set(`${r.jobId}:${r.attempt}`, r);
-  const counts: RerunCounts = { user: 0, infra: 0, attempts: rows.length };
+  // The hard limit counts this job's own attempts (automatic retries and requeues included), not
+  // other runs' jobs with the same key: their first attempts spend neither budget.
+  const counts: RerunCounts = {
+    user: 0,
+    infra: 0,
+    attempts: rows.filter((r) => r.jobId === job.id).length,
+  };
   for (const r of rows) {
     if (r.rerunReason === null) continue;
     const replaced = prev.get(`${r.jobId}:${r.attempt - 1}`);
@@ -205,7 +217,7 @@ export function rerunJobs(
     }
     const used = new Map<string, number>();
     for (const job of selected) {
-      const n = await rerunsUsed(h, scope, run, job.jobKey);
+      const n = await rerunsUsed(h, scope, run, job);
       const infra = isInfraCaused({
         state: job.state,
         errorClass: latestClass(job.id),
