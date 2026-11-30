@@ -11,6 +11,7 @@ import {
   getProject,
   getProjectBySlug,
   getProjectIngest,
+  getProjectIngestForUpdate,
   setProjectIngest,
 } from "../../db/repos";
 import { SYSTEM_ORG_SLUG } from "../../audit/failures";
@@ -54,7 +55,7 @@ async function loadIngest(
   db: Db,
   scope: { orgId: string; projectId: string },
 ): Promise<IngestSettings> {
-  const raw = await getProjectIngest(db, scope);
+  const raw = await getProjectIngestForUpdate(db, scope);
   const parsed = raw === null ? undefined : ingestSettingsSchema.safeParse(JSON.parse(raw)).data;
   if (!parsed)
     throw new OpError(
@@ -117,6 +118,19 @@ async function changePolicy(
       throw new OpError(
         "forbidden",
         "widening the allowlist or switching to approval needs the owner role; an admin can only tighten",
+      );
+    // From a web session, loosening also needs a fresh passkey step-up bound to this exact input,
+    // like set_setting and set_approval_policy. A token owner is not a session and is unchanged.
+    if (
+      requireOwnerToLoosen &&
+      loosened &&
+      ctx.principal.kind === "session" &&
+      ctx.stepUp?.action !== "change_project_pr_policy"
+    )
+      throw new OpError(
+        "forbidden",
+        "widening the allowlist or switching to approval needs a fresh passkey step-up (step_up_required): call session_step_up_challenge",
+        { reason: "step_up_required" },
       );
     const changed =
       from.pr_mode !== to.pr_mode ||
@@ -189,7 +203,8 @@ export const changeProjectPrPolicy = defineOp({
     "logins; a GitHub App's bot login is `name[bot]`). Naming only one keeps the other. An admin " +
     "can only tighten (a mode closer to off, authors removed); widening the allowlist or " +
     "switching to `approval` needs the owner role. Every change is audited with the old and new " +
-    "value. Needs ingest turned on for the project, and changes nothing else about it. " +
+    "value. From a web session, widening also needs a passkey step-up bound to this input " +
+    "(`step_up_required` without one). Needs ingest turned on for the project, and changes nothing else about it. " +
     "Not an MCP tool: who is trusted is a person's decision. Pass the project.",
   input: z.object({ pr_mode: z.enum(PR_MODES).optional(), authors: authorsInput.optional() }),
   output: changeShape,

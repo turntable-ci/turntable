@@ -868,12 +868,12 @@ export function createHttpApi(options: HttpApiOptions): TurntableApi {
       return { prMode: w.pr_mode, authors: w.authors, ingestEnabled: w.ingest_enabled };
     },
 
-    async changeProjectPrPolicy({ project, prMode, authors }) {
+    async changeProjectPrPolicy({ project, prMode, authors, stepUp }) {
       const w = await call<{ to: { pr_mode: PrMode; authors: string[] } }>(
         "POST",
         "/project-pr-policy",
         { org: org(), project },
-        { pr_mode: prMode, authors },
+        { pr_mode: prMode, authors, ...(stepUp ? { step_up: stepUp } : {}) },
       );
       return { prMode: w.to.pr_mode, authors: w.to.authors, ingestEnabled: true };
     },

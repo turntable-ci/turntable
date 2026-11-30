@@ -11,6 +11,7 @@ import {
   MAX_SKIPPED_PRS,
   resetIngestStatus,
   skippedFromRefused,
+  skipReasonOf,
 } from "../src/poll/status";
 import { mintToken, seedWorld, type Tenant } from "./ops-helpers";
 
@@ -173,6 +174,18 @@ describe("project pr policy", () => {
         since: new Date(1_800_000_000_000).toISOString(),
       },
     ]);
+  });
+});
+
+describe("skipReasonOf", () => {
+  test("a missing GitHub account has its own label, apart from an allowlist refusal", () => {
+    expect(skipReasonOf("head commit has no linked GitHub account")).toBe(
+      "author has no linked GitHub account",
+    );
+    expect(skipReasonOf("head commit author is not on the allowlist")).toBe(
+      "author not allowlisted",
+    );
+    expect(skipReasonOf("fork PRs are refused")).toBe("fork PRs are refused");
   });
 });
 
