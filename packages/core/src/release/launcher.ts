@@ -20,8 +20,21 @@ export interface LaunchedLane {
   configKey: string;
 }
 
+/** Ends this process when its parent (the root launcher) is gone, however the launcher died. */
+export function exitWithParent(
+  onGone: () => void,
+  getPpid: () => number = () => process.ppid,
+): void {
+  const parent = getPpid();
+  setInterval(() => {
+    if (getPpid() !== parent) onGone();
+  }, 1000).unref();
+}
+
 export function readLaunched(env: Record<string, string | undefined>): LaunchedLane | undefined {
   const raw = env[LANE_LAUNCHED_ENV];
+  // Taken, like the master key: in-process code (providers, plugins) never reads the lane's keys.
+  delete env[LANE_LAUNCHED_ENV];
   if (!raw) return undefined;
   const v = JSON.parse(raw) as Partial<LaunchedLane>;
   if (!v.socket || !v.probeKey || !v.configKey)
@@ -47,7 +60,9 @@ export function superviseServer(o: {
   env[LANE_LAUNCHED_ENV] = JSON.stringify(o.launched);
   let lost = false;
   const child = Bun.spawn([...selfCommand(), ...o.argv], {
-    env,
+    env: env,
+    // json: the root side parses only plain data from the (less privileged) server.
+    serialization: "json",
     stdin: "inherit",
     stdout: "inherit",
     stderr: "inherit",

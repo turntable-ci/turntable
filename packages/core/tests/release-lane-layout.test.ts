@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DIALECT } from "../src/db/dialect";
 import { openDatabase } from "../src/db";
 import { dbCommand } from "../src/db/cli";
 import { FsArtifactStore } from "../src/artifacts/store";
@@ -148,20 +149,23 @@ describe("the database the lane also writes", () => {
 });
 
 describe("CLI commands find the volume layout", () => {
-  test("db backup on a laid-out volume uses main/db and main/backups, not the root", async () => {
-    mkdirSync(join(tmp, "main", "db"), { recursive: true });
-    openDatabase(join(tmp, "main", "db", "turntable.db")).close();
-    const log = console.log;
-    console.log = () => {};
-    try {
-      expect(await dbCommand(["backup", "--data-dir", tmp])).toBe(0);
-    } finally {
-      console.log = log;
-    }
-    expect(existsSync(join(tmp, "main", "backups"))).toBe(true);
-    expect(existsSync(join(tmp, "backups"))).toBe(false);
-    expect(existsSync(join(tmp, "turntable.db"))).toBe(false);
-  });
+  test.skipIf(DIALECT === "pg")(
+    "db backup on a laid-out volume uses main/db and main/backups, not the root",
+    async () => {
+      mkdirSync(join(tmp, "main", "db"), { recursive: true });
+      openDatabase(join(tmp, "main", "db", "turntable.db")).close();
+      const log = console.log;
+      console.log = () => {};
+      try {
+        expect(await dbCommand(["backup", "--data-dir", tmp])).toBe(0);
+      } finally {
+        console.log = log;
+      }
+      expect(existsSync(join(tmp, "main", "backups"))).toBe(true);
+      expect(existsSync(join(tmp, "backups"))).toBe(false);
+      expect(existsSync(join(tmp, "turntable.db"))).toBe(false);
+    },
+  );
 });
 
 describe("the launcher keeps the release variables; the server never held them", () => {

@@ -170,12 +170,12 @@ import {
   layoutPaths,
   provisionLaneLayout,
   resolveData,
+  openLaneDatabase,
   verifyLaneLayout,
   waitForParentGo,
-  withLaneUmask,
   type LaneLayout,
 } from "./release/lane-layout";
-import { readLaunched, RemoteLane, superviseServer } from "./release/launcher";
+import { exitWithParent, readLaunched, RemoteLane, superviseServer } from "./release/launcher";
 
 const USAGE = `turntable ${VERSION}
 
@@ -947,6 +947,9 @@ async function serve(args: string[]): Promise<void> {
     // The server half: the root launcher above this process holds the lane's variables and started
     // the lane. This process was started without them, and only talks to the lane's channel.
     layout = layoutPaths(volumeDir);
+    // The launcher is root and this process cannot signal it: if it dies without a trace
+    // (SIGKILL), stop serving rather than run on as an orphan.
+    exitWithParent(() => process.exit(1));
     const remote = new RemoteLane(launched);
     laneSupervisor = remote;
     laneClients = remote;
@@ -1075,7 +1078,7 @@ async function serve(args: string[]): Promise<void> {
   }
   // With the lane under its own uid the lane writes this database too: its files are group-writable
   // from the first byte (SQLite gives -wal and -shm the main file's mode), not after a restart.
-  const db = layout ? withLaneUmask(() => openDatabase(dbPath)) : openDatabase(dbPath);
+  const db = layout ? openLaneDatabase(dbPath) : openDatabase(dbPath);
   const dropReport = createDropReporter(db, {
     onError: (err) => console.error("[turntable] could not record a dropped log chunk:", err),
   });

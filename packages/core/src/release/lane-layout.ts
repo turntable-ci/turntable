@@ -12,6 +12,7 @@
 // the volume does not fit. `verifyLaneLayout` is the read-only half (the same checks, no changes).
 // Without root (a dev or local run) none of this applies: `laneIsolationFor` says why.
 import {
+  chmodSync,
   closeSync,
   constants,
   existsSync,
@@ -25,7 +26,9 @@ import {
   renameSync,
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { type Db, openDatabase } from "../db";
 import { BACKUPS_DIR } from "../db/backup-names";
+import { DIALECT } from "../db/dialect";
 import {
   chownData,
   expectedFor,
@@ -331,6 +334,21 @@ export function withLaneUmask<T>(fn: () => T): T {
   } finally {
     process.umask(prior);
   }
+}
+
+/**
+ * Opens the database the lane also writes. A umask only clears bits and SQLite creates the file
+ * 0644, so the file is created 0660 first and -wal/-shm copy that mode: the lane can write from
+ * the first byte on a fresh volume, not after the next boot's chown.
+ */
+export function openLaneDatabase(dbPath: string): Db {
+  return withLaneUmask(() => {
+    if (DIALECT === "sqlite") {
+      closeSync(openSync(dbPath, "a", 0o660));
+      chmodSync(dbPath, 0o660);
+    }
+    return openDatabase(dbPath);
+  });
 }
 
 /** An isolated lane's wait: `go` from the parent on standard input, or it ends. */

@@ -345,7 +345,11 @@ export function realInputs(o: RealOptions): { inputs: DoctorInputs; close(): voi
       releaseKey: releaseKeyLocation(o.env),
       auditStateDir:
         o.masterKeys || keyFile || envKey
-          ? auditStateDir(o.masterKeys ?? (keyFile ? { file: keyFile } : undefined), dir, o.env)
+          ? auditStateDir(
+              o.masterKeys ?? (keyFile ? { file: keyFile } : undefined),
+              resolveData(dir).dataDir,
+              o.env,
+            )
           : undefined,
       unreadableAnchors: () => {
         try {
@@ -359,7 +363,7 @@ export function realInputs(o: RealOptions): { inputs: DoctorInputs; close(): voi
           if (!key) return [];
           const anchorDir = auditStateDir(
             o.masterKeys ?? (keyFile ? { file: keyFile } : undefined),
-            dir,
+            resolveData(dir).dataDir,
             o.env,
           );
           return new AuditAnchor(anchorDir, key).unreadable();
