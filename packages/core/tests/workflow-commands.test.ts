@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { createActParser } from "@turntable/act-runner";
+import { SecretRegistry, redactString } from "@turntable/redact";
 import { renderEvent } from "../src/run/render";
 import { parseAnnotations, toCheckAnnotation } from "../src/ops/annotations";
 
@@ -57,4 +58,39 @@ test("annotations parse file, line, title, escapes and levels", () => {
     title: "T,U",
   });
   expect(toCheckAnnotation(a[0]!)).toMatchObject({ path: ".github", start_line: 1 });
+});
+
+// What `@actions/core` prints for a secret: escaped, and act masks only the unescaped value.
+const esc = (v: string, prop = false): string => {
+  const d = v.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+  return prop ? d.replaceAll(":", "%3A").replaceAll(",", "%2C") : d;
+};
+/** The stored text of an act stream: render, then the job's redactor with its registry. */
+function stored(act: string, registry: SecretRegistry): string {
+  return redactString(createActParser().push(act).map(renderEvent).join(""), registry);
+}
+
+test("a secret printed in its escaped form never reaches the stored log or annotations", () => {
+  const cases: { secret: string; cmd: (e: string) => string }[] = [
+    { secret: ["ab%cd", "efgh+ijkl"].join("/"), cmd: (e) => `::error::login failed with ${e}` },
+    { secret: ["svc", "p@ss-9876"].join(":"), cmd: (e) => `::error title=${e}::boom` },
+    { secret: ["first-line-9", "second-line-9"].join("\n"), cmd: (e) => `::error::${e}` },
+  ];
+  for (const { secret, cmd } of cases) {
+    const registry = new SecretRegistry({ warn: () => {} });
+    registry.register(secret);
+    const e = esc(secret, cmd("").includes("title="));
+    const text = stored(line({ command: "error", msg: `  ❗  ${cmd(e)}\n` }), registry);
+    expect(text).not.toContain(e);
+    expect(text).not.toContain(secret);
+    const annotations = parseAnnotations(text);
+    expect(annotations).toHaveLength(1);
+    for (const a of annotations) {
+      expect(a.message.includes(secret)).toBe(false);
+      expect((a.title ?? "").includes(secret)).toBe(false);
+      const c = toCheckAnnotation(a);
+      expect(c.message.includes(secret)).toBe(false);
+      expect((c.title ?? "").includes(secret)).toBe(false);
+    }
+  }
 });

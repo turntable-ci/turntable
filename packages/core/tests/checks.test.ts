@@ -288,6 +288,24 @@ describe("reporter", () => {
     expect(JSON.stringify(out)).not.toContain(secret);
   });
 
+  test("a refused annotation (422) still completes the check, without annotations", async () => {
+    await setProjectChecksMode(db, world.scope, "live");
+    const c = await claim();
+    await world.addFailingLog(c, "build", "::error file=src/a.ts,line=7::boom\n");
+    const { api, runs, state } = fakeApi();
+    const rep = reporterFor(api, minter().auth);
+    rep.started(c);
+    await rep.idle();
+    state.failures = 1;
+    state.status = 422;
+    rep.finished(c, { state: "failure", reason: "exit 1" });
+    await rep.idle();
+    const run = [...runs.values()][0]!;
+    expect(run.status).toBe("completed");
+    expect(run.conclusion).toBe("failure");
+    expect(run.output?.annotations).toBeUndefined();
+  });
+
   test("an infra_error publishes a classified reason only, never the raw text", async () => {
     for (const mode of ["shadow", "live"] as const) {
       await setProjectChecksMode(db, world.scope, mode);

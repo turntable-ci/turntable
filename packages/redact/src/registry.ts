@@ -34,6 +34,8 @@ export class SecretRegistry {
       b64.replace(/=+$/, ""),
       b64.replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, ""),
       encodeURIComponent(value),
+      escapeCommandData(value),
+      escapeCommandProperty(value),
     ];
     let added = 0;
     for (const form of candidates) {
@@ -83,4 +85,14 @@ function alignedBase64(bytes: Uint8Array): string[] {
     out.push(core, core.replaceAll("+", "-").replaceAll("/", "_"));
   }
   return out;
+}
+
+/** `@actions/core` escapes for a workflow command's data: a secret printed through one has this form. */
+function escapeCommandData(v: string): string {
+  return v.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+}
+
+/** The same for a command property (`title=`, `file=`), which also escapes `:` and `,`. */
+function escapeCommandProperty(v: string): string {
+  return escapeCommandData(v).replaceAll(":", "%3A").replaceAll(",", "%2C");
 }

@@ -280,6 +280,9 @@ export async function executeJob(
         if (!replay) log.chain(() => env.store.recordStep(ids.attemptId, { ...rec }));
       }
     }
+    // act masks only a command's `msg`, and not its escaped form; learn `::add-mask::` values so
+    // the stored log and the annotations parsed from it never hold them.
+    if (e.type === "command" && e.command === "add-mask" && e.arg) env.registry.register(e.arg);
     const tool = watch.see(e);
     if (replay) return;
     log.push(renderEvent(e));

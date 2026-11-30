@@ -597,7 +597,22 @@ export class CheckReporter {
     };
     if (id !== null) {
       const existing = id;
-      await this.#retry("update check run", () => this.#o.api.update(token, repo, existing, body));
+      try {
+        await this.#retry("update check run", () =>
+          this.#o.api.update(token, repo, existing, body),
+        );
+      } catch (err) {
+        // GitHub refuses a malformed annotation with 422 and would leave the check in_progress:
+        // post the conclusion without annotations.
+        if (!(err instanceof CheckRunsError && err.status === 422 && annotations.length > 0)) {
+          throw err;
+        }
+        this.#log(`annotations for ${job.id} refused (${msg(err)}); posting without them`);
+        const { annotations: _dropped, ...output } = body.output!;
+        await this.#retry("update check run", () =>
+          this.#o.api.update(token, repo, existing, { ...body, output }),
+        );
+      }
       return;
     }
     // The start was never reported (an outage, a restart before it): create it completed.

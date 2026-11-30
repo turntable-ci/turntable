@@ -137,6 +137,8 @@ function shardOf(
   }
 }
 
+const MAX_ANNOTATED_JOBS = 5;
+
 export const runDetailSchema = runSummarySchema.extend({
   trust: z
     .object({
@@ -212,8 +214,11 @@ export async function loadRunDetail(db: Db, scope: Scope, runId: string) {
     : undefined;
   // Annotations come from the log, so only failed jobs pay for a read.
   const annotated = new Map<string, LogAnnotation[]>();
+  // At most MAX_ANNOTATED_JOBS reads of up to 1 MiB each, like failure_digest's cap.
+  let reads = 0;
   for (const job of jobs) {
     if (job.state !== "failure") continue;
+    if (reads++ >= MAX_ANNOTATED_JOBS) break;
     const last = attempts.filter((a) => a.jobId === job.id).at(-1);
     if (last) annotated.set(job.id, await attemptAnnotations({ db, scope }, last.id));
   }
