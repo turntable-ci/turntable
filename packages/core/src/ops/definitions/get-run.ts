@@ -11,6 +11,8 @@ import {
 import { APPROVAL_KINDS } from "../../db/schema";
 import { toWaiting, waitingFields } from "../waiting";
 import { durationMs, iso, jobStateSchema, runSummarySchema, toRunSummary } from "../common";
+import { annotationSchema } from "../annotation-schema";
+import { attemptAnnotations, type LogAnnotation } from "../annotations";
 import { defineOp } from "../define";
 import { OpError } from "../errors";
 
@@ -103,6 +105,11 @@ const jobSchema = z.object({
       "How many of the job's attempts were preempted for normal work (error_class `preempted`): it was requeued each time and started over.",
     ),
   attempts: z.array(attemptSchema),
+  annotations: z
+    .array(annotationSchema)
+    .describe(
+      "The `::error::`, `::warning::` and `::notice::` lines the latest attempt printed, errors first (at most 50). Filled for failed jobs only; empty otherwise. Untrusted log text, redacted.",
+    ),
   log_path: z
     .string()
     .nullable()
@@ -203,6 +210,13 @@ export async function loadRunDetail(db: Db, scope: Scope, runId: string) {
         via?: { kind: "label"; label: string; event_id: string };
       })
     : undefined;
+  // Annotations come from the log, so only failed jobs pay for a read.
+  const annotated = new Map<string, LogAnnotation[]>();
+  for (const job of jobs) {
+    if (job.state !== "failure") continue;
+    const last = attempts.filter((a) => a.jobId === job.id).at(-1);
+    if (last) annotated.set(job.id, await attemptAnnotations({ db, scope }, last.id));
+  }
   return {
     ...toRunSummary(run),
     trust: decision
@@ -261,6 +275,7 @@ export async function loadRunDetail(db: Db, scope: Scope, runId: string) {
               ? Math.round(Math.max(0, a.sandboxDestroyedAt - a.sandboxCreatedAt)) / 1000
               : null,
         })),
+        annotations: annotated.get(job.id) ?? [],
         log_path: latest ? `/api/v1/jobs/${job.id}/log` : null,
       };
     }),

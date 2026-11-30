@@ -12,7 +12,19 @@ export type CheckRunBody = {
   completed_at?: string;
   details_url?: string;
   external_id?: string;
-  output?: { title: string; summary: string };
+  output?: {
+    title: string;
+    summary: string;
+    /** At most 50 per request; GitHub shows them on the run and the check. */
+    annotations?: {
+      path: string;
+      start_line: number;
+      end_line: number;
+      annotation_level: "failure" | "warning" | "notice";
+      message: string;
+      title?: string;
+    }[];
+  };
 };
 
 export interface CheckRunsApi {

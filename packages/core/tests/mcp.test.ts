@@ -481,6 +481,34 @@ describe("failure_digest", () => {
     await client.close();
   });
 
+  test("annotations: errors first with file and line, in failure_digest and get_run", async () => {
+    const secret = `ghp_${"c3d4".repeat(9)}`;
+    const body =
+      "::group::Build\n::warning::slow cache\n::endgroup::\n::notice::fyi\n" +
+      `::error file=src/a.ts,line=3,title=T::boom ${secret}%0Atwo\n` +
+      "::error::Shard 3 failed\n::error file=../etc/passwd,line=1::escape\n";
+    const id = await failedJob("digest-ann", body, [["Build", 0, "failure"]]);
+    const client = await httpClient();
+    const d = (await call(client, "failure_digest", { job_id: id })).body.content.digests[0];
+    expect(d.annotations.map((x: { level: string }) => x.level)).toEqual([
+      "error",
+      "error",
+      "error",
+      "warning",
+      "notice",
+    ]);
+    expect(d.annotations[0]).toMatchObject({ file: "src/a.ts", line: 3, title: "T" });
+    expect(d.annotations[0].message).toContain("boom");
+    expect(d.annotations[0].message).toContain("\ntwo");
+    expect(JSON.stringify(d.annotations)).not.toContain(secret);
+    expect(d.annotations[1]).toMatchObject({ message: "Shard 3 failed", file: null });
+    expect(d.annotations[2].file).toBeNull();
+    const run = (await call(client, "get_run", { run_id: a.runId })).body.content;
+    const job = run.jobs.find((j: { id: string }) => j.id === id);
+    expect(job.annotations[1].message).toBe("Shard 3 failed");
+    await client.close();
+  });
+
   test("error pattern near the step's end when there is no annotation; ANSI stripped", async () => {
     const body =
       `${E}1mBuild${E}0m\n` +
@@ -500,9 +528,10 @@ describe("failure_digest", () => {
   test("by run: failed jobs only; exactly one of run_id and job_id", async () => {
     const client = await httpClient();
     const r = (await call(client, "failure_digest", { run_id: a.runId })).body.content;
-    expect(r.failing_jobs).toBe(2);
+    expect(r.failing_jobs).toBe(3);
     expect(r.digests.map((x: { job_key: string }) => x.job_key).toSorted()).toEqual([
       "digest-a",
+      "digest-ann",
       "digest-b",
     ]);
     const both = await call(client, "failure_digest", { run_id: a.runId, job_id: a.jobId });

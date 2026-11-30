@@ -264,6 +264,30 @@ describe("reporter", () => {
     expect(Buffer.byteLength(excerpt)).toBeLessThanOrEqual(1024);
   });
 
+  test("::error:: and ::warning:: lines are posted as check-run annotations", async () => {
+    await setProjectChecksMode(db, world.scope, "live");
+    const c = await claim();
+    const secret = `ghp_${"k1m2".repeat(9)}`;
+    await world.addFailingLog(
+      c,
+      "build",
+      `::warning::slow\n::error file=src/a.ts,line=7::boom ${secret}\n::error::Shard 3 failed\n`,
+    );
+    const { api, runs } = fakeApi();
+    const rep = reporterFor(api, minter().auth);
+    rep.started(c);
+    rep.finished(c, { state: "failure", reason: "exit 1" });
+    await rep.idle();
+    const out = [...runs.values()][0]!.output!;
+    expect(out.annotations?.map((a) => [a.annotation_level, a.path, a.start_line])).toEqual([
+      ["failure", "src/a.ts", 7],
+      ["failure", ".github", 1],
+      ["warning", ".github", 1],
+    ]);
+    expect(out.annotations![1]!.message).toBe("Shard 3 failed");
+    expect(JSON.stringify(out)).not.toContain(secret);
+  });
+
   test("an infra_error publishes a classified reason only, never the raw text", async () => {
     for (const mode of ["shadow", "live"] as const) {
       await setProjectChecksMode(db, world.scope, mode);

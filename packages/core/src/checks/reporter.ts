@@ -26,6 +26,7 @@ import {
   type ChecksMode,
 } from "../db/repos";
 import { capExcerpt } from "../ops/failure-digest";
+import { attemptAnnotations, toCheckAnnotation } from "../ops/annotations";
 import { digestJob } from "../ops/definitions/failure-digest";
 import { effectiveChecksMode } from "../ops/setting-guard";
 import type { SettingsRuntime } from "../settings/resolve";
@@ -546,6 +547,18 @@ export class CheckReporter {
         this.#log(`failure digest for ${job.id} unavailable: ${msg(err)}`);
       }
     }
+    let annotations: ReturnType<typeof toCheckAnnotation>[] = [];
+    if (result === "failure" || result === "success") {
+      try {
+        const failed = group ? (group.failedJob ?? job) : job;
+        const latest = (await listAttempts(db, scope, failed.id)).at(-1);
+        if (latest) {
+          annotations = (await attemptAnnotations({ db, scope }, latest.id)).map(toCheckAnnotation);
+        }
+      } catch (err) {
+        this.#log(`annotations for ${job.id} unavailable: ${msg(err)}`);
+      }
+    }
     const body: CheckRunBody = {
       status: "completed",
       conclusion: conclusionFor(mode, result),
@@ -579,6 +592,7 @@ export class CheckReporter {
               }
             : {}),
         }),
+        ...(annotations.length > 0 ? { annotations } : {}),
       },
     };
     if (id !== null) {

@@ -22,6 +22,8 @@ export function renderEvent(e: ActEvent): string {
     }
     case "output":
       return e.text.endsWith("\n") ? e.text : `${e.text}\n`;
+    case "command":
+      return renderCommand(e);
     case "error":
       return `error: ${e.message}\n`;
     case "text":
@@ -31,4 +33,19 @@ export function renderEvent(e: ActEvent): string {
     default:
       return "";
   }
+}
+
+/** Workflow commands that read as log text on GitHub: folding groups and annotations. */
+const LOG_COMMANDS = new Set(["group", "endgroup", "error", "warning", "notice"]);
+
+/**
+ * A `::group::`, `::endgroup::`, `::error::`, `::warning::` or `::notice::` line is kept in the log
+ * as the step printed it (act's `raw` field when it has one, with its file and line properties).
+ * Other commands (set-output, add-mask, ...) are plumbing and stay out.
+ */
+function renderCommand(e: Extract<ActEvent, { type: "command" }>): string {
+  if (!LOG_COMMANDS.has(e.command)) return "";
+  const raw = e.raw?.trim();
+  if (raw?.startsWith("::")) return `${raw}\n`;
+  return e.command === "endgroup" ? "::endgroup::\n" : `::${e.command}::${e.arg ?? ""}\n`;
 }

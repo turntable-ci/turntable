@@ -643,6 +643,13 @@ export function createHttpApi(options: HttpApiOptions): TurntableApi {
           attempt: d.attempt,
           step: d.step,
           basis: d.basis,
+          annotations: d.annotations.map((a) => ({
+            level: a.level,
+            message: a.message,
+            file: a.file,
+            line: a.line,
+            title: a.title,
+          })),
           excerpt: d.excerpt,
           truncated: d.truncated,
           infraErrorReason: d.infra_error_reason,
