@@ -83,6 +83,8 @@ import { CacheGrants } from "./cache/grants";
 import { jobCacheProvider } from "./cache/job";
 import { createCacheService, type CacheService } from "./cache/service";
 import { FsCacheStore } from "./cache/store";
+import { S3CacheStore } from "./cache/s3-store";
+import { bucketFromEnv, createBucket } from "./blob/s3";
 import { SecretVault } from "./secrets/vault";
 import { logStoreConfigFromEnv, openLogStore } from "./logstore/config";
 import { createDropReporter } from "./logstore/outage";
@@ -315,6 +317,9 @@ async function startBackground(
   imageRegistrar(): ImageRegistrar | undefined;
 }> {
   const log = (m: string) => console.log(`[turntable] ${m}`);
+  // Run checkouts go through the bucket with `TURNTABLE_BLOB_STORE=s3` (#911).
+  const checkoutBlobConfig = bucketFromEnv(process.env);
+  const checkoutBlobs = checkoutBlobConfig ? createBucket(checkoutBlobConfig) : undefined;
   // The persisted instance id (not the hostname): the owner label on each sandbox this process makes.
   const instanceId = await ensureInstance(db);
   // Loaded first: the worker uses the poll token to resolve actions for the repos it watches.
@@ -555,6 +560,7 @@ async function startBackground(
                 source: (repoSource = gitRepoSource({
                   allowHosts: allowHostsFromEnv(),
                   config: checkoutConfigFromEnv(),
+                  ...(checkoutBlobs ? { blobs: checkoutBlobs } : {}),
                   log,
                   ...(extras.auth
                     ? {
@@ -1081,6 +1087,12 @@ async function serve(args: string[]): Promise<void> {
     );
   }
 
+  // Large blobs (cache archives, run checkouts) in an S3-compatible bucket, handed to sandboxes by
+  // short-lived presigned URL (#911). `local` (the default) keeps everything on this server.
+  const blobConfig = bucketFromEnv(process.env);
+  const blobBucket = blobConfig ? createBucket(blobConfig) : undefined;
+  if (blobBucket) console.log(`[turntable] blob store: s3 bucket ${blobConfig!.bucket}`);
+
   // The control-plane cache for jobs (#38). Off unless a URL the sandboxes can reach is given.
   let cache: CacheService | undefined;
   const cacheUrl = process.env.TURNTABLE_CACHE_URL?.trim();
@@ -1093,10 +1105,12 @@ async function serve(args: string[]): Promise<void> {
     // The blobs are disposable: TURNTABLE_CACHE_DIR may be a volume that is not backed up.
     const cacheDirEnv = process.env.TURNTABLE_CACHE_DIR?.trim();
     const cacheDir = cacheDirEnv ? await prepareCacheDir(cacheDirEnv) : join(dataDir, "cache");
+    const fsStore = new FsCacheStore(cacheDir, { masterKey: masterKeys?.key });
     cache = createCacheService({
       db,
-      // With a master key the blobs are encrypted at rest, per org (cache/blob-crypto.ts).
-      store: new FsCacheStore(cacheDir, { masterKey: masterKeys?.key }),
+      // With a master key the blobs are encrypted at rest, per org (cache/blob-crypto.ts). With
+      // `TURNTABLE_BLOB_STORE=s3` the served blobs live in the bucket instead (cache/s3-store.ts).
+      store: blobBucket ? new S3CacheStore(fsStore, blobBucket) : fsStore,
       grants: new CacheGrants(),
       orgQuotaBytes: gib("TURNTABLE_CACHE_QUOTA_GIB", 10),
       maxEntryBytes: gib("TURNTABLE_CACHE_MAX_ENTRY_GIB", 2),
