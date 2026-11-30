@@ -2,12 +2,7 @@
 // shared checkout (this wraps the fetch that `sharedCheckout` shares between the jobs of a run),
 // and each job is then given a fresh presigned GET for that one object instead of the bytes.
 import { createHash, randomBytes } from "node:crypto";
-import {
-  readTarballFile,
-  repoTarballBytes,
-  isTarballFile,
-  type RemoteTarball,
-} from "@turntable/act-runner";
+import { repoTarballBytes, isTarballFile, type RemoteTarball } from "@turntable/act-runner";
 import type { RepoSource } from "../scheduler/act-runner";
 import type { BlobBucket } from "./s3";
 import { MAX_PRESIGN_TTL_S } from "./sigv4";
@@ -25,7 +20,7 @@ export function withBlobCheckout(inner: CheckoutFn, bucket: BlobBucket): Checkou
   return async (run, bound, opts) => {
     const co = await inner(run, bound, opts);
     if (run.local || repoTarballBytes(co.tarball) > bucket.maxPutBytes) return co;
-    // A file on disk has its hash from the scan; it is read (and re-checked against it) to upload.
+    // A file on disk has its hash from the scan; its multipart upload checks the bytes against it.
     const sha256 = isTarballFile(co.tarball)
       ? co.tarball.sha256
       : createHash("sha256").update(co.tarball).digest("hex");
@@ -34,10 +29,8 @@ export function withBlobCheckout(inner: CheckoutFn, bucket: BlobBucket): Checkou
     // that another entry still serves.
     const key = `checkout/${run.id}/${tree}-${sha256.slice(0, 16)}-${randomBytes(6).toString("hex")}.tar.gz`;
     try {
-      await bucket.put(
-        key,
-        isTarballFile(co.tarball) ? await readTarballFile(co.tarball) : co.tarball,
-      );
+      if (isTarballFile(co.tarball)) await bucket.putFile(key, co.tarball);
+      else await bucket.put(key, co.tarball);
     } catch (e) {
       console.warn(
         `checkout bucket upload failed, delivering from the server: ${e instanceof Error ? e.message : String(e)}`,

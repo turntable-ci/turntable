@@ -120,6 +120,8 @@ function abortable<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const NO_BODY = new Set([101, 204, 205, 304]);
 const SENSITIVE = ["authorization", "cookie", "proxy-authorization"];
+/** A request body bigger than a few of these is written in slices of this size. */
+const SLICE_BYTES = 1024 * 1024;
 
 const defaultResolve: Resolver = async (h) =>
   (await dnsLookup(h, { all: true, verbatim: true })).map((a) => a.address);
@@ -365,7 +367,31 @@ export function createHttpClient(o: HttpClientOptions = {}): HttpClient {
       };
       if (deadline.aborted) onAbort();
       else deadline.addEventListener("abort", onAbort, { once: true });
-      req.end(body ? Buffer.from(body) : undefined);
+      if (!body) {
+        req.end();
+      } else if (body.byteLength <= SLICE_BYTES * 4) {
+        req.end(Buffer.from(body.buffer, body.byteOffset, body.byteLength));
+      } else {
+        // A large body (an upload part) is written in slices as the socket drains, as views of it:
+        // the socket never queues a second copy of the whole body.
+        void (async () => {
+          for (let at = 0; at < body.byteLength; at += SLICE_BYTES) {
+            if (req.destroyed) return;
+            const n = Math.min(SLICE_BYTES, body.byteLength - at);
+            if (!req.write(Buffer.from(body.buffer, body.byteOffset + at, n)))
+              await new Promise<void>((r) => {
+                const done = (): void => {
+                  req.off("drain", done);
+                  req.off("close", done);
+                  r();
+                };
+                req.once("drain", done);
+                req.once("close", done);
+              });
+          }
+          req.end();
+        })();
+      }
     });
   }
 
@@ -402,6 +428,9 @@ export function createHttpClient(o: HttpClientOptions = {}): HttpClient {
       if (rawBody !== undefined && rawBody !== null) {
         if (typeof rawBody === "string") {
           body = new TextEncoder().encode(rawBody);
+        } else if (rawBody instanceof Uint8Array) {
+          // Sent as it is: a large upload part is not copied.
+          body = rawBody;
         } else {
           // FormData, URLSearchParams, Blob and streams: let Response serialise them, and keep the
           // content type it derives (a multipart boundary, for one).
