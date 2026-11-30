@@ -78,6 +78,8 @@ export function startMock(
   const snapshotImages = new Map<string, string>();
   /** The id Daytona gave each snapshot created through POST /snapshots (a rebuild gets a new one). */
   const snapshotIds = new Map<string, string>();
+  /** Test hook: runs inside POST /sandbox, after the sandbox exists and before the reply. */
+  const hooks: { afterCreate?: () => void } = {};
   let snapSeq = 0;
 
   const server = Bun.serve({
@@ -220,6 +222,7 @@ export function startMock(
             readyAt: Date.now() + (opts.startDelayMs ?? 0),
           };
           sandboxes.set(sid, sb);
+          hooks.afterCreate?.();
           return Response.json(view(sb, origin));
         }
         const sb = id ? sandboxes.get(id) : undefined;
@@ -324,6 +327,7 @@ export function startMock(
     snapshots,
     snapshotImages,
     snapshotIds,
+    hooks,
     stats,
     setHugeList(v: boolean) {
       hugeList = v;

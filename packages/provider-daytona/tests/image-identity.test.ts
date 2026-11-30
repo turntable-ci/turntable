@@ -65,3 +65,14 @@ test("no snapshot named: no identity", async () => {
   const h = await make().create(spec());
   expect(h.imageIdentity).toBeUndefined();
 });
+
+test("a rebuild between the create and the snapshot read records no identity", async () => {
+  const p = make("img");
+  await p.registerImage({ name: "img", image: `${REPO}@${digest("a")}` });
+  mock.hooks.afterCreate = () => {
+    mock.snapshotIds.set("img", "snap-img-rebuilt");
+    mock.snapshotImages.set("img", `${REPO}@${digest("b")}`);
+  };
+  const h = await p.create(spec());
+  expect(h.imageIdentity).toBeUndefined();
+});
