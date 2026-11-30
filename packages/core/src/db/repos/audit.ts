@@ -1,6 +1,6 @@
 // The audit chain, its checkpoints and export cursors. Like index.ts, part of the only code
 // allowed to name tenant tables.
-import { and, asc, desc, eq, gt, gte, isNotNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, isNotNull, lt, sql } from "drizzle-orm";
 import type { Db } from "..";
 import { entryHash, GENESIS_HASH, type ChainFields } from "../../audit/chain";
 import * as s from "../schema";
@@ -249,4 +249,47 @@ export function setExportCursor(
         set: { lastSeq, updatedAt: Date.now() },
       });
   });
+}
+
+export interface AuditQuery {
+  /** Absent only for the instance-wide read: every org. */
+  orgId?: string;
+  since?: number;
+  until?: number;
+  op?: string;
+  principalKind?: string;
+  principalId?: string;
+  projectId?: string;
+  /** Entries whose recorded input names this run id (`run_id`). */
+  runId?: string;
+  outcome?: string;
+  beforeId?: string;
+  limit: number;
+}
+
+/** Audit entries matching the filters, newest first (ids are time-ordered ULIDs). Read-only. */
+export function queryAudit(db: Db, q: AuditQuery): Promise<AuditRow[]> {
+  return db.run((h) =>
+    h.orm
+      .select()
+      .from(s.auditLog)
+      .where(
+        and(
+          q.orgId === undefined ? undefined : eq(s.auditLog.orgId, q.orgId),
+          q.since === undefined ? undefined : gte(s.auditLog.createdAt, q.since),
+          q.until === undefined ? undefined : lt(s.auditLog.createdAt, q.until),
+          q.op === undefined ? undefined : eq(s.auditLog.op, q.op),
+          q.principalKind === undefined ? undefined : eq(s.auditLog.principalKind, q.principalKind),
+          q.principalId === undefined ? undefined : eq(s.auditLog.principalId, q.principalId),
+          q.projectId === undefined ? undefined : eq(s.auditLog.projectId, q.projectId),
+          q.outcome === undefined ? undefined : eq(s.auditLog.outcome, q.outcome),
+          q.runId === undefined
+            ? undefined
+            : sql`${s.auditLog.input} LIKE ${`%"run_id":${JSON.stringify(q.runId).replaceAll(/[\\%_]/g, (c) => `\\${c}`)}%`} ESCAPE '\\'`,
+          q.beforeId === undefined ? undefined : lt(s.auditLog.id, q.beforeId),
+        ),
+      )
+      .orderBy(desc(s.auditLog.id))
+      .limit(q.limit),
+  );
 }

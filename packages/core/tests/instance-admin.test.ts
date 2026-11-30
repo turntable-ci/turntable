@@ -274,6 +274,7 @@ describe("no org principal reaches an instance op, and the instance token reache
       "create_project",
       "db_backup",
       "delete_project_var_instance",
+      "instance_audit_list",
       "instance_audit_verify",
       "instance_bind_github_login",
       "instance_bind_installation",

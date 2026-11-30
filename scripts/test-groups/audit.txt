@@ -6,3 +6,4 @@ packages/core/tests/audit-anchor-export.test.ts
 packages/core/tests/instance-audit-verify.test.ts
 packages/core/tests/audit-anchor-v2.test.ts
 packages/core/tests/db-copy-pg.test.ts
+packages/core/tests/audit-list.test.ts
