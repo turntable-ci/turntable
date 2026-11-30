@@ -333,6 +333,7 @@ Every environment variable Turntable reads, grouped by area. A variable that sta
 | Variable | Flag | Default | Description |
 | --- | --- | --- | --- |
 | `TURNTABLE_GITHUB_TOKEN` |  |  | A GitHub token used to resolve and verify actions and to poll, when the run's own credential (the poll token, or an App token) is not available. |
+| `TURNTABLE_ACTION_PUBLIC_TTL_HOURS` |  | 24 | Hours an action repo that GitHub reported public is remembered before GitHub is asked again (1 to 168). An answer up to 7 days old is used when GitHub cannot be reached. |
 | `TURNTABLE_GITHUB_APP_SETUP_TOKEN_SHA256` |  |  | sha256 (64 hex characters) of a setup token (`turntable token generate`). Turns on creating the GitHub App from the instance, for a host with no shell. Needs `TURNTABLE_PUBLIC_URL` and a master key. The route closes after the first success and 6 hours after start; remove the variable when you are done. See [Hosted deployment](/hosted). |
 | `TURNTABLE_GITHUB_TOKEN_FILE` |  |  | A file holding a GitHub token for `turntable parity`, to avoid the unauthenticated rate limit. Never taken from the command line. |
 
