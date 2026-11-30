@@ -9,12 +9,14 @@
 // scripts/test-groups/<group>.txt) with files under packages/core/tests run here (the others
 // need Docker, a binary or a service and have their own jobs). A few files are about SQLite
 // itself or start a second process with its own database; they are listed below, with why.
+// TURNTABLE_PG_TEST_PART=2/3 runs one third of the chunks (CI splits the suite over jobs).
 // At most five files go to one `bun test` (each PGlite-backed process is memory-heavy).
 //
 // TURNTABLE_PG_TEST_CONCURRENCY (integer 1 to 8, default 1) runs that many chunks at once. Each
 // chunk's output is buffered and printed whole when it finishes, so logs stay readable. A real
 // server is safe for this: each test schema is named with the process id (see openDatabase).
 import { parsePgConcurrency } from "./pg-concurrency";
+import { parsePgPart, selectPart } from "./pg-part";
 import { parseGroupCall, readGroup, testScripts } from "./test-groups";
 
 const SQLITE_ONLY = new Map<string, string>([
@@ -55,6 +57,15 @@ for (const [name, listed] of suites) {
   for (let i = 0; i < files.length; i += 5) chunks.push({ name, files: files.slice(i, i + 5) });
 }
 
+// TURNTABLE_PG_TEST_PART=<part>/<parts> runs only every <parts>-th chunk, so CI can split the
+// suite over several jobs (the parts together are the whole suite: see pg-part.test.ts).
+const { part, parts } = parsePgPart(process.env.TURNTABLE_PG_TEST_PART);
+const mine = selectPart(chunks, part, parts);
+if (mine.length === 0) {
+  console.error(`part ${part}/${parts} selected no chunks (of ${chunks.length}): too many parts`);
+  process.exit(1);
+}
+
 // Default per-test timeout under CI load; see run-test-group.ts.
 const TEST_TIMEOUT_MS = "30000";
 
@@ -85,12 +96,14 @@ async function runChunk({ name, files }: Chunk): Promise<void> {
 
 let next = 0;
 await Promise.all(
-  Array.from({ length: Math.min(concurrency, chunks.length) }, async () => {
-    while (next < chunks.length) await runChunk(chunks[next++]!);
+  Array.from({ length: Math.min(concurrency, mine.length) }, async () => {
+    while (next < mine.length) await runChunk(mine[next++]!);
   }),
 );
 
-console.log(`\nslowest chunks (of ${chunks.length}, concurrency ${concurrency}):`);
+console.log(
+  `\nslowest chunks (of ${mine.length}${parts > 1 ? ` in part ${part}/${parts}` : ""}, concurrency ${concurrency}):`,
+);
 for (const t of timings.sort((a, b) => b.seconds - a.seconds).slice(0, 5)) {
   console.log(`  ${t.seconds.toFixed(1)}s  ${t.label}`);
 }
@@ -98,4 +111,8 @@ if (failed.length > 0) {
   console.error(`\nfailed on Postgres:\n  ${failed.join("\n  ")}`);
   process.exit(1);
 }
-console.log(`\nall ${suites.length} suites passed on Postgres`);
+console.log(
+  parts > 1
+    ? `\npart ${part}/${parts} passed on Postgres (${mine.length} of ${chunks.length} chunks)`
+    : `\nall ${suites.length} suites passed on Postgres`,
+);

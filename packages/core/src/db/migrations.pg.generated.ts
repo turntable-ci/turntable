@@ -399,5 +399,12 @@ export const migrations: Migration[] = [
       "ALTER TABLE \"runs\" ADD COLUMN \"tree\" text;",
       "CREATE INDEX \"runs_tree_idx\" ON \"runs\" USING btree (\"org_id\",\"project_id\",\"tree\");"
     ]
+  },
+  {
+    "tag": "0033_attempt_image_identity",
+    "when": 1796064061969,
+    "statements": [
+      "ALTER TABLE \"job_attempts\" ADD COLUMN \"sandbox_image_identity\" text;"
+    ]
   }
 ];

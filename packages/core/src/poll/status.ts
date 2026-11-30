@@ -41,12 +41,15 @@ export type SkippedPr = {
 export const MAX_SKIPPED_PRS = 20;
 
 const AUTHOR_REASON = "author not allowlisted";
+const NO_ACCOUNT_REASON = "author has no linked GitHub account";
 
-/** Maps a gate refusal to the reason an operator sees; author refusals share one label. */
+/**
+ * Maps a gate refusal to the reason an operator sees. An allowlist refusal and a missing GitHub
+ * account are different fixes (add the login, or link the commit email), so they get two labels.
+ */
 export function skipReasonOf(reason: string): string {
-  return /author is not on the allowlist|no author login|no linked GitHub account/.test(reason)
-    ? AUTHOR_REASON
-    : reason;
+  if (/no linked GitHub account/.test(reason)) return NO_ACCOUNT_REASON;
+  return /author is not on the allowlist|no author login/.test(reason) ? AUTHOR_REASON : reason;
 }
 
 /**
@@ -69,7 +72,8 @@ export function skippedFromRefused(
     const was = prior?.find((p) => p.number === number && p.reason === reason);
     out.set(number, { number, reason, at: was?.at ?? now });
   }
-  const author = (p: SkippedPr): number => (p.reason === AUTHOR_REASON ? 0 : 1);
+  const author = (p: SkippedPr): number =>
+    p.reason === AUTHOR_REASON || p.reason === NO_ACCOUNT_REASON ? 0 : 1;
   return [...out.values()]
     .toSorted((a, b) => author(a) - author(b) || a.number - b.number)
     .slice(0, MAX_SKIPPED_PRS)

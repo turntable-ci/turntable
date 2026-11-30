@@ -1,0 +1,1 @@
+ALTER TABLE "job_attempts" ADD COLUMN "sandbox_image_identity" text;

@@ -8,3 +8,4 @@ packages/core/tests/provider-trust.test.ts
 packages/core/tests/sandbox-sweep.test.ts
 packages/core/tests/poll-unauthenticated.test.ts
 packages/core/tests/sandbox-reaper.test.ts
+packages/core/tests/attempt-image-identity.test.ts

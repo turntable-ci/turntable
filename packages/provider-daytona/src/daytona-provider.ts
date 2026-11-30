@@ -259,6 +259,22 @@ function snapshotState(s: string | undefined): "pending" | "ready" | "unavailabl
   return "pending";
 }
 
+interface SnapshotRead {
+  id: string;
+  imageName: string | undefined;
+  updatedAt: string | undefined;
+}
+
+/**
+ * The immutable identity of a snapshot: its id (a rebuild under the same name gets a new one)
+ * with the image digest when the API gives one, else its update time. Never the bare name.
+ */
+function snapshotIdentityOf(snap: SnapshotRead): string {
+  const digest = parsePinnedImage(snap.imageName ?? "")?.digest;
+  const strong = digest ?? (snap.updatedAt ? `updated:${snap.updatedAt}` : "");
+  return `daytona-snapshot:${snap.id}${strong ? `@${strong}` : ""}`;
+}
+
 export class DaytonaProvider implements Provider {
   readonly info: ProviderInfo;
   readonly exec: Provider["exec"];
@@ -1388,6 +1404,11 @@ export class DaytonaProvider implements Provider {
       let startedAt = 0;
       let gateMs = 0;
       let sb: DaytonaSandbox;
+      // The snapshot is read before the create and again after it: the identity is recorded only
+      // when both reads name the same snapshot id, so a rebuild under the same name in between
+      // is never recorded as what the sandbox ran from.
+      const snapName = typeof body.snapshot === "string" ? body.snapshot : undefined;
+      const before = await this.readSnapshot(snapName);
       for (;;) {
         await this.waitForCapacity(need, ticket);
         // Capacity is reserved: now queue for a slot (POST and setup are what the slots bound).
@@ -1458,6 +1479,12 @@ export class DaytonaProvider implements Provider {
             "Daytona did not apply networkBlockAll for egress none; the sandbox was deleted",
           );
         }
+        const after = await this.readSnapshot(snapName ?? sb.snapshot);
+        const imageIdentity =
+          before !== undefined && after !== undefined && before.id === after.id
+            ? snapshotIdentityOf(after)
+            : undefined;
+        const withImage = imageIdentity !== undefined ? { imageIdentity } : {};
         await this.waitStarted(sb.id);
         const base = await this.verify(sb.id, true);
         await this.waitToolbox(sb.id, base);
@@ -1471,6 +1498,7 @@ export class DaytonaProvider implements Provider {
             {
               id: sb.id,
               startedAt,
+              ...withImage,
               proxy: { host: "127.0.0.1", port: this.opts.relayPort ?? RELAY_PORT },
               mustNotReach: mustNotReachFor(spec.network.proxy.port, spec.network.proxy.addresses),
             },
@@ -1480,7 +1508,13 @@ export class DaytonaProvider implements Provider {
             createdAt,
           );
         }
-        return this.timed({ id: sb.id, startedAt }, sb.id, gateMs, startedAt, createdAt);
+        return this.timed(
+          { id: sb.id, startedAt, ...withImage },
+          sb.id,
+          gateMs,
+          startedAt,
+          createdAt,
+        );
       } catch (e) {
         // Never leave a half-created sandbox behind.
         const gone = await this.api
@@ -1497,6 +1531,22 @@ export class DaytonaProvider implements Provider {
         }
         throw e;
       }
+    }
+  }
+
+  /** Reads a snapshot by name. Undefined when there is no name, the read fails or there is no id. */
+  private async readSnapshot(name: string | undefined): Promise<SnapshotRead | undefined> {
+    if (!name) return undefined;
+    try {
+      const snap = await this.api.json<{
+        id?: string;
+        imageName?: string;
+        updatedAt?: string;
+      }>("GET", `/snapshots/${encodeURIComponent(name)}`, { timeoutMs: 20_000 });
+      if (typeof snap.id !== "string" || snap.id === "") return undefined;
+      return { id: snap.id, imageName: snap.imageName, updatedAt: snap.updatedAt };
+    } catch {
+      return undefined;
     }
   }
 
