@@ -797,7 +797,11 @@ export class Scheduler {
     let leaseUntil = attempt.leaseExpiresAt ?? this.#o.now() + this.#o.leaseMs;
     const margin = Math.min(LEASE_GUARD_MARGIN_MS, Math.floor(this.#o.leaseMs / 10));
     const leaseValid = (): boolean => this.#o.now() < leaseUntil - margin;
+    let beating = false;
     const beat = setInterval(() => {
+      // Beats do not overlap (#813): a tick is skipped while one is still in flight.
+      if (beating) return;
+      beating = true;
       const at = this.#o.now();
       void heartbeatAttempt(db, scope, attempt.id, owner, at, this.#o.leaseMs)
         .then((ok) => {
@@ -808,6 +812,9 @@ export class Scheduler {
           // A failed heartbeat is not a lost lease yet; the next one may succeed. If the
           // database stays unreachable the lease expires and the reconciler takes over.
           this.#o.log(`heartbeat failed for ${attempt.id}: ${String(err)}`);
+        })
+        .finally(() => {
+          beating = false;
         });
     }, this.#o.heartbeatMs);
 

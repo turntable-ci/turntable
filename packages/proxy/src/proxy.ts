@@ -198,7 +198,7 @@ export async function startProxy(o: ProxyOptions): Promise<RunningProxy> {
     upstreamTimeoutMs: 30_000,
     ...o.limits,
   };
-  const client = o.upstream && o.tunnel ? undefined : createHttpClient();
+  const client = o.upstream && o.tunnel ? undefined : createHttpClient({ watch: false });
   const upstream: SafeFetch = o.upstream ?? client!.fetch;
   // A test that injects its own upstream and no tunnel gets no passthrough: nothing real is dialled.
   const dialTunnel = o.tunnel ?? (o.upstream ? undefined : client!.tunnel);
@@ -657,7 +657,11 @@ export async function startProxy(o: ProxyOptions): Promise<RunningProxy> {
         } catch {
           return refuse(502, "secret_unavailable", { ruleId: rule.id });
         }
-        if (!resolved.ok) return refuse(502, "secret_unavailable", { ruleId: rule.id });
+        if (!resolved.ok) {
+          // A lapsed lease is its own audited reason (#813): it is not a missing secret.
+          const reason = resolved.reason === "lease_lapsed" ? "lease_lapsed" : "secret_unavailable";
+          return refuse(502, reason, { ruleId: rule.id });
+        }
         if (resolved.value.length < MIN_INJECTABLE)
           return refuse(502, "secret_too_short", { ruleId: rule.id });
         const wire = wireValue(rule.inject, resolved.value);

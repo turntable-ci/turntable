@@ -191,6 +191,28 @@ export const runDispatchAgentsSetting = defineSetting({
   toml: "run_dispatch_agents",
 });
 
+/** Who may cancel a run of class `protected` or `release` with `cancel_run` (`cancel_protected`, per project). */
+export const CANCEL_PROTECTED = ["humans", "agents_with_reason", "operators", "any"] as const;
+export type CancelProtected = (typeof CANCEL_PROTECTED)[number];
+
+export const cancelProtectedSetting = defineSetting({
+  key: "cancel_protected",
+  scope: "project",
+  type: z.enum(CANCEL_PROTECTED),
+  default: "humans",
+  role: "owner",
+  instanceAdminOnly: true,
+  strictness: ["any", "operators", "agents_with_reason", "humans"],
+  trust: "tighten_only",
+  // Loosening lets an agent stop a deploy gate: a value in an agent's context must not widen it.
+  mcpEditable: false,
+  mcpReason:
+    "it decides whether agents may cancel protected or release runs, so only a person changes it",
+  description:
+    "Who may cancel a `protected` or `release` run with `cancel_run`: `humans` (signed-in users and tokens of kind person; an agent token is refused), `agents_with_reason` (an agent token may cancel only with a non-empty reason of 1-500 characters, which is redacted, stored and shown as `cancel_reason`; without one it is refused), `operators` (any token of operator role or higher, agents included) or `any`. A run of any other class is cancelled by any operator, as before.",
+  toml: "cancel_protected",
+});
+
 export const untrustedRunApprovalSetting = defineSetting({
   key: "untrusted_run_approval",
   scope: "project",
@@ -343,6 +365,29 @@ export const checksModeSetting = defineSetting({
     "What this project reports to GitHub as check runs: `off` (nothing), `shadow` (neutral `shadow / <job>` checks that never gate a merge) or `live` (real `turntable / <job>` conclusions). Stored in the project's `checks_mode` column, which the checks reporter reads; a value from the environment or `turntable.toml` locks it.",
   warning: "`live` posts checks that can block merges when a branch rule requires them.",
   toml: "checks_mode",
+});
+
+export const prCodeScanningUploadSetting = defineSetting({
+  key: "pr_code_scanning_upload",
+  scope: "project",
+  type: z.boolean(),
+  default: false,
+  // Owner or admin may change it; turning it on is a loosening, so a web session needs a fresh
+  // passkey step-up and no token (org, instance or MCP) may enable it.
+  role: "admin",
+  trust: "tighten_only",
+  strictValue: false,
+  mcpEditable: false,
+  mcpReason: "it lets pull request code write code scanning data, so only a person changes it",
+  description:
+    "Lets a job of a trusted pull request keep `security_events: write` in its GITHUB_TOKEN when its workflow declares it, so a CodeQL analyze step can upload SARIF on pull requests. Only that scope: every other write stays lowered to read. An untrusted pull request never gets it, and a project whose `checks_mode` is not `live` stays read-only.",
+  warning:
+    "Code of a trusted pull request can then write code scanning data for the repository: upload analyses and change alert state. It is limited to trusted authors.",
+  loosens: (before, after) =>
+    after === true && before !== true
+      ? ["a trusted pull request job can now write code scanning data (security_events: write)"]
+      : [],
+  toml: "pr_code_scanning_upload",
 });
 
 /** How long after an org's last approver revocation `bootstrap_approver` stays refused. */
@@ -874,7 +919,9 @@ export const settingsRegistry = createSettingsRegistry([
   resultCacheSetting,
   resultCacheUpliftSetting,
   resultCacheTtlDaysSetting,
+  prCodeScanningUploadSetting,
   runDispatchAgentsSetting,
+  cancelProtectedSetting,
   approvalPolicySetting,
   schedulingClassSetting,
   reservedSlotsNewRunsSetting,

@@ -32,7 +32,11 @@ import { type AdoptSpec, invalidSpec, parseAdoptSpec } from "./adopt-credentials
 import type { JobCacheProvider } from "../cache/job";
 import { egressForRun } from "./egress";
 import type { Db, Scope } from "../db";
-import { effectiveChecksMode, effectiveResultCache } from "../ops/setting-guard";
+import {
+  effectiveChecksMode,
+  effectivePrCodeScanningUpload,
+  effectiveResultCache,
+} from "../ops/setting-guard";
 import { type ShadowHandle, shadowBegin, withShadow } from "../result-cache/shadow";
 import { ambientSettings } from "../settings/ambient";
 import { resolveSetting, type SettingsRuntime } from "../settings/resolve";
@@ -376,7 +380,10 @@ export function gitRepoSource(
       release();
     }
   };
-  const shared = sharedCheckout(doCheckout, { keepMax: cfg.keepMax });
+  const shared = sharedCheckout(doCheckout, {
+    keepMax: cfg.keepMax,
+    keepMaxBytes: cfg.keepMaxBytes,
+  });
   return {
     checkout: shared,
     close: () => shared.close(),
@@ -391,13 +398,20 @@ export function gitRepoSource(
  * submodule options and the budgets. The result is held in memory with a refcount. When the last
  * holder disposes, it is dropped, unless the caller's `keep` says later jobs of the run have yet
  * to start: then it is kept for them, so a fan-out after a first job reuses the fetch. At most
- * `keepMax` kept results exist per source (the least recently used goes first), none outlives
+ * `keepMax` kept results exist per source and their tarballs total at most `keepMaxBytes` (the
+ * least recently used goes first), none outlives
  * `keepTtlMs`, and each is dropped as soon as a holder finds no job left to start. A failed fetch
  * is never kept. The fetch is cancelled only when every waiter has gone.
  */
 export function sharedCheckout(
   inner: RepoSource["checkout"],
-  o: { keepMax?: number; keepTtlMs?: number; now?: () => number; sweepMs?: number } = {},
+  o: {
+    keepMax?: number;
+    keepMaxBytes?: number;
+    keepTtlMs?: number;
+    now?: () => number;
+    sweepMs?: number;
+  } = {},
 ): RepoSource["checkout"] & { close(): void; forgetRun(runId: string): void } {
   interface Entry {
     runId: string;
@@ -405,10 +419,15 @@ export function sharedCheckout(
     ctl: AbortController;
     done: Promise<Checkout>;
     settled: boolean;
+    /** The tarball's size once fetched. */
+    bytes: number;
     /** When it was last released into the kept set; undefined while held. */
     keptAt?: number | undefined;
+    /** The caller's answer to "do later jobs of the run still need this?", re-asked on the sweep. */
+    keep?: (() => Promise<boolean>) | undefined;
   }
   const keepMax = o.keepMax ?? DEFAULT_CHECKOUT_CONFIG.keepMax;
+  const keepMaxBytes = o.keepMaxBytes ?? DEFAULT_CHECKOUT_CONFIG.keepMaxBytes;
   const keepTtlMs = o.keepTtlMs ?? 3_600_000;
   const now = o.now ?? Date.now;
   const entries = new Map<string, Entry>();
@@ -428,12 +447,22 @@ export function sharedCheckout(
     const left = [...entries]
       .filter(([, e]) => e.refs === 0 && e.keptAt !== undefined)
       .toSorted((x, y) => (x[1].keptAt as number) - (y[1].keptAt as number));
-    for (const [k, e] of left.slice(0, Math.max(0, left.length - keepMax))) drop(k, e);
+    const over = left.slice(0, Math.max(0, left.length - keepMax));
+    for (const [k, e] of over) drop(k, e);
+    // Then by bytes: oldest first until the rest fit.
+    let total = 0;
+    const rest = left.slice(over.length);
+    for (const [, e] of rest) total += e.bytes;
+    for (const [k, e] of rest) {
+      if (total <= keepMaxBytes) break;
+      total -= e.bytes;
+      drop(k, e);
+    }
   };
   // While anything is kept, a timer enforces the age and the cap, so an idle source frees its
-  // memory without waiting for the next checkout call. At most five minutes apart, unref'd (it
+  // memory without waiting for the next checkout call. At most 30 seconds apart, unref'd (it
   // never holds the process open), stopped when nothing is kept and on `close`.
-  const sweepMs = Math.min(o.sweepMs ?? 300_000, 300_000);
+  const sweepMs = Math.min(o.sweepMs ?? 30_000, 30_000);
   let sweeper: ReturnType<typeof setInterval> | undefined;
   const hasKept = (): boolean =>
     [...entries.values()].some((e) => e.refs === 0 && e.keptAt !== undefined);
@@ -441,11 +470,34 @@ export function sharedCheckout(
     if (sweeper) clearInterval(sweeper);
     sweeper = undefined;
   };
+  // A run can end in another process (a web role, another worker), whose hook never reaches this
+  // one. So each sweep asks again whether the run still has jobs to start, and frees the entry
+  // when it has none. A failed question keeps the entry; the age cap still bounds it.
+  const recheck = (): void => {
+    for (const [k, e] of [...entries]) {
+      const ask = e.keep;
+      if (e.refs !== 0 || e.keptAt === undefined || !ask) continue;
+      const at = e.keptAt;
+      void ask().then(
+        (more) => {
+          if (!more && e.refs === 0 && e.keptAt === at && entries.get(k) === e) {
+            drop(k, e);
+            if (!hasKept()) stopSweeper();
+          }
+        },
+        () => {},
+      );
+    }
+  };
+  const tick = (): void => {
+    recheck();
+    trimAndWatch();
+  };
   const trimAndWatch = (): void => {
     trim();
     if (!hasKept()) return stopSweeper();
     if (sweeper) return;
-    sweeper = setInterval(trimAndWatch, sweepMs);
+    sweeper = setInterval(tick, sweepMs);
     sweeper.unref?.();
   };
   const fn: RepoSource["checkout"] = async (run, bound, opts) => {
@@ -471,11 +523,13 @@ export function sharedCheckout(
         refs: 0,
         ctl,
         settled: false,
+        bytes: 0,
         done: inner(run, bound, { ...opts, signal: ctl.signal }),
       };
       fresh.done.then(
-        () => {
+        (c) => {
           fresh.settled = true;
+          fresh.bytes = c.tarball.byteLength;
         },
         () => {
           fresh.settled = true;
@@ -493,12 +547,14 @@ export function sharedCheckout(
       if (released) return;
       released = true;
       if (--entry.refs > 0) return;
-      if (!entry.settled || keepMax <= 0 || !opts?.keep) return drop(key, entry);
+      if (!entry.settled || keepMax <= 0 || entry.bytes > keepMaxBytes || !opts?.keep)
+        return drop(key, entry);
       void (async () => {
         const keep = await opts.keep?.().catch(() => false);
         // Someone took it while the answer was awaited: they own it now.
         if (entry.refs > 0 || entries.get(key) !== entry) return;
         if (!keep) return drop(key, entry);
+        entry.keep = opts.keep;
         entry.keptAt = now();
         trimAndWatch();
       })();
@@ -1475,8 +1531,17 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
                 ctx.scope.orgId,
                 ctx.scope.projectId,
               )) !== "live";
+            const codeScanningUpload =
+              jobKlass === "trusted_pr" &&
+              (await effectivePrCodeScanningUpload(
+                o.settings ?? ambientSettings(),
+                o.db,
+                ctx.scope.orgId,
+                ctx.scope.projectId,
+              ));
             const r = await o.jobTokens.issue({
               readOnly,
+              codeScanningUpload,
               installationId: repo.installationId,
               owner: repo.owner,
               repo: repo.repo,

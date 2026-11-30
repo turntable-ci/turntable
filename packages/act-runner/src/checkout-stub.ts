@@ -95,8 +95,13 @@ if [ "$depth" != 0 ]; then
     i=$((i + 1))
   done
   # Merge with the delivered boundary (never replace it: that would drop the default branch's roots).
-  { [ -s "$dest/.git/shallow" ] && cat "$dest/.git/shallow"; printf '%s\n' $frontier; } | sort -u > "$dest/.git/shallow.tmp" || true
-  mv "$dest/.git/shallow.tmp" "$dest/.git/shallow"
+  # No "|| true": a failed merge must stop the job, never leave a truncated shallow file.
+  if ! { { [ -s "$dest/.git/shallow" ] && cat "$dest/.git/shallow"; printf '%s\n' $frontier; } | sort -u > "$dest/.git/shallow.tmp"; }; then
+    echo "checkout: could not write the shallow boundary for $dest" >&2
+    rm -f "$dest/.git/shallow.tmp"
+    exit 1
+  fi
+  mv "$dest/.git/shallow.tmp" "$dest/.git/shallow" || { echo "checkout: could not install the shallow boundary" >&2; exit 1; }
 fi
 # The remote is the repository's own address, as after a real checkout, not whatever the
 # controller delivered from; nothing is ever retrieved from it here.

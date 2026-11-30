@@ -55,7 +55,7 @@ import {
 import { rewrapMasterKey } from "./secrets/rewrap";
 import { RETIRE_FILE_ENV, retireMasterKeyFile } from "./secrets/retire-key-file";
 import { autoInitMasterKey, autoInitRequested } from "./secrets/autoinit";
-import { appendAudit, sweepJobResults } from "./db/repos";
+import { appendAudit, onRunTerminal, sweepJobResults } from "./db/repos";
 import { backfillApprovalDefaultStrict } from "./db/repos/approval-default";
 import {
   egressProbe as networkProbe,
@@ -141,6 +141,7 @@ import {
 import { withoutRefusals } from "./settings/define";
 import { resolveSetting } from "./settings/resolve";
 import { cachedDoctor } from "./doctor/cache";
+import { runtimeHealth } from "./health/monitor";
 import { runDoctor } from "./doctor/checks";
 import { countHumanWithAnyKeyPolicy, countHumanWithoutApprover } from "./ops/setting-guard";
 import { ForwardedObserver } from "./doctor/observe";
@@ -361,6 +362,8 @@ async function startBackground(
   });
   let scheduler: Scheduler | undefined;
   let repoSource: RepoSource | undefined;
+  // A run in any terminal state, by any path, frees its kept shared checkouts at once (#859).
+  const stopForgetting = onRunTerminal((runId) => repoSource?.forgetRun?.(runId));
   let liveLimits: LiveLimits | undefined;
   let reconcileTimer: ReturnType<typeof setInterval> | undefined;
   let poller: Poller | undefined;
@@ -599,8 +602,6 @@ async function startBackground(
       ),
       leaseMs,
       ...(observer ? { observer } : {}),
-      // A finished run's kept shared checkouts go at once, not at the hour or the cap.
-      onRunFinished: (runId) => repoSource?.forgetRun?.(runId),
       // The caps are the `scheduler_global_cap` and `scheduler_org_cap` settings, read at each claim.
       ...(liveLimits ? { limits: liveLimits } : {}),
       log,
@@ -727,6 +728,7 @@ async function startBackground(
     async stop() {
       poller?.stop();
       if (reconcileTimer) clearInterval(reconcileTimer);
+      stopForgetting();
       repoSource?.close?.();
       if (scheduler) {
         // Drain (#446): start nothing new, wait for running attempts up to `drain_timeout_seconds`
@@ -830,6 +832,8 @@ async function serve(args: string[]): Promise<void> {
     get: (target, key) =>
       typeof key === "string" && key in cliOverrides ? cliOverrides[key] : target[key as string],
   });
+  // Event-loop lag, the outbound-call watchdog and the 60 s heartbeat line (#693).
+  runtimeHealth.start();
   const roles = resolveRoles(values.roles, { worker: values.worker, poll: values.poll });
   // The release lane applies the approval policy and nothing that depends on the server's size
   // classes: it must boot on any config the server boots on, so it skips those refusals.
