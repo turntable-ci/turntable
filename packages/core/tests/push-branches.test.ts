@@ -1,10 +1,16 @@
 import { beforeEach, expect, test } from "bun:test";
 import {
+  createAttempt,
+  createJob,
+  createRun,
   ensureLocalTenant,
   getRun,
+  listAttempts,
   listJobs,
   listRuns,
   openDatabase,
+  transitionJob,
+  updateAttempt,
   type Db,
   type Scope,
 } from "../src/db";
@@ -142,4 +148,77 @@ test("a glob that matches the default branch, a protected ref or a release ref i
   // allowed
   expect(() => load({ pushBranches: ["queue/**", "tool/queue/*"] })).not.toThrow();
   expect(() => load({ defaultBranch: "trunk", pushBranches: ["mainline/*"] })).not.toThrow();
+});
+
+test("with 20 seen matching branches plus a new one, the new one is ingested on the next poll", async () => {
+  const gh = world();
+  gh.state.branches.delete("queue/7");
+  for (let i = 0; i < 20; i++)
+    gh.state.branches.set(`queue/a${String(i).padStart(2, "0")}`, SHA("c"));
+  const first = await poll(gh);
+  expect(first.created).toHaveLength(21); // main plus the first 20 unseen heads
+  gh.state.branches.set("queue/zz-new", SHA("e")); // sorts after every seen one
+  const next = await poll(gh);
+  expect(next.created).toHaveLength(1);
+  const runs = await listRuns(db, scope);
+  expect(runs.some((r) => r.ref === "refs/heads/queue/zz-new" && r.sha === SHA("e"))).toBe(true);
+});
+
+test("more than 20 unseen heads: 20 are ingested, the rest on the next polls", async () => {
+  const gh = world();
+  for (let i = 0; i < 25; i++)
+    gh.state.branches.set(`queue/b${String(i).padStart(2, "0")}`, SHA("c"));
+  const first = await poll(gh);
+  expect(first.created).toHaveLength(21);
+  const second = await poll(gh);
+  expect(second.created.length).toBeGreaterThan(0);
+});
+
+/** Marks the run's one job as running with a sandbox, as a worker would. */
+async function startRunning(runId: string): Promise<string> {
+  const [job] = await listJobs(db, scope, runId);
+  const [att] = await listAttempts(db, scope, job!.id);
+  await transitionJob(db, scope, job!.id, "running");
+  await updateAttempt(db, scope, att!.id, { state: "running", sandboxId: "sbx-1" });
+  return att!.id;
+}
+
+test("deleting a branch with a running attempt hands the sandbox to onSuperseded", async () => {
+  const gh = world();
+  await poll(gh);
+  const run = (await listRuns(db, scope)).find((r) => r.ref === "refs/heads/queue/7")!;
+  const attemptId = await startRunning(run.id);
+  gh.state.branches.delete("queue/7");
+  const res = await poll(gh);
+  expect(res.superseded).toEqual([{ attemptId, sandboxId: "sbx-1", provider: "docker" }]);
+  expect((await listRuns(db, scope)).find((r) => r.id === run.id)!.status).toBe("cancelled");
+});
+
+test("a live branch with an unsupported name is never cancelled", async () => {
+  const gh = world();
+  const odd = "queue/we ird";
+  const ref = `refs/heads/${odd}`;
+  // Seed an active run for the odd name directly: the poller would refuse to ingest it.
+  const seeded = await createRun(db, scope, {
+    workflowPath: ".github/workflows/ci.yml",
+    event: "push",
+    ref,
+    sha: SHA("f"),
+    repo: "acme/web",
+    headBranch: odd,
+  });
+  const job = (await createJob(db, scope, { runId: seeded.id, jobKey: "build", name: "build" }))!;
+  await createAttempt(db, scope, { jobId: job.id, provider: "docker" });
+  gh.state.branches.set(odd, SHA("f"));
+  const res = await poll(gh);
+  expect((await listRuns(db, scope)).find((r) => r.id === seeded.id)!.status).toBe("queued");
+  expect(res.refused.some((r) => r.what.includes(odd))).toBe(true);
+  expect(gh.state.calls.some((c) => c.path.includes("/git/ref/heads/queue"))).toBe(false);
+});
+
+test("the hourly cap is checked before any per-branch forge call", async () => {
+  const gh = world();
+  const res = await poll(gh, config({ maxRunsPerHour: 1 }));
+  expect(res.refused.some((r) => r.reason === "hourly run cap reached")).toBe(true);
+  expect(gh.state.calls.some((c) => /\/branches\/queue/.test(c.path))).toBe(false);
 });
