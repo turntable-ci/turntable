@@ -168,7 +168,13 @@ describe.skipIf(!enabled)("job cache end to end (real act, real actions/cache, d
     try {
       const events: string[] = [];
       const result = await drain(
-        runJob(provider, id, plan, { repoTarball }, { timeoutSeconds: 300 }),
+        runJob(
+          provider,
+          id,
+          plan,
+          { repoTarball },
+          { timeoutSeconds: 300, onHome: (h) => cache.setHome(h) },
+        ),
         (e) => {
           if (e.kind === "log") events.push(new TextDecoder().decode(e.bytes));
           if (e.kind === "act" && e.event.type === "step-end")

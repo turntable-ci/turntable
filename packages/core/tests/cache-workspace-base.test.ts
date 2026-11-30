@@ -203,6 +203,20 @@ describe("resolution stays fail-closed", () => {
     }
   });
 
+  test("deep '..' paths validate in bounded time (#860)", async () => {
+    const deep = `${"a/".repeat(800)}${"../".repeat(800)}f`;
+    const f = await actionsCacheTar("deep", {
+      [`${deep}0`]: "x",
+      [`${deep}1`]: "x",
+      [`${deep}2`]: "x",
+      [`${deep}3`]: "x",
+      [`${deep}4`]: "x",
+    });
+    const t0 = performance.now();
+    await walkArchive(f, rules);
+    expect(performance.now() - t0).toBeLessThan(2000);
+  });
+
   test("an entry that climbs into act's job directory is refused, not restored elsewhere (#860)", async () => {
     for (const rel of ["../tmp/x", "../x", "../../job/y"]) {
       const f = await actionsCacheTar(`jobdir${rel.length}`, { [rel]: "x" });

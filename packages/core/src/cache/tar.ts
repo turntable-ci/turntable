@@ -137,23 +137,30 @@ function pathOf(
     // the base is keyed relative to it, one outside by its absolute name; the stack may be
     // spelled either way (`../hostexecutor/l/..` re-enters the base), so test both.
     const baseKey = rules.base.slice(1);
-    const throughLink = (): boolean => {
-      for (let n = 1; n <= stack.length; n++) {
-        const abs = `/${stack.slice(0, n).join("/")}`;
-        if (links.has(abs)) return true;
-        if (n > baseLen && abs.startsWith(`/${baseKey}/`)) {
-          if (links.has(stack.slice(baseLen, n).join("/"))) return true;
-        }
-      }
-      return false;
+    // `abs[i]` is the absolute name of the first i+1 stack entries and `linked[i]` whether that
+    // prefix, or any above it, is a link: kept beside the stack so each `..` is O(1), not a rescan.
+    const abs: string[] = [];
+    const linked: boolean[] = [];
+    const push = (p: string): void => {
+      const name = `${abs.at(-1) ?? ""}/${p}`;
+      const n = abs.length + 1;
+      const rel =
+        n > baseLen && name.startsWith(`/${baseKey}/`) ? name.slice(baseKey.length + 2) : "";
+      stack.push(p);
+      abs.push(name);
+      linked.push((linked.at(-1) ?? false) || links.has(name) || (rel !== "" && links.has(rel)));
     };
+    const initial = stack.splice(0);
+    for (const p of initial) push(p);
     for (const p of parts) {
       if (p === "..") {
-        if (throughLink()) throw new ArchiveError(`".." follows a link: ${raw.slice(0, 120)}`);
+        if (linked.at(-1)) throw new ArchiveError(`".." follows a link: ${raw.slice(0, 120)}`);
         if (stack.length === 0)
           throw new ArchiveError(`path escapes its root: ${raw.slice(0, 120)}`);
         stack.pop();
-      } else stack.push(p);
+        abs.pop();
+        linked.pop();
+      } else push(p);
     }
     const resolved = `/${stack.join("/")}`;
     const inBase =
