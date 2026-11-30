@@ -1281,6 +1281,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
     }
   };
 
+  const RESUMED_NO_SPEC = "re-attached without an adoption record";
   const attemptRunner: AttemptRunner = async (ctx) => {
     // A job Turntable cannot run (macOS, Windows, arm without a capable provider, docker,
     // services, ...) fails with its reason. It is never `skipped`: branch protection counts a
@@ -1638,7 +1639,9 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
       // Stored before anything runs: a re-attach after a restart then needs no repo.
       await ctx.store.setPlan(JSON.stringify(plan));
       if (ctx.resume) {
-        // A legacy attempt with no stored plan: it was just re-planned; replay its exec.
+        // A legacy attempt with no stored plan: it was just re-planned; replay its exec. It may
+        // hold a proxy or token from before the migration that no spec describes: not adoptable.
+        await ctx.store.setExec({ adoptBlock: RESUMED_NO_SPEC });
         return run(ctx, plan, undefined);
       }
       // The job's own GitHub token, minted now that the job is known and revoked however it ends.

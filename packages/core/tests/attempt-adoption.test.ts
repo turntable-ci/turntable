@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { join } from "node:path";
 import { FakeWorld } from "@turntable/provider-sdk/testing";
+import { planJob } from "@turntable/act-runner";
 import type { Provider } from "@turntable/provider-sdk";
 import {
   bindRepo,
@@ -21,6 +22,7 @@ import {
   openDatabase,
   readLog,
   recordExec,
+  recordPlan,
   recordTrustClass,
   type Scope,
 } from "../src/db";
@@ -73,7 +75,7 @@ async function startExec(pause = "1.2") {
 }
 
 /** A running attempt whose first controller died after starting act: what a reconcile finds. */
-async function orphaned(pause?: string) {
+async function orphaned(pause?: string, legacy = false) {
   const run = await createRun(db, scope, {
     workflowPath: "w.yml",
     event: "push",
@@ -85,16 +87,31 @@ async function orphaned(pause?: string) {
   await claimNextAttempt(db, { owner: "dead", leaseMs: 1, now: 1, globalCap: 99, perOrgCap: 99 });
   const where = await startExec(pause);
   expect(await recordExec(db, scope, attempt.id, "dead", where)).toBe(true);
+  if (!legacy) {
+    // As a current controller records it: a stored plan and an (empty) adoption spec, so the
+    // next controller re-attaches with the stored plan and the attempt stays adoptable.
+    const plan = planJob(WORKFLOW, "hello", {
+      workflowPath: "w.yml",
+      event: "push",
+      readFile: () => undefined,
+    });
+    await recordExec(db, scope, attempt.id, "dead", {
+      adoptBlock: null,
+      adoptSpec: JSON.stringify({ v: 1 }),
+    });
+    await recordPlan(db, scope, attempt.id, "dead", JSON.stringify(plan));
+  }
   return { run, job, attempt, ...where };
 }
 
-const controller = (owner: string) =>
+const controller = (owner: string, heartbeatMs?: number) =>
   new Scheduler({
     db,
     owner,
     providers: () => provider,
     runner: createActRunner({ db, source, pollMs: 20 }),
     leaseMs: 60_000,
+    ...(heartbeatMs ? { heartbeatMs } : {}),
     drain: new DrainState(),
   });
 
@@ -290,4 +307,33 @@ test("the drain op counts a blocked attempt apart, and a crash still re-attaches
   await next.idle();
   expect((await row(blocked.job.id)).state).toBe("success");
   expect((await row(blocked.job.id)).errorClass).toBeNull();
+});
+
+test("a re-planned (pre-migration) attempt records an adopt block, so a drain never hands it off (#783)", async () => {
+  const o = await orphaned("5", true);
+  expect((await row(o.job.id)).adoptBlock).toBeNull();
+  const a = controller("controller-a");
+  expect((await reconcile(a)).adopted).toHaveLength(1);
+  await until(async () => (await row(o.job.id)).adoptBlock !== null);
+  expect((await row(o.job.id)).adoptBlock).toBe("re-attached without an adoption record");
+  await until(async () => (await logOf(o.attempt.id)).includes("hello from act"));
+  const t0 = Date.now();
+  expect(await a.handoff()).toBe(0);
+  expect(Date.now() - t0).toBeLessThan(1000);
+  expect((await row(o.job.id)).state).toBe("running");
+  await a.drainAndWait(1, "deploy").catch(() => undefined);
+});
+
+test("a heartbeat in flight at the hand-off cannot push the lease past it (#783)", async () => {
+  const o = await orphaned("5");
+  const a = controller("controller-a", 2);
+  expect((await reconcile(a)).adopted).toHaveLength(1);
+  await until(async () => (await logOf(o.attempt.id)).includes("hello from act"));
+  expect(await a.drainAndWait(30_000, "deploy", { handoff: true })).toEqual({
+    remaining: 0,
+    handedOff: 1,
+  });
+  // Several heartbeat periods later the lease is still the hand-off's, expired.
+  await Bun.sleep(100);
+  expect((await row(o.job.id)).leaseExpiresAt).toBe(0);
 });

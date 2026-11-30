@@ -201,6 +201,8 @@ export class Scheduler {
       /** Hand-off (#761): stops the runner without touching the exec, sandbox or token. */
       detach: AbortController;
       done: Promise<void>;
+      /** Resolves once no heartbeat write is in flight: a late one must not undo a hand-off. */
+      heartbeatIdle: () => Promise<void>;
       scope: Claim["scope"];
       /** The run's event and ref, for the ref-aware drain cut (#784). */
       run: { event: string; ref: string };
@@ -456,6 +458,9 @@ export class Scheduler {
       this.#handingOff.add(id);
       a.detach.abort("handoff");
       await a.done;
+      // A heartbeat started before the detach may still be writing; it would push the lease out
+      // past the hand-off, so wait for it to settle first.
+      await a.heartbeatIdle();
       const ok = await handOffAttempt(this.#o.db, a.scope, id, this.owner).catch((err) => {
         this.#o.log(`could not hand off ${id}: ${String(err)}`);
         return false;
@@ -806,12 +811,14 @@ export class Scheduler {
     const margin = Math.min(LEASE_GUARD_MARGIN_MS, Math.floor(this.#o.leaseMs / 10));
     const leaseValid = (): boolean => this.#o.now() < leaseUntil - margin;
     let beating = false;
+    let inFlight: Promise<void> = Promise.resolve();
     const beat = setInterval(() => {
-      // Beats do not overlap (#813): a tick is skipped while one is still in flight.
-      if (beating) return;
+      // Beats do not overlap (#813): a tick is skipped while one is still in flight, and
+      // none starts once the hand-off has begun (#783).
+      if (beating || this.#handingOff.has(attempt.id)) return;
       beating = true;
       const at = this.#o.now();
-      void heartbeatAttempt(db, scope, attempt.id, owner, at, this.#o.leaseMs)
+      inFlight = heartbeatAttempt(db, scope, attempt.id, owner, at, this.#o.leaseMs)
         .then((ok) => {
           if (ok) leaseUntil = Math.max(leaseUntil, at + this.#o.leaseMs);
           else controller.abort("lease lost");
@@ -1050,6 +1057,7 @@ export class Scheduler {
       controller,
       detach,
       done,
+      heartbeatIdle: () => inFlight,
       scope,
       run: { event: claim.run.event, ref: claim.run.ref },
     });
