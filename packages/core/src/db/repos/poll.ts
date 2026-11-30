@@ -818,13 +818,12 @@ export async function supersedeKind(db: Db, run: Run): Promise<"none" | "same_sh
 export function listNewerCheckedJobs(
   db: Db,
   run: Run,
-): Promise<{ job: Job; run: Run; queuedMode: string | null; queued: boolean }[]> {
+): Promise<{ job: Job; run: Run; checkMode: string | null }[]> {
   return db.run((h) =>
     h.orm
       .select({
         job: s.jobs,
         run: s.runs,
-        queuedAt: s.jobAttempts.checkQueuedAt,
         queuedMode: s.jobAttempts.checkQueuedMode,
       })
       .from(s.jobAttempts)
@@ -844,8 +843,7 @@ export function listNewerCheckedJobs(
         rows.map((r) => ({
           job: r.job,
           run: r.run,
-          queued: r.queuedAt !== null,
-          queuedMode: r.queuedMode,
+          checkMode: r.queuedMode,
         })),
       ),
   );
@@ -943,11 +941,14 @@ export function setAttemptCheckRunId(
   scope: Scope,
   attemptId: string,
   checkRunId: string,
+  mode: string,
 ): Promise<void> {
+  // The mode is kept on every stored id, not only queued ones: a superseded run's check is covered
+  // only by a newer holder whose check provably carries the same mode's name.
   return db.run(async (h) => {
     await h.orm
       .update(s.jobAttempts)
-      .set({ checkRunId })
+      .set({ checkRunId, checkQueuedMode: mode })
       .where(
         scoped(
           scope,
@@ -980,13 +981,13 @@ export function setAttemptCheckQueued(
   });
 }
 
-/** The check no longer waits (it is running or completed): forget the queued mark. */
+/** The check no longer waits (it is running or completed): forget the queued mark, keep its mode. */
 export function clearAttemptCheckQueued(db: Db, scope: Scope, attemptIds: string[]): Promise<void> {
   return db.run(async (h) => {
     if (attemptIds.length === 0) return;
     await h.orm
       .update(s.jobAttempts)
-      .set({ checkQueuedAt: null, checkQueuedMode: null })
+      .set({ checkQueuedAt: null })
       .where(scoped(scope, ATTEMPT_SCOPE, inArray(s.jobAttempts.id, attemptIds)));
   });
 }

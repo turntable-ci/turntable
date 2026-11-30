@@ -341,7 +341,7 @@ export class CheckReporter {
       for (const a of members) {
         const cid = await getAttemptCheckRunId(db, scope, a.id);
         if (cid === null) continue;
-        await setAttemptCheckRunId(db, scope, attempt.id, cid);
+        await setAttemptCheckRunId(db, scope, attempt.id, cid, mode);
         return;
       }
     }
@@ -378,7 +378,7 @@ export class CheckReporter {
       if (a.state === "queued") {
         await setAttemptCheckQueued(db, scope, a.id, made.id, now, mode);
       } else if (a.id === attempt.id || (await getAttemptCheckRunId(db, scope, a.id)) === null) {
-        await setAttemptCheckRunId(db, scope, a.id, made.id);
+        await setAttemptCheckRunId(db, scope, a.id, made.id, mode);
       }
     }
   }
@@ -432,12 +432,11 @@ export class CheckReporter {
     const kind = await supersedeKind(db, run);
     if (kind === "same_sha") {
       const newer = await listNewerCheckedJobs(db, run);
-      // A newer holder still queued under another mode posted a different name (a live, shadow,
-      // live flip): it does not cover this one, so this check stays queued (fails closed).
+      // A holder covers this name only when its check provably carries this mode's name. An
+      // unknown mode (a row from before the mode was stored) or another one (a live, shadow, live
+      // flip) does not cover it, so this check stays queued (fails closed).
       const covers = newer.some(
-        (n) =>
-          checkName(mode, n.job, checkScopeOf(n.run.plan)) === name &&
-          !(n.queued && n.queuedMode !== mode),
+        (n) => n.checkMode === mode && checkName(mode, n.job, checkScopeOf(n.run.plan)) === name,
       );
       if (!covers) return;
     }
@@ -657,7 +656,7 @@ export class CheckReporter {
       for (const a of latest.values()) {
         const cid = await getAttemptCheckRunId(db, scope, a.id);
         if (cid !== null) {
-          await setAttemptCheckRunId(db, scope, attempt.id, cid);
+          await setAttemptCheckRunId(db, scope, attempt.id, cid, target.mode);
           return "posted";
         }
       }
@@ -721,8 +720,8 @@ export class CheckReporter {
       },
     });
     if (id === undefined) return { nothing: "superseded" };
-    for (const a of latest.values()) await setAttemptCheckRunId(db, scope, a.id, id);
-    await setAttemptCheckRunId(db, scope, attempt.id, id);
+    for (const a of latest.values()) await setAttemptCheckRunId(db, scope, a.id, id, mode);
+    await setAttemptCheckRunId(db, scope, attempt.id, id, mode);
     return "posted";
   }
 
@@ -771,7 +770,7 @@ export class CheckReporter {
       // Started, or re-attached after a restart: the id already stored means it exists. A check
       // still marked queued (#733) moves to running now.
       if (id === null && group?.sharedId !== undefined) {
-        await setAttemptCheckRunId(db, scope, attempt.id, group.sharedId);
+        await setAttemptCheckRunId(db, scope, attempt.id, group.sharedId, mode);
         id = group.sharedId;
       }
       if (id !== null) {
@@ -813,14 +812,14 @@ export class CheckReporter {
           },
         },
       );
-      if (made !== undefined) await setAttemptCheckRunId(db, scope, attempt.id, made);
+      if (made !== undefined) await setAttemptCheckRunId(db, scope, attempt.id, made, mode);
       return;
     }
 
     if (group) {
       // Another shard is still going: the one check stays running. It is completed by the last.
       if (group.sharedId !== undefined && id === null)
-        await setAttemptCheckRunId(db, scope, attempt.id, group.sharedId);
+        await setAttemptCheckRunId(db, scope, attempt.id, group.sharedId, mode);
       if (!group.othersDone) return;
       id = id ?? group.sharedId ?? null;
     }
@@ -933,7 +932,7 @@ export class CheckReporter {
         external_id: group?.externalId ?? attempt.id,
       },
     );
-    if (made !== undefined) await setAttemptCheckRunId(db, scope, attempt.id, made);
+    if (made !== undefined) await setAttemptCheckRunId(db, scope, attempt.id, made, mode);
   }
 
   /**
