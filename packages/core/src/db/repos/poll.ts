@@ -966,6 +966,31 @@ export function pollMarkedAt(
   });
 }
 
+/** The `event` of the one marker of a sha that starts with `prefix` (no `%` or `_`), or undefined. */
+export function pollMarkerEvent(
+  db: Db,
+  scope: Scope,
+  input: { repo: string; workflowPath: string; sha: string; prefix: string },
+): Promise<string | undefined> {
+  return db.run(async (h) => {
+    const { projectId } = requireProject(scope);
+    const [row] = await h.orm
+      .select({ event: s.pollSeen.event })
+      .from(s.pollSeen)
+      .where(
+        and(
+          eq(s.pollSeen.projectId, projectId),
+          eq(s.pollSeen.repo, input.repo.toLowerCase()),
+          eq(s.pollSeen.workflowPath, input.workflowPath),
+          eq(s.pollSeen.sha, input.sha),
+          like(s.pollSeen.event, `${input.prefix}%`),
+        ),
+      )
+      .limit(1);
+    return row?.event;
+  });
+}
+
 /** Removes a marker written by `markPollSkipped` (only ones that are state, never ones that made a run). */
 export function clearPollMarker(
   db: Db,
