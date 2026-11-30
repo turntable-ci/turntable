@@ -10,8 +10,13 @@
  *   cpid       command pid, also its process group id (the command runs in its own group)
  *   hb         epoch seconds, refreshed every tick*hbEvery seconds
  *   out        combined stdout and stderr while running (and after, when small)
- *   head/tail/capped  after exit, only when out exceeded head+tail+slack: first HEAD bytes, last
- *              TAIL bytes, and the original size. `out` is removed after these are complete.
+ *   ack        the highest `fromOffset` any logs call has passed: the controller has stored every
+ *              byte below it (written by the logs script, only ever raised, via tmp + mv)
+ *   head/tail/capped  after exit, only when out exceeded head+tail+slack AND the controller has
+ *              acknowledged bytes past HEAD: first HEAD bytes, the bytes from offset K to the end,
+ *              and "<size> <K>". K is min(ack, size-TAIL), so at least the last TAIL bytes are kept
+ *              and nothing at or past the ack is ever dropped. `out` is removed after these are
+ *              complete.
  *   killed/timedout/outlimit  markers, why the command was signalled. A non-zero exit with a marker
  *              is state `killed` (a process may handle TERM and exit 1, not 143)
  *   exit       "<code> <epoch seconds>", written LAST via tmp + mv. Its existence means every
@@ -22,8 +27,9 @@
  * `set -m` (job control makes a background job a group leader, but dash refuses it without a
  * terminal). If none isolates, kill falls back to the bare pid.
  *
- * Disk bound: the at-exit cap bounds retained output to head+tail+slack. While running, a
- * watchdog in the wrapper kills the command (SIGKILL, marker `outlimit`) once `out` exceeds the
+ * Disk bound: the at-exit cap only trims bytes the controller has already acknowledged (a reader
+ * that is behind keeps its unread output). Retained output is therefore bounded by the hard
+ * ceiling, not by head+tail+slack. While running, a watchdog in the wrapper kills the command (SIGKILL, marker `outlimit`) once `out` exceeds the
  * hard ceiling, so in-sandbox disk use is bounded by roughly that ceiling.
  *
  * No `$` followed by a brace appears below: this is a plain template string, not interpolation.
@@ -110,9 +116,16 @@ kill "$HB" 2>/dev/null
 kill -s KILL -- "-$CP" 2>/dev/null
 sz=$(( $(wc -c < "$D/out") ))
 if [ "$sz" -gt $((HEAD + TAIL + SLACK)) ]; then
-  head -c "$HEAD" "$D/out" > "$D/head.tmp" && mv -f "$D/head.tmp" "$D/head" &&
-  tail -c "$TAIL" "$D/out" > "$D/tail.tmp" && mv -f "$D/tail.tmp" "$D/tail" &&
-  wr capped "$sz" && rm -f "$D/out"
+  # Cut only below the controller's ack (see the logs script), and never into the last TAIL bytes.
+  ak=0
+  [ -f "$D/ack" ] && read ak < "$D/ack"
+  case $ak in ''|*[!0-9]*) ak=0 ;; esac
+  K=$((sz - TAIL)); [ "$ak" -lt "$K" ] && K=$ak
+  if [ "$K" -gt "$HEAD" ]; then
+    head -c "$HEAD" "$D/out" > "$D/head.tmp" && mv -f "$D/head.tmp" "$D/head" &&
+    tail -c $((sz - K)) "$D/out" > "$D/tail.tmp" && mv -f "$D/tail.tmp" "$D/tail" &&
+    wr capped "$sz $K" && rm -f "$D/out"
+  fi
 fi
 wr exit "$rc $(date +%s)"
 `;
@@ -190,6 +203,14 @@ exit 0
 export const LOGS_SH = String.raw`D=$1; off=$2; max=$3; HEAD=$4; TAIL=$5
 fin=0
 [ -f "$D/exit" ] && fin=1
+# Read-ack: the caller passes the offset it has stored, so record the highest one. The at-exit cap
+# trims only below it. Only ever raised; a stale (lower) value just keeps more bytes.
+ak=0
+[ -f "$D/ack" ] && read ak < "$D/ack"
+case $ak in ''|*[!0-9]*) ak=0 ;; esac
+if [ "$off" -gt "$ak" ] && [ "$fin" -eq 0 ]; then
+  printf '%s\n' "$off" > "$D/ack.tmp" && mv -f "$D/ack.tmp" "$D/ack"
+fi
 raw() {
   exec 3<"$D/out" || exit 9
   exec 4<"$D/out" || exit 9
@@ -203,8 +224,8 @@ raw() {
 rc=$?
 [ "$rc" -eq 0 ] && exit 0
 if [ ! -f "$D/capped" ]; then echo X; exit 0; fi
-read S < "$D/capped"
-ts=$((S - TAIL))
+read S ts < "$D/capped"
+[ -n "$ts" ] || ts=$((S - TAIL))
 if [ "$off" -lt "$HEAD" ]; then
   n=$((HEAD - off)); [ "$n" -gt "$max" ] && n=$max
   printf 'R %s %s %s\n' $((off + n)) "$S" "$fin"

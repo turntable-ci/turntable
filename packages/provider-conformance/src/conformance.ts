@@ -314,20 +314,36 @@ export function runConformance(
       expect(got.offset).toBe(enc.encode(expected).length);
     });
 
+    const pat = "0123456789abcdef\n";
+    const at = (n: number, len: number): Uint8Array =>
+      enc.encode(Array.from({ length: len }, (_, i) => pat[(n + i) % pat.length]).join(""));
+    /** Starts an exec that prints `total` bytes, then lingers so the reader can finish first. */
+    const startBig = async (p: Provider, id: string, total: number, linger: number) =>
+      (
+        await p.exec.start(id, {
+          argv: ["sh", "-c", `yes 0123456789abcdef | head -c ${total}; sleep ${linger}`],
+          timeoutSeconds: 60,
+        })
+      ).execId;
+
     t(
-      "output beyond head + tail + slack is cut and reported as data, offsets stay logical",
+      "output beyond head + tail + slack is cut once the reader has acknowledged it, reported as data",
       async () => {
         const id = await sandbox(p);
         const total = cap.head + cap.tail + cap.slack + 1000;
-        const pat = "0123456789abcdef\n";
-        const { execId, status } = await run(p, id, [
-          "sh",
-          "-c",
-          `yes 0123456789abcdef | head -c ${total}`,
-        ]);
-        expect(status.exitCode).toBe(0);
-        const at = (n: number, len: number): Uint8Array =>
-          enc.encode(Array.from({ length: len }, (_, i) => pat[(n + i) % pat.length]).join(""));
+        const execId = await startBig(p, id, total, 3);
+        // A reader that keeps up: every logs call acknowledges what it has stored so far.
+        let off = 0;
+        let acked = -1;
+        for (let i = 0; acked < total && i < 100_000; i += 1) {
+          acked = off; // the call below passes `off`: everything before it is stored
+          off = (await p.exec.logs(id, execId, { fromOffset: off, maxBytes: 256 * 1024 }))
+            .nextOffset;
+          await Bun.sleep(10);
+        }
+        expect(off).toBe(total);
+        expect((await waitDone(p, id, execId)).exitCode).toBe(0);
+        // Read again from zero (a restarted controller): the acknowledged middle may be gone.
         const got = await readAll(p, id, execId, 256 * 1024);
         // The bytes are the head and the tail and nothing else: no marker text is injected.
         const expected = concat([at(0, cap.head), at(total - cap.tail, cap.tail)]);
@@ -338,6 +354,25 @@ export function runConformance(
           { atOffset: cap.head, omittedBytes: total - cap.head - cap.tail },
         ]);
         expect(got.offset).toBe(total);
+      },
+    );
+
+    t(
+      "a stalled reader loses nothing at exit: the cap never drops bytes past the acknowledged offset",
+      async () => {
+        const id = await sandbox(p);
+        const total = cap.head + cap.tail + cap.slack + 1000;
+        const execId = await startBig(p, id, total, 0);
+        // The reader reads a first chunk (acknowledging it), then stalls until the exec has ended.
+        const first = await p.exec.logs(id, execId, { fromOffset: 0, maxBytes: 1024 });
+        expect(first.cut).toBeUndefined();
+        await waitDone(p, id, execId);
+        const rest = await readAll(p, id, execId, 256 * 1024);
+        // readAll starts from zero, which is below the ack: the head is intact and there is no
+        // cut, because the unread middle was never dropped.
+        expect(rest.cuts).toEqual([]);
+        expect(rest.bytes.length).toBe(total);
+        expect(Buffer.from(rest.bytes).equals(Buffer.from(at(0, total)))).toBe(true);
       },
     );
 
