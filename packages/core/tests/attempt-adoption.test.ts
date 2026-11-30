@@ -337,3 +337,52 @@ test("a heartbeat in flight at the hand-off cannot push the lease past it (#783)
   await Bun.sleep(100);
   expect((await row(o.job.id)).leaseExpiresAt).toBe(0);
 });
+
+test("a drain during the re-plan fetch never hands off a legacy attempt (#783)", async () => {
+  const o = await orphaned("5", true);
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  let fetching = false;
+  const slowSource = {
+    checkout: async () => {
+      fetching = true;
+      await gate;
+      return {
+        tarball: new Uint8Array(),
+        readFile: (p: string) => (p === "w.yml" ? WORKFLOW : undefined),
+      };
+    },
+  };
+  const a = new Scheduler({
+    db,
+    owner: "controller-a",
+    providers: () => provider,
+    runner: createActRunner({ db, source: slowSource, pollMs: 20 }),
+    leaseMs: 60_000,
+    drain: new DrainState(),
+  });
+  expect((await reconcile(a)).adopted).toHaveLength(1);
+  await until(async () => fetching);
+  const h = a.handoff();
+  await Bun.sleep(50);
+  release();
+  expect(await h).toBe(0);
+  expect((await row(o.job.id)).adoptBlock).toBe("re-attached without an adoption record");
+  await a.drainAndWait(1, "deploy").catch(() => undefined);
+});
+
+test("a pre-0056 attempt (stored plan, no block, no spec) is blocked on re-attach (#783)", async () => {
+  const o = await orphaned("5", true);
+  const plan = planJob(WORKFLOW, "hello", {
+    workflowPath: "w.yml",
+    event: "push",
+    readFile: () => undefined,
+  });
+  await recordPlan(db, scope, o.attempt.id, "dead", JSON.stringify(plan));
+  const a = controller("controller-a");
+  expect((await reconcile(a)).adopted).toHaveLength(1);
+  await until(async () => (await logOf(o.attempt.id)).includes("hello from act"));
+  expect((await row(o.job.id)).adoptBlock).toBe("re-attached without an adoption record");
+  expect(await a.handoff()).toBe(0);
+  await a.drainAndWait(1, "deploy").catch(() => undefined);
+});
