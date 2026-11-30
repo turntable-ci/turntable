@@ -1,3 +1,4 @@
+import { redactString } from "@turntable/redact";
 import { z } from "zod";
 import { cancelRunJobs, getRun, parseTrust } from "../../db/repos";
 import { JOB_STATES } from "../../db/schema";
@@ -14,8 +15,8 @@ export const cancel = defineOp({
     "that already finished are left as they are. Idempotent: cancelling a finished or already " +
     "cancelled run changes nothing. Destructive and audited; it needs the operator role. A running " +
     "job is stopped at once: its worker is told to abort and its sandbox is destroyed (a worker " +
-    "in another process stops at its next heartbeat). An optional reason is recorded in the audit entry. Each cancelled attempt records the cause, " +
-    "`cancelled by <kind> <name>`, shown as `cancel_reason` by get_run. On a protected or release run an agent token is refused unless the project's cancel_protected setting (default humans) allows it.",
+    "in another process stops at its next heartbeat). An optional reason (up to 500 characters) is recorded in the audit entry and, redacted, in the cancel cause. Each cancelled attempt records the cause, " +
+    "`cancelled by <kind>:<id>`, shown as `cancel_reason` by get_run. On a protected or release run an agent token is refused unless the project's cancel_protected setting (default humans) allows it; with agents_with_reason it needs a non-empty reason.",
   input: z.object({
     run_id: z.string().min(1).max(64),
     reason: z
@@ -59,9 +60,22 @@ export const cancel = defineOp({
           "agent tokens may not cancel protected or release runs in this project (cancel_protected)",
         );
       }
+      if (policy === "agents_with_reason" && !input.reason) {
+        throw new OpError(
+          "forbidden",
+          "agent tokens must give a reason (1-500 characters) to cancel protected or release runs in this project (cancel_protected)",
+        );
+      }
     }
+    const who = principalLabel(ctx.principal);
+    // The reason is stored with the cause and shown as cancel_reason: redacted, one line.
+    const why = input.reason
+      ? redactString(input.reason)
+          .replace(/[\u0000-\u001f\u007f]+/g, " ")
+          .trim()
+      : "";
     const res = await cancelRunJobs(ctx.db, ctx.scope, input.run_id, {
-      errorClass: `cancelled by ${principalLabel(ctx.principal)}`,
+      errorClass: why ? `cancelled by ${who}: ${why}` : `cancelled by ${who}`,
     });
     if (!res) throw new OpError("not_found", "run not found");
     return {

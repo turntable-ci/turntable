@@ -170,7 +170,7 @@ export const runDispatchAgentsSetting = defineSetting({
 });
 
 /** Who may cancel a run of class `protected` or `release` with `cancel_run` (`cancel_protected`, per project). */
-export const CANCEL_PROTECTED = ["humans", "operators", "any"] as const;
+export const CANCEL_PROTECTED = ["humans", "agents_with_reason", "operators", "any"] as const;
 export type CancelProtected = (typeof CANCEL_PROTECTED)[number];
 
 export const cancelProtectedSetting = defineSetting({
@@ -180,14 +180,14 @@ export const cancelProtectedSetting = defineSetting({
   default: "humans",
   role: "owner",
   instanceAdminOnly: true,
-  strictness: ["any", "operators", "humans"],
+  strictness: ["any", "operators", "agents_with_reason", "humans"],
   trust: "tighten_only",
   // Loosening lets an agent stop a deploy gate: a value in an agent's context must not widen it.
   mcpEditable: false,
   mcpReason:
     "it decides whether agents may cancel protected or release runs, so only a person changes it",
   description:
-    "Who may cancel a `protected` or `release` run with `cancel_run`: `humans` (signed-in users and tokens of kind person; an agent token is refused), `operators` (any token of operator role or higher, agents included) or `any`. A run of any other class is cancelled by any operator, as before.",
+    "Who may cancel a `protected` or `release` run with `cancel_run`: `humans` (signed-in users and tokens of kind person; an agent token is refused), `agents_with_reason` (an agent token may cancel only with a non-empty reason of 1-500 characters, which is redacted, stored and shown as `cancel_reason`; without one it is refused), `operators` (any token of operator role or higher, agents included) or `any`. A run of any other class is cancelled by any operator, as before.",
   toml: "cancel_protected",
 });
 

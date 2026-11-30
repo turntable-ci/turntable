@@ -307,7 +307,9 @@ export async function effectiveCancelProtected(
     "cancel_protected",
     await projectSubject(db, orgId, projectId),
   );
-  return r.value === "any" || r.value === "operators" ? r.value : "humans";
+  return r.value === "any" || r.value === "operators" || r.value === "agents_with_reason"
+    ? r.value
+    : "humans";
 }
 
 /**

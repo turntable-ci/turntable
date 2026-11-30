@@ -35,11 +35,12 @@ async function runOf(trustClass: string) {
   return run.id;
 }
 let lastTokenId = "";
-const cancel = async (kind: "agent" | "person", runId: string, name = "bot") => {
+const cancel = async (kind: "agent" | "person", runId: string, name = "bot", reason?: string) => {
   const t = await mintToken(db, a.scope, "operator", { kind, name });
   lastTokenId = t.id;
   return dispatch({ registry, db }, { kind: "bearer", token: t.secret }, "cancel", {
     run_id: runId,
+    ...(reason === undefined ? {} : { reason }),
   });
 };
 const reader = async (runId: string) => {
@@ -66,7 +67,7 @@ describe("cancel_protected", () => {
       mcpEditable: false,
       toml: "cancel_protected",
     });
-    expect(CANCEL_PROTECTED).toEqual(["humans", "operators", "any"]);
+    expect(CANCEL_PROTECTED).toEqual(["humans", "agents_with_reason", "operators", "any"]);
   });
 
   test("an agent token is refused on a protected push run, and the refusal is audited", async () => {
@@ -99,6 +100,27 @@ describe("cancel_protected", () => {
       await setPolicy(mode);
       expect((await cancel("agent", await runOf("protected"))).ok).toBe(true);
     }
+  });
+
+  test("agents_with_reason: refused without a reason, allowed with one and shown", async () => {
+    await setPolicy("agents_with_reason");
+    const id = await runOf("protected");
+    for (const r of [await cancel("agent", id), await cancel("agent", id, "bot", "   ")]) {
+      expect(!r.ok && r.error.code).toBe("forbidden");
+      expect(!r.ok && r.error.message).toContain("must give a reason");
+    }
+    expect((await cancel("agent", id, "bot", "superseded by hotfix")).ok).toBe(true);
+    const run = await reader(id);
+    expect(JSON.stringify(run.ok && run.output)).toContain(
+      `cancelled by token:${lastTokenId}: superseded by hotfix`,
+    );
+  });
+
+  test("agents_with_reason: a person needs no reason, and a reason over 500 characters is invalid", async () => {
+    await setPolicy("agents_with_reason");
+    expect((await cancel("person", await runOf("protected"))).ok).toBe(true);
+    const r = await cancel("agent", await runOf("protected"), "bot", "x".repeat(501));
+    expect(r.ok).toBe(false);
   });
 
   test("humans set explicitly still refuses an agent", async () => {
