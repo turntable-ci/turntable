@@ -13,7 +13,7 @@ import {
 } from "../src/db";
 import { pollSeen } from "../src/db/schema";
 import { GithubClient, pollConfigSchema, pollRepo } from "../src/poll";
-import { resetScheduleCronCache } from "../src/poll/ingest";
+import { resetScheduleCronCache, setScheduleCronCacheMax } from "../src/poll/ingest";
 import { parseTrust } from "../src/db/repos";
 import { buildActEvent } from "../src/run/act-event";
 import { makeGithub } from "./github-stub";
@@ -292,5 +292,62 @@ describe("steady-state request cost", () => {
     now = at("2026-03-10T02:04:00Z");
     await pollRepo(deps, cfg.repos[0]!);
     expect(reads()).toBe(afterNew);
+  });
+});
+
+describe("schedule follow-ups (#825)", () => {
+  const mk = (workflow: string) => {
+    const gh = makeGithub("acme/web");
+    gh.state.files.set("*", WORKFLOW);
+    const cfg = pollConfigSchema.parse({
+      allowUnauthenticated: true,
+      repos: [{ repo: "acme/web", workflow, defaultBranch: "main", prMode: "off" }],
+    });
+    const deps = {
+      db,
+      github: new GithubClient({ fetch: gh.fetch, baseUrl: "https://api.github.com" }),
+      provider: "docker",
+      now: () => now,
+    };
+    const reads = () => gh.state.calls.filter((c) => c.path.includes("/contents/")).length;
+    return { run: () => pollRepo(deps, cfg.repos[0]!), reads };
+  };
+
+  test("a moved default branch reads the workflow file once per poll", async () => {
+    const { run, reads } = mk(".github/workflows/ci.yml");
+    now = at("2026-03-10T02:00:00Z");
+    await run();
+    expect(reads()).toBe(1);
+  });
+
+  test("the cron cache is LRU: a hit is refreshed, the least recently used is evicted", async () => {
+    const old = setScheduleCronCacheMax(2);
+    try {
+      resetScheduleCronCache(db);
+      const a = mk(".github/workflows/ci.yml");
+      const b = mk(".github/workflows/ci-b.yml");
+      const c = mk(".github/workflows/ci-c.yml");
+      now = at("2026-03-10T02:00:00Z");
+      // Three polls each reach the steady state (the push candidate is marked seen), so only
+      // the schedule's cron cache decides whether a poll reads the workflow.
+      for (const x of [a, a, a, b, b, b]) {
+        now += 60_000;
+        await x.run();
+      }
+      now += 60_000;
+      await a.run(); // hit: a is now the newest
+      now += 60_000;
+      await c.run(); // full: evicts b, not a
+      const cost = async (x: ReturnType<typeof mk>): Promise<number> => {
+        const before = x.reads();
+        now += 60_000;
+        await x.run();
+        return x.reads() - before;
+      };
+      expect(await cost(a)).toBe(0);
+      expect(await cost(b)).toBe(1);
+    } finally {
+      setScheduleCronCacheMax(old);
+    }
   });
 });

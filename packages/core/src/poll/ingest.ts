@@ -432,9 +432,17 @@ function eventPayload(c: Candidate, repo: string, before?: string): Value {
   };
 }
 
-/** Parsed crons per (repo, workflow, sha), oldest evicted first; one cache per database handle. */
+/** Parsed crons per (repo, workflow, sha), least recently used evicted first; one cache per database handle. */
 const cronCaches = new WeakMap<object, Map<string, string[]>>();
 const CRON_CACHE_MAX = 512;
+let cronCacheMax = CRON_CACHE_MAX;
+
+/** Test seam: the cache size, so a test needs no 512 workflows. Returns the previous size. */
+export function setScheduleCronCacheMax(n: number): number {
+  const old = cronCacheMax;
+  cronCacheMax = n;
+  return old;
+}
 
 /** Test seam: forget the cached cron lists of one database handle. */
 export function resetScheduleCronCache(db: object): void {
@@ -454,6 +462,7 @@ async function scheduleCandidate(
   forgeProtected: boolean | undefined,
   now: number,
   candidates: Candidate[],
+  readWorkflow: (sha: string) => Promise<string | undefined>,
 ): Promise<void> {
   const log = deps.log ?? (() => {});
   // The file at a sha never changes, so its crons are read once per (repo, workflow, sha). A
@@ -462,10 +471,14 @@ async function scheduleCandidate(
   if (!cronCache) cronCaches.set(deps.db, (cronCache = new Map()));
   const key = `${cfg.repo}\0${cfg.workflow}\0${head.sha}`;
   let crons = cronCache.get(key);
-  if (crons === undefined) {
+  if (crons !== undefined) {
+    // Refresh on a hit: the Map keeps insertion order, so re-insert to make it the newest.
+    cronCache.delete(key);
+    cronCache.set(key, crons);
+  } else {
     let yaml: string | undefined;
     try {
-      yaml = await deps.github.fileAt(cfg.repo, cfg.workflow, head.sha);
+      yaml = await readWorkflow(head.sha);
     } catch (err) {
       log(
         `poll ${cfg.repo}: could not read ${cfg.workflow} for schedules: ${(err as Error).message}`,
@@ -479,7 +492,7 @@ async function scheduleCandidate(
         : workflowCrons(yaml, (cron, why) =>
             log(`poll ${cfg.repo}: ignoring cron "${cron}" in ${cfg.workflow}: ${why}`),
           );
-    if (cronCache.size >= CRON_CACHE_MAX) cronCache.delete(cronCache.keys().next().value as string);
+    if (cronCache.size >= cronCacheMax) cronCache.delete(cronCache.keys().next().value as string);
     cronCache.set(key, crons);
   }
   if (crons.length === 0) return;
@@ -1230,7 +1243,16 @@ async function pollRepoInner(
     }
   }
 
-  await scheduleCandidate(deps, cfg, scope, head, forgeProtected, now, candidates);
+  // The workflow file is read at most once per sha in a poll: the schedule check and the run
+  // planning below share it (a moved default branch used to cost a second read).
+  const workflowReads = new Map<string, Promise<string | undefined>>();
+  const readWorkflow = (sha: string): Promise<string | undefined> => {
+    let r = workflowReads.get(sha);
+    if (r === undefined) workflowReads.set(sha, (r = deps.github.fileAt(repo, cfg.workflow, sha)));
+    return r;
+  };
+
+  await scheduleCandidate(deps, cfg, scope, head, forgeProtected, now, candidates, readWorkflow);
 
   if (cfg.prMode === "off") {
     await clearPollMarker(deps.db, scope, {
@@ -1390,7 +1412,7 @@ async function pollRepoInner(
       if (c.tick !== undefined) await markPollSkipped(deps.db, scope, { ...key, now });
       continue;
     }
-    const yaml = await deps.github.fileAt(repo, cfg.workflow, c.sha);
+    const yaml = await readWorkflow(c.sha);
     if (yaml === undefined) {
       result.refused.push({ what, reason: "workflow not found at that commit" });
       continue;

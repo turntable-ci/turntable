@@ -167,7 +167,8 @@ A workflow with `on: schedule: - cron: ...` that a poll entry watches runs on th
 - **No backlog.** The last handled tick of each workflow is stored with its run marker, so a restart does not run a tick twice. After downtime, only the latest missed tick runs, once, and only if it is less than 7 days old. A workflow the instance has not seen before gets a baseline marker and runs nothing on that poll; its first tick after the baseline runs, at any poll interval. Tick markers older than the latest one and an hour are pruned.
 - **Minimum interval.** A workflow runs at most once every 5 minutes, as on GitHub.
 - **Caps.** A scheduled run counts under the project's concurrency cap and the poll entry's `maxRunsPerHour` (counted per entry, that is per workflow); over the hourly cap the tick is dropped and logged, not retried when the cap frees.
-- **Turning it off.** The `schedules` project setting (`on` by default) set to `off` ignores every cron of the project. Turning it back on runs the latest tick missed while it was off, once, because the last fired tick is kept.
+- **Turning it off.** The `schedules` project setting (`on` by default) set to `off` ignores every cron of the project. Turning it back on runs the latest tick missed while it was off, once, because the last fired tick is kept, and only if that tick is less than 7 days old (an older one is not caught up).
+- **Queue priority.** A scheduled run has no priority of its own: runs are claimed first come first served inside an org, whatever their event, so a tick queues behind work already waiting, like a push or a pull request run. The project's `scheduling_class` (`yield` for low-priority work) applies to it as to any run of the project.
 
 ## Runner image toolset
 

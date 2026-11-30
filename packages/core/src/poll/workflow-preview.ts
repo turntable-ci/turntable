@@ -205,7 +205,7 @@ export function previewWorkflow(
   }
   // Plan with the event the workflow would most likely get on the default branch.
   const name =
-    ["push", "pull_request", "merge_group", "workflow_dispatch"].find((e) =>
+    ["push", "pull_request", "merge_group", "workflow_dispatch", "schedule"].find((e) =>
       triggers.includes(e),
     ) ?? "push";
   const event: WorkflowEvent = {
