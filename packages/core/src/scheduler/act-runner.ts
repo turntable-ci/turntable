@@ -1086,6 +1086,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
       ...(res.infraKind ? { infraKind: res.infraKind } : {}),
       ...(res.errorName ? { errorName: res.errorName } : {}),
       ...(res.errorCode ? { errorCode: res.errorCode } : {}),
+      ...(res.execStarted ? { execStarted: true } : {}),
     };
   };
 

@@ -138,6 +138,11 @@ export interface RunOptions {
    */
   onExec?: (info: { sandboxId: string; execId: string }) => void | Promise<void>;
   /**
+   * Called right before act's exec starts (#835). Throw to stop the job there: a drain cut or a
+   * cancel that landed during the setup phases then never starts act.
+   */
+  beforeExec?: () => void;
+  /**
    * Called with the sandbox's `$HOME` (an absolute path) before act starts. act's workspace sits
    * under it, so the cache service resolves an archive's `../..` entries against it. Best effort.
    */
@@ -552,6 +557,7 @@ export async function* runJob(
       }
     }
 
+    opts.beforeExec?.();
     const { execId } = await withRetry(
       () =>
         provider.exec.start(sandboxId, {

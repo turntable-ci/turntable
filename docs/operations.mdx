@@ -9,7 +9,7 @@ A restart no longer has to wait for every running job. A running attempt whose j
 
 An attempt is **adoptable** when act already runs in a live sandbox under a detached exec (its exec id is recorded) and it holds no credential that only the old process has. A restart hands it off: the job keeps running in the sandbox and the next process watches it to the end.
 
-These phases are **not adoptable**. An attempt with no sandbox recorded yet (claimed, fetching the checkout, minting credentials, or creating the sandbox) has run no user code, so the shutdown drain hands it back to the queue within seconds: a sandbox being created is destroyed by id, the job goes back to `queued` under a new attempt, no rerun is used and no check failure is posted. The attempts a drain still waits for are the ones with an adopt block, and the short window after the sandbox is recorded and before act starts (canaries, checkout upload):
+These phases are **not adoptable**. An attempt that has run no user code and holds no credential is handed back to the queue by the shutdown drain within seconds: the job goes back to `queued` under a new attempt, the sandbox is destroyed by id, no rerun is used and no check failure is posted. That covers an attempt with no sandbox recorded yet (claimed, fetching the checkout, minting credentials, or creating the sandbox) and one whose sandbox exists but act has not started (egress canary, docker readiness wait, checkout upload) when its stored adopt spec names no credential. The runner writes the job environment file, the only way a token, proxy or OIDC credential reaches the sandbox, after those phases, but the drain cannot see that write, so a job with a proxy, token, OIDC or artifact credential is waited for once its sandbox exists. The phases below are not adoptable and a drain waits for them, except an attempt with no credential that has not started act, which is requeued as above:
 
 | Phase | Why |
 | --- | --- |
@@ -38,7 +38,7 @@ A cut attempt is resolved by the next boot exactly as a drain timeout cut is: if
 
 ## Deploying without a drain
 
-1. Check `GET /api/v1/instance/drain` (`instance_drain_status`). `running_by_adoption` splits `running_attempts` into `adoptable` and `not_adoptable`, and `not_adoptable` into `not_adoptable_setup` (no sandbox or exec yet, requeued by the drain) and `not_adoptable_blocked` (an adopt block is set, waited for).
+1. Check `GET /api/v1/instance/drain` (`instance_drain_status`). `running_by_adoption` splits `running_attempts` into `adoptable` and `not_adoptable`, and `not_adoptable` into `not_adoptable_setup` (act not started and no credential in the sandbox, requeued by the drain) and `not_adoptable_blocked` (an adopt block is set, or a sandbox with a credential exists and act has not started, waited for).
 2. Stop the old process with `SIGTERM`. It starts a drain (nothing new starts), hands off every adoptable attempt at once, requeues every attempt that has not started act, and keeps doing both as attempts reach those phases. It waits up to `drain_timeout_seconds` only for the blocked ones.
 3. Start the new process. Its boot reconcile re-attaches to every handed-off attempt at once: the old process expired their leases instead of leaving them to lapse.
 
