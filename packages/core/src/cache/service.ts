@@ -38,8 +38,8 @@ import {
 
 export const CACHE_PREFIX = "/_cache/";
 export const CACHE_TWIRP_PREFIX = "/twirp/github.actions.results.api.v1.CacheService/";
-/** `/_cache/v2/<capability>`: the signed upload and download URLs of the v2 service. */
-const V2_BLOB = "/_cache/v2/";
+/** `/_cache/v2/blob?sig=<capability>`: the signed upload and download URLs of the v2 service. The capability rides in `sig` so the actions/cache client masks it in job logs. */
+const V2_BLOB = "/_cache/v2/blob";
 const V2_TTL_MS = 10 * 60_000;
 const MAX_V2_UPLOADS = 16;
 const MAX_V2_BLOCKS = 50_000;
@@ -536,7 +536,7 @@ export function createCacheService(o: CacheOptions): CacheService {
   //
   // actions/cache from v4.2 on talks to `<ACTIONS_RESULTS_URL>twirp/.../CacheService/<Method>` with
   // the job's ACTIONS_RUNTIME_TOKEN as a bearer, then moves the archive with Azure block-blob
-  // requests to a "signed URL" the twirp reply names. Here the signed URLs are `/_cache/v2/<id>`,
+  // requests to a "signed URL" the twirp reply names. Here the signed URLs are `/_cache/v2/blob?sig=<id>`,
   // where <id> is a random capability held in memory for one attempt, one entry and ten minutes.
   // Everything else is the v1 path: the same namespaces, quota, canonical re-emission and archive
   // rules, because an upload ends in `commitStaged` and a download in `artifact`.
@@ -545,14 +545,24 @@ export function createCacheService(o: CacheOptions): CacheService {
     key: string;
     version: string;
     createdAt: number;
+    /** The last request that touched it: the ten minutes count from here, not from Create. */
+    lastAt: number;
     /** The reserved entry: made at the first byte, when the size is known (Put Blob) or bounded. */
     id?: number;
     /** Spooled blocks, by Azure block id. */
     blocks: Map<string, { path: string; size: number }>;
+    /** Bytes spooled or being spooled, across concurrent blocks. */
     spooled: number;
+    /** Block ids being written now, and the next spool file number (never reused). */
+    pending: Set<string>;
+    nextBlock: number;
+    /** The one reservation, shared by blocks that arrive together. */
+    reserving?: Promise<{ status: number; text: string } | undefined>;
     /** Bytes now in the staging blob; set when the upload is complete (Put Blob or block list). */
     bytes?: number;
-    busy: boolean;
+    /** Requests in flight. Blocks run together; Put Blob, the block list and Finalize run alone. */
+    inflight: number;
+    exclusive: boolean;
   };
   const v2Uploads = new Map<string, V2Upload>();
   const v2Downloads = new Map<string, { attemptId: string; entryId: number; createdAt: number }>();
@@ -572,7 +582,8 @@ export function createCacheService(o: CacheOptions): CacheService {
     }
   }
   async function v2Expire(): Promise<void> {
-    for (const [cap, u] of [...v2Uploads]) if (!v2Fresh(u.createdAt)) await v2Drop(cap, u);
+    for (const [cap, u] of [...v2Uploads])
+      if (!v2Fresh(u.lastAt) && u.inflight === 0 && !u.exclusive) await v2Drop(cap, u);
     for (const [cap, d] of [...v2Downloads]) if (!v2Fresh(d.createdAt)) v2Downloads.delete(cap);
   }
   const v2Count = (attemptId: string) =>
@@ -644,11 +655,15 @@ export function createCacheService(o: CacheOptions): CacheService {
           key,
           version,
           createdAt: now(),
+          lastAt: now(),
           blocks: new Map(),
           spooled: 0,
-          busy: false,
+          pending: new Set(),
+          nextBlock: 0,
+          inflight: 0,
+          exclusive: false,
         });
-        return json(200, { ok: true, signed_upload_url: `${base}${V2_BLOB}${cap}` });
+        return json(200, { ok: true, signed_upload_url: `${base}${V2_BLOB}?sig=${cap}` });
       }
       case "FinalizeCacheEntryUpload": {
         const sizeRaw = body.size_bytes ?? body.sizeBytes;
@@ -660,7 +675,7 @@ export function createCacheService(o: CacheOptions): CacheService {
         );
         if (!hit) return twirpErr(404, "not_found", "no upload for this key and version");
         const [cap, u] = hit;
-        if (u.busy || u.id === undefined || u.bytes === undefined)
+        if (u.exclusive || u.inflight > 0 || u.id === undefined || u.bytes === undefined)
           return twirpErr(400, "failed_precondition", "the upload is not complete");
         if (!Number.isSafeInteger(size) || size <= 0 || size !== u.bytes) {
           await v2Drop(cap, u);
@@ -671,7 +686,7 @@ export function createCacheService(o: CacheOptions): CacheService {
           await v2Drop(cap, u);
           return twirpErr(404, "not_found", "the reservation is gone");
         }
-        u.busy = true;
+        u.exclusive = true;
         try {
           const res = await commitStaged(g, u.id, e, size, 0);
           if (res.status !== 200) {
@@ -684,7 +699,7 @@ export function createCacheService(o: CacheOptions): CacheService {
           v2Uploads.delete(cap);
           return json(200, { ok: true, entry_id: String(u.id) });
         } finally {
-          u.busy = false;
+          u.exclusive = false;
         }
       }
       case "GetCacheEntryDownloadURL": {
@@ -702,7 +717,7 @@ export function createCacheService(o: CacheOptions): CacheService {
         if (!url) {
           const cap = capability();
           v2Downloads.set(cap, { attemptId: g.attemptId, entryId: found.id, createdAt: now() });
-          url = `${base}${V2_BLOB}${cap}`;
+          url = `${base}${V2_BLOB}?sig=${cap}`;
         }
         return json(200, { ok: true, signed_download_url: url, matched_key: found.key });
       }
@@ -712,7 +727,8 @@ export function createCacheService(o: CacheOptions): CacheService {
   }
 
   /** What the Azure client sends to a signed URL. */
-  async function v2Blob(req: Request, url: URL, cap: string): Promise<Response> {
+  async function v2Blob(req: Request, url: URL): Promise<Response> {
+    const cap = url.searchParams.get("sig") ?? "";
     const dl = v2Downloads.get(cap);
     if (dl) {
       if (req.method !== "GET" && req.method !== "HEAD") return new Response(null, { status: 405 });
@@ -723,36 +739,63 @@ export function createCacheService(o: CacheOptions): CacheService {
     }
     const u = v2Uploads.get(cap);
     const g = u ? o.grants.forAttempt(u.attemptId) : undefined;
-    if (!u || !g || !v2Fresh(u.createdAt) || (o.isActive && !(await o.isActive(g))))
+    if (!u || !g || !v2Fresh(u.lastAt) || (o.isActive && !(await o.isActive(g))))
       return json(401, { error: "unauthorized" });
     if (req.method !== "PUT") return new Response(null, { status: 405 });
-    if (u.bytes !== undefined || u.busy) return new Response(null, { status: 409 });
+    if (u.bytes !== undefined || u.exclusive) return new Response(null, { status: 409 });
     const comp = url.searchParams.get("comp");
     const declared = Number(req.headers.get("content-length") ?? 0);
     if (!req.body && comp !== "blocklist") return new Response("empty body", { status: 400 });
-    u.busy = true;
+    if (comp !== "block" && comp !== "blocklist" && comp !== null)
+      return new Response(null, { status: 400 });
+    // Blocks of one upload run together (the client stages eight at a time). Put Blob and the block
+    // list run alone, so they wait out nothing: they are refused while anything else is in flight.
+    const alone = comp !== "block";
+    if (alone && u.inflight > 0) return new Response(null, { status: 409 });
+    u.inflight++;
+    if (alone) u.exclusive = true;
+    u.lastAt = now();
     try {
       if (comp === "blocklist") {
         const xml = await req.text();
         const ids = [...xml.matchAll(/<(?:Latest|Committed|Uncommitted)>([^<]+)</g)].map(
           (x) => x[1]!,
         );
-        if (ids.length === 0 || u.id === undefined || ids.some((b) => !u.blocks.has(b)))
+        if (
+          ids.length === 0 ||
+          u.id === undefined ||
+          new Set(ids).size !== ids.length ||
+          ids.some((b) => !u.blocks.has(b))
+        )
           return new Response("unknown block", { status: 400 });
-        const st = stateOf(u.id);
+        const id = u.id;
+        const e = await getCacheEntryIn(o.db, g.own, id);
+        // The v1 liveness rules: an expired or dropped reservation never recreates its file.
+        if (!e || now() - e.createdAt >= PENDING_TTL_MS)
+          return new Response("the reservation is gone", { status: 409 });
+        const st = stateOf(id);
         if (st.committing) return new Response(null, { status: 409 });
         st.inflight++;
+        const gen = genOf(id);
         try {
           let offset = 0;
           for (const b of ids) {
             const blk = u.blocks.get(b)!;
             const f = Bun.file(blk.path);
             for await (const chunk of f.stream() as unknown as AsyncIterable<Uint8Array>) {
-              await o.store.write(u.id, offset, chunk);
+              if (genOf(id) !== gen) {
+                await o.store.delete(id).catch(() => {});
+                return new Response("the reservation is gone", { status: 409 });
+              }
+              await o.store.write(id, offset, chunk);
               offset += chunk.length;
             }
-            await rm(blk.path, { force: true });
           }
+          if (genOf(id) !== gen) {
+            await o.store.delete(id).catch(() => {});
+            return new Response("the reservation is gone", { status: 409 });
+          }
+          for (const blk of u.blocks.values()) await rm(blk.path, { force: true });
           u.blocks.clear();
           u.bytes = offset;
         } finally {
@@ -760,22 +803,29 @@ export function createCacheService(o: CacheOptions): CacheService {
         }
         return new Response(null, { status: 201, headers: { etag: '"0x8DCA"' } });
       }
-      if (comp !== "block" && comp !== null) return new Response(null, { status: 400 });
       // The first byte reserves the entry. A single Put Blob names its size (Content-Length); blocks
       // do not, so the reservation is the most this class share could hold, and the commit charges
-      // the real size.
+      // the real size. Blocks that arrive together share the one reservation.
       if (u.id === undefined) {
-        const reserveBytes =
-          comp === null && declared > 0
-            ? declared
-            : Math.min(o.maxEntryBytes, Math.floor(classLimit(g.own.klass) / 2));
-        if (reserveBytes <= 0)
-          return new Response("cache quota for this trust class is full", { status: 413 });
-        const r = await reserveEntry(g, u.key, u.version, reserveBytes);
-        if ("res" in r) return new Response(r.res.body, { status: r.res.status });
-        u.id = r.id;
+        u.reserving ??= (async () => {
+          const reserveBytes =
+            comp === null && declared > 0
+              ? declared
+              : Math.min(o.maxEntryBytes, Math.floor(classLimit(g.own.klass) / 2));
+          if (reserveBytes <= 0)
+            return { status: 413, text: "cache quota for this trust class is full" };
+          const r = await reserveEntry(g, u.key, u.version, reserveBytes);
+          if ("res" in r) return { status: r.res.status, text: await r.res.text() };
+          u.id = r.id;
+          return undefined;
+        })();
+        const refused = await u.reserving;
+        if (refused) {
+          delete u.reserving;
+          return new Response(refused.text, { status: refused.status });
+        }
       }
-      const id = u.id;
+      const id = u.id!;
       const e = await getCacheEntryIn(o.db, g.own, id);
       if (!e) return new Response("the reservation is gone", { status: 409 });
       const st = stateOf(id);
@@ -785,37 +835,37 @@ export function createCacheService(o: CacheOptions): CacheService {
       try {
         if (comp === "block") {
           const blockId = url.searchParams.get("blockid") ?? "";
-          if (
-            blockId === "" ||
-            blockId.length > 128 ||
-            (!u.blocks.has(blockId) && u.blocks.size >= MAX_V2_BLOCKS)
-          )
+          if (blockId === "" || blockId.length > 128) return new Response(null, { status: 400 });
+          // A staged id is never replaced: whoever holds the URL cannot swap a block the job staged.
+          if (u.blocks.has(blockId) || u.pending.has(blockId))
+            return new Response(null, { status: 409 });
+          if (u.blocks.size + u.pending.size >= MAX_V2_BLOCKS)
             return new Response(null, { status: 400 });
-          const path = `${await o.store.scratchPath(id)}.b${u.blocks.size}`;
-          const prev = u.blocks.get(blockId);
-          const w = Bun.file(prev?.path ?? path).writer();
+          const path = `${await o.store.scratchPath(id)}.b${u.nextBlock++}`;
+          u.pending.add(blockId);
+          const w = Bun.file(path).writer();
           let n = 0;
+          let ok = false;
           try {
             for await (const chunk of req.body as unknown as AsyncIterable<Uint8Array>) {
               n += chunk.length;
-              if (u.spooled - (prev?.size ?? 0) + n > e.size) {
-                await w.end();
-                await rm(prev?.path ?? path, { force: true });
-                u.blocks.delete(blockId);
-                return new Response("too large", { status: 413 });
-              }
+              u.spooled += chunk.length;
+              if (u.spooled > e.size) return new Response("too large", { status: 413 });
               w.write(chunk);
             }
-          } finally {
             await w.end();
+            if (genOf(id) !== gen) return new Response("the reservation is gone", { status: 409 });
+            u.blocks.set(blockId, { path, size: n });
+            ok = true;
+            return new Response(null, { status: 201, headers: { etag: '"0x8DCA"' } });
+          } finally {
+            u.pending.delete(blockId);
+            if (!ok) {
+              u.spooled -= n;
+              await Promise.resolve(w.end()).catch(() => {});
+              await rm(path, { force: true });
+            }
           }
-          if (genOf(id) !== gen) {
-            await rm(prev?.path ?? path, { force: true });
-            return new Response("the reservation is gone", { status: 409 });
-          }
-          u.spooled += n - (prev?.size ?? 0);
-          u.blocks.set(blockId, { path: prev?.path ?? path, size: n });
-          return new Response(null, { status: 201, headers: { etag: '"0x8DCA"' } });
         }
         let offset = 0;
         for await (const chunk of req.body as unknown as AsyncIterable<Uint8Array>) {
@@ -836,7 +886,9 @@ export function createCacheService(o: CacheOptions): CacheService {
       console.error("turntable: cache v2 upload error", err);
       return new Response("internal error", { status: 500 });
     } finally {
-      u.busy = false;
+      u.inflight--;
+      if (alone) u.exclusive = false;
+      u.lastAt = now();
     }
   }
 
@@ -883,8 +935,7 @@ export function createCacheService(o: CacheOptions): CacheService {
         try {
           if (url.pathname.startsWith(CACHE_TWIRP_PREFIX))
             return await twirp(req, url.pathname.slice(CACHE_TWIRP_PREFIX.length));
-          if (url.pathname.startsWith(V2_BLOB) && !url.pathname.slice(V2_BLOB.length).includes("/"))
-            return await v2Blob(req, url, url.pathname.slice(V2_BLOB.length));
+          if (url.pathname === V2_BLOB) return await v2Blob(req, url);
         } catch (err) {
           console.error("turntable: cache v2 error", err);
           return json(500, { error: "internal error" });

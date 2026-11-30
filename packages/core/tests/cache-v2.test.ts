@@ -32,7 +32,7 @@ function tarOf(name: string, data: string): Buffer {
   return Buffer.concat([h, d, Buffer.alloc((512 - (d.length % 512)) % 512), Buffer.alloc(1024)]);
 }
 
-async function world(o: { v2?: boolean; runtime?: Map<string, string> } = {}) {
+async function world(o: { v2?: boolean; runtime?: Map<string, string>; now?: () => number } = {}) {
   const db = openDatabase(":memory:");
   const org = await createOrg(db, { slug: "acme", name: "Acme" });
   const project = await createProject(db, { orgId: org.id }, { slug: "app", name: "App" });
@@ -44,6 +44,7 @@ async function world(o: { v2?: boolean; runtime?: Map<string, string> } = {}) {
     maxEntryBytes: 4 * 1024 ** 2,
     baseUrl: "http://cache.test",
     v2: o.v2 ?? true,
+    ...(o.now ? { now: o.now } : {}),
     ...(o.runtime ? { attemptOfRuntimeToken: (t: string) => o.runtime!.get(t) } : {}),
   });
   const grant = (attempt: string, klass: "protected" | "untrusted_pr" = "protected") =>
@@ -100,7 +101,7 @@ async function save(
       const id = Buffer.from(`block-${i}`).toString("base64");
       ids[i] = id;
       const r = await svc.handle(
-        new Request(`${url}?comp=block&blockid=${encodeURIComponent(id)}`, {
+        new Request(`${url}&comp=block&blockid=${encodeURIComponent(id)}`, {
           method: "PUT",
           body: bytes.subarray(i * size, (i + 1) * size),
         }),
@@ -108,7 +109,7 @@ async function save(
       expect(r?.status).toBe(201);
     }
     const list = `<BlockList>${ids.map((i) => `<Latest>${i}</Latest>`).join("")}</BlockList>`;
-    const r = await svc.handle(new Request(`${url}?comp=blocklist`, { method: "PUT", body: list }));
+    const r = await svc.handle(new Request(`${url}&comp=blocklist`, { method: "PUT", body: list }));
     expect(r?.status).toBe(201);
   }
   return rpc(svc, token, "FinalizeCacheEntryUpload", {
@@ -265,7 +266,7 @@ describe("cache v2 twirp service", () => {
     expect(
       (
         await w.svc.handle(
-          new Request("http://cache.test/_cache/v2/guess", { method: "PUT", body: "x" }),
+          new Request("http://cache.test/_cache/v2/blob?sig=guess", { method: "PUT", body: "x" }),
         )
       )?.status,
     ).toBe(401);
@@ -332,11 +333,108 @@ describe("cache v2 twirp service", () => {
     expect(w.svc.v2).toBe(false);
   });
 
+  test("blocks staged together all succeed, and the block list assembles them", async () => {
+    const w = await world();
+    const t = w.grant("a1");
+    const bytes = tarOf("node_modules/c.js", "k".repeat(6000));
+    const c = (await (
+      await rpc(w.svc, t, "CreateCacheEntry", { key: "par", version: "v1" })
+    ).json()) as { signed_upload_url: string };
+    const n = 4;
+    const size = Math.ceil(bytes.length / n);
+    const ids = [...Array(n).keys()].map((i) => Buffer.from(`b-${i}`).toString("base64"));
+    const rs = await Promise.all(
+      ids.map((id, i) =>
+        w.svc.handle(
+          new Request(`${c.signed_upload_url}&comp=block&blockid=${encodeURIComponent(id)}`, {
+            method: "PUT",
+            body: bytes.subarray(i * size, (i + 1) * size),
+          }),
+        ),
+      ),
+    );
+    expect(rs.map((r) => r?.status)).toEqual([201, 201, 201, 201]);
+    const list = `<BlockList>${ids.map((i) => `<Latest>${i}</Latest>`).join("")}</BlockList>`;
+    expect(
+      (
+        await w.svc.handle(
+          new Request(`${c.signed_upload_url}&comp=blocklist`, { method: "PUT", body: list }),
+        )
+      )?.status,
+    ).toBe(201);
+    const f = await rpc(w.svc, t, "FinalizeCacheEntryUpload", {
+      key: "par",
+      version: "v1",
+      size_bytes: String(bytes.length),
+    });
+    expect(f.status).toBe(200);
+  });
+
+  test("the signed URL carries the capability as sig, so the client masks it", async () => {
+    const w = await world();
+    const t = w.grant("a1");
+    const c = (await (
+      await rpc(w.svc, t, "CreateCacheEntry", { key: "m", version: "v1" })
+    ).json()) as { signed_upload_url: string };
+    const u = new URL(c.signed_upload_url);
+    expect(u.pathname).toBe("/_cache/v2/blob");
+    expect((u.searchParams.get("sig") ?? "").length).toBeGreaterThan(20);
+  });
+
+  test("a staged block id is not replaced by a second PUT", async () => {
+    const w = await world();
+    const t = w.grant("a1");
+    const c = (await (
+      await rpc(w.svc, t, "CreateCacheEntry", { key: "dup", version: "v1" })
+    ).json()) as { signed_upload_url: string };
+    const put = (body: string) =>
+      w.svc.handle(
+        new Request(`${c.signed_upload_url}&comp=block&blockid=YQ`, { method: "PUT", body }),
+      );
+    expect((await put("one"))?.status).toBe(201);
+    expect((await put("two"))?.status).toBe(409);
+    const list = "<BlockList><Latest>YQ</Latest><Latest>YQ</Latest></BlockList>";
+    expect(
+      (
+        await w.svc.handle(
+          new Request(`${c.signed_upload_url}&comp=blocklist`, { method: "PUT", body: list }),
+        )
+      )?.status,
+    ).toBe(400);
+  });
+
+  test("the upload window counts from the last request, not from create", async () => {
+    let clock = 1_000_000;
+    const w = await world({ now: () => clock });
+    const t = w.grant("a1");
+    const c = (await (
+      await rpc(w.svc, t, "CreateCacheEntry", { key: "slow", version: "v1" })
+    ).json()) as { signed_upload_url: string };
+    const block = (id: string) =>
+      w.svc.handle(
+        new Request(`${c.signed_upload_url}&comp=block&blockid=${id}`, {
+          method: "PUT",
+          body: "x",
+        }),
+      );
+    for (const id of ["YQ", "Yg", "Yw"]) {
+      expect((await block(id))?.status).toBe(201);
+      clock += 6 * 60_000;
+      // Another twirp call runs the expiry sweep.
+      await rpc(w.svc, t, "GetCacheEntryDownloadURL", { key: "none", version: "v1" });
+    }
+    // 18 minutes after create, still alive; idle for over ten minutes, gone.
+    expect((await block("ZA"))?.status).toBe(201);
+    clock += 10 * 60_000 + 1;
+    expect((await block("ZQ"))?.status).toBe(401);
+  });
+
   test("no spooled block files are left behind", async () => {
+    const before = new Set(readdirSync(tmp));
     const w = await world();
     const t = w.grant("a1");
     await save(w.svc, t, "blocks2", tarOf("node_modules/b.js", "q".repeat(3000)), 3);
-    const dirs = readdirSync(tmp).filter((d) => d.startsWith("blobs-"));
+    const dirs = readdirSync(tmp).filter((d) => d.startsWith("blobs-") && !before.has(d));
     const left = dirs.flatMap((d) => readdirSync(join(tmp, d))).filter((f) => /\.b\d+$/.test(f));
     expect(left).toEqual([]);
   });
