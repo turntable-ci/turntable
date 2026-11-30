@@ -2,3 +2,5 @@ packages/core/tests/sandbox-usage.test.ts
 packages/core/tests/sandbox-spans-bound.test.ts
 packages/core/tests/claim-usage-cost.test.ts
 packages/core/tests/run-insights.test.ts
+packages/core/tests/result-cache-key.test.ts
+packages/core/tests/result-cache-shadow.test.ts

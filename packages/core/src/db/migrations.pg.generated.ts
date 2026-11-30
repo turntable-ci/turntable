@@ -377,5 +377,19 @@ export const migrations: Migration[] = [
       "ALTER TABLE \"job_attempts\" ADD COLUMN \"waiting_since\" bigint;",
       "ALTER TABLE \"job_attempts\" ADD COLUMN \"waited_ms\" text;"
     ]
+  },
+  {
+    "tag": "0031_job_result_cache",
+    "when": 1795997405359,
+    "statements": [
+      "CREATE TABLE \"job_result_shadow\" (\n\t\"id\" text PRIMARY KEY NOT NULL,\n\t\"org_id\" text NOT NULL,\n\t\"project_id\" text NOT NULL,\n\t\"run_id\" text NOT NULL,\n\t\"job_id\" text NOT NULL,\n\t\"key\" text,\n\t\"klass\" text NOT NULL,\n\t\"eligible\" integer NOT NULL,\n\t\"reason\" text,\n\t\"would_hit\" integer DEFAULT 0 NOT NULL,\n\t\"source_result_id\" text,\n\t\"source_run_id\" text,\n\t\"source_job_id\" text,\n\t\"uplift\" integer DEFAULT 0 NOT NULL,\n\t\"image_identity\" text,\n\t\"conclusion\" text,\n\t\"duration_ms\" bigint,\n\t\"created_at\" bigint DEFAULT ((extract(epoch from now()) * 1000)::bigint) NOT NULL,\n\t\"finished_at\" bigint,\n\tCONSTRAINT \"job_result_shadow_job_unique\" UNIQUE(\"job_id\")\n);",
+      "CREATE TABLE \"job_results\" (\n\t\"id\" text PRIMARY KEY NOT NULL,\n\t\"org_id\" text NOT NULL,\n\t\"project_id\" text NOT NULL,\n\t\"key\" text NOT NULL,\n\t\"key_version\" integer NOT NULL,\n\t\"klass\" text NOT NULL,\n\t\"event\" text NOT NULL,\n\t\"tree\" text NOT NULL,\n\t\"conclusion\" text DEFAULT 'success' NOT NULL,\n\t\"outputs\" text DEFAULT '{}' NOT NULL,\n\t\"artifact_ids\" text DEFAULT '[]' NOT NULL,\n\t\"source_run_id\" text NOT NULL,\n\t\"source_job_id\" text NOT NULL,\n\t\"source_attempt\" integer NOT NULL,\n\t\"duration_ms\" bigint DEFAULT 0 NOT NULL,\n\t\"inputs\" text DEFAULT '{}' NOT NULL,\n\t\"created_at\" bigint DEFAULT ((extract(epoch from now()) * 1000)::bigint) NOT NULL,\n\t\"expires_at\" bigint NOT NULL,\n\tCONSTRAINT \"job_results_key_class_unique\" UNIQUE(\"project_id\",\"key\",\"klass\"),\n\tCONSTRAINT \"job_results_conclusion_check\" CHECK (conclusion IN ('success'))\n);",
+      "ALTER TABLE \"job_result_shadow\" ADD CONSTRAINT \"job_result_shadow_org_id_orgs_id_fk\" FOREIGN KEY (\"org_id\") REFERENCES \"orgs\"(\"id\") ON DELETE no action ON UPDATE no action;",
+      "ALTER TABLE \"job_result_shadow\" ADD CONSTRAINT \"job_result_shadow_project_id_org_id_projects_id_org_id_fk\" FOREIGN KEY (\"project_id\",\"org_id\") REFERENCES \"projects\"(\"id\",\"org_id\") ON DELETE no action ON UPDATE no action;",
+      "ALTER TABLE \"job_results\" ADD CONSTRAINT \"job_results_org_id_orgs_id_fk\" FOREIGN KEY (\"org_id\") REFERENCES \"orgs\"(\"id\") ON DELETE no action ON UPDATE no action;",
+      "ALTER TABLE \"job_results\" ADD CONSTRAINT \"job_results_project_id_org_id_projects_id_org_id_fk\" FOREIGN KEY (\"project_id\",\"org_id\") REFERENCES \"projects\"(\"id\",\"org_id\") ON DELETE no action ON UPDATE no action;",
+      "CREATE INDEX \"job_result_shadow_window_idx\" ON \"job_result_shadow\" USING btree (\"project_id\",\"created_at\");",
+      "CREATE INDEX \"job_results_expires_idx\" ON \"job_results\" USING btree (\"expires_at\");"
+    ]
   }
 ];

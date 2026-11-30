@@ -634,5 +634,17 @@ export const migrations: Migration[] = [
       "ALTER TABLE `job_attempts` ADD `waiting_since` integer;",
       "ALTER TABLE `job_attempts` ADD `waited_ms` text;"
     ]
+  },
+  {
+    "tag": "0060_job_result_cache",
+    "when": 1795997404715,
+    "statements": [
+      "CREATE TABLE `job_result_shadow` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`org_id` text NOT NULL,\n\t`project_id` text NOT NULL,\n\t`run_id` text NOT NULL,\n\t`job_id` text NOT NULL,\n\t`key` text,\n\t`klass` text NOT NULL,\n\t`eligible` integer NOT NULL,\n\t`reason` text,\n\t`would_hit` integer DEFAULT 0 NOT NULL,\n\t`source_result_id` text,\n\t`source_run_id` text,\n\t`source_job_id` text,\n\t`uplift` integer DEFAULT 0 NOT NULL,\n\t`image_identity` text,\n\t`conclusion` text,\n\t`duration_ms` integer,\n\t`created_at` integer DEFAULT (unixepoch() * 1000) NOT NULL,\n\t`finished_at` integer,\n\tFOREIGN KEY (`org_id`) REFERENCES `orgs`(`id`) ON UPDATE no action ON DELETE no action,\n\tFOREIGN KEY (`project_id`,`org_id`) REFERENCES `projects`(`id`,`org_id`) ON UPDATE no action ON DELETE no action\n);",
+      "CREATE INDEX `job_result_shadow_window_idx` ON `job_result_shadow` (`project_id`,`created_at`);",
+      "CREATE UNIQUE INDEX `job_result_shadow_job_unique` ON `job_result_shadow` (`job_id`);",
+      "CREATE TABLE `job_results` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`org_id` text NOT NULL,\n\t`project_id` text NOT NULL,\n\t`key` text NOT NULL,\n\t`key_version` integer NOT NULL,\n\t`klass` text NOT NULL,\n\t`event` text NOT NULL,\n\t`tree` text NOT NULL,\n\t`conclusion` text DEFAULT 'success' NOT NULL,\n\t`outputs` text DEFAULT '{}' NOT NULL,\n\t`artifact_ids` text DEFAULT '[]' NOT NULL,\n\t`source_run_id` text NOT NULL,\n\t`source_job_id` text NOT NULL,\n\t`source_attempt` integer NOT NULL,\n\t`duration_ms` integer DEFAULT 0 NOT NULL,\n\t`inputs` text DEFAULT '{}' NOT NULL,\n\t`created_at` integer DEFAULT (unixepoch() * 1000) NOT NULL,\n\t`expires_at` integer NOT NULL,\n\tFOREIGN KEY (`org_id`) REFERENCES `orgs`(`id`) ON UPDATE no action ON DELETE no action,\n\tFOREIGN KEY (`project_id`,`org_id`) REFERENCES `projects`(`id`,`org_id`) ON UPDATE no action ON DELETE no action,\n\tCONSTRAINT \"job_results_conclusion_check\" CHECK(conclusion IN ('success'))\n);",
+      "CREATE INDEX `job_results_expires_idx` ON `job_results` (`expires_at`);",
+      "CREATE UNIQUE INDEX `job_results_key_class_unique` ON `job_results` (`project_id`,`key`,`klass`);"
+    ]
   }
 ];

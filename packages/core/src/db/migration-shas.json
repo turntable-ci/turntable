@@ -236,6 +236,10 @@
     {
       "tag": "0059_attempt_waiting_reason",
       "sha256": "6d0d21a8646337c2f57ec2ef7b5ebb6b40c0e11133e9c4849477ecb015d93200"
+    },
+    {
+      "tag": "0060_job_result_cache",
+      "sha256": "f222466c099d652f492216f3ac3f1b541037779f8a6321fad04d108e332b67f1"
     }
   ],
   "pg": [
@@ -358,6 +362,10 @@
     {
       "tag": "0030_attempt_waiting_reason",
       "sha256": "89b461ccb3f7de26e5f5046d0a9906e262f8d45de47457721d24c7084fe90a28"
+    },
+    {
+      "tag": "0031_job_result_cache",
+      "sha256": "f6b2121eda12d37f35753ed465324fad9d2ff6cee61419f72fa81f86624c36be"
     }
   ]
 }

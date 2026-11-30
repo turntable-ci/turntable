@@ -67,6 +67,8 @@ export interface CheckoutResult {
   sha: string;
   files: number;
   tarballBytes: number;
+  /** The commit's tree sha (verified with the objects), for the result cache's key. */
+  tree: string;
   /** What this checkout spent of the limits, for a caller that shares them with more fetches. */
   usage: { files: number; packBytes: number; inflatedBytes: number; objects: number };
 }
@@ -195,5 +197,5 @@ export async function performCheckout(r: CheckoutRequest): Promise<CheckoutResul
         })
       ).tarballBytes
     : 0;
-  return { dir, sha, files: m.files, tarballBytes, usage };
+  return { dir, sha, files: m.files, tarballBytes, tree: fetched.tree, usage };
 }

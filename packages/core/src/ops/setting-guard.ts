@@ -8,6 +8,8 @@ import { keyPolicyViolation } from "../approvals/key-policy";
 import type { ChecksMode } from "../db/repos";
 import type { UntrustedRunApproval } from "../db/schema";
 import {
+  type ResultCacheMode,
+  type ResultCacheUplift,
   type RunDispatchAgents,
   settingsRegistry,
   untrustedRunApprovalSetting,
@@ -331,4 +333,26 @@ export async function countHumanWithoutApprover(
     if (!ok) n += 1;
   }
   return n;
+}
+
+/** The effective result cache settings of one project. Unknown values read as the safe ones. */
+export async function effectiveResultCache(
+  rt: SettingsRuntime | undefined,
+  db: Db,
+  orgId: string,
+  projectId: string,
+): Promise<{ mode: ResultCacheMode; uplift: ResultCacheUplift; ttlDays: number }> {
+  const runtime = rt ?? createSettingsRuntime(settingsRegistry);
+  const subject = await projectSubject(db, orgId, projectId);
+  const [mode, uplift, ttl] = await Promise.all([
+    resolveSetting(runtime, db, "result_cache", subject),
+    resolveSetting(runtime, db, "result_cache_uplift", subject),
+    resolveSetting(runtime, db, "result_cache_ttl_days", subject),
+  ]);
+  return {
+    // `on` is not served yet: it reads as shadow, never as reuse.
+    mode: mode.value === "shadow" || mode.value === "on" ? "shadow" : "off",
+    uplift: uplift.value === "merge_group_to_push" ? "merge_group_to_push" : "off",
+    ttlDays: typeof ttl.value === "number" && ttl.value >= 1 && ttl.value <= 30 ? ttl.value : 14,
+  };
 }

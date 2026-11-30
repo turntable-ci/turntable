@@ -207,7 +207,7 @@ export async function fetchSourceCommand(
       });
       clearInterval(watchdog);
       out(
-        `ok ${r.sha} files=${r.files} tarball=${r.tarballBytes} pack=${r.usage.packBytes} unpacked=${r.usage.inflatedBytes} objects=${r.usage.objects}`,
+        `ok ${r.sha} files=${r.files} tarball=${r.tarballBytes} pack=${r.usage.packBytes} unpacked=${r.usage.inflatedBytes} objects=${r.usage.objects} tree=${r.tree}`,
       );
       return 0;
     }
