@@ -16,11 +16,7 @@ import {
   type RemoteTarball,
   type RepoTarball,
 } from "@turntable/act-runner";
-import type {
-  Provider,
-  ProxyEndpoint,
-  SandboxResources,
-} from "@turntable/provider-sdk";
+import type { Provider, ProxyEndpoint, SandboxResources } from "@turntable/provider-sdk";
 import { Redactor, SecretRegistry, redactString } from "@turntable/redact";
 import {
   isCreateTimeout,

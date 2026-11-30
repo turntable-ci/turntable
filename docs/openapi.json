@@ -3297,6 +3297,13 @@
                                     "additionalProperties": false
                                   },
                                   "description": "Every secrets.* and vars.* name the job refers to."
+                                },
+                                "missing_tools": {
+                                  "description": "Commands the job's run steps call (make, jq, docker ...) that the project's snapshot lacks, from a `command -v` pass recorded on the snapshot's first use. Absent when the project has no snapshot or its tools are not recorded yet.",
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
+                                  }
                                 }
                               },
                               "required": ["job_id", "name", "verdict", "will_run", "refs"],
@@ -19663,6 +19670,10 @@
                           "sandbox_minutes": {
                             "type": "number"
                           },
+                          "capacity_wait_minutes": {
+                            "type": "number",
+                            "description": "Time attempts in the window spent waiting on the provider's capacity guard (waiting reason `provider_capacity`) while their sandbox was created, in minutes."
+                          },
                           "newest_run_at": {
                             "type": ["string", "null"]
                           },
@@ -19860,6 +19871,10 @@
                                 "sandbox_minutes": {
                                   "type": "number"
                                 },
+                                "capacity_wait_minutes": {
+                                  "type": "number",
+                                  "description": "Time attempts in the window spent waiting on the provider's capacity guard (waiting reason `provider_capacity`) while their sandbox was created, in minutes."
+                                },
                                 "newest_run_at": {
                                   "type": ["string", "null"]
                                 },
@@ -19875,6 +19890,7 @@
                                 "jobs",
                                 "infra_kinds",
                                 "sandbox_minutes",
+                                "capacity_wait_minutes",
                                 "newest_run_at",
                                 "newest_run_conclusion",
                                 "project"
@@ -19888,6 +19904,7 @@
                           "jobs",
                           "infra_kinds",
                           "sandbox_minutes",
+                          "capacity_wait_minutes",
                           "newest_run_at",
                           "newest_run_conclusion",
                           "org",

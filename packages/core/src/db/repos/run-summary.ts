@@ -103,7 +103,7 @@ export async function instanceRunSummary(
         waitedMs: s.jobAttempts.waitedMs,
       })
       .from(s.jobAttempts)
-      .where(and(where(s.jobAttempts), like(s.jobAttempts.waitedMs, `%"${PROVIDER_CAPACITY}"%`)));
+      .where(and(where(s.jobAttempts), like(s.jobAttempts.waitedMs, `%"provider_capacity"%`)));
     const out = new Map<string, RunSummaryCell>();
     const cell = (orgId: string, projectId: string): RunSummaryCell => {
       const key = `${orgId}/${projectId}`;
