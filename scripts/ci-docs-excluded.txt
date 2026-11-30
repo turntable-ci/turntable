@@ -1,0 +1,22 @@
+# Paths that are never "docs-only", even when they look like documentation. One entry per line: an
+# exact path, or a prefix ending in "/". Read by scripts/ci-docs-only.sh and scripts/ci-classify.ts
+# (ci-docs-only.test.ts asserts both agree). Fail-open: when in doubt, list the path here.
+#
+# Generated docs: a script with a --check mode writes each one, and the check job verifies it.
+docs/configuration.mdx
+docs/agent-interface.mdx
+docs/openapi.json
+docs/mcp-tools.json
+docs/compatibility.mdx
+# Docs a test reads.
+docs/log-store.mdx
+# Not documentation: code, config, agent setup and the folders the test groups read.
+packages/
+skills/
+examples/
+images/
+claude-plugin/
+.claude-plugin/
+.github/
+.longshore/
+scripts/
