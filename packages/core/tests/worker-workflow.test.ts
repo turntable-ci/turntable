@@ -771,13 +771,15 @@ describe("trigger router at ingest", () => {
     expect((await ingest(gh)).created).toHaveLength(1);
   });
 
-  test("a workflow with no path filter makes no compare request", async () => {
+  test("a workflow with no path filter makes one compare request per run, for the changed-file list (#765)", async () => {
     const gh = makeGithub();
     gh.state.files.set("*", PIPELINE);
     await ingest(gh);
     gh.state.head = { sha: SHA("b"), message: "x", login: "octocat" };
+    const before = gh.state.calls.length;
     await ingest(gh);
-    expect(gh.state.calls.some((c) => c.path.includes("/compare/"))).toBe(false);
+    const compares = gh.state.calls.slice(before).filter((c) => c.path.includes("/compare/"));
+    expect(compares.length).toBeLessThanOrEqual(1);
   });
 });
 
