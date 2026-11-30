@@ -1540,12 +1540,26 @@ async function pollRepoInner(
     else if (c.pushBranch !== undefined) compareBase = cfg.defaultBranch;
     else if (c.event === "push" && c.tag === undefined)
       compareBase = c.before && c.before !== c.sha && !/^0+$/.test(c.before) ? c.before : undefined;
-    const allFiles = compareBase
-      ? await deps.github.changedFiles(repo, compareBase, c.sha)
-      : undefined;
+    // A push compares from `before`, which must be an ancestor (a force push is not).
+    const aheadOnly = c.event === "push" && c.pushBranch === undefined;
+    // Path filters and shard paths need the answer, so a forge error there stops ingest (the poll
+    // retries). When only the job list wants it, an error is `unknown`.
+    const needsFiles = c.event === "merge_group" ? shardPaths : hasPathFilter(yaml) || shardPaths;
+    let allFiles: string[] | undefined;
+    if (compareBase) {
+      try {
+        allFiles = await deps.github.changedFiles(repo, compareBase, c.sha, { aheadOnly });
+      } catch (err) {
+        if (needsFiles) throw err;
+      }
+    }
     const reportsChanged =
       c.event === "push" || c.event === "pull_request" || c.event === "merge_group";
-    const changedForJobs = reportsChanged ? buildChangedFiles(allFiles) : undefined;
+    // A `before` taken from the first parent is only right for a one-commit push, so its list
+    // would be a subset after a multi-commit fast-forward: unknown, not a wrong list.
+    const changedForJobs = reportsChanged
+      ? buildChangedFiles(c.beforeSource === "first_parent" ? undefined : allFiles)
+      : undefined;
     // Path filters never see a merge group: GitHub applies none to it.
     if (c.event !== "merge_group" && (hasPathFilter(yaml) || shardPaths)) changedFiles = allFiles;
     // Shard selection also covers a merge group (against the group's base).

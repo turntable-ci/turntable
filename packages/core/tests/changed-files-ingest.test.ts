@@ -1,6 +1,5 @@
-// Shards limited by `paths` (operator config): which changed set each event uses, and that an
-// unknown, truncated or unusable set runs every shard. The decision is stored in the run's plan
-// at ingest, so a rerun never recomputes it.
+// The changed-file list every job gets: stored once in the run plan at ingest, and `unknown` or
+// `truncated` whenever it could be incomplete, never a wrong `ok`.
 import { beforeEach, expect, test } from "bun:test";
 import { listRuns, openDatabase, ensureLocalTenant, type Db, type Scope } from "../src/db";
 import { GithubClient, pollConfigSchema, pollRepo } from "../src/poll";
@@ -114,4 +113,37 @@ test("a push compares before..after", async () => {
     files: ["x/y.ts"],
     total: 1,
   });
+});
+
+test("a compare at the forge's 300-file cap is unknown, not a list marked ok", async () => {
+  await poll(prWorld(Array.from({ length: 300 }, (_, i) => `f${i}.ts`)));
+  expect((await changedOf("pull_request"))?.status).toBe("unknown");
+});
+
+test("a pull request whose only path has a newline is truncated, never an ok empty list", async () => {
+  await poll(prWorld(["packages/ui/x\ny.ts"]));
+  expect(await changedOf("pull_request")).toEqual({ status: "truncated", files: [], total: 1 });
+});
+
+test("a merge_group stores its changed files against the group's base", async () => {
+  const gh = world();
+  gh.state.pulls.push({ number: 7, user: "octocat", headSha: SHA("d") });
+  gh.state.queue.push({
+    ref: `refs/heads/gh-readonly-queue/main/pr-7-${SHA("b")}`,
+    sha: SHA("e"),
+  });
+  gh.state.compare.set(`${SHA("b")}...${SHA("e")}`, ["m.ts"]);
+  await poll(gh);
+  expect(await changedOf("merge_group")).toEqual({ status: "ok", files: ["m.ts"], total: 1 });
+});
+
+test("a compare failure on a run with no path filter is unknown and ingest goes on", async () => {
+  const gh = prWorld(["a.ts"]);
+  const inner = gh.fetch;
+  const failing = ((u: string, i?: RequestInit) =>
+    u.includes("/compare/")
+      ? Promise.resolve(new Response("boom", { status: 502 }))
+      : inner(u, i)) as typeof gh.fetch;
+  await poll({ ...gh, fetch: failing });
+  expect((await changedOf("pull_request"))?.status).toBe("unknown");
 });

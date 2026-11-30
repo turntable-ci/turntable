@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   MAX_CHANGED_FILES,
+  MAX_CHANGED_FILES_BYTES,
   TRUNCATED_MARKER,
   buildChangedFiles,
   changedFilesText,
@@ -28,7 +29,19 @@ describe("changed files", () => {
   });
   test("dedupes, drops newline paths, one path per line", () => {
     const c = buildChangedFiles(["a.ts", "a.ts", "b/c.ts", "bad\nname"]);
-    expect(changedFilesText(c)).toBe("a.ts\nb/c.ts\n");
+    expect(changedFilesText(c).startsWith("a.ts\nb/c.ts\n")).toBe(true);
+    expect(c.status).toBe("truncated");
+    expect(c.total).toBe(3);
+  });
+  test("a path with an escape or a command prefix is left out and the list is truncated", () => {
+    const c = buildChangedFiles(["ok.ts", "\x1b[31mred", "a\x00b"]);
+    expect(c).toEqual({ status: "truncated", files: ["ok.ts"], total: 3 });
+  });
+  test("a long list is cut at the byte cap and truncated", () => {
+    const long = "d/".repeat(1000);
+    const c = buildChangedFiles(Array.from({ length: 400 }, (_, i) => `${long}${i}`));
+    expect(c.status).toBe("truncated");
+    expect(changedFilesText(c).length).toBeLessThan(MAX_CHANGED_FILES_BYTES + 200);
   });
   test("a large diff is capped with a marker", () => {
     const files = Array.from({ length: MAX_CHANGED_FILES + 5 }, (_, i) => `f${i}`);

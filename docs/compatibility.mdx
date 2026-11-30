@@ -84,9 +84,7 @@ A heavy job can run as several shards, each in its own sandbox, **without editin
   - **Results.** A skipped shard is ignored by the fold. If every shard is skipped, the job is `skipped`: it reports to the forge exactly as a job skipped by `if:` does (no check is posted), and `needs:` consumers see a skipped job, so a job that needs it with the default `if:` is skipped too. `turntable parity` takes the wall time from the shards that ran.
   - **Not a gate.** A shard limited by `paths` is not a gate for files outside its globs. Do not put a security check behind a path rule unless its globs cover everything it checks.
 
-## Artifacts
-
-### Changed files in every job
+## Changed files in every job
 
 Every job of a `push`, `pull_request` or `merge_group` run gets the run's changed-file list, so a monorepo `changes` job needs no checkout depth and no history. Turntable computes it once at ingest, from the forge compare (no sandbox and no call per job), stores it in the run's plan, and writes it into each job's sandbox. A rerun uses the stored list.
 
@@ -103,14 +101,16 @@ Every job of a `push`, `pull_request` or `merge_group` run gets the run's change
     fi
 ```
 
-Bases: a pull request compares against its base branch, a push against the `before` commit (the default branch when the push is a branch's first), and a merge group against `merge_group.base_sha`.
+Bases: a pull request compares against its base branch, a push to the default branch against the `before` commit, a push to any other branch against the default branch, and a merge group against `merge_group.base_sha`.
 
 Limits:
 
-- **Unknown.** A tag push, a force push whose old tip is gone, a new branch with no usable base, or a diff larger than the forge compare pages through (300 files) gives `unknown` and an empty file. Treat it as "everything changed". It is never an empty list that means "nothing changed".
-- **Truncated.** More than 2000 paths keeps the first 2000 and ends the file with the line `# turntable: list truncated (2000 of N)`. A job that sees `truncated` should assume every area may be affected.
-- Paths containing a newline are left out.
+- **Unknown.** A tag push, a force push (whether or not the old tip still exists), a push whose `before` could only be guessed from the commit's first parent, a base that is gone, a forge compare that fails, or a diff of 300 files or more (the most the forge lists) gives `unknown` and an empty file. Treat it as "everything changed". It is never an empty list that means "nothing changed".
+- **Truncated.** More than 2000 paths, or more than 256 KiB of path text, keeps the first paths that fit and ends the file with the line `# turntable: list truncated (K of N)`. A path with a control character (a newline, an escape) is left out and also makes the list `truncated`. A job that sees `truncated` should assume every area may be affected.
+- **Names are untrusted.** A path is chosen by the author of the change. Test `TURNTABLE_CHANGED_FILES_STATUS`, not the marker line (a file can be named like it), and do not echo the list into a log unfiltered.
 - It is a list of paths, not a gate: do not put a security check behind it.
+
+## Artifacts
 
 `actions/upload-artifact` and `actions/download-artifact` (v4 and up, including the v7 and v8 that Turntable's own release workflow pins) work inside a run when the control plane has an artifact store. Set `TURNTABLE_ARTIFACTS_URL` to the base URL sandboxes reach the control plane at (the same kind of address as `TURNTABLE_CACHE_URL`). act's own artifact server speaks only the old v3 protocol, so Turntable serves the one these actions use: the twirp `ArtifactService` at `ACTIONS_RESULTS_URL`, with Azure block-blob requests for the bytes. upload-artifact v7 and download-artifact v8 both ship `@actions/artifact` 6.3.1. Against v4's client (2.x) it adds `version: 7` and a `mimeType` in `CreateArtifact`, a `digest` in `ListArtifacts` that download-artifact checks against the bytes it received (the step fails on a mismatch), and `archive: false`, which uploads one raw file under its own name instead of a zip. All are handled. Each job gets `ACTIONS_RESULTS_URL` and a per-job `ACTIONS_RUNTIME_TOKEN` for its attempt, which stops working when the attempt ends. The token is redacted from the log. It also travels in the blob URL paths (`/_artifacts/`), so access logs should not record those paths.
 

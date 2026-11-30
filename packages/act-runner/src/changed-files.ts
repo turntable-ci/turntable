@@ -5,11 +5,14 @@
 /** Most paths one job is handed. A larger diff is cut here and marked as truncated. */
 export const MAX_CHANGED_FILES = 2000;
 
+/** Most bytes of path text one job is handed (the list is stored once per job attempt). */
+export const MAX_CHANGED_FILES_BYTES = 256 * 1024;
+
 export type ChangedFilesStatus = "ok" | "truncated" | "unknown";
 
 /** What a run's plan stores about its changed files. */
 export interface ChangedFiles {
-  /** `ok`: complete. `truncated`: `files` is the first MAX_CHANGED_FILES of `total`. `unknown`: no usable base. */
+  /** `ok`: complete. `truncated`: `files` is a part of the `total` paths (a cap was hit or a path was left out). `unknown`: no usable base. */
   status: ChangedFilesStatus;
   files: string[];
   /** Number of changed paths before the cap; 0 when unknown. */
@@ -23,16 +26,26 @@ const UNKNOWN: ChangedFiles = { status: "unknown", files: [], total: 0 };
 
 /**
  * Builds the stored value from the forge's file list. `undefined` (no base, a force push, a diff
- * too big to page through) is `unknown`, never an empty list. Paths with a newline cannot be
- * told apart in a line-based file, so they are dropped from the list (and counted in `total`).
+ * too big for the forge to list) is `unknown`, never an empty list. A path with a control
+ * character (a newline, an escape, a NUL) cannot be told apart in a line-based file and could
+ * pose as a workflow command in a log, so it is left out and the list is `truncated`: a list
+ * that lacks a path is never `ok`. The same goes for the count and byte caps.
  */
 export function buildChangedFiles(files: readonly string[] | undefined): ChangedFiles {
   if (files === undefined) return UNKNOWN;
-  const uniq = [...new Set(files)].filter((f) => f !== "" && !/[\r\n]/.test(f));
-  const capped = uniq.length > MAX_CHANGED_FILES;
+  const uniq = [...new Set(files)].filter((f) => f !== "");
+  const kept: string[] = [];
+  let bytes = 0;
+  for (const f of uniq) {
+    if (/[\x00-\x1f\x7f]/.test(f)) continue;
+    const n = Buffer.byteLength(f) + 1;
+    if (kept.length >= MAX_CHANGED_FILES || bytes + n > MAX_CHANGED_FILES_BYTES) break;
+    kept.push(f);
+    bytes += n;
+  }
   return {
-    status: capped ? "truncated" : "ok",
-    files: capped ? uniq.slice(0, MAX_CHANGED_FILES) : uniq,
+    status: kept.length === uniq.length ? "ok" : "truncated",
+    files: kept,
     total: uniq.length,
   };
 }
