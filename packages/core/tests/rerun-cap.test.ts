@@ -179,3 +179,17 @@ test("other runs on the same commit do not use this job's attempt limit", async 
   await rerun(); // a third rerun still works: 7 rows on the sha, 3 attempts of this job
   expect((await listAttempts(db, scope, jobId)).length).toBe(4);
 });
+
+test("the hard limit refuses past the attempt limit whatever the budgets say", async () => {
+  // Seed what the budgets alone cannot reach: manual reruns spent as user reruns beyond the user
+  // budget, then an infra_error whose own budget is untouched.
+  for (let i = 1; i < MAX_ATTEMPTS_PER_JOB_PER_SHA; i++) {
+    await end("failure");
+    await createAttempt(db, scope, { jobId, provider: "fake", rerunReason: "seeded" });
+  }
+  await end("infra_error");
+  expect((await listAttempts(db, scope, jobId)).length).toBe(MAX_ATTEMPTS_PER_JOB_PER_SHA);
+  await expect(rerun()).rejects.toThrow(
+    /already has 8 attempts on this commit \(limit 8, counting the first attempt and manual reruns\)/,
+  );
+});
