@@ -408,6 +408,18 @@ export class CheckReporter {
         : (attempt.state as AttemptResult)
     ) as AttemptResult;
     const runUrl = await this.#runUrl(claim);
+    // A job skipped without running says why, as the skipped-check path does.
+    let skipReason: string | undefined;
+    if (!superseded && members.length === 1 && attempt.state === "skipped" && !attempt.startedAt) {
+      const all = await listJobs(db, scope, run.id);
+      skipReason = skipReasonFor({
+        errorClass: attempt.errorClass,
+        needs: (JSON.parse(job.needs) as string[]).map((key) => {
+          const dep = all.find((j) => j.jobKey === key);
+          return { name: dep?.name ?? key, state: dep?.state ?? "missing" };
+        }),
+      });
+    }
     const body: CheckRunBody = {
       status: "completed",
       conclusion: superseded ? "neutral" : conclusionFor(mode, result),
@@ -422,7 +434,7 @@ export class CheckReporter {
               "A newer run of this workflow on the same commit replaced this one before it started.",
               ...(runUrl ? [`[Open the run in Turntable](${runUrl})`] : []),
             ].join("\n\n")
-          : summaryFor({ mode, result, runUrl, runName: run.runName }),
+          : summaryFor({ mode, result, runUrl, skipReason, runName: run.runName }),
       },
     };
     await this.#retry("update check run", () => this.#o.api.update(token, repo, id, body));
