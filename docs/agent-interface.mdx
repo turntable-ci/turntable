@@ -174,6 +174,7 @@ Every operation in the registry, as it is wired today. REST is the route under `
 | `secret_usage` | `GET /api/v1/secrets/usage` | yes |  | read | release_operator | token | Where a secret was used in a time range: runs, jobs, attempts and destinations. |
 | `sandbox_usage` | `GET /api/v1/usage/sandbox` | yes |  | read | reader | token | Exact sandbox time per UTC day: from the provider's create to its confirmed destroy. |
 | `run_insights` | `GET /api/v1/insights/runs` | yes |  | read | reader | token | Run and job duration over time for a project: p50 and p95 per hour or day. |
+| `run_compare_periods` | `GET /api/v1/insights/compare-periods` | yes |  | read | reader | token | Compare run time, sandbox minutes and cost of a project across two periods. |
 | `result_cache_report` | `GET /api/v1/insights/result-cache` | yes |  | read | reader | token | What the job result cache would have reused in shadow mode, and what it would have saved. |
 | `request_release` | `POST /api/v1/release-requests` | no |  | write | operator | token | Ask the release lane to sign the artifacts of a tagged run (or dry-run it). |
 | `get_release_request` | `GET /api/v1/release-requests/{id}` | yes |  | read | release_operator | token | The state of a release request: pending, signed, or refused with a reason. |
@@ -255,6 +256,8 @@ Each run lists its jobs as `{job_id, check_name, conclusion, attempt}`. `check_n
 `rerun` only queues work. It puts the jobs back in `queued` with a new attempt that carries the reason, and reopens the run. Starting the queued attempts is the scheduler's job, which comes later, so until then a reran job stays queued. The cap is per job key per commit across all runs of that sha (per run when it has none); past it the call is refused with `409 conflict`, and the right response is to read the failure, not to retry. The call is all or nothing. A rerun never bypasses approval: a job with an `approval_kind` goes back to `awaiting_approval` (and emits `approval.required`) whatever its previous state, and a job that never ran (skipped, or cancelled before it started) and needs approval is refused.
 
 `cancel` records the cancellation and, for a job running in the same process, stops it at once: the worker is signalled and its sandbox destroyed. A worker in another process stops at its next heartbeat, when it finds its lease gone. An optional `reason` (up to 500 characters, blank counts as absent) is recorded in the audit entry.
+
+`run_compare_periods` gives a before and after report for one project: for two windows it returns the run count, p50 and p95 run time, the average per attempt of queue, create, setup and steps time, sandbox minutes (as `sandbox_usage` counts them) and cost, the change between the periods, and a `markdown` table to share. It takes the filters of `run_insights`. Turntable stores no prices, so cost is null unless you pass `cost_per_sandbox_minute`. It reads existing run, attempt and step data and adds no storage.
 
 Planned next: `cost_summary`.
 
