@@ -133,6 +133,45 @@ export function ProviderRowList({
   );
 }
 
+/**
+ * The put an edit form sends. It starts from the row's own config and limits: a field the form
+ * does not show (ttlSeconds, quotaMode, a CPU limit set through the API) survives a save.
+ */
+export function buildProviderPut(
+  initial: ProviderRow | undefined,
+  f: {
+    name: string;
+    kind: string;
+    credential: string;
+    target: string;
+    baseUrl: string;
+    snapshot: string;
+    maxLive: string;
+  },
+): ProviderPut {
+  const config: Record<string, unknown> = { ...initial?.config };
+  const limits: { maxLive?: number; cpuLimit?: number } = { ...initial?.limits };
+  if (f.kind === "daytona") {
+    for (const [k, v] of [
+      ["target", f.target],
+      ["baseUrl", f.baseUrl],
+      ["snapshot", f.snapshot],
+    ] as const) {
+      if (v.trim()) config[k] = v.trim();
+      else delete config[k];
+    }
+    if (/^\d+$/.test(f.maxLive.trim())) limits.maxLive = Number(f.maxLive);
+    else delete limits.maxLive;
+  }
+  return {
+    name: f.name.trim(),
+    kind: f.kind,
+    config,
+    ...(f.credential ? { credential: f.credential } : {}),
+    ...(Object.keys(limits).length > 0 ? { limits } : {}),
+  };
+}
+
 /** Add or edit a row. The credential field is write-only: it never shows what is stored. */
 export function ProviderForm({
   initial,
@@ -164,21 +203,9 @@ export function ProviderForm({
       className="mt-4 space-y-4 rounded-xl border border-line p-4"
       onSubmit={(e) => {
         e.preventDefault();
-        const config: Record<string, unknown> = {};
-        if (daytona) {
-          if (target.trim()) config.target = target.trim();
-          if (baseUrl.trim()) config.baseUrl = baseUrl.trim();
-          if (snapshot.trim()) config.snapshot = snapshot.trim();
-        }
-        onSubmit({
-          name: name.trim(),
-          kind,
-          config,
-          ...(credential ? { credential } : {}),
-          ...(daytona && /^\d+$/.test(maxLive.trim())
-            ? { limits: { maxLive: Number(maxLive) } }
-            : {}),
-        });
+        onSubmit(
+          buildProviderPut(initial, { name, kind, credential, target, baseUrl, snapshot, maxLive }),
+        );
         setCredential("");
       }}
     >

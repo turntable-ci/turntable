@@ -894,6 +894,28 @@ export const defaultProviderSetting = defineSetting({
   toml: "provider.default",
 });
 
+/**
+ * Which provider row a project's new sandboxes are created on (#906). Empty uses the instance
+ * default (`default_provider`). Instance administrator only: it decides which compute account a
+ * project's jobs run on. The row must be active, or the project's jobs fail closed with a reason.
+ */
+export const projectProviderSetting = defineSetting({
+  key: "project_provider",
+  scope: "project",
+  type: z
+    .string()
+    .regex(/^(?:[a-z][a-z0-9]*(-[a-z0-9]+)*)?$/)
+    .max(20),
+  default: "",
+  role: "admin",
+  instanceAdminOnly: true,
+  mcpEditable: false,
+  mcpReason: "it decides which compute provider account this project's jobs run on",
+  description:
+    "The name of the compute provider row this project's new sandboxes are created on (empty uses `default_provider`). The row must be active: a draining, disabled or missing row fails the project's jobs closed with a reason. Running sandboxes are never moved. Rows are managed with `instance_provider_put`.",
+  toml: "provider",
+});
+
 /** The shipped registry. */
 /**
  * Checkout size budgets (#677): what a checkout of a repository may fetch, unpack and pack. The
@@ -1033,6 +1055,7 @@ export const settingsRegistry = createSettingsRegistry([
   providerDaytonaCpuLimitSetting,
   providerDaytonaCreateConcurrencySetting,
   defaultProviderSetting,
+  projectProviderSetting,
   sessionIdleHoursSetting,
   sessionAbsoluteDaysSetting,
   selfServeOrgsSetting,

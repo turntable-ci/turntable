@@ -55,17 +55,8 @@ import {
 import { rewrapMasterKey } from "./secrets/rewrap";
 import { RETIRE_FILE_ENV, retireMasterKeyFile } from "./secrets/retire-key-file";
 import { autoInitMasterKey, autoInitRequested } from "./secrets/autoinit";
-import {
-  appendAudit,
-  onRunCreated,
-  onRunTerminal,
-  DEFAULT_PROVIDER_NAME,
-  getSandboxProvider,
-  type ProviderState,
-  sweepJobResults,
-  upsertSandboxProvider,
-} from "./db/repos";
-import { ProviderRegistry } from "./scheduler/provider-registry";
+import { appendAudit, onRunCreated, onRunTerminal, sweepJobResults } from "./db/repos";
+import { ProviderRegistry, upsertBootProvider } from "./scheduler/provider-registry";
 import { backfillApprovalDefaultStrict } from "./db/repos/approval-default";
 import {
   egressProbe as networkProbe,
@@ -461,24 +452,7 @@ async function startBackground(
     }
     // The provider rows (#906): the env or TOML provider is the locked `default` row; the others
     // are built from their stored config and vault credential, and picked up with no restart.
-    const existingDefault = await getSandboxProvider(db, DEFAULT_PROVIDER_NAME);
-    await upsertSandboxProvider(db, {
-      name: DEFAULT_PROVIDER_NAME,
-      kind: providerName,
-      authMethod: null,
-      // Where a key lives (a file or variable name) is the deployment's own: never copied into a row.
-      config: Object.fromEntries(
-        Object.entries(providerConfig).filter(([k]) => k !== "apiKeyFile" && k !== "apiKeyEnv"),
-      ),
-      credentialRef: null,
-      classes: {},
-      limits: {},
-      availableTo: "all",
-      // A drain the administrator made survives a restart; the boot never reactivates the row.
-      state: (existingDefault?.state as ProviderState | undefined) ?? "active",
-      locked: true,
-      createdBy: "boot",
-    });
+    await upsertBootProvider(db, providerName, providerConfig);
     const registry = new ProviderRegistry({
       db,
       vault: extras.vault,
@@ -615,7 +589,7 @@ async function startBackground(
     scheduler = new Scheduler({
       db,
       providers,
-      route: () => registry.route(),
+      route: (scope) => registry.route(scope),
       // Jobs never start on a provider weaker than their trust class allows (see isolation.ts).
       runner: withIsolationPolicy(
         // Egress is none by default and refused where it cannot be enforced; each `none`

@@ -27,6 +27,7 @@ import {
   testProvider,
   validateRowConfig,
 } from "../../scheduler/provider-registry";
+import { PROVIDER_NAMES } from "../../scheduler/providers";
 import { iso } from "../common";
 import { defineOp, type OpContext } from "../define";
 import { OpError } from "../errors";
@@ -160,10 +161,17 @@ export const instanceProviderPutOp = defineOp({
   }),
   async handler(ctx, i) {
     requireWriter(ctx);
-    if (i.name === DEFAULT_PROVIDER_NAME) {
+    // A kind's own name is how an attempt recorded before rows existed names its provider: a row
+    // called `daytona` would take those over, so every kind name is reserved too.
+    if (
+      i.name === DEFAULT_PROVIDER_NAME ||
+      (PROVIDER_NAMES as readonly string[]).includes(i.name)
+    ) {
       throw new OpError(
         "conflict",
-        "the default provider is defined by the environment or turntable.toml: change it there",
+        i.name === DEFAULT_PROVIDER_NAME
+          ? "the default provider is defined by the environment or turntable.toml: change it there"
+          : "that name is a provider kind and is reserved: pick another name",
       );
     }
     if (!ROW_NAME.test(i.name)) {
@@ -197,6 +205,17 @@ export const instanceProviderPutOp = defineOp({
     }
     if (i.kind === "daytona" && i.credential === undefined && !hadKey) {
       throw new OpError("invalid_input", "this provider needs a credential");
+    }
+    // A stored key is never sent to a new host: moving `baseUrl` needs a fresh credential.
+    if (
+      existing &&
+      i.credential === undefined &&
+      rowConfig(existing).baseUrl !== i.config.baseUrl
+    ) {
+      throw new OpError(
+        "invalid_input",
+        "baseUrl changed: send the credential again, a stored key is not sent to a new host",
+      );
     }
     let credentialRef = existing?.credentialRef ?? null;
     if (i.credential !== undefined) {

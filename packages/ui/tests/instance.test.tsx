@@ -3,7 +3,11 @@ import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ApiError } from "../src/api/http-adapter";
 import { createInstanceApi, type ProviderInfo, type ProviderRow } from "../src/api/instance";
-import { ProviderForm, ProviderRowList } from "../src/features/instance/provider-rows";
+import {
+  buildProviderPut,
+  ProviderForm,
+  ProviderRowList,
+} from "../src/features/instance/provider-rows";
 import { ProvidersView } from "../src/features/instance/providers-page";
 import { RotatedNotice } from "../src/features/instance/rotated-notice";
 import { EffectiveConcurrencyNote } from "../src/features/instance/settings-page";
@@ -599,6 +603,25 @@ describe("compute provider rows (#906)", () => {
     expect(edit).toContain('placeholder="set"');
     expect(edit).not.toContain('value="set"');
     expect(edit).toContain("refused");
+  });
+
+  test("saving an edit keeps the config and limits the form does not show", () => {
+    const initial = row({
+      config: { target: "eu", ttlSeconds: 600, quotaMode: "strict" },
+      limits: { maxLive: 3, cpuLimit: 4 },
+    });
+    const put = buildProviderPut(initial, {
+      name: "shadow",
+      kind: "daytona",
+      credential: "",
+      target: "us",
+      baseUrl: "",
+      snapshot: "",
+      maxLive: "5",
+    });
+    expect(put.config).toEqual({ target: "us", ttlSeconds: 600, quotaMode: "strict" });
+    expect(put.limits).toEqual({ maxLive: 5, cpuLimit: 4 });
+    expect("credential" in put).toBe(false);
   });
 
   test("the client maps the rows, sends the credential only on put and has no credential field back", async () => {

@@ -160,6 +160,8 @@ The provider set by `TURNTABLE_PROVIDER` and its config becomes the locked insta
 
 - **Routing.** New sandboxes are created on the row named by the `default_provider` instance setting (default: `default`). That row must be active: a draining, disabled or missing row fails jobs closed with the reason. An attempt recorded before rows existed resolves to `default`. Choosing a provider per project and per org is a later slice.
 - **Credentials.** Stored in the vault under `provider/<name>` in the system org. The `/` is outside the secret name grammar, so no job, secret rule or `set_secret` can name one, and secret resolution refuses the prefix again at use. They are never returned, logged or audited: the audit records the provider name and the names of the fields that changed.
-- **Fleets.** Each Daytona row gets its own fleet label (`turntable-<name>`) and every sandbox carries `turntable.provider`, so the reaper of one row never touches another row's sandboxes.
+- **Fleets.** Each Daytona row gets its own fleet label (`turntable-<name>`) and every sandbox carries `turntable.provider`, so the reaper of one row never touches another row's sandboxes. A Docker row has no fleet label of its own: the `turntable.provider` label scopes its reaper.
+- **Routing.** New sandboxes go to the project's `project_provider` if set, else the instance `default_provider`, else `default`. A draining row fails the job closed with a reason.
+- **Names and keys.** `default` and the kind names (`docker`, `daytona`) are reserved. Changing a row's `baseUrl` needs the credential sent again: a stored key is never sent to a new host.
 - **Drain and remove.** Drain stops new creates at once. Remove is refused unless the row is draining and no attempt of it is running or has an unconfirmed sandbox.
 - **Who.** Instance administrator only, never an agent token or MCP. From a web session (when instance sessions are enabled) a write needs a fresh passkey step-up.

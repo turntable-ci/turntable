@@ -3,6 +3,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import type { FleetSandbox, Provider } from "@turntable/provider-sdk";
+import { DaytonaKeyRejectedError } from "@turntable/provider-daytona";
 import { InfraError, SpecError, TransientInfraError } from "@turntable/provider-sdk";
 import { systemOrgId } from "../src/audit/failures";
 import { createAttempt, createJob, type Db, listAudit } from "../src/db";
@@ -18,7 +19,9 @@ import { dispatch, type DispatchEnv, registry } from "../src/ops";
 import { instanceProviderPutOp } from "../src/ops/definitions/instance-providers";
 import { createInstanceTokenFromCli } from "../src/ops/instance-token-cli";
 import {
+  classifyProviderError,
   ProviderRegistry,
+  upsertBootProvider,
   rowFleet,
   rowProviderFactory,
   testProvider,
@@ -35,6 +38,8 @@ import { createSettingsRuntime } from "../src/settings/resolve";
 import { settingsRegistry } from "../src/settings/definitions";
 import { AGENT_ROLES } from "../src/db/schema";
 import { mintToken, seedWorld, type Tenant } from "./ops-helpers";
+
+const rowConfigOf = (r: { config: string } | undefined): unknown => JSON.parse(r?.config ?? "{}");
 
 let db: Db;
 let a: Tenant;
@@ -253,6 +258,85 @@ describe("test", () => {
   });
 });
 
+describe("a rejected key is auth in a minified build too", () => {
+  test("the real DaytonaKeyRejectedError classifies as auth, even with a renamed constructor", async () => {
+    expect(classifyProviderError(new DaytonaKeyRejectedError(401))).toBe("auth");
+    // What `minify: true` does to a class: constructor.name changes, `name` stays.
+    const e = new DaytonaKeyRejectedError(403);
+    Object.defineProperty(e.constructor, "name", { value: "r" });
+    expect(e.constructor.name).toBe("r");
+    expect(classifyProviderError(e)).toBe("auth");
+    await put("shadow");
+    rowProviderFactory.build = () =>
+      fake({
+        healthcheck: async () => {
+          throw new DaytonaKeyRejectedError(401);
+        },
+      });
+    expect(await asInstance("instance_provider_test", { name: "shadow" })).toMatchObject({
+      ok: true,
+      output: { ok: false, error_class: "auth" },
+    });
+  });
+});
+
+describe("row names and the stored credential", () => {
+  test("a provider kind's name and `default` are reserved as row names", async () => {
+    for (const n of ["daytona", "docker", "default"]) {
+      expect(await put(n)).toMatchObject({ ok: false });
+    }
+    expect(await listSandboxProviders(db)).toHaveLength(0);
+  });
+
+  test("moving baseUrl needs a new credential; the stored key is never sent to a new host", async () => {
+    await put("shadow", { config: { baseUrl: "https://one.example.com" } });
+    const moved = await asInstance("instance_provider_put", {
+      name: "shadow",
+      kind: "daytona",
+      config: { baseUrl: "https://two.example.com" },
+    });
+    expect(moved).toMatchObject({ ok: false });
+    expect(JSON.stringify(moved)).not.toContain(CRED);
+    expect(rowConfigOf(await getSandboxProvider(db, "shadow"))).toEqual({
+      baseUrl: "https://one.example.com",
+    });
+    expect(
+      await asInstance("instance_provider_put", {
+        name: "shadow",
+        kind: "daytona",
+        credential: `${CRED}-2`,
+        config: { baseUrl: "https://two.example.com" },
+      }),
+    ).toMatchObject({ ok: true });
+    // An edit that leaves baseUrl alone may keep the key.
+    expect(
+      await asInstance("instance_provider_put", {
+        name: "shadow",
+        kind: "daytona",
+        config: { baseUrl: "https://two.example.com", target: "eu" },
+      }),
+    ).toMatchObject({ ok: true });
+  });
+});
+
+describe("the boot provider row", () => {
+  test("is the locked default, available to all; a drain survives the next boot", async () => {
+    expect(await getSandboxProvider(db, "default")).toBeUndefined();
+    await upsertBootProvider(db, "docker", { apiKeyFile: "/x", maxFileBytes: 5 });
+    const row = (await getSandboxProvider(db, "default"))!;
+    expect(row).toMatchObject({
+      locked: true,
+      availableTo: "all",
+      state: "active",
+      kind: "docker",
+    });
+    expect(rowConfigOf(row)).toEqual({ maxFileBytes: 5 });
+    await asInstance("instance_provider_drain", { name: "default" });
+    await upsertBootProvider(db, "docker", {});
+    expect((await getSandboxProvider(db, "default"))!.state).toBe("draining");
+  });
+});
+
 describe("drain and remove", () => {
   test("remove needs a drain and no live sandbox; a drain is reversible; the credential goes with the row", async () => {
     await put("shadow");
@@ -342,11 +426,80 @@ describe("the registry routes new sandboxes", () => {
     expect(reg.get("second")).toBe(second);
   });
 
+  test("a drain or an edit of limits-free state keeps the live provider; a config change rebuilds it", async () => {
+    let built = 0;
+    rowProviderFactory.build = () => (built++, fake());
+    await row("default");
+    await row("second");
+    const reg = new ProviderRegistry({ db, vault, systemOrgId: () => systemOrgId(db), settings });
+    reg.registerDefault(fake());
+    await reg.sync();
+    const first = reg.get("second");
+    expect(built).toBe(1);
+    await asInstance("instance_provider_drain", { name: "second" });
+    await asInstance("instance_provider_drain", { name: "second", resume: true });
+    await reg.sync();
+    expect(reg.get("second")).toBe(first);
+    expect(built).toBe(1);
+    await upsertSandboxProvider(db, {
+      name: "second",
+      kind: "docker",
+      authMethod: null,
+      config: { maxFileBytes: 9 },
+      credentialRef: null,
+      classes: {},
+      limits: {},
+      availableTo: "none",
+      state: "active",
+      locked: false,
+      createdBy: "t",
+    });
+    await reg.sync();
+    expect(built).toBe(2);
+    expect(reg.get("second")).not.toBe(first);
+  });
+
+  test("a project's own provider wins over the instance default; empty falls back; a draining one fails closed", async () => {
+    await row("default");
+    await row("second");
+    await row("third");
+    rowProviderFactory.build = () => fake();
+    const reg = new ProviderRegistry({ db, vault, systemOrgId: () => systemOrgId(db), settings });
+    reg.registerDefault(fake());
+    await reg.sync();
+    const scope = { orgId: a.orgId, projectId: a.projectId };
+    const target = { kind: "project", id: a.projectId, orgId: a.orgId } as const;
+    expect(await reg.route(scope)).toEqual({ ok: true, name: "default" });
+    await putStoredSetting(
+      db,
+      { kind: "instance", id: "", orgId: null },
+      "default_provider",
+      "second",
+      "t",
+      Date.now(),
+    );
+    expect(await reg.route(scope)).toEqual({ ok: true, name: "second" });
+    await putStoredSetting(db, target, "project_provider", "third", "t", Date.now());
+    expect(await reg.route(scope)).toEqual({ ok: true, name: "third" });
+    // Another project still gets the instance default.
+    expect(await reg.route({ orgId: a.orgId, projectId: "other" })).toEqual({
+      ok: true,
+      name: "second",
+    });
+    await asInstance("instance_provider_drain", { name: "third" });
+    expect(JSON.stringify(await reg.route(scope))).toContain("draining");
+    await putStoredSetting(db, target, "project_provider", "", "t", Date.now());
+    expect(await reg.route(scope)).toEqual({ ok: true, name: "second" });
+  });
+
   test("the scheduler creates each job's sandbox on its routed provider and fails closed on a refusal", async () => {
     await row("default");
     const seen: Record<string, string> = {};
     const sched = (
-      route: () => Promise<{ ok: true; name: string } | { ok: false; reason: string }>,
+      route: (sc: {
+        orgId: string;
+        projectId: string;
+      }) => Promise<{ ok: true; name: string } | { ok: false; reason: string }>,
     ) =>
       new Scheduler({
         db,
@@ -361,10 +514,15 @@ describe("the registry routes new sandboxes", () => {
       });
     const job = (await createJob(db, a.scope, { runId: a.runId, jobKey: "r1", name: "r1" }))!;
     const at1 = (await createAttempt(db, a.scope, { jobId: job.id, provider: "fake" }))!;
-    const s1 = sched(async () => ({ ok: true, name: "default" }));
+    let routedFor: { orgId: string; projectId: string } | undefined;
+    const s1 = sched(async (sc) => {
+      routedFor = sc;
+      return { ok: true, name: "default" };
+    });
     await s1.tick();
     await s1.idle();
     expect(seen[at1.id]).toBe("default");
+    expect(routedFor).toMatchObject({ orgId: a.orgId, projectId: a.projectId });
     expect(
       (
         await db.run((h) => h.orm.select().from(s.jobAttempts).where(eq(s.jobAttempts.id, at1.id)))

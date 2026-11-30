@@ -84,7 +84,10 @@ export type SchedulerOptions = {
    * attempt carries. A refusal fails the attempt closed with its reason; a resumed attempt keeps
    * the row it started on.
    */
-  route?: () => Promise<{ ok: true; name: string } | { ok: false; reason: string }>;
+  route?: (scope: {
+    orgId: string;
+    projectId: string;
+  }) => Promise<{ ok: true; name: string } | { ok: false; reason: string }>;
   /** Unique per worker process. Default: a random id. */
   owner?: string;
   /** How long a claim lasts without a heartbeat. Default 30 s. */
@@ -857,7 +860,7 @@ export class Scheduler {
         let providerName = attempt.provider;
         let refused: string | undefined;
         if (!resume && this.#o.route) {
-          const r = await this.#o.route();
+          const r = await this.#o.route(scope);
           if (r.ok) {
             providerName = r.name;
             if (r.name !== attempt.provider) {

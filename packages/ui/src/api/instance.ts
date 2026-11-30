@@ -119,7 +119,7 @@ export type ProviderPut = {
   config: Record<string, unknown>;
   /** Write-only. Blank on an edit keeps the stored one. */
   credential?: string;
-  limits?: { maxLive?: number };
+  limits?: { maxLive?: number; cpuLimit?: number };
 };
 export type ProviderTestResult = {
   ok: boolean;
@@ -249,7 +249,14 @@ export function createInstanceApi(options: InstanceApiOptions): InstanceApi {
         kind: a.kind,
         config: a.config,
         ...(a.credential ? { credential: a.credential } : {}),
-        ...(a.limits?.maxLive !== undefined ? { limits: { max_live: a.limits.maxLive } } : {}),
+        ...(a.limits && Object.keys(a.limits).length > 0
+          ? {
+              limits: {
+                ...(a.limits.maxLive !== undefined ? { max_live: a.limits.maxLive } : {}),
+                ...(a.limits.cpuLimit !== undefined ? { cpu_limit: a.limits.cpuLimit } : {}),
+              },
+            }
+          : {}),
       });
       return rowOf(w.provider);
     },

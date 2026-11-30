@@ -6,15 +6,18 @@
 import type { Provider } from "@turntable/provider-sdk";
 import { InfraError, SpecError, TransientInfraError } from "@turntable/provider-sdk";
 import type { Db } from "../db";
+import { getOrgById } from "../db/repos/api";
 import {
+  getProject,
   DEFAULT_PROVIDER_NAME,
   getSandboxProvider,
   listSandboxProviders,
+  upsertSandboxProvider,
   type SandboxProviderRow,
 } from "../db/repos";
 import type { SecretVault } from "../secrets/vault";
 import { resolveSetting, type SettingsRuntime } from "../settings/resolve";
-import { defaultProviderSetting } from "../settings/definitions";
+import { defaultProviderSetting, projectProviderSetting } from "../settings/definitions";
 import { createProvider } from "./providers";
 
 /** Kinds a runtime row may have: those with an adapter in this build. No code is loaded at runtime. */
@@ -116,8 +119,8 @@ export type ProviderErrorClass = "auth" | "network" | "config" | "error";
 
 /** An error class and nothing else: never the message, which could echo a vendor's reply. */
 export function classifyProviderError(err: unknown): ProviderErrorClass {
-  const n = err instanceof Error ? err.constructor.name : "";
-  if (n === "DaytonaKeyRejectedError") return "auth";
+  // By `name`, which the class sets on purpose: a minified build renames `constructor.name`.
+  if (err instanceof Error && err.name === "DaytonaKeyRejectedError") return "auth";
   if (err instanceof SpecError) {
     return /key|credential/i.test(err.message) ? "auth" : "config";
   }
@@ -127,6 +130,34 @@ export function classifyProviderError(err: unknown): ProviderErrorClass {
     return "network";
   }
   return "error";
+}
+
+/**
+ * Records the env or TOML provider as the locked `default` row, available to all. Only called on
+ * a worker boot: no provider, no row. A drain an administrator made survives a restart.
+ */
+export async function upsertBootProvider(
+  db: Db,
+  kind: string,
+  providerConfig: Record<string, unknown>,
+): Promise<void> {
+  const existing = await getSandboxProvider(db, DEFAULT_PROVIDER_NAME);
+  await upsertSandboxProvider(db, {
+    name: DEFAULT_PROVIDER_NAME,
+    kind,
+    authMethod: null,
+    // Where a key lives (a file or variable name) is the deployment's own: never copied into a row.
+    config: Object.fromEntries(
+      Object.entries(providerConfig).filter(([k]) => k !== "apiKeyFile" && k !== "apiKeyEnv"),
+    ),
+    credentialRef: null,
+    classes: {},
+    limits: {},
+    availableTo: "all",
+    state: (existing?.state as "active" | "draining" | "disabled" | undefined) ?? "active",
+    locked: true,
+    createdBy: "boot",
+  });
 }
 
 export const TEST_TIMEOUT_MS = 10_000;
@@ -222,7 +253,15 @@ export class ProviderRegistry {
   }
 
   async #ensure(row: SandboxProviderRow): Promise<void> {
-    const stamp = `${row.updatedAt}`;
+    // What the provider is built from, not `updatedAt`: a drain or resume changes the state only,
+    // and must not throw away the live provider (its created set, reservations and create gate).
+    const stamp = JSON.stringify([
+      row.kind,
+      row.authMethod,
+      row.config,
+      row.limits,
+      row.credentialRef,
+    ]);
     const cur = this.#entries.get(row.name);
     if (cur?.stamp === stamp) return;
     const vault = this.#o.vault;
@@ -264,11 +303,23 @@ export class ProviderRegistry {
    * effect at once: the instance default (`default_provider`, else `default`), which must be
    * active. A draining, disabled or missing row fails closed with a reason.
    */
-  async route(): Promise<RouteResult> {
+  async route(scope?: { orgId: string; projectId: string }): Promise<RouteResult> {
     let name = DEFAULT_PROVIDER_NAME;
     if (this.#o.settings) {
       const r = await resolveSetting(this.#o.settings, this.#o.db, defaultProviderSetting.key);
       if (typeof r.value === "string" && r.value !== "") name = r.value;
+      if (scope) {
+        // A project's own choice wins over the instance default; empty means no choice.
+        const org = await getOrgById(this.#o.db, scope.orgId);
+        const project = await getProject(this.#o.db, scope, scope.projectId);
+        const p = await resolveSetting(this.#o.settings, this.#o.db, projectProviderSetting.key, {
+          orgId: scope.orgId,
+          projectId: scope.projectId,
+          ...(org ? { orgSlug: org.slug } : {}),
+          ...(project ? { projectSlug: project.slug } : {}),
+        });
+        if (typeof p.value === "string" && p.value !== "") name = p.value;
+      }
     }
     const row = await getSandboxProvider(this.#o.db, name);
     if (!row) return { ok: false, reason: `provider ${name} does not exist` };
