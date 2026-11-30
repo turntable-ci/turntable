@@ -31,7 +31,7 @@ export type NetworkWindow = {
 
 export type NetworkSnapshot = {
   /** `unknown` until a probe has run (a process that does not run the probe never says healthy). */
-  state: "healthy" | "degraded" | "unknown";
+  state: "healthy" | "degraded" | "gave_up" | "unknown";
   /** When the current state began (epoch ms), or null if it never changed since boot. */
   since: number | null;
   /** Consecutive failed probes (0 when the last one passed). */
@@ -149,6 +149,15 @@ export class NetworkHealth {
   /** True when the last probe failed but the state is not degraded yet. */
   get suspect(): boolean {
     return !this.#degraded && this.#fails > 0;
+  }
+
+  /**
+   * Like `probeNow`, but reuses a result younger than `maxAgeMs` instead of probing again: a pass
+   * over many lost attempts in an outage pays for one probe, not one each.
+   */
+  async probeIfStale(maxAgeMs: number): Promise<void> {
+    if (this.#last && this.#now() - this.#last.at < maxAgeMs) return;
+    await this.probeNow();
   }
 
   /** Runs one probe now and applies it. Probes never overlap: a call during one joins it. */
@@ -279,7 +288,13 @@ export class NetworkHealth {
     void this.degraded; // applies the give-up deadline
     return {
       gave_up: this.#gaveUp,
-      state: this.#degraded ? "degraded" : this.#last ? "healthy" : "unknown",
+      state: this.#degraded
+        ? this.#gaveUp
+          ? "gave_up"
+          : "degraded"
+        : this.#last
+          ? "healthy"
+          : "unknown",
       since: this.#since,
       consecutive_failures: this.#fails,
       last_probe_at: this.#last?.at ?? null,

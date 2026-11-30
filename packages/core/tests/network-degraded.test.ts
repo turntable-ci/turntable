@@ -7,6 +7,7 @@ import { FakeWorld } from "@turntable/provider-sdk/testing";
 import {
   claimNextAttempt,
   recordExec,
+  requeuePreSandbox,
   setProjectChecksMode,
   createAttempt,
   createJob,
@@ -21,6 +22,9 @@ import {
   type Scope,
 } from "../src/db";
 import { systemOrgId } from "../src/audit/failures";
+import { auditNetworkGiveUp } from "../src/audit/network-give-up";
+import { DbLogStore } from "../src/logstore/db-store";
+import { setLogStore } from "../src/logstore/registry";
 import { listAuditByOp } from "../src/db/repos";
 import { checkEgress } from "../src/doctor/checks";
 import { NetworkHealth, type ProbeResult, egressProbe, processNetwork } from "../src/network";
@@ -526,6 +530,163 @@ describe("reporter and reconcile", () => {
         expect(all[1]!.state).toBe("queued");
         expect((await getJob(t.db, t.scope, job.id))?.state).toBe("queued");
       }
+    }
+  });
+});
+
+describe("follow-ups (#785)", () => {
+  test("setExec fails closed when the lease was lost", async () => {
+    const t = await setup();
+    await t.mk("build");
+    let thrown: unknown;
+    let sched: Scheduler | undefined;
+    const runner: AttemptRunner = async (ctx) => {
+      // The attempt is requeued under the worker (a lost lease): its owner no longer holds it.
+      const requeued = await requeuePreSandbox(t.db, ctx.scope, {
+        attemptId: ctx.attempt.id,
+        owner: sched!.owner,
+        reason: "lost",
+        now: Date.now(),
+      });
+      expect(requeued).toBe(true);
+      thrown = await ctx.store.setExec({ sandboxId: "sb-x" }).then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      return ok;
+    };
+    sched = t.sched(runner);
+    await t.drive(sched);
+    expect(String(thrown)).toContain("lease lost");
+  });
+
+  test("probeIfStale reuses a fresh probe and probes again once it is old", async () => {
+    const clock = { t: 1_000_000 };
+    let calls = 0;
+    const net = new NetworkHealth({
+      probe: async () => {
+        calls++;
+        return bad;
+      },
+      now: () => clock.t,
+    });
+    await net.probeIfStale(10_000);
+    await net.probeIfStale(10_000);
+    await net.probeIfStale(10_000);
+    expect(calls).toBe(1);
+    clock.t += 10_000;
+    await net.probeIfStale(10_000);
+    expect(calls).toBe(2);
+  });
+
+  test("reconcile over several lost attempts probes once", async () => {
+    const t = await setup();
+    let calls = 0;
+    const clock = { t: 1_000_000 };
+    const net = new NetworkHealth({
+      probe: async () => {
+        calls++;
+        return bad;
+      },
+      now: () => clock.t,
+    });
+    net.record(bad);
+    net.record(bad);
+    clock.t += 20_000; // the recorded probe is old: one fresh probe, shared by every lost attempt
+    for (const k of ["a", "b", "c"]) {
+      await t.mk(k);
+      const claim = await claimNextAttempt(t.db, {
+        owner: `dead-${k}`,
+        leaseMs: 1000,
+        now: 5_000,
+        globalCap: 5,
+        perOrgCap: 5,
+        quotaCacheMs: 0,
+        readiness: workflowReadiness,
+        preemptLimit: { max: 3, windowMs: 60_000 },
+      });
+      expect(claim).toBeDefined();
+    }
+    await reconcileExpired(t.db, () => world.provider(), { now: () => 60_000, network: net });
+    expect(calls).toBe(1);
+  });
+
+  test("after the give-up the state is gave_up in the ops, and the give-up is audited", async () => {
+    const { db, a } = await seedWorld();
+    processNetwork.reset();
+    const clock = { t: 1_000_000 };
+    let told: Parameters<typeof auditNetworkGiveUp>[1] | undefined;
+    processNetwork.configure({
+      now: () => clock.t,
+      maxDegradedMs: 60_000,
+      onGiveUp: (snap) => (told = snap),
+    });
+    processNetwork.record(bad);
+    processNetwork.record(bad);
+    try {
+      clock.t += 120_000;
+      expect(processNetwork.degraded).toBe(false);
+      expect(processNetwork.snapshot().state).toBe("gave_up");
+      const reader = await mintToken(db, { orgId: a.orgId }, "reader");
+      const env = { registry, db, allowInstance: true, instanceOrgCap: 4 };
+      const r = await dispatch(env, { kind: "bearer", token: reader.secret }, "network_status", {});
+      expect((r as { output: { state: string } }).output.state).toBe("gave_up");
+      const inst = await createInstanceTokenFromCli(db, { name: "ops" });
+      const i = await dispatch(
+        env,
+        { kind: "bearer", token: inst.secret },
+        "instance_network_status",
+        {},
+      );
+      expect((i as { output: { state: string } }).output.state).toBe("gave_up");
+      expect(told).toBeDefined();
+      await auditNetworkGiveUp(db, told!, 60_000);
+      const rows = await listAuditByOp(
+        db,
+        { orgId: await systemOrgId(db) },
+        { op: "network.gave_up", outcome: "ok", limit: 10 },
+      );
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.principalKind).toBe("system");
+    } finally {
+      processNetwork.reset();
+      processNetwork.configure({ now: Date.now });
+    }
+  });
+
+  test("requeuePreSandbox works with an external log store configured", async () => {
+    const t = await setup();
+    setLogStore(new DbLogStore(t.db));
+    try {
+      const { job } = await t.mk("build");
+      const claim = await claimNextAttempt(t.db, {
+        owner: "w1",
+        leaseMs: 1000,
+        now: 5_000,
+        globalCap: 5,
+        perOrgCap: 5,
+        quotaCacheMs: 0,
+        readiness: workflowReadiness,
+        preemptLimit: { max: 3, windowMs: 60_000 },
+      });
+      expect(claim).toBeDefined();
+      const ok1 = await requeuePreSandbox(t.db, t.scope, {
+        attemptId: claim!.attempt.id,
+        owner: "w1",
+        reason: "net",
+        now: 6_000,
+      });
+      expect(ok1).toBe(true);
+      const all = await listAttempts(t.db, t.scope, job.id);
+      expect(all).toHaveLength(2);
+      expect(all[0]!.errorClass).toStartWith("network_degraded");
+      expect(all[1]!.state).toBe("queued");
+      const log = (await readLog(t.db, t.scope, claim!.attempt.id))
+        .map((c) => new TextDecoder().decode(c.bytes))
+        .join("");
+      expect(log).toContain("re-queued");
+    } finally {
+      setLogStore(undefined);
     }
   });
 });

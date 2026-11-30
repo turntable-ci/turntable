@@ -36,7 +36,7 @@ export type ProjectPatch = {
 };
 /** The instance's outbound network state (#698). Times are epoch ms. */
 export type NetworkStatus = {
-  state: "healthy" | "degraded" | "unknown";
+  state: "healthy" | "degraded" | "gave_up" | "unknown";
   since: number | null;
   windows: { start: number; end: number | null }[];
   consecutiveFailures: number;
@@ -191,7 +191,7 @@ export function createInstanceApi(options: InstanceApiOptions): InstanceApi {
     },
     async networkStatus() {
       const w = await call<{
-        state: "healthy" | "degraded" | "unknown";
+        state: "healthy" | "degraded" | "gave_up" | "unknown";
         since: string | null;
         windows: { start: string; end: string | null }[];
         consecutive_failures: number;

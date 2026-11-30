@@ -9,7 +9,7 @@ const windowShape = z.object({
 });
 
 const baseOutput = z.object({
-  state: z.enum(["healthy", "degraded", "unknown"]),
+  state: z.enum(["healthy", "degraded", "gave_up", "unknown"]),
   since: z.string().nullable().describe("When the current state began, or null since boot."),
   windows: z
     .array(windowShape)
@@ -30,7 +30,7 @@ function view(): Base {
 const DESCRIPTION =
   "The instance's outbound network state (#698). A probe every 15 s resolves and GETs the forge's `/rate_limit` " +
   "and calls the sandbox provider; two failures in a row mean `degraded`, two successes mean " +
-  "`healthy` (`unknown` until a probe has run, and on a process that does not run it). While degraded no new attempt is claimed, an attempt that failed before its " +
+  "`healthy` (`gave_up` once a degraded window passed its maximum and claims resumed anyway; `unknown` until a probe has run, and on a process that does not run it). While degraded no new attempt is claimed, an attempt that failed before its " +
   "sandbox existed is re-queued without using its retry, and check posts wait. The state and " +
   "the windows live in the server process and reset on a restart. ";
 

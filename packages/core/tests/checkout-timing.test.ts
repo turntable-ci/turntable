@@ -1,3 +1,4 @@
+import { repoTarballBytes } from "@turntable/act-runner";
 // One timing line per checkout (#830): slot wait, fetch, pack, bytes, repo and short sha. The
 // token and the clone URL never appear in it.
 import { afterAll, expect, test } from "bun:test";
@@ -50,7 +51,7 @@ test("a checkout logs one timing line without credentials", async () => {
     expect(lines[0]).toStartWith(`checkout acme/web@${sha.slice(0, 8)}: `);
     expect(lines[0]).toMatch(
       new RegExp(
-        `slot wait \\d+ms, fetch \\d+ms, pack inline, ${co.tarball.byteLength} bytes, total \\d+ms$`,
+        `slot wait \\d+ms, fetch \\d+ms, pack inline, ${repoTarballBytes(co.tarball)} bytes, total \\d+ms$`,
       ),
     );
     expect(lines[0]).not.toContain(token);
@@ -124,7 +125,7 @@ test("a checkout with submodules logs the submodule time, and a throwing sink do
       throwingCalls += 1;
       throw new Error("sink down");
     }).checkout({ sha: web.sha } as never, bound, opts);
-    expect(co.tarball.byteLength).toBeGreaterThan(0);
+    expect(repoTarballBytes(co.tarball)).toBeGreaterThan(0);
     expect(throwingCalls).toBe(1);
   } finally {
     servers.web.stop();

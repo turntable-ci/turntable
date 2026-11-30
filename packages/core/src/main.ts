@@ -64,6 +64,7 @@ import {
   processNetwork,
 } from "./network";
 import { systemOrgId } from "./audit/failures";
+import { auditNetworkGiveUp } from "./audit/network-give-up";
 import { SecretStore } from "./secrets/store";
 import { relyingPartyFromEnv } from "./approvals/config";
 import { createOidcHandler, type OidcHandler } from "./oidc/http";
@@ -301,6 +302,8 @@ async function startBackground(
     seeds?: AttemptSeeds;
     /** The supervised lane's channel client (no channel files: its keys are made at boot). */
     laneChannel?: ChannelClient;
+    /** The data directory: the checkout's working files go in `<data>/tmp`. */
+    dataDir?: string;
   } = {},
 ): Promise<{
   stop(): Promise<void>;
@@ -341,10 +344,14 @@ async function startBackground(
         }
       : {}),
     maxDegradedMs: netCfg.maxDegradedMs,
-    onGiveUp: () =>
+    onGiveUp: (snap) => {
       log(
         `network still degraded after ${Math.round(netCfg.maxDegradedMs / 60_000)} min: claims resume anyway; check the probe's targets (doctor egress)`,
-      ),
+      );
+      void auditNetworkGiveUp(db, snap, netCfg.maxDegradedMs).catch((err) =>
+        log(`network give-up not audited: ${String(err)}`),
+      );
+    },
     onChange: (state, snap) => {
       log(
         `network ${state}${state === "degraded" ? ": no new attempt starts until it recovers" : ""}`,
@@ -561,6 +568,7 @@ async function startBackground(
                   allowHosts: allowHostsFromEnv(),
                   config: checkoutConfigFromEnv(),
                   ...(checkoutBlobs ? { blobs: checkoutBlobs } : {}),
+                  ...(extras.dataDir ? { tmpDir: join(extras.dataDir, "tmp") } : {}),
                   log,
                   ...(extras.auth
                     ? {
@@ -1525,6 +1533,7 @@ async function serve(args: string[]): Promise<void> {
       ...(jobOidc ? { jobOidc } : {}),
       ...(masterKeys ? { seeds: attemptSeeds(masterKeys.key) } : {}),
       ...(preparedLane ? { laneChannel: preparedLane.channel } : {}),
+      dataDir,
     },
   );
 

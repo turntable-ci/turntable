@@ -5,7 +5,9 @@
 // as written and the CALLER decides what is safe to do with it.
 import { foldKey } from "./fold-key";
 import { Buffer } from "node:buffer";
+import { createHash } from "node:crypto";
 import {
+  constants,
   createWriteStream,
   lstatSync,
   openSync,
@@ -14,6 +16,7 @@ import {
   readlinkSync,
   rmSync,
 } from "node:fs";
+import { open } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -601,9 +604,39 @@ export async function scanTarGz(
   tgz: Uint8Array,
   o: ScanOptions,
 ): Promise<Map<string, ScannedEntry>> {
+  return scanTarGzStream(
+    Readable.from([Buffer.from(tgz.buffer, tgz.byteOffset, tgz.byteLength)]),
+    o,
+  );
+}
+
+/**
+ * The same strict scan over a file, read as a stream: memory stays bounded however large the
+ * archive. Also returns the sha-256 and length of the bytes it read, so the caller can pin what
+ * was scanned and check the same bytes at upload.
+ */
+export async function scanTarGzFile(
+  path: string,
+  o: ScanOptions,
+): Promise<{ entries: Map<string, ScannedEntry>; sha256: string; bytes: number }> {
+  const hash = createHash("sha256");
+  let bytes = 0;
+  const fh = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const src = fh.createReadStream();
+  src.on("data", (c) => {
+    hash.update(c);
+    bytes += c.length;
+  });
+  const entries = await scanTarGzStream(src, o);
+  return { entries, sha256: hash.digest("hex"), bytes };
+}
+
+async function scanTarGzStream(
+  input: Readable,
+  o: ScanOptions,
+): Promise<Map<string, ScannedEntry>> {
   const out = new Map<string, ScannedEntry>();
   const gz = createGunzip();
-  const input = Readable.from([Buffer.from(tgz.buffer, tgz.byteOffset, tgz.byteLength)]);
   input.on("error", (e) => gz.destroy(e));
   input.pipe(gz);
   let total = 0;
