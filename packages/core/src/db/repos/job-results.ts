@@ -93,6 +93,8 @@ export type ShadowInput = {
   reason: string | null;
   wouldHit: boolean;
   uplift: boolean;
+  /** `digest`, `name`, or null when the job had no image identity at all. */
+  imageIdentity: "digest" | "name" | null;
   source?: { resultId: string; runId: string; jobId: string };
   now: number;
 };
@@ -109,6 +111,7 @@ export function putShadow(db: Db, scope: Scope, i: ShadowInput): Promise<void> {
       reason: i.reason,
       wouldHit: i.wouldHit ? 1 : 0,
       uplift: i.uplift ? 1 : 0,
+      imageIdentity: i.imageIdentity,
       sourceResultId: i.source?.resultId ?? null,
       sourceRunId: i.source?.runId ?? null,
       sourceJobId: i.source?.jobId ?? null,
@@ -163,6 +166,8 @@ export type ResultCacheReport = {
   misses: Record<string, number>;
   /** Run time of the would-hit jobs that really succeeded: what reuse would have saved. */
   savedMs: number;
+  /** Would-hits and false hits split by how strongly the image was pinned. */
+  byIdentity: Record<"digest" | "name", { wouldHits: number; falseHits: number }>;
 };
 
 /** Counts the shadow rows created in [from, to). */
@@ -188,6 +193,10 @@ export function resultCacheReport(
         hits: sql<number>`coalesce(sum(${t.wouldHit}), 0)`,
         uplift: sql<number>`coalesce(sum(case when ${t.wouldHit} = 1 then ${t.uplift} else 0 end), 0)`,
         falseHits: sql<number>`coalesce(sum(case when ${t.wouldHit} = 1 and ${t.conclusion} is not null and ${t.conclusion} <> 'success' then 1 else 0 end), 0)`,
+        digestHits: sql<number>`coalesce(sum(case when ${t.wouldHit} = 1 and ${t.imageIdentity} = 'digest' then 1 else 0 end), 0)`,
+        nameHits: sql<number>`coalesce(sum(case when ${t.wouldHit} = 1 and ${t.imageIdentity} = 'name' then 1 else 0 end), 0)`,
+        digestFalse: sql<number>`coalesce(sum(case when ${t.wouldHit} = 1 and ${t.imageIdentity} = 'digest' and ${t.conclusion} is not null and ${t.conclusion} <> 'success' then 1 else 0 end), 0)`,
+        nameFalse: sql<number>`coalesce(sum(case when ${t.wouldHit} = 1 and ${t.imageIdentity} = 'name' and ${t.conclusion} is not null and ${t.conclusion} <> 'success' then 1 else 0 end), 0)`,
         pending: sql<number>`coalesce(sum(case when ${t.wouldHit} = 1 and ${t.conclusion} is null then 1 else 0 end), 0)`,
         savedMs: sql<number>`coalesce(sum(case when ${t.wouldHit} = 1 and ${t.conclusion} = 'success' then ${t.durationMs} else 0 end), 0)`,
       })
@@ -209,6 +218,13 @@ export function resultCacheReport(
       pendingHits: Number(tot?.pending ?? 0),
       misses,
       savedMs: Number(tot?.savedMs ?? 0),
+      byIdentity: {
+        digest: {
+          wouldHits: Number(tot?.digestHits ?? 0),
+          falseHits: Number(tot?.digestFalse ?? 0),
+        },
+        name: { wouldHits: Number(tot?.nameHits ?? 0), falseHits: Number(tot?.nameFalse ?? 0) },
+      },
     };
   });
 }

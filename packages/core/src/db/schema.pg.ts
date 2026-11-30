@@ -1870,6 +1870,8 @@ export const jobResultShadow = pgTable(
     sourceJobId: text("source_job_id"),
     /** True when the match came through the merge_group_to_push uplift. */
     uplift: integer("uplift").notNull().default(0),
+    /** How strongly the key pins the sandbox image: `digest` (registered) or `name` (snapshot name only); null when none. */
+    imageIdentity: text("image_identity"),
     /** The job's real conclusion (`success`, `failure`, `infra_error`, `cancelled`), once known. */
     conclusion: text("conclusion"),
     durationMs: bigint("duration_ms", { mode: "number" }),

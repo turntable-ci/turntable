@@ -20,7 +20,8 @@ export const resultCacheReportOp = defineOp({
     "above zero), `pending_hits` (would-hits not finished yet), `misses` by reason (opt_out, rerun, " +
     "dispatch_force, environment, release, secrets, token_write, no_image_digest, no_tree, " +
     "key_error, no_entry, expired, class) and `saved_minutes`, the run time of the would-hit jobs that " +
-    "really succeeded. Nothing is reused in shadow mode: every job still runs. Read-only.",
+    "really succeeded. `by_identity` splits would-hits and false hits by `digest` (registered image " +
+    "digest) and `name` (snapshot name only, a weaker identity that reuse will not accept). Nothing is reused in shadow mode: every job still runs. Read-only.",
   input: z.object({
     from: z.iso
       .datetime({ offset: true })
@@ -42,6 +43,10 @@ export const resultCacheReportOp = defineOp({
     pending_hits: z.int(),
     misses: z.record(z.string(), z.int()),
     saved_minutes: z.number(),
+    by_identity: z.object({
+      digest: z.object({ would_hits: z.int(), false_hits: z.int() }),
+      name: z.object({ would_hits: z.int(), false_hits: z.int() }),
+    }),
   }),
   effect: "read",
   untrustedOutput: false,
@@ -67,6 +72,13 @@ export const resultCacheReportOp = defineOp({
       pending_hits: r.pendingHits,
       misses: r.misses,
       saved_minutes: Math.round((r.savedMs / 60_000) * 100) / 100,
+      by_identity: {
+        digest: {
+          would_hits: r.byIdentity.digest.wouldHits,
+          false_hits: r.byIdentity.digest.falseHits,
+        },
+        name: { would_hits: r.byIdentity.name.wouldHits, false_hits: r.byIdentity.name.falseHits },
+      },
     };
   },
 });

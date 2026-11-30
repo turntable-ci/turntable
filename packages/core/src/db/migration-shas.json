@@ -239,7 +239,7 @@
     },
     {
       "tag": "0060_job_result_cache",
-      "sha256": "7e3e3e31502deff589bed28c1734c3a03101918369ebaf32b954ac5c02b0b003"
+      "sha256": "f222466c099d652f492216f3ac3f1b541037779f8a6321fad04d108e332b67f1"
     }
   ],
   "pg": [
@@ -365,7 +365,7 @@
     },
     {
       "tag": "0031_job_result_cache",
-      "sha256": "13708e5a4ff3767ddaf806dfbb0aea96ba8710ade18e0f81ad8c3c0431086010"
+      "sha256": "f6b2121eda12d37f35753ed465324fad9d2ff6cee61419f72fa81f86624c36be"
     }
   ]
 }

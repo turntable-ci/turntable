@@ -13,6 +13,7 @@ CREATE TABLE "job_result_shadow" (
 	"source_run_id" text,
 	"source_job_id" text,
 	"uplift" integer DEFAULT 0 NOT NULL,
+	"image_identity" text,
 	"conclusion" text,
 	"duration_ms" bigint,
 	"created_at" bigint DEFAULT ((extract(epoch from now()) * 1000)::bigint) NOT NULL,

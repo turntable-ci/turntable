@@ -37,12 +37,35 @@ export type EligibilityFacts = {
   tokenWrite: boolean;
   /** The registered digest of the sandbox image, when there is one. */
   imageDigest: string | undefined;
+  /** The sandbox snapshot or image name, the weaker identity shadow mode accepts. */
+  imageName?: string | undefined;
   /** The commit tree sha, when the checkout reported one. */
   tree: string | undefined;
 };
 
-/** The first reason the job is not eligible, in a fixed order, or undefined when it is. */
-export function ineligibleReason(f: EligibilityFacts): IneligibleReason | undefined {
+/** How strongly the key pins the sandbox image. */
+export type ImageIdentity = "digest" | "name";
+
+/** The image part of a key and how strong it is: the registered digest, else `name:<name>`. */
+export function imageIdentity(
+  f: Pick<EligibilityFacts, "imageDigest" | "imageName">,
+): { value: string; strength: ImageIdentity } | undefined {
+  if (f.imageDigest !== undefined && f.imageDigest !== "")
+    return { value: f.imageDigest, strength: "digest" };
+  if (f.imageName !== undefined && f.imageName !== "")
+    return { value: `name:${f.imageName}`, strength: "name" };
+  return undefined;
+}
+
+/**
+ * The first reason the job is not eligible, in a fixed order, or undefined when it is. Reuse
+ * (slice 2) needs a registered digest; shadow mode also accepts a name identity, so the first
+ * weeks of data are not empty for snapshots that were never registered.
+ */
+export function ineligibleReason(
+  f: EligibilityFacts,
+  mode: "reuse" | "shadow" = "reuse",
+): IneligibleReason | undefined {
   if (f.optOut) return "opt_out";
   if (f.rerun) return "rerun";
   if (f.dispatchForce) return "dispatch_force";
@@ -50,7 +73,8 @@ export function ineligibleReason(f: EligibilityFacts): IneligibleReason | undefi
   if (f.release) return "release";
   if (f.secrets) return "secrets";
   if (f.tokenWrite) return "token_write";
-  if (f.imageDigest === undefined || f.imageDigest === "") return "no_image_digest";
+  if (mode === "shadow" ? imageIdentity(f) === undefined : imageIdentity(f)?.strength !== "digest")
+    return "no_image_digest";
   if (f.tree === undefined) return "no_tree";
   return undefined;
 }

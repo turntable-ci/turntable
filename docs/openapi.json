@@ -11387,7 +11387,7 @@
       "get": {
         "operationId": "result_cache_report",
         "summary": "What the job result cache would have reused in shadow mode, and what it would have saved.",
-        "description": "Counts the project's shadow result cache records created in the window (default the last 7 days, at most 90): `jobs` seen, how many were `eligible`, `would_hits` (an earlier successful result of an allowed trust class had the same key, applying `result_cache_uplift`), `uplift_hits` (of those, the ones allowed only by the uplift), `false_hits` (a would-hit whose real conclusion was known and was not success: reuse must never be turned on while this is above zero), `pending_hits` (would-hits not finished yet), `misses` by reason (opt_out, rerun, dispatch_force, environment, release, secrets, token_write, no_image_digest, no_tree, key_error, no_entry, expired, class) and `saved_minutes`, the run time of the would-hit jobs that really succeeded. Nothing is reused in shadow mode: every job still runs. Read-only.\n\nRequired role: reader. Read-only.",
+        "description": "Counts the project's shadow result cache records created in the window (default the last 7 days, at most 90): `jobs` seen, how many were `eligible`, `would_hits` (an earlier successful result of an allowed trust class had the same key, applying `result_cache_uplift`), `uplift_hits` (of those, the ones allowed only by the uplift), `false_hits` (a would-hit whose real conclusion was known and was not success: reuse must never be turned on while this is above zero), `pending_hits` (would-hits not finished yet), `misses` by reason (opt_out, rerun, dispatch_force, environment, release, secrets, token_write, no_image_digest, no_tree, key_error, no_entry, expired, class) and `saved_minutes`, the run time of the would-hit jobs that really succeeded. `by_identity` splits would-hits and false hits by `digest` (registered image digest) and `name` (snapshot name only, a weaker identity that reuse will not accept). Nothing is reused in shadow mode: every job still runs. Read-only.\n\nRequired role: reader. Read-only.",
         "parameters": [
           {
             "name": "from",
@@ -11496,6 +11496,47 @@
                     },
                     "saved_minutes": {
                       "type": "number"
+                    },
+                    "by_identity": {
+                      "type": "object",
+                      "properties": {
+                        "digest": {
+                          "type": "object",
+                          "properties": {
+                            "would_hits": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "false_hits": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": ["would_hits", "false_hits"],
+                          "additionalProperties": false
+                        },
+                        "name": {
+                          "type": "object",
+                          "properties": {
+                            "would_hits": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "false_hits": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": ["would_hits", "false_hits"],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": ["digest", "name"],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
@@ -11508,7 +11549,8 @@
                     "false_hits",
                     "pending_hits",
                     "misses",
-                    "saved_minutes"
+                    "saved_minutes",
+                    "by_identity"
                   ],
                   "additionalProperties": false
                 }

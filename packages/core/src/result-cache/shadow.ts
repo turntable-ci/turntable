@@ -11,6 +11,7 @@ import { finishShadow, findJobResults, putJobResult, putShadow, type Scope } fro
 import {
   type CandidateResult,
   type EligibilityFacts,
+  imageIdentity,
   ineligibleReason,
   lookup,
   mayConsume,
@@ -53,7 +54,7 @@ export type ShadowInput = {
   workflowYaml: string;
   needsOutputs: Record<string, Record<string, string>>;
   tree: string | undefined;
-  /** The provider snapshot the sandbox starts from; its registered digest is the image identity. */
+  /** The provider snapshot the sandbox starts from; its registered digest is the image identity, else its name. */
   imageName: string | undefined;
   sizeClass: string | undefined;
   /** The job gets vault secrets through the proxy. */
@@ -122,9 +123,11 @@ export async function shadowBegin(db: Db, i: ShadowInput): Promise<ShadowHandle 
         refs.secrets || i.vaultRules || texts.some((t) => /^\s*secrets:\s*inherit\b/m.test(t)),
       tokenWrite: i.tokenWrite,
       imageDigest,
+      imageName: i.imageName,
       tree: i.tree,
     };
-    const ineligible = ineligibleReason(facts);
+    const identity = imageIdentity(facts);
+    const ineligible = ineligibleReason(facts, "shadow");
     let reason: string | undefined = ineligible;
     let key: string | null = null;
     let keyed: ReturnType<typeof computeResultKey> | undefined;
@@ -146,7 +149,7 @@ export async function shadowBegin(db: Db, i: ShadowInput): Promise<ShadowHandle 
             docker: i.plan.docker?.image ?? null,
           },
           workflowBlob: gitBlobSha(i.workflowYaml),
-          image: imageDigest!,
+          image: identity!.value,
           needsOutputs: i.needsOutputs,
           ctx: referencedValues(refs, {
             github,
@@ -208,6 +211,7 @@ export async function shadowBegin(db: Db, i: ShadowInput): Promise<ShadowHandle 
       reason: wouldHit ? null : (reason ?? "unknown"),
       wouldHit,
       uplift,
+      imageIdentity: identity?.strength ?? null,
       ...(source ? { source } : {}),
       now: startedAt,
     });

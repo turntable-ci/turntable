@@ -173,7 +173,7 @@ export type KeyInputs = {
   plan: unknown;
   /** The workflow file's git blob sha. */
   workflowBlob: string;
-  /** The registered image digest. Required: no digest, no key. */
+  /** The image identity: the registered digest, or `name:<snapshot name>` (shadow mode only). */
   image: string;
   /** Values the job receives from `needs`, by job id then output name. */
   needsOutputs: Record<string, Record<string, string>>;
@@ -195,7 +195,7 @@ const SHA256 = /^(sha256:)?[0-9a-f]{64}$/i;
 export function computeResultKey(i: KeyInputs): ResultKey {
   if (!/^[0-9a-f]{40}$/i.test(i.tree) && !SHA256.test(i.tree))
     throw new Error("result key: the tree is not a git object id");
-  if (i.image === "") throw new Error("result key: no image digest");
+  if (i.image === "") throw new Error("result key: no image identity");
   const canonical = canonicalJson({
     v: KEY_VERSION,
     plan: stripVolatile(i.plan),

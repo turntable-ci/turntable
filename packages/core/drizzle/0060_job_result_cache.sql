@@ -13,6 +13,7 @@ CREATE TABLE `job_result_shadow` (
 	`source_run_id` text,
 	`source_job_id` text,
 	`uplift` integer DEFAULT 0 NOT NULL,
+	`image_identity` text,
 	`conclusion` text,
 	`duration_ms` integer,
 	`created_at` integer DEFAULT (unixepoch() * 1000) NOT NULL,

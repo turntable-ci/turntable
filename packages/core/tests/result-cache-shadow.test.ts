@@ -14,6 +14,7 @@ import { effectiveResultCache } from "../src/ops/setting-guard";
 import {
   type CandidateResult,
   type EligibilityFacts,
+  imageIdentity,
   ineligibleReason,
   lookup,
   mayConsume,
@@ -64,6 +65,14 @@ describe("eligibility", () => {
     [{ tree: undefined }, "no_tree"],
   ] as const)("%j is %s", (o, reason) => {
     expect(ineligibleReason(facts(o))).toBe(reason);
+  });
+  test("reuse needs a digest; shadow accepts a name identity", () => {
+    const named = facts({ imageDigest: undefined, imageName: "daytona-medium" });
+    expect(ineligibleReason(named)).toBe("no_image_digest");
+    expect(ineligibleReason(named, "shadow")).toBeUndefined();
+    expect(imageIdentity(named)).toEqual({ value: "name:daytona-medium", strength: "name" });
+    expect(imageIdentity({ ...named, imageDigest: "sha256:x" })?.strength).toBe("digest");
+    expect(ineligibleReason(facts({ imageDigest: undefined }), "shadow")).toBe("no_image_digest");
   });
 });
 
@@ -321,6 +330,44 @@ describe("shadow record and report", () => {
     expect((await db.orm.select().from(s.jobResults)).length).toBe(1);
   });
 
+  test("a name-only image identity is keyed in shadow, split from digest in the report", async () => {
+    const named = { imageName: "daytona-medium" };
+    await (await shadowBegin(db, input(a, named)))!.finish({ state: "success" });
+    const second = await shadowBegin(db, input(a, named));
+    await second!.finish({ state: "failure" });
+    // A registered digest gives a different key from the name of the same snapshot.
+    const third = await shadowBegin(db, input(a));
+    await third!.finish({ state: "success" });
+    const fourth = await shadowBegin(db, input(a));
+    await fourth!.finish({ state: "failure" });
+    const rows = await db.orm.select().from(s.jobResultShadow);
+    expect(rows.map((r) => r.imageIdentity).toSorted()).toEqual([
+      "digest",
+      "digest",
+      "name",
+      "name",
+    ]);
+    expect(new Set(rows.map((r) => r.key)).size).toBe(2);
+    const r = await report(a);
+    expect(r).toMatchObject({
+      jobs: 4,
+      eligible: 4,
+      would_hits: 2,
+      false_hits: 2,
+      by_identity: {
+        digest: { would_hits: 1, false_hits: 1 },
+        name: { would_hits: 1, false_hits: 1 },
+      },
+    });
+    expect(r.misses).toEqual({ no_entry: 2 });
+  });
+
+  test("no image name at all is ineligible with no identity", async () => {
+    await shadowBegin(db, input(a, { imageName: undefined }));
+    const [row] = await db.orm.select().from(s.jobResultShadow);
+    expect(row).toMatchObject({ eligible: 0, reason: "no_image_digest", imageIdentity: null });
+  });
+
   test("ineligible jobs record their reason and write no result", async () => {
     const cases: [Partial<ShadowInput>, string][] = [
       [{ vaultRules: true }, "secrets"],
@@ -329,7 +376,6 @@ describe("shadow record and report", () => {
       [{ attempt: { attempt: 2, rerunReason: null } }, "rerun"],
       [{ attempt: { attempt: 1, rerunReason: "flaky" } }, "rerun"],
       [{ imageName: undefined }, "no_image_digest"],
-      [{ imageName: "unregistered" }, "no_image_digest"],
       [{ tree: undefined }, "no_tree"],
       [
         { job: { id: "j-env", jobKey: "test", planned: planned({ environment: "prod" }) } },
