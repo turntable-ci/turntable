@@ -103,7 +103,7 @@ test.skipIf(onPostgres)("the CLI binary prints only the secret on stdout", async
         "--data-dir",
         dir,
       ],
-      { stdout: "pipe", stderr: "pipe" },
+      { stdout: "pipe", stderr: "pipe", env: { ...process.env, TURNTABLE_ALLOW_ROOT: "1" } },
     );
     const [out, err, code] = await Promise.all([
       new Response(proc.stdout).text(),
@@ -131,7 +131,7 @@ test.skipIf(onPostgres)("the CLI binary prints only the secret on stdout", async
         "--data-dir",
         dir,
       ],
-      { stdout: "pipe", stderr: "pipe" },
+      { stdout: "pipe", stderr: "pipe", env: { ...process.env, TURNTABLE_ALLOW_ROOT: "1" } },
     );
     expect(await bad.exited).toBe(1);
   } finally {
@@ -245,6 +245,7 @@ test.skipIf(onPostgres)(
         const p = Bun.spawn(["bun", "run", main, "token", ...args, "--data-dir", dir], {
           stdout: "pipe",
           stderr: "pipe",
+          env: { ...process.env, TURNTABLE_ALLOW_ROOT: "1" },
         });
         const [out, err, code] = await Promise.all([
           new Response(p.stdout).text(),
@@ -298,7 +299,7 @@ describe.skipIf(onPostgres)("the CLI waits for another connection's write lock",
         "--data-dir",
         dir,
       ],
-      { stdout: "pipe", stderr: "pipe" },
+      { stdout: "pipe", stderr: "pipe", env: { ...process.env, TURNTABLE_ALLOW_ROOT: "1" } },
     );
     hold();
     const timer = setTimeout(release, holdMs);

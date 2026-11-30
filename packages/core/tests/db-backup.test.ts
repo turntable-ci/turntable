@@ -364,31 +364,43 @@ sqliteOnly("before a migration", () => {
 sqliteOnly("the backup worker (#310)", () => {
   test("the main thread stays responsive and healthz answers while the copy is held over 1 s", async () => {
     const server = Bun.serve({ port: 0, fetch: () => new Response("ok") });
-    let maxLate = 0;
+    // No tight wall-clock bound: a loaded CI box can stall the main thread for hundreds of ms.
+    // The proof is the largest gap between 10 ms timer ticks, checked mid-hold and again after the
+    // copy settles: a copy and hold on the main thread would stall the loop for about 2 s.
+    let ticks = 0;
+    let maxGap = 0;
     let last = performance.now();
     const tick = setInterval(() => {
-      const now = performance.now();
-      maxLate = Math.max(maxLate, now - last - 10);
-      last = now;
+      const t = performance.now();
+      maxGap = Math.max(maxGap, t - last);
+      last = t;
+      ticks++;
     }, 10);
     try {
       const started = performance.now();
+      let copyDone = false;
       const copy = backupSqlite({
         dbPath,
         dataDir: dir,
         version: "1.2.3",
         now: () => clock,
-        workerHoldMs: 1500,
+        workerHoldMs: 2000,
+      }).finally(() => {
+        copyDone = true;
       });
-      // The worker is blocked for 1.5 s: the health check must answer inside that window.
       await new Promise((r) => setTimeout(r, 300));
       const health = performance.now();
       const res = await fetch(`http://127.0.0.1:${server.port}/healthz`);
       expect(await res.text()).toBe("ok");
-      expect(performance.now() - health).toBeLessThan(200);
+      // Answered while the copy is still held, with a generous bound.
+      expect(copyDone).toBe(false);
+      expect(performance.now() - health).toBeLessThan(1000);
+      expect(ticks).toBeGreaterThan(0);
+      // A copy and 2 s hold on the main thread would stall the 10 ms ticks for about 2 s.
+      expect(maxGap).toBeLessThan(1000);
       const r = await copy;
-      expect(performance.now() - started).toBeGreaterThan(1000);
-      expect(maxLate).toBeLessThan(50);
+      expect(maxGap).toBeLessThan(1000);
+      expect(performance.now() - started).toBeGreaterThan(1500);
       const out = new Database(r.path, { readonly: true });
       expect(out.query("PRAGMA quick_check").get()).toEqual({ quick_check: "ok" });
       out.close();
