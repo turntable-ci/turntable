@@ -126,3 +126,12 @@ test("a short escaped add-mask form made only of escapes is not registered", () 
   reg.registerMasked("%");
   expect(redactString("100%25 and %25%25 done", reg)).toBe("100%25 and %25%25 done");
 });
+
+test("an escaped credential URL in an annotation file property is dropped, not posted as a path", () => {
+  const pw = ["hunter", "2"].join("");
+  const url = `https%3A//deploy%3A${pw}@git.example.com/x.ts`;
+  const [a] = parseAnnotations(`::error file=${url},title=t::boom\n`);
+  expect(a!.file).toBeNull();
+  expect(JSON.stringify(a)).not.toContain(pw);
+  expect(toCheckAnnotation(a!).path).toBe(".github");
+});

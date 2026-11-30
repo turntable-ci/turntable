@@ -306,7 +306,7 @@ export async function executeJob(
         // (their escaped forms are no longer covered) for the rest of the job.
         if (!maskCapped && !replay) {
           log.push(
-            "[turntable] too many ::add-mask:: values; workflow commands are no longer logged\n",
+            "[turntable] ::add-mask:: values over the limit (count, size or total); workflow commands are no longer logged\n",
           );
         }
         maskCapped = true;

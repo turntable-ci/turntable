@@ -53,6 +53,9 @@ function safePath(file: string | undefined): string | null {
   const f = file.replaceAll("\\", "/").replace(/^\.\//, "");
   if (f.startsWith("/") || /^[A-Za-z]:/.test(f) || f.split("/").includes("..")) return null;
   if (f.length > 300 || /[\0-\x1f]/.test(f)) return null;
+  // A decoded property can hold what the write-time redaction missed in its escaped form (a
+  // credential URL with %3A). A repo-relative path has no scheme or userinfo.
+  if (f.includes("://") || f.includes("@") || redactString(f) !== f) return null;
   return f;
 }
 
