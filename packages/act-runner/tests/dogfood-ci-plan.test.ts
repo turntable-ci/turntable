@@ -40,6 +40,12 @@ function decisions(event: WorkflowEvent, vars: Record<string, string>): Record<s
 const GATED = ["postgres", "provider-docker", "act-runner-e2e", "runner-image", "docker"];
 const EVERYWHERE = ["check", "release-golden"];
 
+/** The decisions for job `id`: itself, or each of its matrix legs (`id[n]`, #933). */
+function legs(d: Record<string, string>, id: string): [string, string | undefined][] {
+  const keys = Object.keys(d).filter((k) => k === id || k.startsWith(`${id}[`));
+  return keys.length > 0 ? keys.map((k) => [k, d[k]]) : [[id, undefined]];
+}
+
 describe("our ci.yml with TURNTABLE_CI unset (as on GitHub)", () => {
   test.each([
     ["push", push],
@@ -51,7 +57,11 @@ describe("our ci.yml with TURNTABLE_CI unset (as on GitHub)", () => {
       for (const k of EVERYWHERE) expect(d[k], k).toBe("ready");
       // The gate never skips them. (Turntable's planner itself skips the ones that use docker or
       // services as "unsupported", with or without the var; that is not the `if:`.)
-      for (const k of GATED) expect(d[k], k).not.toMatch(/^skip: if:/);
+      for (const g of GATED)
+        for (const [k, v] of legs(d, g)) {
+          expect(v, k).toBeDefined();
+          expect(v, k).not.toMatch(/^skip: if:/);
+        }
       for (const k of ["provider-docker", "act-runner-e2e"]) expect(d[k], k).toBe("ready");
       expect(d["postgres-pglite"]).toMatch(/^skip: if:/);
     },
@@ -65,7 +75,7 @@ describe("our ci.yml with TURNTABLE_CI unset (as on GitHub)", () => {
 describe("our ci.yml with TURNTABLE_CI=true (Turntable's own project)", () => {
   test("the docker and service jobs are skipped, the PGlite job and the plain jobs run", () => {
     const d = decisions(pr, { TURNTABLE_CI: "true" });
-    for (const k of GATED) expect(d[k], k).toMatch(/^skip/);
+    for (const g of GATED) for (const [k, v] of legs(d, g)) expect(v, k).toMatch(/^skip/);
     for (const k of ["provider-docker", "act-runner-e2e"]) expect(d[k], k).toMatch(/^skip: if:/);
     expect(d["postgres-pglite"]).toBe("ready");
     for (const k of [...EVERYWHERE, "dep-age"]) expect(d[k], k).toBe("ready");
