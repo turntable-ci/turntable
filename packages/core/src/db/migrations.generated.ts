@@ -661,5 +661,13 @@ export const migrations: Migration[] = [
     "statements": [
       "ALTER TABLE `job_attempts` ADD `sandbox_image_identity` text;"
     ]
+  },
+  {
+    "tag": "0063_cover_sandbox_usage_index",
+    "when": 1796067167440,
+    "statements": [
+      "DROP INDEX `job_attempts_sandbox_idx`;",
+      "CREATE INDEX `job_attempts_sandbox_idx` ON `job_attempts` (`org_id`,`sandbox_created_at`,`sandbox_destroyed_at`,`finished_at`,`state`,`sandbox_ttl_seconds`,`project_id`);"
+    ]
   }
 ];
