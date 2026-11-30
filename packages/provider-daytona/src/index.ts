@@ -1,5 +1,7 @@
 export {
   DaytonaProvider,
+  DEFAULT_CREATE_CONCURRENCY,
+  MAX_CREATE_CONCURRENCY,
   withSandbox,
   type DaytonaProviderOptions,
   type UsageRecord,

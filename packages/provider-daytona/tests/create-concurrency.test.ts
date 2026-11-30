@@ -245,4 +245,75 @@ describe("create concurrency", () => {
       true,
     );
   });
+
+  test("creates blocked on capacity hold no slot: fitting ones still go with the slots all 'taken'", async () => {
+    primed();
+    mock.usage.rows = [row(3)];
+    // Limit 4, 3 in use: a 2 vCPU create waits, a 1 vCPU create fits. Two slots, four blocked ones.
+    const p = make({
+      ownerCiPreflight: { cpuLimit: 4 },
+      createConcurrency: 2,
+      capacityWaitMs: 600,
+    });
+    const blocked = Array.from({ length: 4 }, (_, i) =>
+      p.create(spec(`big${i}`, 2)).then(
+        () => "ok",
+        () => "failed",
+      ),
+    );
+    await Bun.sleep(50);
+    const t0 = Date.now();
+    const small = await p.create(spec("small", 1));
+    expect(small.id).toBeTruthy();
+    expect(Date.now() - t0).toBeLessThan(400);
+    expect(await Promise.all(blocked)).toEqual(["failed", "failed", "failed", "failed"]);
+  });
+
+  test("a reservation outlives the create until the usage shows the sandbox (or two polls)", async () => {
+    primed();
+    // The usage endpoint lags: it never shows the new sandbox. Limit 2, each create needs 2.
+    mock.usage.rows = [row(0)];
+    const posts: number[] = [];
+    const f = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      if (init?.method === "POST" && String(input).endsWith("/api/sandbox")) posts.push(Date.now());
+      return fetch(input, init);
+    }) as typeof fetch;
+    const p = make({
+      fetch: f,
+      pollMs: 100,
+      sleep: (ms) => Bun.sleep(Math.min(ms, 20)),
+      ownerCiPreflight: { cpuLimit: 2 },
+      capacityWaitMs: 10_000,
+    });
+    await p.create(spec("a", 2));
+    await p.create(spec("b", 2));
+    expect(posts).toHaveLength(2);
+    // b was held for the grace of two poll intervals (200 ms) after a's POST returned.
+    expect(posts[1]! - posts[0]!).toBeGreaterThanOrEqual(180);
+  });
+
+  test("a create whose readings are stale every round starts its starvation timer and names the cause", async () => {
+    let t = 0;
+    const p = make({
+      ownerCiPreflight: false,
+      capacityWaitMs: 5_000,
+      now: () => (t += 1_000),
+    });
+    const internals = p as unknown as {
+      orgRoom: () => Promise<() => { ok: true }>;
+      releaseVersion: number;
+      waitSince: Map<number, number>;
+      waitForCapacity: (n: unknown, ticket: number) => Promise<void>;
+    };
+    // Every round's reads end with a release, so each round's reading is stale.
+    internals.orgRoom = async () => {
+      internals.releaseVersion++;
+      return () => ({ ok: true });
+    };
+    const err = (await internals
+      .waitForCapacity({ cpu: 1, memGiB: 1, diskGiB: 3 }, 7)
+      .catch((e: unknown) => e)) as Error;
+    expect(err.message).toContain("kept going stale");
+    expect(internals.waitSince.has(7)).toBe(true);
+  });
 });

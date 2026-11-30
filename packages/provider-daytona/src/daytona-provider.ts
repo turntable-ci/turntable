@@ -187,8 +187,10 @@ export interface DaytonaProviderOptions {
 const DEFAULT_CREATE_TIMEOUT_MS = 300_000;
 /** A create that has waited this long on capacity makes later ones queue behind it (no starving). */
 const STARVE_AFTER_MS = 60_000;
-const DEFAULT_CREATE_CONCURRENCY = 8;
-const MAX_CREATE_CONCURRENCY = 64;
+export const DEFAULT_CREATE_CONCURRENCY = 8;
+export const MAX_CREATE_CONCURRENCY = 64;
+/** A create's reservation outlives its POST by this many poll intervals, unless usage shows it sooner. */
+const SETTLE_POLLS = 2;
 
 /** The create concurrency, 1 to 64 (default 8). */
 export function clampCreateConcurrency(requested: number | undefined): number {
@@ -293,6 +295,20 @@ export class DaytonaProvider implements Provider {
   private readonly slotWaiters: Array<() => void> = [];
   /** Reservations of creates past the gate: their need counts against capacity until they end. */
   private readonly reservations = new Map<number, SandboxNeed>();
+  /**
+   * Reservations whose sandbox exists but may not show in the org usage yet. They stay in
+   * `reservations` (their need counts) until a usage reading started after the create shows the
+   * CPU rise by the need, or `until` passes. They no longer count as creates in flight: the
+   * sandbox is in our own live count already.
+   */
+  private readonly settling = new Map<
+    number,
+    { createdAt: number; until: number; baseline: number | undefined; cpu: number }
+  >();
+  /** The latest usage reading: when it started and the CPU it showed. */
+  private lastUsage: { at: number; cpu: number } | undefined;
+  /** The CPU the usage showed when each ticket reserved: what its sandbox must add to it. */
+  private readonly baselines = new Map<number, number | undefined>();
   /** Creates waiting on capacity, by ticket, with when each began to wait (FIFO guard). */
   private readonly blocked = new Map<number, number>();
   /** One capacity reading per poll interval, shared by every waiting create (see `shared`). */
@@ -672,13 +688,7 @@ export class DaytonaProvider implements Provider {
     if (this.opts.quotaMode === "own-fleet" || this.usageForbidden) return () => ({ ok: true });
     const limit = this.cpuLimit;
     this.limitsUsed.cpu = limit;
-    if (this.orgId === undefined) {
-      const first = await this.api.json<{ items?: DaytonaSandbox[] }>("GET", "/sandbox", {
-        query: { limit: 1 },
-        timeoutMs: 20_000,
-      });
-      this.orgId = first.items?.find((s) => s.organizationId)?.organizationId;
-    }
+    await this.learnOrgId();
     // Nothing to learn the org from: an empty account has nobody else in it. The first sandbox we
     // create tells us the org id for the next create. Creates in flight still count against the
     // limits, as if usage were 0.
@@ -746,13 +756,23 @@ export class DaytonaProvider implements Provider {
     const o = this.opts.ownerCiPreflight || undefined;
     let usage: { regionUsage?: RegionUsageRow[] };
     try {
-      usage = await this.shared("usage", () =>
-        this.api.json<{ regionUsage?: RegionUsageRow[] }>(
+      usage = await this.shared("usage", async () => {
+        const at = this.now();
+        const r = await this.api.json<{ regionUsage?: RegionUsageRow[] }>(
           "GET",
           `/organizations/${encodeURIComponent(orgId)}/usage`,
           { timeoutMs: 20_000 },
-        ),
-      );
+        );
+        const cpu = orgUsage(
+          r.regionUsage,
+          o?.region ?? DEFAULT_ORG_REGION,
+          o?.sandboxClass ?? DEFAULT_ORG_CLASS,
+        ).cpu;
+        if (cpu !== undefined && (this.lastUsage === undefined || at >= this.lastUsage.at)) {
+          this.lastUsage = { at, cpu };
+        }
+        return r;
+      });
     } catch (e) {
       // A key without the permission to read usage (403): the one failure that falls back, to
       // the own-fleet budget. A 401 is a bad key and still fails, like everything below.
@@ -871,15 +891,51 @@ export class DaytonaProvider implements Provider {
 
   /** The need of every reservation but `ticket`'s, and how many there are. */
   private heldByOthers(ticket: number): SandboxNeed & { count: number } {
+    this.sweepSettled();
     const sum = { cpu: 0, memGiB: 0, diskGiB: 0, count: 0 };
     for (const [t, n] of this.reservations) {
       if (t === ticket) continue;
       sum.cpu += n.cpu;
       sum.memGiB += n.memGiB;
       sum.diskGiB += n.diskGiB;
-      sum.count++;
+      // A settling one is a sandbox already: `ownLive` counts it, so it is not counted twice.
+      if (!this.settling.has(t)) sum.count++;
     }
     return sum;
+  }
+
+  /** Drops the settling reservations whose sandbox now shows in the usage, or whose grace is over. */
+  private sweepSettled(): void {
+    const now = this.now();
+    for (const [t, s] of this.settling) {
+      const u = this.lastUsage;
+      const seen =
+        u !== undefined &&
+        s.baseline !== undefined &&
+        u.at >= s.createdAt &&
+        u.cpu >= s.baseline + s.cpu;
+      if (seen || now >= s.until) {
+        this.settling.delete(t);
+        this.reservations.delete(t);
+      }
+    }
+  }
+
+  /** The org id of the first sandbox that carries one. Shared by the create path and doctor. */
+  private static orgIdOf(items: DaytonaSandbox[] | undefined): string | undefined {
+    return items?.find((s) => s.organizationId)?.organizationId;
+  }
+
+  /** Learns the org id from any sandbox in the account (undefined for an empty account). */
+  private async learnOrgId(): Promise<string | undefined> {
+    if (this.orgId === undefined) {
+      const first = await this.api.json<{ items?: DaytonaSandbox[] }>("GET", "/sandbox", {
+        query: { limit: 1 },
+        timeoutMs: 20_000,
+      });
+      this.orgId = DaytonaProvider.orgIdOf(first.items);
+    }
+    return this.orgId;
   }
 
   /**
@@ -904,7 +960,14 @@ export class DaytonaProvider implements Provider {
         // again at once, with no poll sleep (unless the wait is over: then fall through to the
         // verdict, which never reserves on a stale reading).
         const stale = version !== this.releaseVersion;
-        if (stale && this.now() < deadline) continue;
+        // The starvation timer starts at the first round, stale or not: a create whose readings
+        // go stale every round must still bar the younger ones once it has waited long enough.
+        const since = this.waitSince.get(ticket) ?? this.now();
+        this.waitSince.set(ticket, since);
+        if (stale && this.now() < deadline) {
+          this.blocked.set(ticket, since);
+          continue;
+        }
         // Judged here, with no await since the reads: reservations by parallel creates are counted.
         const held = this.heldByOthers(ticket);
         const room = judge(held);
@@ -914,12 +977,16 @@ export class DaytonaProvider implements Provider {
         const barred = this.olderStarved(ticket);
         if (!stale && ownTotal < this.maxLive && foreign < foreignAt && roomOk && !barred) {
           this.reservations.set(ticket, need);
+          this.baselines.set(ticket, this.lastUsage?.cpu);
           return;
         }
-        const since = this.waitSince.get(ticket) ?? this.now();
-        this.waitSince.set(ticket, since);
         this.blocked.set(ticket, since);
         if (this.now() >= deadline) {
+          if (stale) {
+            throw new InfraError(
+              `waited ${Math.round(this.capacityWaitMs / 1000)}s: the capacity reading kept going stale (other creates kept finishing while it was read), so no verdict could be reached`,
+            );
+          }
           if (!roomOk && ownTotal < this.maxLive && foreign < foreignAt && !room.ok) {
             const held = room.held > 0 ? ` plus ${room.held} held by creates in flight` : "";
             throw new InfraError(
@@ -1069,7 +1136,7 @@ export class DaytonaProvider implements Provider {
         summary: `own-fleet budget (quotaMode: own-fleet): the org usage is not read, ${this.maxLive} sandboxes of ours at most`,
       });
     } else {
-      this.orgId ??= first.items?.find((s) => s.organizationId)?.organizationId;
+      this.orgId ??= DaytonaProvider.orgIdOf(first.items);
       if (this.orgId === undefined) {
         out.push({
           id: "daytona.usage",
@@ -1280,22 +1347,26 @@ export class DaytonaProvider implements Provider {
   async create(spec: SandboxSpec): Promise<SandboxHandle> {
     const body = this.buildCreateBody(spec); // refuse a bad spec before queueing anything
     const queuedAt = this.now();
-    const release = await this.takeSlot();
     const ticket = this.nextTicket++;
+    // The slot is taken inside, after the capacity wait: a create blocked on capacity holds none.
+    const slot: { release?: (() => void) | undefined } = {};
     try {
-      return await this.createInSlot(spec, body, ticket, queuedAt);
+      return await this.createGated(spec, body, ticket, queuedAt, slot);
     } finally {
       this.waitSince.delete(ticket);
-      if (this.reservations.delete(ticket)) this.releaseVersion++;
-      release();
+      this.baselines.delete(ticket);
+      // A sandbox that exists keeps its reservation until the usage shows it (see `settling`).
+      if (!this.settling.has(ticket) && this.reservations.delete(ticket)) this.releaseVersion++;
+      slot.release?.();
     }
   }
 
-  private async createInSlot(
+  private async createGated(
     spec: SandboxSpec,
     body: ReturnType<DaytonaProvider["buildCreateBody"]>,
     ticket: number,
     queuedAt: number,
+    slot: { release?: (() => void) | undefined },
   ): Promise<SandboxHandle> {
     {
       const need: SandboxNeed = {
@@ -1314,6 +1385,8 @@ export class DaytonaProvider implements Provider {
       let sb: DaytonaSandbox;
       for (;;) {
         await this.waitForCapacity(need, ticket);
+        // Capacity is reserved: now queue for a slot (POST and setup are what the slots bound).
+        slot.release = await this.takeSlot();
         startedAt = this.now();
         gateMs = startedAt - queuedAt;
         try {
@@ -1324,6 +1397,9 @@ export class DaytonaProvider implements Provider {
           break;
         } catch (e) {
           if (!(e instanceof DaytonaQuotaExceededError)) throw e;
+          // Waiting for room again: give the slot back so fitting creates are not held up.
+          slot.release?.();
+          slot.release = undefined;
           if (this.now() >= quotaDeadline) {
             throw new InfraError(`waited ${Math.round(this.capacityWaitMs / 1000)}s: ${e.message}`);
           }
@@ -1340,9 +1416,20 @@ export class DaytonaProvider implements Provider {
       // Recorded the moment it exists, before anything can fail, so it is counted and cleaned up.
       this.recorded.add(sb.id);
       this.created.add(sb.id);
-      // It counts in `ownLive` and in the org usage from here on: release the reservation now, so
-      // the sandbox is not counted twice through its setup.
-      if (this.reservations.delete(ticket)) this.releaseVersion++;
+      // It counts in `ownLive` from here on. Its reservation stays until the org usage shows it
+      // (or a grace of two poll intervals): a lagging usage reading must not let the next create
+      // see room that this sandbox has already taken.
+      // The sandbox now counts in `ownLive`: any own-fleet reading taken before is stale.
+      this.releaseVersion++;
+      if (this.reservations.has(ticket)) {
+        const baseline = this.baselines.get(ticket);
+        this.settling.set(ticket, {
+          createdAt,
+          until: createdAt + SETTLE_POLLS * this.pollMs,
+          baseline,
+          cpu: need.cpu,
+        });
+      }
       try {
         if (!this.fleet.isOwn(sb))
           throw new InfraError("Daytona created a sandbox without our label; refusing to continue");
@@ -1400,6 +1487,8 @@ export class DaytonaProvider implements Provider {
         if (gone) {
           this.recorded.delete(sb.id);
           this.created.delete(sb.id);
+          // Deleted: it will never show in the usage, so its reservation ends now.
+          this.settling.delete(ticket);
         }
         throw e;
       }

@@ -89,6 +89,7 @@ describe("instance_list_providers", () => {
     expect(limits.map((l) => [l.name, l.setting_key, l.locked])).toEqual([
       ["max_live", "provider_daytona_max_live", false],
       ["cpu_limit", "provider_daytona_cpu_limit", false],
+      ["create_concurrency", "provider_daytona_create_concurrency", false],
     ]);
   });
 

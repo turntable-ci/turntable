@@ -7,6 +7,7 @@ import { type NetworkHealth, processNetwork } from "../network";
 import { processDrain } from "../scheduler/drain";
 import {
   providerDaytonaCpuLimitSetting,
+  providerDaytonaCreateConcurrencySetting,
   providerDaytonaMaxLiveSetting,
   schedulerGlobalCapSetting,
   schedulerOrgCapSetting,
@@ -994,6 +995,7 @@ export function checkLimitLocks(i: DoctorInputs): DoctorCheck {
     schedulerOrgCapSetting,
     providerDaytonaMaxLiveSetting,
     providerDaytonaCpuLimitSetting,
+    providerDaytonaCreateConcurrencySetting,
   ]) {
     try {
       const e = envValue(def, i.env);

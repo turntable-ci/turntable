@@ -242,6 +242,13 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
       "Most live Daytona sandboxes of this instance's fleet (1 to 500). The `provider_daytona_max_live` setting (#661): set here it locks the setting; unset, it changes live from the instance settings page.",
   },
   {
+    name: "TURNTABLE_DAYTONA_CREATE_CONCURRENCY",
+    area: "Worker and provider",
+    default: "8",
+    description:
+      "Most Daytona sandbox creates in flight at once (1 to 64). A create waiting on capacity holds no slot. The `provider_daytona_create_concurrency` setting (#834): set here it locks the setting; unset, it changes live from the instance settings page.",
+  },
+  {
     name: "TURNTABLE_DAYTONA_CPU_LIMIT",
     area: "Worker and provider",
     default: "200",
