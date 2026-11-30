@@ -379,6 +379,8 @@ async function targetStats(
   const cs = new Checksum();
   let rows = 0;
   const cols = t.pk.map(q).join(", ");
+  // The ctid path is a fallback for a table without a primary key. Every table in the current
+  // schema has one, so no real-Postgres test reaches it.
   const order = t.keyed ? cols : "ctid";
   const select = t.keyed ? cols : `${cols}, ctid::text as __ctid`;
   let after: unknown[] | undefined;

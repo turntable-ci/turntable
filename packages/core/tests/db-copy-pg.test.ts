@@ -546,6 +546,9 @@ const pgUrl = /^postgres(ql)?:\/\//i.test(process.env.TURNTABLE_TEST_DB ?? "")
 function seedSqliteSource(dir: string): Database {
   const file = join(dir, "src.db");
   const sq = new Database(file, { strict: true });
+  // Production files are WAL (db/index.ts); the default rollback journal would make a write
+  // inside the copy's snapshot fail with SQLITE_BUSY instead of reaching the check under test.
+  sq.run("PRAGMA journal_mode = WAL");
   applyMigrations(sq, sqliteMigrations);
   for (const o of ["o1", "o2", "o3"]) {
     sq.query("insert into orgs (id, slug, name) values (?, ?, ?)").run(o, `slug-${o}`, o);
@@ -700,6 +703,12 @@ describe("real Postgres through Bun SQL", () => {
       snap.close();
       // released with the first run: the lock does not outlive it
       expect((await count(t1, "orgs")) === 3).toBe(true);
+      // try and release in one statement, so a pooled connection never keeps the lock
+      const [probe] = await rows(
+        t2,
+        "select pg_try_advisory_lock(1280525136) as ok, pg_advisory_unlock(1280525136) as freed",
+      );
+      expect(probe!.ok).toBe(true);
     } finally {
       hold();
       sq.close();
