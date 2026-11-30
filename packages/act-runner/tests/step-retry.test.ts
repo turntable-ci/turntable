@@ -86,6 +86,17 @@ describe("tt-retry wrapper", () => {
     expect(runWrapper("npm ERR! code ECONNRESET", 1).runs).toBe(2);
   });
 
+  test("proxy refusals and name-resolution failures are never retried", () => {
+    for (const t of [
+      "curl: (56) CONNECT tunnel failed, response 403",
+      "curl: (56) Received HTTP code 502 from proxy after CONNECT",
+      "npm error network request to https://registry.example/x failed, reason: getaddrinfo ENOTFOUND registry.example",
+      "Error response from daemon: Get https://registry.example/v2/: dial tcp: lookup registry.example: i/o timeout",
+    ]) {
+      expect(runWrapper(t, 1).runs).toBe(1);
+    }
+  });
+
   test("TT_NO_RETRY opts the step out", () => {
     const dir = mkdtempSync(join(tmpdir(), "tt-retry-"));
     dirs.push(dir);

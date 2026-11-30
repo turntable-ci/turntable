@@ -28,14 +28,14 @@ export const RETRY_MARKER = "[turntable] step retry:";
  */
 export const TRANSIENT_SIGNATURES: readonly string[] = [
   "npm (ERR!|error) .*(ECONNRESET|ETIMEDOUT|socket hang up)",
-  "npm (ERR!|error) network",
   "^(npm ERR! )?(Error|FetchError): (read |connect |write )?(ECONNRESET|ETIMEDOUT)",
   "request to https?://[^ ]+ failed, reason: .*(ECONNRESET|ETIMEDOUT|socket hang up)",
-  "curl: \\((28|35|52|55|56)\\)",
+  "curl: \\((28|35|52|55)\\)",
+  "curl: \\(56\\) (Recv failure|OpenSSL|Failure when receiving)",
   "The requested URL returned error: 50[234]",
   "fatal: unable to access .*(timed out|Connection reset|error: 50[234])",
   "RPC failed; .*(curl (28|55|56)|HTTP 50[234])",
-  "(error pulling image|received unexpected HTTP status|Error response from daemon).*(50[234]|TLS handshake timeout|timeout)",
+  "(error pulling image|received unexpected HTTP status|Error response from daemon).*(50[234]|TLS handshake timeout)",
   "net/http: TLS handshake timeout",
 ];
 
