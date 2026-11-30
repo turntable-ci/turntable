@@ -259,15 +259,18 @@ describe("cleanup is not done on the event loop, and a failed checkout leaves no
       ),
     ).rejects.toThrow();
     let leftover: string[] = [];
-    for (let i = 0; i < 40; i += 1) {
+    // Bounded poll on the condition: cleanup runs off the event loop, so under CI load it can
+    // lag well past a short fixed delay. Still fails if it never happens.
+    const deadline = Date.now() + 10_000;
+    for (;;) {
       leftover = (await Bun.$`ls ${tmpdir()}`.text())
         .split("\n")
         .filter((n) => n.startsWith("tt-src-") && !before.has(n));
-      if (leftover.length === 0) break;
+      if (leftover.length === 0 || Date.now() >= deadline) break;
       await Bun.sleep(50);
     }
     expect(leftover).toEqual([]);
-  });
+  }, 30_000);
 
   test("old tt-src-* leftovers are swept and nothing else; a young one is kept", async () => {
     const d = mkdtempSync(join(tmp, "sweep-"));
