@@ -47,6 +47,16 @@ export function WaitingPanel({ attempt }: { attempt: JobAttempt | null }) {
 /** Run ids are ULIDs. */
 const RUN_ID = /\b[0-9A-HJKMNP-TV-Z]{26}\b/;
 
+/** Only these causes name a run; any other ULID in a reason (a token id, say) is not one. */
+const NAMES_RUN = /^(superseded by a newer run|replaced by a newer pending run) /;
+
+/** Capitalises the reason, so "cancelled by token" does not read "Cancelled: cancelled by token". */
+function reasonLabel(before: string): string {
+  return /^cancelled\b/i.test(before)
+    ? before.charAt(0).toUpperCase() + before.slice(1)
+    : `Cancelled: ${before}`;
+}
+
 /** Says why a cancelled attempt was cancelled, and links the run that superseded it (#888). */
 export function CancelPanel({
   attempt,
@@ -57,14 +67,47 @@ export function CancelPanel({
   orgSlug: string;
   projectSlug: string;
 }) {
-  const reason = attempt?.cancelReason;
-  if (!attempt || !reason) return null;
-  const id = RUN_ID.exec(reason)?.[0];
-  const [before, after] = id ? reason.split(id, 2) : [reason, ""];
+  return (
+    <CancelReason reason={attempt?.cancelReason} orgSlug={orgSlug} projectSlug={projectSlug} />
+  );
+}
+
+/** The distinct cancel reasons across a run's attempts, for the run page. */
+export function RunCancelReasons({
+  attempts,
+  orgSlug,
+  projectSlug,
+}: {
+  attempts: JobAttempt[];
+  orgSlug: string;
+  projectSlug: string;
+}) {
+  const reasons = [...new Set(attempts.map((a) => a.cancelReason).filter((r): r is string => !!r))];
+  return (
+    <>
+      {reasons.map((r) => (
+        <CancelReason key={r} reason={r} orgSlug={orgSlug} projectSlug={projectSlug} />
+      ))}
+    </>
+  );
+}
+
+function CancelReason({
+  reason,
+  orgSlug,
+  projectSlug,
+}: {
+  reason: string | null | undefined;
+  orgSlug: string;
+  projectSlug: string;
+}) {
+  if (!reason) return null;
+  const id = NAMES_RUN.test(reason) ? RUN_ID.exec(reason)?.[0] : undefined;
+  const [before = reason, after = ""] = id ? reason.split(id, 2) : [reason];
   return (
     <div className="mt-4 rounded-md border border-border px-3.5 py-2 text-[13px]" role="status">
       <p className="text-foreground">
-        Cancelled: {before}
+        {reasonLabel(before)}
         {id ? (
           <Link
             to="/$org/$project/runs/$runId"
