@@ -61,6 +61,10 @@ for (const [name, listed] of suites) {
 // suite over several jobs (the parts together are the whole suite: see pg-part.test.ts).
 const { part, parts } = parsePgPart(process.env.TURNTABLE_PG_TEST_PART);
 const mine = selectPart(chunks, part, parts);
+if (mine.length === 0) {
+  console.error(`part ${part}/${parts} selected no chunks (of ${chunks.length}): too many parts`);
+  process.exit(1);
+}
 
 // Default per-test timeout under CI load; see run-test-group.ts.
 const TEST_TIMEOUT_MS = "30000";
@@ -107,4 +111,8 @@ if (failed.length > 0) {
   console.error(`\nfailed on Postgres:\n  ${failed.join("\n  ")}`);
   process.exit(1);
 }
-console.log(`\nall ${suites.length} suites passed on Postgres`);
+console.log(
+  parts > 1
+    ? `\npart ${part}/${parts} passed on Postgres (${mine.length} of ${chunks.length} chunks)`
+    : `\nall ${suites.length} suites passed on Postgres`,
+);
