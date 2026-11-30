@@ -33,6 +33,7 @@ export interface AttemptStore {
     execId?: string;
     sandboxCreatedAt?: number;
     sandboxTtlSeconds?: number;
+    sandboxImageIdentity?: string;
     sandboxDestroyedAt?: number;
     /** Why another controller may not re-attach (#761); null: it may. */
     adoptBlock?: string | null;

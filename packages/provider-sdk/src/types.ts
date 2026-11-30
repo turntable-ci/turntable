@@ -150,6 +150,12 @@ export interface SandboxSpec {
 export interface SandboxHandle {
   id: string;
   startedAt: number;
+  /**
+   * The immutable identity of the image the sandbox started from, as the provider read it (a
+   * registry digest or image id; for Daytona the snapshot id with its digest or update time). Never
+   * a bare name: a name can be rebuilt. Absent when the provider could not read one.
+   */
+  imageIdentity?: string;
   /** Set for `deny-all-except-proxy`: the proxy address as the sandbox sees it. */
   proxy?: { host: string; port: number };
   /**

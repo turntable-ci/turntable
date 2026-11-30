@@ -1458,6 +1458,10 @@ export class DaytonaProvider implements Provider {
             "Daytona did not apply networkBlockAll for egress none; the sandbox was deleted",
           );
         }
+        const imageIdentity = await this.snapshotIdentity(
+          typeof body.snapshot === "string" ? body.snapshot : sb.snapshot,
+        );
+        const withImage = imageIdentity !== undefined ? { imageIdentity } : {};
         await this.waitStarted(sb.id);
         const base = await this.verify(sb.id, true);
         await this.waitToolbox(sb.id, base);
@@ -1471,6 +1475,7 @@ export class DaytonaProvider implements Provider {
             {
               id: sb.id,
               startedAt,
+              ...withImage,
               proxy: { host: "127.0.0.1", port: this.opts.relayPort ?? RELAY_PORT },
               mustNotReach: mustNotReachFor(spec.network.proxy.port, spec.network.proxy.addresses),
             },
@@ -1480,7 +1485,13 @@ export class DaytonaProvider implements Provider {
             createdAt,
           );
         }
-        return this.timed({ id: sb.id, startedAt }, sb.id, gateMs, startedAt, createdAt);
+        return this.timed(
+          { id: sb.id, startedAt, ...withImage },
+          sb.id,
+          gateMs,
+          startedAt,
+          createdAt,
+        );
       } catch (e) {
         // Never leave a half-created sandbox behind.
         const gone = await this.api
@@ -1497,6 +1508,28 @@ export class DaytonaProvider implements Provider {
         }
         throw e;
       }
+    }
+  }
+
+  /**
+   * The immutable identity of a snapshot, read from Daytona: its id (a rebuild under the same name
+   * gets a new one) with the image digest when the API gives one, else its update time. Undefined
+   * when there is no snapshot name, the read fails or Daytona gives no id: never the bare name.
+   */
+  private async snapshotIdentity(name: string | undefined): Promise<string | undefined> {
+    if (!name) return undefined;
+    try {
+      const snap = await this.api.json<{
+        id?: string;
+        imageName?: string;
+        updatedAt?: string;
+      }>("GET", `/snapshots/${encodeURIComponent(name)}`, { timeoutMs: 20_000 });
+      if (typeof snap.id !== "string" || snap.id === "") return undefined;
+      const digest = parsePinnedImage(snap.imageName ?? "")?.digest;
+      const strong = digest ?? (snap.updatedAt ? `updated:${snap.updatedAt}` : "");
+      return `daytona-snapshot:${snap.id}${strong ? `@${strong}` : ""}`;
+    } catch {
+      return undefined;
     }
   }
 

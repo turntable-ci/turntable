@@ -763,6 +763,8 @@ export function recordExec(
     sandboxCreatedAt?: number | undefined;
     /** The provider's effective TTL for the sandbox, in seconds. */
     sandboxTtlSeconds?: number | undefined;
+    /** The immutable identity of the sandbox's image, when the provider read one (#873). */
+    sandboxImageIdentity?: string | undefined;
     /** Epoch ms the provider confirmed the destroy. */
     sandboxDestroyedAt?: number | undefined;
     /** Why another controller may not re-attach (#761); null: it may. */
@@ -783,6 +785,9 @@ export function recordExec(
         ...(where.sandboxTtlSeconds === undefined
           ? {}
           : { sandboxTtlSeconds: where.sandboxTtlSeconds }),
+        ...(where.sandboxImageIdentity === undefined
+          ? {}
+          : { sandboxImageIdentity: where.sandboxImageIdentity }),
         ...(where.sandboxDestroyedAt === undefined
           ? {}
           : { sandboxDestroyedAt: where.sandboxDestroyedAt }),

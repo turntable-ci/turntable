@@ -391,5 +391,12 @@ export const migrations: Migration[] = [
       "CREATE INDEX \"job_result_shadow_window_idx\" ON \"job_result_shadow\" USING btree (\"project_id\",\"created_at\");",
       "CREATE INDEX \"job_results_expires_idx\" ON \"job_results\" USING btree (\"expires_at\");"
     ]
+  },
+  {
+    "tag": "0032_attempt_image_identity",
+    "when": 1796050268520,
+    "statements": [
+      "ALTER TABLE \"job_attempts\" ADD COLUMN \"sandbox_image_identity\" text;"
+    ]
   }
 ];

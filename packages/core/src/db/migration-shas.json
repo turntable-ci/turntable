@@ -240,6 +240,10 @@
     {
       "tag": "0060_job_result_cache",
       "sha256": "f222466c099d652f492216f3ac3f1b541037779f8a6321fad04d108e332b67f1"
+    },
+    {
+      "tag": "0061_attempt_image_identity",
+      "sha256": "709ff884eecfe3abd77e3be3e2a0ac2d52967bb69f344638302f34c463ecf0e3"
     }
   ],
   "pg": [
@@ -366,6 +370,10 @@
     {
       "tag": "0031_job_result_cache",
       "sha256": "f6b2121eda12d37f35753ed465324fad9d2ff6cee61419f72fa81f86624c36be"
+    },
+    {
+      "tag": "0032_attempt_image_identity",
+      "sha256": "ab98e0e34871e42473cc8c44ccc4c9a964fb72f025603ea02149e810bf588756"
     }
   ]
 }

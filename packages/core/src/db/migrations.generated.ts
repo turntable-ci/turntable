@@ -646,5 +646,12 @@ export const migrations: Migration[] = [
       "CREATE INDEX `job_results_expires_idx` ON `job_results` (`expires_at`);",
       "CREATE UNIQUE INDEX `job_results_key_class_unique` ON `job_results` (`project_id`,`key`,`klass`);"
     ]
+  },
+  {
+    "tag": "0061_attempt_image_identity",
+    "when": 1796050267818,
+    "statements": [
+      "ALTER TABLE `job_attempts` ADD `sandbox_image_identity` text;"
+    ]
   }
 ];
