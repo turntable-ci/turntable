@@ -259,15 +259,18 @@ describe("cleanup is not done on the event loop, and a failed checkout leaves no
       ),
     ).rejects.toThrow();
     let leftover: string[] = [];
-    for (let i = 0; i < 40; i += 1) {
+    // Bounded poll on the condition: cleanup runs off the event loop, so under CI load it can
+    // lag well past a short fixed delay. Still fails if it never happens.
+    const deadline = Date.now() + 10_000;
+    for (;;) {
       leftover = (await Bun.$`ls ${tmpdir()}`.text())
         .split("\n")
         .filter((n) => n.startsWith("tt-src-") && !before.has(n));
-      if (leftover.length === 0) break;
+      if (leftover.length === 0 || Date.now() >= deadline) break;
       await Bun.sleep(50);
     }
     expect(leftover).toEqual([]);
-  });
+  }, 30_000);
 
   test("old tt-src-* leftovers are swept and nothing else; a young one is kept", async () => {
     const d = mkdtempSync(join(tmp, "sweep-"));
@@ -334,10 +337,17 @@ describe("an orphaned or hungry child stops", () => {
   });
 
   test("a REAL child exits by itself when its parent is killed (it waits on a server that never answers)", async () => {
+    // The parent is killed only once the child has reached the server: a fixed sleep let a slow
+    // start (CPU load) outlast it, and a child that starts after its parent died never sees it go.
+    let reached: () => void = () => {};
+    const hit = new Promise<void>((r) => (reached = r));
     const stall = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
-      fetch: () => new Promise<Response>(() => {}),
+      fetch: () => {
+        reached();
+        return new Promise<Response>(() => {});
+      },
     });
     const parent = join(tmp, "orphan-parent.ts");
     const main = new URL("../src/main.ts", import.meta.url).pathname;
@@ -345,12 +355,28 @@ describe("an orphaned or hungry child stops", () => {
       parent,
       `const c = Bun.spawn([process.execPath, ${JSON.stringify(main)}, "fetch-source", "--dir", ${JSON.stringify(join(tmp, "orph-dir"))}, "--out", ${JSON.stringify(join(tmp, "orph.tgz"))}, "--url", "http://127.0.0.1:${stall.port}/a/b.git", "--allow-host", "127.0.0.1", "--", "acme/web", "${SHA}"], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
 console.log(c.pid);
-await Bun.sleep(1500);
-process.kill(process.pid, "SIGKILL");`,
+await Bun.sleep(600_000);`,
     );
     const p = Bun.spawn([process.execPath, parent], { stdout: "pipe", stderr: "ignore" });
-    const pid = Number((await new Response(p.stdout).text()).trim().split("\n")[0]);
+    const reader = p.stdout.getReader();
+    const first = await reader.read();
+    const pid = Number(new TextDecoder().decode(first.value).trim().split("\n")[0]);
+    // A loaded machine can take a long while to boot the child; give it up to 90 s to reach the server.
+    const reachedServer = await Promise.race([
+      hit.then(() => true),
+      Bun.sleep(90_000).then(() => false),
+    ]);
+    p.kill("SIGKILL");
     await p.exited;
+    if (!reachedServer) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {}
+      void stall.stop(true);
+      throw new Error(
+        "the child never reached the server within 90 s, so the orphan check did not run",
+      );
+    }
     expect(Number.isInteger(pid) && pid > 1).toBe(true);
     const alive = (): boolean => {
       try {
@@ -361,14 +387,14 @@ process.kill(process.pid, "SIGKILL");`,
       }
     };
     let gone = false;
-    for (let i = 0; i < 80 && !gone; i += 1) {
+    for (let i = 0; i < 150 && !gone; i += 1) {
       gone = !alive();
       if (!gone) await Bun.sleep(100);
     }
     if (!gone) process.kill(pid, "SIGKILL");
     void stall.stop(true);
     expect(gone).toBe(true);
-  }, 30_000);
+  }, 150_000);
 
   test("a child that does not go away after SIGKILL is given up on, not waited for", async () => {
     const never = (): ReadableStream<Uint8Array> => new ReadableStream<Uint8Array>({ start() {} });
