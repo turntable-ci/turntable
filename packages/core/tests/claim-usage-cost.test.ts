@@ -77,14 +77,13 @@ describe("sandbox-span query at hosted size", () => {
 
   test("the plan ranges over the sandbox index with both bounds", async () => {
     await fill();
-    for (const q of [
-      spanRowsQuery(db.orm, { orgId: a.orgId }, W),
-      sandboxMsQuery(db.orm, { orgId: a.orgId }, W),
-    ])
-      await checkPlan(q);
+    await checkPlan(spanRowsQuery(db.orm, { orgId: a.orgId }, W));
+    const text = await checkPlan(sandboxMsQuery(db.orm, { orgId: a.orgId }, W));
+    // The sum reads only indexed columns, so SQLite answers it from the index alone.
+    if (!onPostgres) expect(text).toMatch(/USING COVERING INDEX job_attempts_sandbox_idx/);
   }, 120_000);
 
-  async function checkPlan(q: { getSQL(): SQL }): Promise<void> {
+  async function checkPlan(q: { getSQL(): SQL }): Promise<string> {
     let text: string;
     if (onPostgres) {
       // With 40% of the rows inside the 48 h lead-in, Postgres rightly prefers a sequential scan
@@ -113,6 +112,7 @@ describe("sandbox-span query at hosted size", () => {
     }
     expect(text).toContain("job_attempts_sandbox_idx");
     expect(text).not.toMatch(/SCAN job_attempts|Seq Scan/);
+    return text;
   }
 
   test("one figure reads in under 50 ms and counts the right minutes", async () => {
