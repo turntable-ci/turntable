@@ -80,6 +80,9 @@ jobs:
           fi
           echo "event=${EVENT} base=${base:-none} head=${head} docs_only=${docs_only}"
           echo "docs_only=${docs_only}" >> "${GITHUB_OUTPUT}"
+      # Sound only because the ruleset's merge queue uses ALLGREEN: every queue entry's own group must
+      # pass, so a green group at this tree means this exact tree passed. At most 9 API calls of 10 s
+      # each, inside the job's 5-minute timeout; any error means the full suite.
       - name: Did a green merge group already test this tree
         id: tree
         # Only a push to main on GitHub. Hosted Turntable has no merge queue and no Actions API.
@@ -90,10 +93,10 @@ jobs:
           HEAD_SHA: ${{ github.sha }}
         run: |
           tree_green=false
-          api() { curl -fsSL --max-time 20 -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${REPO}/$1"; }
+          api() { curl -fsSL --max-time 10 -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${REPO}/$1"; }
           if ! tree="$(git rev-parse "${HEAD_SHA}^{tree}")"; then
             echo "cannot read the tree of ${HEAD_SHA}: running the full suite"
-          elif ! runs="$(api "actions/workflows/ci.yml/runs?event=merge_group&status=success&per_page=30" | jq -r '.workflow_runs[] | select(.conclusion == "success") | .head_sha')"; then
+          elif ! runs="$(api "actions/workflows/ci.yml/runs?event=merge_group&status=success&per_page=8" | jq -r '.workflow_runs[] | select(.conclusion == "success") | .head_sha')"; then
             echo "the Actions API call failed: running the full suite"
           else
             for sha in ${runs}; do
