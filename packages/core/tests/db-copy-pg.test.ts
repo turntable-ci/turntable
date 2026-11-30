@@ -704,8 +704,11 @@ describe("real Postgres through Bun SQL", () => {
       // released with the first run: the lock does not outlive it
       expect((await count(t1, "orgs")) === 3).toBe(true);
       // try and release in one statement, so a pooled connection never keeps the lock
-      const [probe] = await rows(
-        t2,
+      const [probe] = await (
+        t2.orm as unknown as {
+          $client: { unsafe(t: string): Promise<Record<string, unknown>[]> };
+        }
+      ).$client.unsafe(
         "select pg_try_advisory_lock(1280525136) as ok, pg_advisory_unlock(1280525136) as freed",
       );
       expect(probe!.ok).toBe(true);
