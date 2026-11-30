@@ -178,6 +178,32 @@ describe("create timeout requeue", () => {
     expect(all[0]!.infraKind).toBeNull();
   });
 
+  test("a sandbox lost after an exec, behind a create-timeout requeue, keeps the infra retry (#829)", async () => {
+    const t = await setup();
+    let n = 0;
+    const s = t.sched(async (ctx) => {
+      n++;
+      await ctx.store.setTrustClass("trusted_pr").catch(() => undefined);
+      if (n === 1) return timeout;
+      if (n === 3) return ok;
+      await recordExec(t.db, t.scope, ctx.attempt.id, ctx.attempt.leaseOwner!, {
+        sandboxId: "sb-1",
+        execId: "ex-1",
+      });
+      return {
+        state: "infra_error",
+        infraKind: "sandbox_lost",
+        reason:
+          "Daytona 400 (POST /toolbox): failed to resolve container IP. Is the Sandbox started?",
+      } as AttemptOutcome;
+    });
+    await t.drive(s);
+    const all = await listAttempts(t.db, t.scope, t.job.id);
+    expect(all.map((a) => a.state)).toEqual(["infra_error", "infra_error", "success"]);
+    expect(all[1]!.infraKind).toBe("sandbox_lost");
+    expect(all[1]!.errorClass ?? "").not.toContain("repeated failures");
+  });
+
   test("a chain that ends on a non-timeout error says so (#829)", async () => {
     const t = await setup(40_000);
     const lost: AttemptOutcome = {

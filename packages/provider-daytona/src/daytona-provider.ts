@@ -633,9 +633,12 @@ export class DaytonaProvider implements Provider {
             "GET",
             `/sandbox/${encodeURIComponent(id)}`,
           );
-          if (!this.fleet.isOwn(sb) || sb.state === "destroyed") {
+          const gone = sb.state === "destroyed";
+          // A sandbox this process created may not carry our label yet (#814): keep it until it
+          // is gone, so destroy can still delete it.
+          if (gone || (!this.fleet.isOwn(sb) && !this.created.has(id))) {
             this.recorded.delete(id);
-            this.created.delete(id);
+            if (gone) this.created.delete(id);
             this.known.delete(id);
             return undefined;
           }

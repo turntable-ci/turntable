@@ -19,6 +19,7 @@ import {
   CREATE_TIMEOUT_REQUEUE,
   NETWORK_REQUEUE,
   sinceLastRerun,
+  attemptRanNothing,
   requeuePreSandbox,
   CONTROLLER_LOST,
   finishAttempt,
@@ -665,6 +666,11 @@ export class Scheduler {
     signal: AbortSignal,
     allowSandbox = false,
   ): Promise<"requeued" | "exhausted" | "no"> {
+    // A sandbox lost after something ran is not ours to requeue: leave it to the normal infra
+    // retry, before any wait or "exhausted" wording.
+    if (allowSandbox && !(await attemptRanNothing(this.#o.db, claim.scope, claim.attempt.id))) {
+      return "no";
+    }
     const all = await listAttempts(this.#o.db, claim.scope, claim.job.id);
     const earlier = sinceLastRerun(all).filter((a) =>
       a.errorClass?.startsWith(CREATE_TIMEOUT_REQUEUE),

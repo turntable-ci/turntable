@@ -118,4 +118,14 @@ describe("created-id set (#829)", () => {
     expect(await p.reap(b.id, {})).toBe("gone");
     expect(createdOf(p).size).toBe(0);
   });
+
+  test("an unlabelled sandbox this process created stays recorded and destroyable", async () => {
+    const p = make();
+    const a = await p.create(spec(600));
+    mock.sandboxes.get(a.id)!.labels = {};
+    await p.count({});
+    expect(createdOf(p).has(a.id)).toBe(true);
+    await p.destroy(a.id);
+    expect(mock.sandboxes.has(a.id)).toBe(false);
+  });
 });
