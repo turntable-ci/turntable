@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -445,6 +445,70 @@ describe("cache v2 twirp service", () => {
     const dirs = readdirSync(tmp).filter((d) => d.startsWith("blobs-") && !before.has(d));
     const left = dirs.flatMap((d) => readdirSync(join(tmp, d))).filter((f) => /\.b\d+$/.test(f));
     expect(left).toEqual([]);
+  });
+});
+
+describe("cache v2 spool files", () => {
+  const spooled = (): string[] =>
+    (readdirSync(tmp, { recursive: true }) as string[]).filter(
+      (f) => /\.b\d+$/.test(f) && !before.has(f),
+    );
+  // Files other tests left behind are not this test's to judge.
+  const before = new Set<string>();
+  beforeAll(() => {
+    for (const f of readdirSync(tmp, { recursive: true }) as string[]) before.add(f);
+  });
+
+  test("a Put Blob after staged blocks is refused and leaves no spool file", async () => {
+    const w = await world();
+    const t = w.grant("sp1");
+    const bytes = tarOf("a.js", "hi");
+    const c = (await (
+      await rpc(w.svc, t, "CreateCacheEntry", { key: "mix", version: "v1" })
+    ).json()) as { signed_upload_url: string };
+    const block = await w.svc.handle(
+      new Request(`${c.signed_upload_url}&comp=block&blockid=YQ`, {
+        method: "PUT",
+        body: bytes,
+      }),
+    );
+    expect(block?.status).toBe(201);
+    const put = await w.svc.handle(
+      new Request(c.signed_upload_url, {
+        method: "PUT",
+        headers: { "content-length": String(bytes.length) },
+        body: bytes,
+      }),
+    );
+    expect(put?.status).toBe(409);
+    const fin = await rpc(w.svc, t, "FinalizeCacheEntryUpload", {
+      key: "mix",
+      version: "v1",
+      size_bytes: String(bytes.length),
+    });
+    expect(fin.status).toBe(400);
+    // The staged block still completes the upload, and nothing is left on disk.
+    const list = await w.svc.handle(
+      new Request(`${c.signed_upload_url}&comp=blocklist`, {
+        method: "PUT",
+        body: "<BlockList><Latest>YQ</Latest></BlockList>",
+      }),
+    );
+    expect(list?.status).toBe(201);
+    const done = await rpc(w.svc, t, "FinalizeCacheEntryUpload", {
+      key: "mix",
+      version: "v1",
+      size_bytes: String(bytes.length),
+    });
+    expect(done.status).toBe(200);
+    expect(spooled()).toEqual([]);
+  });
+
+  test("a finalized block upload leaves no spool file", async () => {
+    const w = await world();
+    const f = await save(w.svc, w.grant("sp2"), "blocks", tarOf("b.js", "y".repeat(2000)), 3);
+    expect(f.status).toBe(200);
+    expect(spooled()).toEqual([]);
   });
 });
 

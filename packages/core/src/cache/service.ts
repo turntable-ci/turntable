@@ -609,10 +609,15 @@ export function createCacheService(o: CacheOptions): CacheService {
   const capability = () => randomBytes(24).toString("base64url");
   const v2Fresh = (t: number) => now() - t < V2_TTL_MS;
 
-  async function v2Drop(cap: string, u: V2Upload): Promise<void> {
-    v2Uploads.delete(cap);
+  /** Removes every spooled block file: none may outlive the upload that wrote it. */
+  async function dropSpool(u: V2Upload): Promise<void> {
     for (const b of u.blocks.values()) await rm(b.path, { force: true }).catch(() => {});
     u.blocks.clear();
+    u.spooled = 0;
+  }
+  async function v2Drop(cap: string, u: V2Upload): Promise<void> {
+    v2Uploads.delete(cap);
+    await dropSpool(u);
     if (u.id !== undefined && u.bytes === undefined) {
       // Never finalized: release the reservation.
       const g = o.grants.forAttempt(u.attemptId);
@@ -736,9 +741,11 @@ export function createCacheService(o: CacheOptions): CacheService {
             // commitStaged already dropped the entry and its blobs.
             u.bytes = size;
             v2Uploads.delete(cap);
+            await dropSpool(u);
             return twirpErr(res.status, "failed_precondition", msg ?? "refused");
           }
           v2Uploads.delete(cap);
+          await dropSpool(u);
           return json(200, { ok: true, entry_id: String(u.id) });
         } finally {
           u.exclusive = false;
@@ -794,6 +801,9 @@ export function createCacheService(o: CacheOptions): CacheService {
     // list run alone, so they wait out nothing: they are refused while anything else is in flight.
     const alone = comp !== "block";
     if (alone && u.inflight > 0) return new Response(null, { status: 409 });
+    // A Put Blob after staged blocks would leave their spool files uncharged and unreclaimed.
+    if (comp === null && (u.blocks.size > 0 || u.pending.size > 0))
+      return new Response(null, { status: 409 });
     u.inflight++;
     if (alone) u.exclusive = true;
     u.lastAt = now();
