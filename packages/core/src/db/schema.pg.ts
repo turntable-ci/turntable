@@ -516,7 +516,16 @@ export const jobAttempts = pgTable(
     unique("job_attempts_job_attempt_unique").on(t.jobId, t.attempt),
     check("job_attempts_state_check", inList("state", JOB_STATES)),
     index("job_attempts_state_idx").on(t.state, t.id),
-    index("job_attempts_sandbox_idx").on(t.orgId, t.sandboxCreatedAt),
+    // Covers the sandbox-time sum so the range scan never visits the table (#891).
+    index("job_attempts_sandbox_idx").on(
+      t.orgId,
+      t.sandboxCreatedAt,
+      t.sandboxDestroyedAt,
+      t.finishedAt,
+      t.state,
+      t.sandboxTtlSeconds,
+      t.projectId,
+    ),
   ],
 );
 

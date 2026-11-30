@@ -264,6 +264,48 @@ describe("reporter", () => {
     expect(Buffer.byteLength(excerpt)).toBeLessThanOrEqual(1024);
   });
 
+  test("::error:: and ::warning:: lines are posted as check-run annotations", async () => {
+    await setProjectChecksMode(db, world.scope, "live");
+    const c = await claim();
+    const secret = `ghp_${"k1m2".repeat(9)}`;
+    await world.addFailingLog(
+      c,
+      "build",
+      `::warning::slow\n::error file=src/a.ts,line=7::boom ${secret}\n::error::Shard 3 failed\n`,
+    );
+    const { api, runs } = fakeApi();
+    const rep = reporterFor(api, minter().auth);
+    rep.started(c);
+    rep.finished(c, { state: "failure", reason: "exit 1" });
+    await rep.idle();
+    const out = [...runs.values()][0]!.output!;
+    expect(out.annotations?.map((a) => [a.annotation_level, a.path, a.start_line])).toEqual([
+      ["failure", "src/a.ts", 7],
+      ["failure", ".github", 1],
+      ["warning", ".github", 1],
+    ]);
+    expect(out.annotations![1]!.message).toBe("Shard 3 failed");
+    expect(JSON.stringify(out)).not.toContain(secret);
+  });
+
+  test("a refused annotation (422) still completes the check, without annotations", async () => {
+    await setProjectChecksMode(db, world.scope, "live");
+    const c = await claim();
+    await world.addFailingLog(c, "build", "::error file=src/a.ts,line=7::boom\n");
+    const { api, runs, state } = fakeApi();
+    const rep = reporterFor(api, minter().auth);
+    rep.started(c);
+    await rep.idle();
+    state.failures = 1;
+    state.status = 422;
+    rep.finished(c, { state: "failure", reason: "exit 1" });
+    await rep.idle();
+    const run = [...runs.values()][0]!;
+    expect(run.status).toBe("completed");
+    expect(run.conclusion).toBe("failure");
+    expect(run.output?.annotations).toBeUndefined();
+  });
+
   test("an infra_error publishes a classified reason only, never the raw text", async () => {
     for (const mode of ["shadow", "live"] as const) {
       await setProjectChecksMode(db, world.scope, mode);

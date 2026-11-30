@@ -248,6 +248,10 @@
     {
       "tag": "0062_attempt_image_identity",
       "sha256": "709ff884eecfe3abd77e3be3e2a0ac2d52967bb69f344638302f34c463ecf0e3"
+    },
+    {
+      "tag": "0063_cover_sandbox_usage_index",
+      "sha256": "b1f364d3fd9519270774a4f6c5d47ed7b2e4fbf4ff793b2b165cefe220eac226"
     }
   ],
   "pg": [
@@ -382,6 +386,10 @@
     {
       "tag": "0033_attempt_image_identity",
       "sha256": "ab98e0e34871e42473cc8c44ccc4c9a964fb72f025603ea02149e810bf588756"
+    },
+    {
+      "tag": "0034_cover_sandbox_usage_index",
+      "sha256": "3dffc17a479e43af078ac45ad78a14f8f7f460d7534b71440c78705d56cabb13"
     }
   ]
 }

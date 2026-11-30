@@ -26,6 +26,7 @@ import {
   type ChecksMode,
 } from "../db/repos";
 import { capExcerpt } from "../ops/failure-digest";
+import { attemptAnnotations, toCheckAnnotation } from "../ops/annotations";
 import { digestJob } from "../ops/definitions/failure-digest";
 import { effectiveChecksMode } from "../ops/setting-guard";
 import type { SettingsRuntime } from "../settings/resolve";
@@ -546,6 +547,18 @@ export class CheckReporter {
         this.#log(`failure digest for ${job.id} unavailable: ${msg(err)}`);
       }
     }
+    let annotations: ReturnType<typeof toCheckAnnotation>[] = [];
+    if (result === "failure" || result === "success") {
+      try {
+        const failed = group ? (group.failedJob ?? job) : job;
+        const latest = (await listAttempts(db, scope, failed.id)).at(-1);
+        if (latest) {
+          annotations = (await attemptAnnotations({ db, scope }, latest.id)).map(toCheckAnnotation);
+        }
+      } catch (err) {
+        this.#log(`annotations for ${job.id} unavailable: ${msg(err)}`);
+      }
+    }
     const body: CheckRunBody = {
       status: "completed",
       conclusion: conclusionFor(mode, result),
@@ -579,11 +592,27 @@ export class CheckReporter {
               }
             : {}),
         }),
+        ...(annotations.length > 0 ? { annotations } : {}),
       },
     };
     if (id !== null) {
       const existing = id;
-      await this.#retry("update check run", () => this.#o.api.update(token, repo, existing, body));
+      try {
+        await this.#retry("update check run", () =>
+          this.#o.api.update(token, repo, existing, body),
+        );
+      } catch (err) {
+        // GitHub refuses a malformed annotation with 422 and would leave the check in_progress:
+        // post the conclusion without annotations.
+        if (!(err instanceof CheckRunsError && err.status === 422 && annotations.length > 0)) {
+          throw err;
+        }
+        this.#log(`annotations for ${job.id} refused (${msg(err)}); posting without them`);
+        const { annotations: _dropped, ...output } = body.output!;
+        await this.#retry("update check run", () =>
+          this.#o.api.update(token, repo, existing, { ...body, output }),
+        );
+      }
       return;
     }
     // The start was never reported (an outage, a restart before it): create it completed.
@@ -666,11 +695,26 @@ export class CheckReporter {
       const found = await this.#retry("find check run", () =>
         this.#o.api.findByExternalId(token, repo, sha, name, attemptId),
       );
-      if (found !== undefined) {
-        await this.#retry("update check run", () => this.#o.api.update(token, repo, found, body));
-        return found;
-      }
-      return this.#retry("create check run", () => this.#o.api.create(token, repo, body));
+      // GitHub refuses a malformed annotation with 422: retry once without them.
+      const send = async (b: CheckRunBody): Promise<string> => {
+        const go = (x: CheckRunBody): Promise<string> =>
+          found !== undefined
+            ? this.#retry("update check run", () => this.#o.api.update(token, repo, found, x)).then(
+                () => found,
+              )
+            : this.#retry("create check run", () => this.#o.api.create(token, repo, x));
+        try {
+          return await go(b);
+        } catch (err) {
+          if (!(err instanceof CheckRunsError && err.status === 422 && b.output?.annotations)) {
+            throw err;
+          }
+          this.#log(`annotations for ${attemptId} refused (${msg(err)}); posting without them`);
+          const { annotations: _dropped, ...output } = b.output;
+          return go({ ...b, output });
+        }
+      };
+      return send(body);
     });
   }
 

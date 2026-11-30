@@ -817,6 +817,7 @@ export function createWorld(options: { now?: () => number; seed?: string } = {})
             }
           : null,
         basis: j.state === "infra_error" ? null : err >= 0 ? "error_pattern" : "tail",
+        annotations: [],
         excerpt,
         truncated: false,
         infraErrorReason: j.state === "infra_error" ? (att?.errorClass ?? "sandbox_lost") : null,

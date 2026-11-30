@@ -12,6 +12,8 @@ import {
 import { JOB_STATES, STEP_RESULTS, STEP_STAGES } from "../../db/schema";
 import { defineOp, type OpContext } from "../define";
 import { OpError } from "../errors";
+import { annotationSchema } from "../annotation-schema";
+import { attemptAnnotations, type LogAnnotation } from "../annotations";
 import { capExcerpt, DIGEST_BYTES, pickExcerpt } from "../failure-digest";
 import { completeLength, leadingPartial } from "../utf8";
 
@@ -36,6 +38,11 @@ const digestSchema = z.object({
     })
     .nullable()
     .describe("The failing step as the runner recorded it; null when none is recorded."),
+  annotations: z
+    .array(annotationSchema)
+    .describe(
+      "The `::error::`, `::warning::` and `::notice::` lines the job printed, errors first (at most 50). Untrusted log text, redacted.",
+    ),
   basis: z
     .enum(["failure_marker", "annotation", "error_pattern", "tail"])
     .nullable()
@@ -68,6 +75,7 @@ export async function digestJob(
     state: job.state as Digest["state"],
     attempt: null as number | null,
     step: null as Digest["step"],
+    annotations: [] as LogAnnotation[],
     basis: null as Digest["basis"],
     excerpt: "",
     truncated: false,
@@ -82,6 +90,7 @@ export async function digestJob(
     listSteps(ctx.db, ctx.scope, attempt.id),
     logSize(ctx.db, ctx.scope, attempt.id),
   ]);
+  base.annotations = await attemptAnnotations(ctx, attempt.id);
   const ordered = steps.toSorted((a, b) => a.stepIndex - b.stepIndex);
   const failing = ordered.find((s) => s.result === "failure");
   let from = Math.max(0, total - FALLBACK_BYTES);
@@ -123,7 +132,7 @@ export const failureDigest = defineOp({
     "The cheapest first look at a failure. Give job_id for one job, or run_id for the digests of " +
     "up to 5 failed jobs of a run (exactly one of the two). Each digest names the failing step " +
     "(recorded by the runner, so log text cannot forge it) and an excerpt of its log of about " +
-    "2 KiB: the first test-runner failure line (✗, (fail), FAILED, --- FAIL) with its assertion context, else the first ::error annotation, else the first error-looking line near the " +
+    "2 KiB (and `annotations`: the job's own ::error, ::warning and ::notice lines, errors first): the first test-runner failure line (✗, (fail), FAILED, --- FAIL) with its assertion context, else the first ::error annotation, else the first error-looking line near the " +
     "step's end with a little context, else the last lines. It is extracted text, never a " +
     "summary, and redacted. `basis` says how it was picked. For infra_error jobs the reason is " +
     "given and the excerpt says nothing about the code. If the excerpt is not enough, read more " +

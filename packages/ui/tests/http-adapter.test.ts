@@ -746,6 +746,9 @@ describe("operations added for trust, digests, search and ingest", () => {
             attempt: 1,
             step: { name: "Run tests", stage: "main", index: 3, result: "failure" },
             basis: "annotation",
+            annotations: [
+              { level: "error", message: "boom", file: "a.ts", line: 2, end_line: 2, title: null },
+            ],
             excerpt: "<img src=x onerror=alert(1)> boom",
             truncated: true,
             infra_error_reason: null,
@@ -762,6 +765,9 @@ describe("operations added for trust, digests, search and ingest", () => {
       truncated: true,
       excerpt: "<img src=x onerror=alert(1)> boom",
     });
+    expect(d.digests[0]!.annotations).toEqual([
+      { level: "error", message: "boom", file: "a.ts", line: 2, title: null },
+    ]);
   });
 
   test("grep sends mode=grep with the pattern and parses hits and context rows", async () => {

@@ -245,6 +245,14 @@ export type JobDigest = {
     result: string | null;
   } | null;
   basis: "failure_marker" | "annotation" | "error_pattern" | "tail" | null;
+  /** `::error::`, `::warning::` and `::notice::` lines the job printed, errors first. Plain text. */
+  annotations: {
+    level: "error" | "warning" | "notice";
+    message: string;
+    file: string | null;
+    line: number | null;
+    title: string | null;
+  }[];
   /** Plain text from the job's log. Never rendered as markup. */
   excerpt: string;
   truncated: boolean;

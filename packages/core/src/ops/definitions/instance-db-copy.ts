@@ -5,6 +5,7 @@
 import type { Database } from "bun:sqlite";
 import { z } from "zod";
 import {
+  acquireCopySlot,
   connectCopyTarget,
   CopyRefused,
   copySqliteToPg,
@@ -124,48 +125,62 @@ export const instanceDbCopyOp = defineOp({
         );
       }
     }
+    // One real copy at a time; refused before the audit entry, so a second call leaves no trace.
+    let releaseSlot: (() => void) | undefined;
     if (!i.dry_run) {
-      // The dispatcher appends its row after this handler returns, which is after the copy, so it
-      // would never reach the target. Write the entry first: the copy then carries it.
-      await appendAudit(ctx.db, ctx.scope, {
-        principalKind: ctx.principal.kind,
-        principalId: principalId(ctx.principal),
-        op: "instance_db_copy",
-        effect: "write",
-        outcome: "started",
-        input: { target_url_env: i.target_url_env, exclude_tables: i.exclude_tables },
-      });
+      try {
+        releaseSlot = acquireCopySlot();
+      } catch (err) {
+        if (err instanceof CopyRefused) throw new OpError("conflict", err.message);
+        throw err;
+      }
     }
-    let target;
     try {
-      target = await connectCopyTarget(url);
-    } catch (err) {
-      // the TLS refusal is a fixed sentence about configuration (no URL in it): say it
-      const m = err instanceof Error ? err.message : "";
-      if (m.startsWith("TURNTABLE_PG_REQUIRE_TLS")) throw new OpError("invalid_input", m);
-      throw new OpError("unavailable", "could not connect to the target database");
-    }
-    let snapshot: ReturnType<typeof openSnapshotSource> | undefined;
-    try {
-      snapshot = openSnapshotSource(src);
-      return await copySqliteToPg(snapshot.db, target, {
-        dryRun: i.dry_run,
-        exclude: i.exclude_tables,
-      });
-    } catch (err) {
-      if (err instanceof CopyRefused) throw new OpError("conflict", err.message);
-      // driver errors can carry the URL or row data: say only that the copy failed
-      console.error(
-        "turntable: instance_db_copy failed",
-        err instanceof Error ? err.name : "error",
-      );
-      throw new OpError(
-        "unavailable",
-        "the copy failed; the target is left empty or untouched. See the server log",
-      );
+      if (!i.dry_run) {
+        // The dispatcher appends its row after this handler returns, which is after the copy, so it
+        // would never reach the target. Write the entry first: the copy then carries it.
+        await appendAudit(ctx.db, ctx.scope, {
+          principalKind: ctx.principal.kind,
+          principalId: principalId(ctx.principal),
+          op: "instance_db_copy",
+          effect: "write",
+          outcome: "started",
+          input: { target_url_env: i.target_url_env, exclude_tables: i.exclude_tables },
+        });
+      }
+      let target;
+      try {
+        target = await connectCopyTarget(url);
+      } catch (err) {
+        // the TLS refusal is a fixed sentence about configuration (no URL in it): say it
+        const m = err instanceof Error ? err.message : "";
+        if (m.startsWith("TURNTABLE_PG_REQUIRE_TLS")) throw new OpError("invalid_input", m);
+        throw new OpError("unavailable", "could not connect to the target database");
+      }
+      let snapshot: ReturnType<typeof openSnapshotSource> | undefined;
+      try {
+        snapshot = openSnapshotSource(src);
+        return await copySqliteToPg(snapshot.db, target, {
+          dryRun: i.dry_run,
+          exclude: i.exclude_tables,
+        });
+      } catch (err) {
+        if (err instanceof CopyRefused) throw new OpError("conflict", err.message);
+        // driver errors can carry the URL or row data: say only that the copy failed
+        console.error(
+          "turntable: instance_db_copy failed",
+          err instanceof Error ? err.name : "error",
+        );
+        throw new OpError(
+          "unavailable",
+          "the copy failed; the target is left empty or untouched. See the server log",
+        );
+      } finally {
+        snapshot?.close();
+        await target.close().catch(() => {});
+      }
     } finally {
-      snapshot?.close();
-      await target.close().catch(() => {});
+      releaseSlot?.();
     }
   },
 });

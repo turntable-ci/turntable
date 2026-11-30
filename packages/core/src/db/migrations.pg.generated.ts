@@ -406,5 +406,13 @@ export const migrations: Migration[] = [
     "statements": [
       "ALTER TABLE \"job_attempts\" ADD COLUMN \"sandbox_image_identity\" text;"
     ]
+  },
+  {
+    "tag": "0034_cover_sandbox_usage_index",
+    "when": 1796067168111,
+    "statements": [
+      "DROP INDEX \"job_attempts_sandbox_idx\";",
+      "CREATE INDEX \"job_attempts_sandbox_idx\" ON \"job_attempts\" USING btree (\"org_id\",\"sandbox_created_at\",\"sandbox_destroyed_at\",\"finished_at\",\"state\",\"sandbox_ttl_seconds\",\"project_id\");"
+    ]
   }
 ];

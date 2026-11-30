@@ -33,7 +33,16 @@ export type ActEvent =
     }
   | { type: "job-end"; jobId: string; result: string; time: string }
   | { type: "output"; jobId: string; stepKey: string; text: string; time: string }
-  | { type: "command"; jobId: string; stepKey: string; command: string; arg?: string; time: string }
+  | {
+      type: "command";
+      jobId: string;
+      stepKey: string;
+      command: string;
+      arg?: string;
+      /** act's masked message (the only command field act masks). */
+      msg?: string;
+      time: string;
+    }
   | { type: "error"; jobId: string; message: string; time: string }
   /** A non-JSON line (act's own stderr, a fatal message). Never part of a step. */
   | { type: "text"; text: string };
@@ -123,6 +132,7 @@ export function createActParser(): ActParser {
     if (r.command !== undefined) {
       const ev: ActEvent = { type: "command", jobId, stepKey, command: r.command, time };
       if (r.arg !== undefined) ev.arg = r.arg;
+      if (typeof r.msg === "string") ev.msg = r.msg;
       out.push(ev);
       return out;
     }

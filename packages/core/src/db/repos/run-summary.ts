@@ -6,7 +6,7 @@
 import { type AnyColumn, and, desc, eq, gte, inArray, type SQL, sql } from "drizzle-orm";
 import type { Db } from "..";
 import * as s from "../schema";
-import { sandboxSpans, spanMs } from "./usage";
+import { sandboxMsByProject } from "./usage";
 
 export const RUN_TRIGGERS = [
   "push",
@@ -39,7 +39,7 @@ export async function instanceRunSummary(
   filter: RunSummaryFilter = {},
 ): Promise<RunSummaryCell[]> {
   // Sandbox time is the quotas' own figure (usage.ts), over [since, now].
-  const spans = await sandboxSpans(
+  const spans = await sandboxMsByProject(
     db,
     {
       ...(filter.orgId === undefined ? {} : { orgId: filter.orgId }),
@@ -131,7 +131,7 @@ export async function instanceRunSummary(
     }
     for (const sp of spans) {
       const c = cell(sp.orgId, sp.projectId);
-      c.sandboxMs += spanMs([sp], since, now);
+      c.sandboxMs += sp.ms;
     }
     return [...out.values()];
   });

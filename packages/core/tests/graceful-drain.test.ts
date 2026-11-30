@@ -549,6 +549,9 @@ describe("drain shadow: cancel (#480)", () => {
       observer: { started() {}, finished: (c) => finished.push(c.job.jobKey) },
     });
     expect(await sched.tick()).toBe(2);
+    // tick() returns once the attempts are claimed, not once their runners are running: cancel only
+    // reaches a runner that has registered its abort listener.
+    await waitFor(() => b.starts.length === 2);
     drain.set(true, "deploy", T0);
     await drain.applyShadow("cancel");
 
@@ -579,6 +582,9 @@ describe("drain shadow: cancel (#480)", () => {
     // after the drain ends (the restart), it runs and succeeds
     drain.set(false, "", T0);
     expect(await sched.tick()).toBe(1);
+    // The gate for "shadow-job" is replaced when the retry's runner starts. Opening before that
+    // opens the cut attempt's old gate and leaves the retry blocked, so idle() never returns.
+    await waitFor(() => b.starts.length === 3);
     b.gates.get("shadow-job")!.open();
     b.gates.get("live-job")!.open();
     await sched.idle();
