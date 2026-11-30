@@ -7,6 +7,8 @@ import { aggregateRunStatus, FINISHED_STATES } from "../job-state";
 import * as s from "../schema";
 import type { JobState } from "../schema";
 import { appendEvent } from "./events";
+import { isGateApproved } from "./gates";
+import { plannedEnvironment } from "./approvals";
 import { DEPENDENCY_SKIP_PREFIX } from "./readiness";
 import { listRunAttempts } from "./api";
 import {
@@ -222,7 +224,13 @@ export function rerunJobs(
     const reruns: RerunResult["reruns"] = [];
     for (const job of selected) {
       // Approval is per attempt: a gated job waits for a human again, never straight to queued.
-      const target: JobState = job.approvalKind === null ? "queued" : "awaiting_approval";
+      // A gate (#816) is bound to the sha, so a rerun at an approved sha needs no new approval.
+      const gateOpen =
+        job.approvalKind === "gate" &&
+        run.sha !== null &&
+        (await isGateApproved(h, evScope, plannedEnvironment(job.planned) ?? "", run.sha));
+      const target: JobState =
+        job.approvalKind === null || gateOpen ? "queued" : "awaiting_approval";
       const rows = await h.orm
         .update(s.jobs)
         .set({ state: target, exitCode: null, startedAt: null, finishedAt: null })

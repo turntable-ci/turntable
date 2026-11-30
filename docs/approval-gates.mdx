@@ -1,0 +1,56 @@
+---
+title: Approval gates
+description: Hold a job until a person approves the exact commit, and how to move from a GitHub commit status check.
+---
+
+An approval gate is a named, per-project checkpoint. A person approves one commit sha for the gate; a job that declares the gate as its `environment:` waits until that sha is approved. The controller does the check, so the job needs no token and makes no call to GitHub.
+
+## Define a gate
+
+An admin defines a gate in the project's settings page, or with `set_approval_gate` over REST (`POST /approval-gates`):
+
+| Field | Meaning |
+| --- | --- |
+| `name` | The `environment:` a job declares to be bound to the gate. `production` and `release` are protected environments with their own signed quorum and cannot be gates. |
+| `on_unapproved` | `wait` (default) holds the job until approved. `fail` fails it at once. |
+| `min_role` | The lowest org role that may approve or revoke: `member`, `admin` (default) or `owner`. |
+
+A gate applies to runs created after it is defined. Deleting a gate (`delete_approval_gate`) removes its approvals.
+
+## Bind a job
+
+```yaml
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    environment: migration-approval
+    steps:
+      - run: ./scripts/migrate.sh
+```
+
+- With `wait`, the job is created in `awaiting_approval` with `waiting_reason: approval`, and is released the moment its sha is approved.
+- With `fail`, the job ends as `failure` with the error class `approval_gate:migration-approval: sha not approved`. Approve the sha, then rerun the job: a rerun at an approved sha goes straight to the queue. Jobs that need a failed job are skipped as for any failure.
+- Local `turntable run` runs, and untrusted runs (which are held whole already), are not gated.
+
+## Approve and revoke
+
+`approve_gate` and `revoke_gate` take the gate name and the full commit sha. They are a person's act:
+
+- From the web, with a fresh passkey confirmation for exactly that request (`session_step_up_challenge`), by someone holding the gate's `min_role` or above.
+- A token is refused with `approval_requires_human`, an agent's included, and neither op is an MCP tool.
+- Each call is audited with the gate, the sha and who acted.
+
+The approval is bound to the exact sha. A new push is a new sha and needs a new approval; approving an older sha releases nothing at the new one. You can approve a sha before its run exists (for example a merge queue commit you already reviewed). A revocation holds runs and reruns created afterwards. A job that was already released or started keeps going.
+
+`approval_gates` (`GET /approval-gates`, also an MCP tool) lists the gates and the latest approvals; pass `sha` to see whether each gate is approved at it.
+
+## Migrating from a GitHub status-based approval
+
+A common setup: a job reads the `migration/approved` commit status through the GitHub API and fails when it is not `success`. That job needs a token, and a pull request or merge queue job on Turntable holds none.
+
+1. Define a gate named for the approval, for example `migration-approval`, with `on_unapproved: wait`.
+2. In the workflow, replace the status-reading step with `environment: migration-approval` on the job that must wait, and delete the API call and its token use.
+3. Whoever set the commit status now approves the sha in the settings page (or the same person calls `approve_gate`). Set `min_role` to match who may approve today.
+4. Remove the status-posting automation. Keep it in place until the first run on the gate has been approved and passed.
+
+Differences to expect: the approval lives in Turntable, not on the commit, so GitHub does not show it. It needs a passkey, which a bot cannot supply, and every approval and revocation is in the audit log.

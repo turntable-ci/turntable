@@ -28,6 +28,7 @@ import {
   createAttempt,
   createJob,
   createRun,
+  getRun,
   type Job,
   type JobAttempt,
   type Run,
@@ -38,6 +39,8 @@ import {
 } from "./index";
 import { clearRecentDismissals, type DismissReason } from "./dismissals";
 import { getEnvPolicy, plannedEnvironment } from "./approvals";
+import { getGate, isGateApproved } from "./gates";
+import { finishAttempt } from "./lease";
 import { requireProject, type Scope, scoped } from "./scope";
 import { HELD_FOR_APPROVAL } from "./waiting";
 
@@ -119,6 +122,7 @@ async function insertPlannedRun(
   },
 ): Promise<Run> {
   const run = await createRun(tx, scope, input.run);
+  const gateFailed: { jobId: string; attemptId: string; gate: string }[] = [];
   for (const job of input.jobs) {
     // A job in a protected environment waits for human approval from the moment it exists (an
     // untrusted run is already held whole). A local run is the developer's own and is not gated.
@@ -128,6 +132,20 @@ async function insertPlannedRun(
       !input.run.local &&
       environment !== undefined &&
       (await getEnvPolicy(tx, scope.orgId, environment)).gated;
+    // A named approval gate (#816): held, or failed, until a person approves this exact sha. A
+    // protected environment keeps its own signed quorum, so a gate never applies to one.
+    const gate =
+      !input.hold &&
+      !gated &&
+      !input.run.local &&
+      environment !== undefined &&
+      input.run.sha !== undefined &&
+      input.run.sha !== null
+        ? await getGate(tx, scope, environment)
+        : undefined;
+    const gateOpen =
+      gate !== undefined && !(await isGateApproved(tx, scope, gate.name, input.run.sha as string));
+    const gateHeld = gateOpen && gate?.onUnapproved === "wait";
     const created = await createJob(tx, scope, {
       runId: run.id,
       jobKey: job.key,
@@ -139,10 +157,13 @@ async function insertPlannedRun(
       // so no scheduler tick can claim one in between.
       ...(input.hold ? { approvalKind: "untrusted_author" as const } : {}),
       ...(gated ? { approvalKind: "environment" as const } : {}),
+      ...(gate ? { approvalKind: "gate" as const } : {}),
     });
     if (!created) continue;
     const attempt = await createAttempt(tx, scope, { jobId: created.id, provider: input.provider });
-    if ((input.hold || gated) && attempt) {
+    if (gateOpen && !gateHeld && attempt)
+      gateFailed.push({ jobId: created.id, attemptId: attempt.id, gate: gate!.name });
+    if ((input.hold || gated || gateHeld) && attempt) {
       await transitionJob(tx, scope, created.id, "awaiting_approval");
       await updateAttempt(tx, scope, attempt.id, {
         state: "awaiting_approval",
@@ -150,9 +171,29 @@ async function insertPlannedRun(
       });
     }
   }
+  // A gate set to `fail` ends its jobs now, once every job of the run exists (the run's status and
+  // its dependents are settled by the same path as any failed job).
+  for (const f of gateFailed) {
+    const reason = `approval_gate:${f.gate}: sha not approved`;
+    await updateAttempt(tx, scope, f.attemptId, { state: "running" });
+    await tx.orm
+      .update(s.jobAttempts)
+      .set({ leaseOwner: GATE_OWNER, leaseExpiresAt: Date.now() + 60_000 })
+      .where(eq(s.jobAttempts.id, f.attemptId));
+    await transitionJob(tx, scope, f.jobId, "running");
+    await finishAttempt(tx, scope, {
+      attemptId: f.attemptId,
+      owner: GATE_OWNER,
+      state: "failure",
+      exitCode: 1,
+      errorClass: reason,
+    });
+  }
   if (input.hold) return (await setRunStatus(tx, scope, run.id, "awaiting_approval")) ?? run;
-  return run;
+  return (await getRun(tx, scope, run.id)) ?? run;
 }
+
+const GATE_OWNER = "approval-gate";
 
 /**
  * Creates a run started by `turntable run`: the planned jobs with queued attempts, marked

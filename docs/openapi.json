@@ -656,7 +656,7 @@
                             "anyOf": [
                               {
                                 "type": "string",
-                                "enum": ["untrusted_author", "environment"]
+                                "enum": ["untrusted_author", "environment", "gate"]
                               },
                               {
                                 "type": "null"
@@ -14878,6 +14878,342 @@
         "x-turntable-untrusted-output": false
       }
     },
+    "/approval-gates": {
+      "get": {
+        "operationId": "approval_gates",
+        "summary": "A project's approval gates and the approvals recorded for them.",
+        "description": "Lists the project's named approval gates (a job whose `environment:` names one waits for a person to approve the run's exact commit sha) and the latest approvals and revocations, newest first. Pass `sha` to see only that commit's, and `approved` then tells whether each gate is approved at it. Names are plain; `approved_by` is a person's label. Read-only.\n\nRequired role: reader. Read-only.",
+        "parameters": [
+          {
+            "name": "sha",
+            "in": "query",
+            "required": false,
+            "description": "The full commit sha (40 or 64 hex characters). An abbreviation is refused.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-fA-F]{40,64}$"
+            }
+          },
+          {
+            "name": "org",
+            "in": "query",
+            "required": false,
+            "description": "Org slug. Defaults to the caller's org; a token can only name its own.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": false,
+            "description": "Project slug. Required unless the token is scoped to one project.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "headers": {
+              "Turntable-Version": {
+                "$ref": "#/components/headers/TurntableVersion"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "gates": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "on_unapproved": {
+                            "type": "string",
+                            "enum": ["wait", "fail"]
+                          },
+                          "min_role": {
+                            "type": "string",
+                            "enum": ["member", "admin", "owner"]
+                          },
+                          "approved": {
+                            "type": ["boolean", "null"]
+                          }
+                        },
+                        "required": ["name", "on_unapproved", "min_role", "approved"],
+                        "additionalProperties": false
+                      }
+                    },
+                    "approvals": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "gate": {
+                            "type": "string"
+                          },
+                          "sha": {
+                            "type": "string"
+                          },
+                          "approved_by": {
+                            "type": "string"
+                          },
+                          "approved_at": {
+                            "type": "string"
+                          },
+                          "revoked_at": {
+                            "type": ["string", "null"]
+                          },
+                          "revoked_by": {
+                            "type": ["string", "null"]
+                          }
+                        },
+                        "required": [
+                          "gate",
+                          "sha",
+                          "approved_by",
+                          "approved_at",
+                          "revoked_at",
+                          "revoked_by"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": ["gates", "approvals"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-turntable-effect": "read",
+        "x-turntable-min-role": "reader",
+        "x-turntable-untrusted-output": false
+      }
+    },
+    "/approval-gates/approve": {
+      "post": {
+        "operationId": "approve_gate",
+        "summary": "Approve one commit sha for an approval gate (a person, with a passkey step-up).",
+        "description": "Records that you approve exactly this `sha` for the gate, and releases the jobs of the project's runs at that sha that wait on it. The approval is bound to the sha: a new push is a new sha and needs a new approval. Only a person calls it: a signed-in web session with a fresh passkey step-up for exactly this request (`step_up_required` without one), holding the gate's `min_role` or above. A token, an agent included, is refused with `approval_requires_human`. Audited. Not an MCP tool.\n\nRequired role: operator. Side effects: write; audited.",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "gate": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$",
+                    "description": "The gate's name: the `environment:` a job declares to be bound to it."
+                  },
+                  "sha": {
+                    "type": "string",
+                    "pattern": "^[0-9a-fA-F]{40,64}$",
+                    "description": "The full commit sha (40 or 64 hex characters). An abbreviation is refused."
+                  },
+                  "org": {
+                    "description": "Org slug. Defaults to the caller's org; a token can only name its own.",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "project": {
+                    "description": "Project slug. Required unless the token is scoped to one project.",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  }
+                },
+                "required": ["gate", "sha"],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "headers": {
+              "Turntable-Version": {
+                "$ref": "#/components/headers/TurntableVersion"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "gate": {
+                      "type": "string"
+                    },
+                    "sha": {
+                      "type": "string"
+                    },
+                    "created": {
+                      "type": "boolean"
+                    },
+                    "released": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": ["gate", "sha", "created", "released"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-turntable-effect": "write",
+        "x-turntable-min-role": "operator",
+        "x-turntable-untrusted-output": false
+      }
+    },
+    "/approval-gates/revoke": {
+      "post": {
+        "operationId": "revoke_gate",
+        "summary": "Revoke the approval of a commit sha for an approval gate (a person, with a passkey step-up).",
+        "description": "Revokes the live approval of `sha` for the gate: jobs created or rerun afterwards wait again. A job that already started or was released keeps going. Same caller rules as `approve_gate`. Audited. Not an MCP tool.\n\nRequired role: operator. Side effects: write; audited.",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "gate": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$",
+                    "description": "The gate's name: the `environment:` a job declares to be bound to it."
+                  },
+                  "sha": {
+                    "type": "string",
+                    "pattern": "^[0-9a-fA-F]{40,64}$",
+                    "description": "The full commit sha (40 or 64 hex characters). An abbreviation is refused."
+                  },
+                  "org": {
+                    "description": "Org slug. Defaults to the caller's org; a token can only name its own.",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "project": {
+                    "description": "Project slug. Required unless the token is scoped to one project.",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  }
+                },
+                "required": ["gate", "sha"],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "headers": {
+              "Turntable-Version": {
+                "$ref": "#/components/headers/TurntableVersion"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "gate": {
+                      "type": "string"
+                    },
+                    "sha": {
+                      "type": "string"
+                    },
+                    "revoked": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": ["gate", "sha", "revoked"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-turntable-effect": "write",
+        "x-turntable-min-role": "operator",
+        "x-turntable-untrusted-output": false
+      }
+    },
     "/settings/{key}": {
       "get": {
         "operationId": "get_setting",
@@ -17779,7 +18115,7 @@
                             "anyOf": [
                               {
                                 "type": "string",
-                                "enum": ["untrusted_author", "environment"]
+                                "enum": ["untrusted_author", "environment", "gate"]
                               },
                               {
                                 "type": "null"

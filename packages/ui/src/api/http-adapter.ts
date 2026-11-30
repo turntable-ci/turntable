@@ -942,6 +942,61 @@ export function createHttpApi(options: HttpApiOptions): TurntableApi {
       return { egress: w.to, warnings: w.warnings };
     },
 
+    async listApprovalGates({ project, sha }) {
+      const w = await call<{
+        gates: {
+          name: string;
+          on_unapproved: "wait" | "fail";
+          min_role: string;
+          approved: boolean | null;
+        }[];
+        approvals: {
+          gate: string;
+          sha: string;
+          approved_by: string;
+          approved_at: string;
+          revoked_at: string | null;
+        }[];
+      }>("GET", "/approval-gates", { org: org(), project, ...(sha ? { sha } : {}) });
+      return {
+        gates: w.gates.map((g) => ({
+          name: g.name,
+          onUnapproved: g.on_unapproved,
+          minRole: g.min_role as "member" | "admin" | "owner",
+          approved: g.approved,
+        })),
+        approvals: w.approvals.map((a) => ({
+          gate: a.gate,
+          sha: a.sha,
+          approvedBy: a.approved_by,
+          approvedAt: a.approved_at,
+          revokedAt: a.revoked_at,
+        })),
+      };
+    },
+
+    async setApprovalGate({ project, name, onUnapproved, minRole }) {
+      await call(
+        "POST",
+        "/approval-gates",
+        { org: org(), project },
+        { name, on_unapproved: onUnapproved, min_role: minRole },
+      );
+    },
+
+    async deleteApprovalGate({ project, name }) {
+      await call("POST", "/approval-gates/delete", { org: org(), project }, { name });
+    },
+
+    async approveGate({ project, gate, sha, revoke, stepUp }) {
+      await call(
+        "POST",
+        revoke ? "/approval-gates/revoke" : "/approval-gates/approve",
+        { org: org(), project },
+        { gate, sha, ...(stepUp ? { step_up: stepUp } : {}) },
+      );
+    },
+
     async getProjectPrPolicy({ project }) {
       const w = await call<{ pr_mode: PrMode; authors: string[]; ingest_enabled: boolean }>(
         "GET",

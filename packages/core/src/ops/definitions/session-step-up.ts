@@ -30,6 +30,7 @@ import { inviteMemberOp } from "./members";
 import { removeProject } from "./projects";
 import { setApprovalPolicyOp } from "./approval-policy";
 import { changeProjectPrPolicy } from "./pr-policy";
+import { approveGate, revokeGate } from "./approval-gates";
 import { setSettingOp } from "./settings";
 import {
   releaseCosignKeyRemove,
@@ -54,6 +55,8 @@ const SCHEMAS: Record<string, z.ZodObject> = {
   set_setting: setSettingOp.input,
   set_approval_policy: setApprovalPolicyOp.input,
   change_project_pr_policy: changeProjectPrPolicy.input,
+  approve_gate: approveGate.input,
+  revoke_gate: revokeGate.input,
   instance_rotate_webhook_secret: instanceRotateWebhookSecretOp.input,
   instance_replace_app_private_key: instanceReplaceAppPrivateKeyOp.input,
 };

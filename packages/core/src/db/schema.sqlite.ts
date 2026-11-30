@@ -72,7 +72,7 @@ export const STEP_RESULTS = ["success", "failure", "skipped", "cancelled"] as co
 export type StepResult = (typeof STEP_RESULTS)[number];
 
 /** Why a job waits for a human: an untrusted PR author, or a protected environment. */
-export const APPROVAL_KINDS = ["untrusted_author", "environment"] as const;
+export const APPROVAL_KINDS = ["untrusted_author", "environment", "gate"] as const;
 export type ApprovalKind = (typeof APPROVAL_KINDS)[number];
 
 export const MEMBER_ROLES = ["owner", "admin", "member", "viewer"] as const;
@@ -2111,5 +2111,55 @@ export const jobResultShadow = sqliteTable(
     foreignKey({ columns: [t.projectId, t.orgId], foreignColumns: [projects.id, projects.orgId] }),
     unique("job_result_shadow_job_unique").on(t.jobId),
     index("job_result_shadow_window_idx").on(t.projectId, t.createdAt),
+  ],
+);
+
+// ---- approval gates (#816) ----
+
+/** What a job bound to a gate does while its sha is not approved. */
+export const GATE_ON_UNAPPROVED = ["wait", "fail"] as const;
+export type GateOnUnapproved = (typeof GATE_ON_UNAPPROVED)[number];
+
+/**
+ * A named approval gate of a project. A job whose `environment:` names the gate is held until a
+ * person has approved the run's exact sha (`gate_approvals`), or fails when `on_unapproved` is
+ * `fail`. `min_role` is the lowest org role that may approve or revoke.
+ */
+export const approvalGates = sqliteTable(
+  "approval_gates",
+  {
+    orgId: text("org_id").notNull(),
+    projectId: text("project_id").notNull(),
+    name: text("name").notNull(),
+    onUnapproved: text("on_unapproved").notNull().default("wait"),
+    minRole: text("min_role").notNull().default("admin"),
+    updatedBy: text("updated_by").notNull(),
+    updatedAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.orgId, t.projectId, t.name] }),
+    foreignKey({ columns: [t.projectId, t.orgId], foreignColumns: [projects.id, projects.orgId] }),
+    check("approval_gates_on_unapproved_check", inList("on_unapproved", GATE_ON_UNAPPROVED)),
+  ],
+);
+
+/** One person's approval of a (gate, sha). Revoked rows are kept for the record. */
+export const gateApprovals = sqliteTable(
+  "gate_approvals",
+  {
+    id: text("id").primaryKey(),
+    orgId: text("org_id").notNull(),
+    projectId: text("project_id").notNull(),
+    gate: text("gate").notNull(),
+    /** The full lowercase commit sha the approval binds. */
+    sha: text("sha").notNull(),
+    approvedBy: text("approved_by").notNull(),
+    createdAt: createdAt(),
+    revokedAt: integer("revoked_at", { mode: "number" }),
+    revokedBy: text("revoked_by"),
+  },
+  (t) => [
+    foreignKey({ columns: [t.projectId, t.orgId], foreignColumns: [projects.id, projects.orgId] }),
+    index("gate_approvals_lookup_idx").on(t.orgId, t.projectId, t.gate, t.sha),
   ],
 );

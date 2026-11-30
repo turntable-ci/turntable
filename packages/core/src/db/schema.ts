@@ -73,3 +73,5 @@ export const oauthGrantTokens = (DIALECT === "pg" ? pg.oauthGrantTokens : sqlite
 export const oauthSpentRefresh = (DIALECT === "pg" ? pg.oauthSpentRefresh : sqlite.oauthSpentRefresh) as unknown as typeof sqlite.oauthSpentRefresh;
 export const jobResults = (DIALECT === "pg" ? pg.jobResults : sqlite.jobResults) as unknown as typeof sqlite.jobResults;
 export const jobResultShadow = (DIALECT === "pg" ? pg.jobResultShadow : sqlite.jobResultShadow) as unknown as typeof sqlite.jobResultShadow;
+export const approvalGates = (DIALECT === "pg" ? pg.approvalGates : sqlite.approvalGates) as unknown as typeof sqlite.approvalGates;
+export const gateApprovals = (DIALECT === "pg" ? pg.gateApprovals : sqlite.gateApprovals) as unknown as typeof sqlite.gateApprovals;

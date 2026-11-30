@@ -37,6 +37,7 @@
           "oidc",
           "secrets-proxy",
           "signing",
+          "approval-gates",
           "release-lane",
           "releasing",
           "github-app",

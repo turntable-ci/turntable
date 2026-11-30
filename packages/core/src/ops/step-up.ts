@@ -105,6 +105,9 @@ export const SESSION_STEP_UP_OPS: ReadonlySet<string> = new Set([
   "set_approval_policy",
   // Only for widening a project's PR policy (#812); the handler requires it then and no other time.
   "change_project_pr_policy",
+  // Approving or revoking a gate for one sha (#816): always, a person with a passkey.
+  "approve_gate",
+  "revoke_gate",
   ...LANE_CONFIG_WRITE_OPS,
   // The GitHub App's webhook secret and private key (#586): an owner of the operator org only.
   "instance_rotate_webhook_secret",
