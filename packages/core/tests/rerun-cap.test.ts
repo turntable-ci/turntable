@@ -86,11 +86,16 @@ test("a drain cut does not use the rerun cap", async () => {
 });
 
 test("the hard limit refuses past 6 attempts whatever the reasons", async () => {
-  for (let i = 0; i < 5; i++) {
-    await end("infra_error");
+  for (let i = 0; i < 3; i++) {
+    await end("cancelled", "drain_cut");
+    await rerun();
+  }
+  for (let i = 0; i < 2; i++) {
+    await end("failure");
     await rerun();
   }
   expect((await listAttempts(db, scope, jobId)).length).toBe(6);
+  // Both budgets still have room (3 of 5 infra, 2 of 2 user is spent), but 6 attempts is the cap.
   await end("infra_error");
   await expect(rerun()).rejects.toThrow(/limit 6/);
   await end("failure");

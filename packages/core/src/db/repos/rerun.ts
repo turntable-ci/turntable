@@ -18,9 +18,15 @@ import { HELD_FOR_APPROVAL } from "./waiting";
 export const MAX_RERUNS_PER_JOB_PER_SHA = 2;
 
 /**
- * Hard backstop on attempts per job key on one commit, whatever ended them. Attempts that ended
- * outside the code (`infra_error`, or cancelled because the run was superseded or drained) do not
- * use the budget above, but a job that keeps ending that way is still bounded here.
+ * Reruns allowed per job key on one commit after `infra_error` attempts. Those do not use the
+ * budget above (an unhealthy instance must not cost a customer their retries), but a job that
+ * keeps failing as infra is still bounded.
+ */
+export const MAX_INFRA_RERUNS_PER_JOB_PER_SHA = 5;
+
+/**
+ * Hard backstop on attempts per job key on one commit, whatever ended them. It bounds the sum of
+ * both budgets above, so a job cannot loop through mixed reasons.
  */
 export const MAX_ATTEMPTS_PER_JOB_PER_SHA = 6;
 
@@ -47,7 +53,7 @@ export type RerunResult = {
 };
 
 /** Reruns already made of a job key on this commit (or in this run when it has no sha). */
-type RerunCounts = { user: number; free: number; attempts: number };
+type RerunCounts = { user: number; infra: number; attempts: number };
 
 /** A cancel the run's own newer sibling or a deploy drain caused, never the job's code. */
 function isSupersededOrDrained(errorClass: string | null): boolean {
@@ -105,11 +111,11 @@ async function rerunsUsed(db: Db, scope: Scope, run: Run, jobKey: string): Promi
     );
   const prev = new Map<string, (typeof rows)[number]>();
   for (const r of rows) prev.set(`${r.jobId}:${r.attempt}`, r);
-  const counts: RerunCounts = { user: 0, free: 0, attempts: rows.length };
+  const counts: RerunCounts = { user: 0, infra: 0, attempts: rows.length };
   for (const r of rows) {
     if (r.rerunReason === null) continue;
     const replaced = prev.get(`${r.jobId}:${r.attempt - 1}`);
-    if (replaced && isInfraCaused(replaced)) counts.free++;
+    if (replaced && isInfraCaused(replaced)) counts.infra++;
     else counts.user++;
   }
   return counts;
@@ -194,17 +200,21 @@ export function rerunJobs(
         errorClass: latestClass(job.id),
         startedAt: job.startedAt,
       });
-      const left = `${Math.max(0, MAX_RERUNS_PER_JOB_PER_SHA - n.user)} of ${MAX_RERUNS_PER_JOB_PER_SHA} job-outcome reruns remain`;
+      const left = `${Math.max(0, MAX_RERUNS_PER_JOB_PER_SHA - n.user)} of ${MAX_RERUNS_PER_JOB_PER_SHA} job-outcome reruns and ${Math.max(0, MAX_INFRA_RERUNS_PER_JOB_PER_SHA - n.infra)} of ${MAX_INFRA_RERUNS_PER_JOB_PER_SHA} infra-error reruns remain`;
+      if (
+        infra ? n.infra >= MAX_INFRA_RERUNS_PER_JOB_PER_SHA : n.user >= MAX_RERUNS_PER_JOB_PER_SHA
+      ) {
+        throw new RerunError(
+          "limit",
+          infra
+            ? `job ${job.jobKey} was already rerun ${n.infra} times after infra errors on this commit (infra limit ${MAX_INFRA_RERUNS_PER_JOB_PER_SHA}); ${left}`
+            : `job ${job.jobKey} was already rerun ${n.user} times on this commit (limit ${MAX_RERUNS_PER_JOB_PER_SHA}); ${left}`,
+        );
+      }
       if (n.attempts >= MAX_ATTEMPTS_PER_JOB_PER_SHA) {
         throw new RerunError(
           "limit",
           `job ${job.jobKey} already has ${n.attempts} attempts on this commit (limit ${MAX_ATTEMPTS_PER_JOB_PER_SHA}, whatever ended them)`,
-        );
-      }
-      if (!infra && n.user >= MAX_RERUNS_PER_JOB_PER_SHA) {
-        throw new RerunError(
-          "limit",
-          `job ${job.jobKey} was already rerun ${n.user} times on this commit (limit ${MAX_RERUNS_PER_JOB_PER_SHA}); ${left}`,
         );
       }
       used.set(job.id, infra ? n.user : n.user + 1);
