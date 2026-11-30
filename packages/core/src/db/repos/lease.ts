@@ -1840,24 +1840,55 @@ export function isAdoptable(a: {
 }
 
 /**
- * Whether a running attempt has not started act and has no sandbox (#827): no exec and no sandbox
- * recorded, and no `adopt_block`. It has run no user code, so a drain may hand it back to the
- * queue. `adopt_spec` is not checked: the runner writes it before it creates the sandbox, so it
- * is set through the slow create, canary and upload phases. A sandbox recorded after the cut is
+ * Whether a stored `adopt_spec` says the job gets a credential (#835): a proxy credential, a
+ * GitHub token, an OIDC request credential or an artifact credential, any of which the runner
+ * writes into the sandbox before act starts. A missing or unreadable spec counts as holding one.
+ */
+export function adoptSpecHoldsCredential(spec: string | null): boolean {
+  if (spec === null) return true;
+  try {
+    const v: unknown = JSON.parse(spec);
+    if (typeof v !== "object" || v === null || Array.isArray(v)) return true;
+    const o = v as Record<string, unknown>;
+    return (
+      o.v !== 1 ||
+      o.proxy !== undefined ||
+      o.token !== undefined ||
+      o.oidc !== undefined ||
+      o.artifact !== undefined
+    );
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Whether a running attempt has not started act and a drain may hand it back to the queue (#827,
+ * #835): no exec recorded and no `adopt_block`. Two cases:
+ * - no sandbox recorded (claim, checkout fetch, the create): no sandbox, no user code;
+ * - a sandbox recorded (egress canary, docker readiness wait, checkout upload, before `exec.start`)
+ *   and an `adopt_spec` that names no credential. The runner runs only its own fixed commands in
+ *   those phases and writes the job environment file (the only place a token, proxy or OIDC
+ *   credential reaches the sandbox) after them, so a credential-free job holds nothing and has
+ *   run no user code. A job whose spec names a credential is waited for once its sandbox exists:
+ *   the marker for "environment file not written yet" is not stored.
+ * `adopt_spec` is written before the sandbox is created. A sandbox recorded after the cut is
  * settled by the runner (it stops before it uploads or starts act), see `sandboxAfterCut`.
  */
 export function isSetupPhase(a: {
   sandboxId: string | null;
   execId: string | null;
   adoptBlock: string | null;
+  adoptSpec?: string | null;
 }): boolean {
-  return a.sandboxId === null && a.execId === null && a.adoptBlock === null;
+  if (a.execId !== null || a.adoptBlock !== null) return false;
+  return a.sandboxId === null || !adoptSpecHoldsCredential(a.adoptSpec ?? null);
 }
 
 /**
  * Running attempts instance-wide, split by whether another controller can re-attach (#761).
  * `notAdoptable` is split (#827) into `notAdoptableSetup` (no sandbox or exec yet: a drain requeues them)
- * and `notAdoptableBlocked` (the rest: `adopt_block` set, or a sandbox recorded and act not yet
+ * and `notAdoptableBlocked` (the rest: `adopt_block` set, or a sandbox recorded for a job with a credential and act not yet
  * started), which a drain waits for.
  */
 export function countRunningByAdoptability(db: Db): Promise<{
@@ -1872,6 +1903,7 @@ export function countRunningByAdoptability(db: Db): Promise<{
         sandboxId: s.jobAttempts.sandboxId,
         execId: s.jobAttempts.execId,
         adoptBlock: s.jobAttempts.adoptBlock,
+        adoptSpec: s.jobAttempts.adoptSpec,
       })
       .from(s.jobAttempts)
       .where(eq(s.jobAttempts.state, "running"));

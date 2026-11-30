@@ -506,6 +506,10 @@ export async function executeJob(
           // As soon as the exec exists, record it: a restarted controller needs it to re-attach.
           onExec: ({ execId }) => env.store.setExec?.(ids.attemptId, execId) ?? Promise.resolve(),
           ...(env.onHome ? { onHome: env.onHome } : {}),
+          // A stop that landed during the upload or the docker wait must not start act (#835).
+          beforeExec: () => {
+            if (cancelled) throw new Error("cancelled before act started");
+          },
         },
       );
     }
