@@ -248,6 +248,22 @@ test("out-of-order heartbeats never move the lease earlier", async () => {
   });
 });
 
+test("a heartbeat on an attempt with a NULL lease sets the lease instead of keeping NULL", async () => {
+  const { schema } = await import("../src/db");
+  const { eq } = await import("drizzle-orm");
+  const s = await seedOrg("a");
+  const q = await queueRun(s);
+  await claim("w1");
+  await db.orm
+    .update(schema.jobAttempts)
+    .set({ leaseExpiresAt: null })
+    .where(eq(schema.jobAttempts.id, q.build.attemptId));
+  expect(await heartbeatAttempt(db, s, q.build.attemptId, "w1", T0 + 100, 1000)).toBe(true);
+  expect((await listAttempts(db, s, q.build.jobId))[0]).toMatchObject({
+    leaseExpiresAt: T0 + 1100,
+  });
+});
+
 test("heartbeat extends the lease, and reports false once the attempt is gone", async () => {
   const s = await seedOrg("a");
   const q = await queueRun(s);

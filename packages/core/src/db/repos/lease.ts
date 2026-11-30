@@ -729,11 +729,12 @@ export function heartbeatAttempt(
       .set({
         heartbeatAt: now,
         // Never earlier than the lease already held: a delayed beat must not shorten it (#813).
-        // SQLite's two-argument max() and Postgres' greatest().
+        // SQLite's two-argument max() and Postgres' greatest(). SQLite's max returns NULL when
+        // either side is NULL while greatest ignores NULLs, so coalesce to make both agree.
         leaseExpiresAt:
           DIALECT === "pg"
-            ? sql`greatest(${s.jobAttempts.leaseExpiresAt}, ${now + leaseMs})`
-            : sql`max(${s.jobAttempts.leaseExpiresAt}, ${now + leaseMs})`,
+            ? sql`greatest(coalesce(${s.jobAttempts.leaseExpiresAt}, 0), ${now + leaseMs})`
+            : sql`max(coalesce(${s.jobAttempts.leaseExpiresAt}, 0), ${now + leaseMs})`,
       })
       .where(
         scoped(
