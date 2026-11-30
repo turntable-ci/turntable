@@ -278,6 +278,22 @@ describe("cleanup is not done on the event loop, and a failed checkout leaves no
     expect(leftover).toEqual([]);
   }, 30_000);
 
+  test("an age-0 boot sweep keeps an entry created at or after boot", async () => {
+    const d = mkdtempSync(join(tmp, "sweep-boot-"));
+    const before = join(d, "tt-src-before");
+    const after = join(d, "tt-src-after");
+    mkdirSync(before);
+    const boot = Date.now();
+    const past = new Date(boot - 5000);
+    utimesSync(before, past, past);
+    mkdirSync(after);
+    const fresh = new Date(boot);
+    utimesSync(after, fresh, fresh);
+    expect(await sweepOldCheckouts(d, 0, boot)).toBe(1);
+    expect(existsSync(before)).toBe(false);
+    expect(existsSync(after)).toBe(true);
+  });
+
   test("old tt-src-* leftovers are swept and nothing else; a young one is kept", async () => {
     const d = mkdtempSync(join(tmp, "sweep-"));
     const old = join(d, "tt-src-old");

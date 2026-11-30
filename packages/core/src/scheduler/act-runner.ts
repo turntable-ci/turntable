@@ -241,17 +241,22 @@ export function gitRepoSource(
     }
   };
   const tmp = o.tmpDir ?? tmpdir();
+  let sweepDone: Promise<void> = Promise.resolve();
   if (o.tmpDir) {
     mkdirSync(tmp, { recursive: true, mode: 0o700 });
     chmodSync(tmp, 0o700);
   }
   // What an earlier process left in the temporary directory is cleared once, at start. A directory
   // that is this server's own holds nothing of a live checkout yet, so everything in it goes.
+  // The sweep is awaited by the first checkout and skips anything created after boot.
   if (!sweptDirs.has(tmp)) {
     sweptDirs.add(tmp);
-    void sweepOldCheckouts(tmp, o.tmpDir ? 0 : undefined).catch(() => {});
+    sweepDone = sweepOldCheckouts(tmp, o.tmpDir ? 0 : undefined, Date.now())
+      .then(() => undefined)
+      .catch(() => undefined);
   }
   const doCheckout: RepoSource["checkout"] = async (run, bound, opts) => {
+    await sweepDone;
     if (!bound) throw new Error("run has no repo binding");
     const { owner, repo } = bound;
     const installationId = bound.installationId ?? undefined;

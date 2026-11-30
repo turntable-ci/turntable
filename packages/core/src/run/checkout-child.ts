@@ -608,7 +608,7 @@ export async function readChildTarball(
 /**
  * Removes what an earlier server process left behind (a crash or a kill between a checkout's
  * start and its cleanup): `tt-src-*` directories and files in the temporary directory that are
- * older than `maxAgeMs`. Never anything younger, so a checkout in progress is never touched.
+ * older than `maxAgeMs` and not newer than `now`. Never anything younger, so a checkout in progress is never touched.
  */
 export async function sweepOldCheckouts(
   dir: string = tmpdir(),
@@ -627,7 +627,8 @@ export async function sweepOldCheckouts(
     const full = join(dir, name);
     try {
       const st = await stat(full);
-      if (now - st.mtimeMs < maxAgeMs) continue;
+      // Anything at or after `now` (the boot time for an age-0 sweep) is newer than the sweep.
+      if (st.mtimeMs >= now || now - st.mtimeMs < maxAgeMs) continue;
       await rm(full, { recursive: true, force: true });
       removed += 1;
     } catch {
