@@ -84,6 +84,12 @@ export interface HttpClientOptions {
   /** Deadline for a DNS answer (own limit, inside the overall one). Default 5000. */
   resolveMs?: number;
   userAgent?: string;
+  /**
+   * Register calls in the process-wide outbound watchdog. Default true. Turn it off for a client
+   * that carries other parties' traffic (the secrets proxy), so a slow job request is not
+   * reported as a control-plane hang.
+   */
+  watch?: boolean;
 }
 
 /**
@@ -379,7 +385,10 @@ export function createHttpClient(o: HttpClientOptions = {}): HttpClient {
       if (outer.aborted) onOuter();
       else outer.addEventListener("abort", onOuter, { once: true });
     }
-    const endWatch = outboundWatchdog.begin(hostOf(url), `${method} ${coarsePath(url.pathname)}`);
+    const endWatch =
+      o.watch === false
+        ? (_timedOut?: boolean): void => {}
+        : outboundWatchdog.begin(hostOf(url), `${method} ${coarsePath(url.pathname)}`);
     let timedOut = false;
     try {
       const hdrs = new Headers(request?.headers);
@@ -442,7 +451,11 @@ export function createHttpClient(o: HttpClientOptions = {}): HttpClient {
         });
       }
     } catch (e) {
-      timedOut = e instanceof RequestTimeoutError;
+      const reason: unknown = ac.signal.aborted ? ac.signal.reason : e;
+      timedOut =
+        e instanceof RequestTimeoutError ||
+        reason instanceof RequestTimeoutError ||
+        (reason instanceof Error && reason.name === "TimeoutError");
       throw e;
     } finally {
       clearTimeout(timer);

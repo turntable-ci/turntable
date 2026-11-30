@@ -335,6 +335,9 @@ export async function executeJob(
         {
           pollMs: env.pollMs ?? 500,
           onLogRead,
+          onLogDone: () => {
+            lastRead = undefined;
+          },
           ...(cp && env.store.truncateOutput ? { replayBefore: cp.execOffset } : {}),
         },
         plan,
@@ -550,6 +553,9 @@ export async function executeJob(
             return env.store.setExec?.(ids.attemptId, execId) ?? Promise.resolve();
           },
           onLogRead,
+          onLogDone: () => {
+            lastRead = undefined;
+          },
           ...(env.onHome ? { onHome: env.onHome } : {}),
         },
       );

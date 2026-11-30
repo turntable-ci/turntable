@@ -46,6 +46,9 @@ export function coarsePath(pathname: string): string {
   return `/${out.join("/")}${parts.length > 5 ? "/..." : ""}`;
 }
 
+/** Distinct hosts whose timeouts are counted; further hosts are dropped, so the map stays bounded. */
+const MAX_TIMEOUT_HOSTS = 64;
+
 export class OutboundWatchdog {
   readonly #calls = new Map<number, InFlightCall>();
   readonly #timeouts = new Map<string, number>();
@@ -58,7 +61,9 @@ export class OutboundWatchdog {
     this.#calls.set(id, { id, host, op, startedAt: now, reported: false });
     return (timedOut = false) => {
       if (!this.#calls.delete(id)) return;
-      if (timedOut) this.#timeouts.set(host, (this.#timeouts.get(host) ?? 0) + 1);
+      if (timedOut && (this.#timeouts.has(host) || this.#timeouts.size < MAX_TIMEOUT_HOSTS)) {
+        this.#timeouts.set(host, (this.#timeouts.get(host) ?? 0) + 1);
+      }
     };
   }
 

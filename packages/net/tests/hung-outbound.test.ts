@@ -81,6 +81,24 @@ describe("hung outbound calls", () => {
     expect(err).toBeInstanceOf(RequestTimeoutError);
   });
 
+  test("a timeout from the caller's own signal is counted, and a watch:false client is not", async () => {
+    const port = await blackhole();
+    const c = createHttpClient({ allowHosts: ["127.0.0.1"] });
+    await c
+      .fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(150) })
+      .catch(() => {});
+    await c
+      .fetch(`http://127.0.0.1:${port}/`, { timeoutMs: 150, signal: AbortSignal.timeout(150) })
+      .catch(() => {});
+    expect(outboundWatchdog.snapshot().timeouts["127.0.0.1"]).toBe(2);
+    outboundWatchdog.reset();
+    const quiet = createHttpClient({ allowHosts: ["127.0.0.1"], watch: false });
+    const p = quiet.fetch(`http://127.0.0.1:${port}/`, { timeoutMs: 150 }).catch(() => {});
+    expect(outboundWatchdog.snapshot().inFlight).toBe(0);
+    await p;
+    expect(outboundWatchdog.snapshot().timeouts).toEqual({});
+  });
+
   test("a caller's abort ends a hung call too", async () => {
     const port = await blackhole();
     const c = createHttpClient({ allowHosts: ["127.0.0.1"] });
@@ -93,6 +111,12 @@ describe("hung outbound calls", () => {
 });
 
 describe("watchdog", () => {
+  test("the per-host timeout map stays bounded", () => {
+    const w = new OutboundWatchdog();
+    for (let i = 0; i < 200; i++) w.begin(`h${i}.test`, "GET /")(true);
+    expect(Object.keys(w.snapshot().timeouts).length).toBe(64);
+  });
+
   test("counts per host, reports the oldest and flags a slow call once", () => {
     const w = new OutboundWatchdog();
     const a = w.begin("api.github.com", "GET /repos", 1000);
