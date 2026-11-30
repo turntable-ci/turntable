@@ -158,3 +158,57 @@ test("scheduler path: the lease-fenced store records edges, and workerStore maps
     workerStore({ store: {} } as unknown as Parameters<typeof workerStore>[0]).setCapacityWait,
   ).toBeUndefined();
 });
+
+test("job-exec: a create that throws after a wait still books the wait", async () => {
+  const db = openDatabase(":memory:");
+  const scope = await ensureLocalTenant(db);
+  const dir = mkdtempSync(join(tmp, "t-"));
+  writeFileSync(join(dir, "act"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const bytes = await tarDirectory(dir, ["act"]);
+  const repoDir = mkdtempSync(join(tmp, "r-"));
+  writeFileSync(join(repoDir, "README.md"), "hi\n");
+  const repoTarball = await tarDirectory(repoDir, ["README.md"]);
+  const base = world.provider();
+  const store = dbRunStore(db, scope);
+  // Slow writes: the end edge is still in flight when create rejects.
+  const slow = {
+    ...store,
+    setCapacityWait: async (id: string, ev: "start" | "end", at: number) => {
+      await Bun.sleep(30);
+      await store.setCapacityWait!(id, ev, at);
+    },
+  };
+  const provider = Object.create(base) as typeof base;
+  provider.create = async (_spec: SandboxSpec, opts?: CreateOptions) => {
+    opts?.onCapacityWait?.("start");
+    await Bun.sleep(80);
+    opts?.onCapacityWait?.("end");
+    throw new Error("waited: no capacity");
+  };
+  const result = await runLocal({
+    provider,
+    providerName: "fake",
+    store: slow,
+    workflowPath: ".github/workflows/ci.yml",
+    workflowYaml:
+      "name: t\non: push\njobs:\n  hello:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n",
+    job: "hello",
+    event: "push",
+    ref: "refs/heads/main",
+    sha: "a".repeat(40),
+    commitMessage: "m",
+    actor: "d",
+    headBranch: "main",
+    repoTarball,
+    image: "unused",
+    out: () => {},
+    planRoot: join(mkdtempSync(join(tmp, "p-")), "tt"),
+    readFile: () => undefined,
+    act: { bytes, sha256: sha256Hex(bytes) },
+    pollMs: 30,
+  });
+  const att = (await getAttempt(db, scope, result.attemptId))!;
+  expect(att.state).not.toBe("running");
+  expect(att.waitingReason).toBeNull();
+  expect(JSON.parse(att.waitedMs ?? "{}").provider_capacity).toBeGreaterThanOrEqual(50);
+});

@@ -190,20 +190,23 @@ export function dbRunStore(db: Db, scope: Required<Scope>): RunStore {
       await updateAttempt(db, scope, attemptId, { sandboxDestroyedAt: at });
     },
     async setCapacityWait(attemptId, event, at) {
-      const cur = await getAttempt(db, scope, attemptId);
-      if (!cur || cur.state !== "running") return;
-      if (event === "start") {
-        await updateAttempt(db, scope, attemptId, {
-          waitingReason: CAPACITY_REASON,
-          waitingSince: at,
-        });
-      } else if (cur.waitingReason === CAPACITY_REASON) {
-        await updateAttempt(db, scope, attemptId, {
-          waitingReason: null,
-          waitingSince: at,
-          waitedMs: closeWaiting(cur, at, CAPACITY_REASON),
-        });
-      }
+      // One transaction, so a settle between the read and the write cannot be overwritten.
+      await db.transaction(async (h) => {
+        const cur = await getAttempt(h, scope, attemptId);
+        if (!cur || cur.state !== "running") return;
+        if (event === "start") {
+          await updateAttempt(h, scope, attemptId, {
+            waitingReason: CAPACITY_REASON,
+            waitingSince: at,
+          });
+        } else if (cur.waitingReason === CAPACITY_REASON) {
+          await updateAttempt(h, scope, attemptId, {
+            waitingReason: null,
+            waitingSince: at,
+            waitedMs: closeWaiting(cur, at, CAPACITY_REASON),
+          });
+        }
+      });
     },
     async setExec(attemptId, execId) {
       await updateAttempt(db, scope, attemptId, { execId });

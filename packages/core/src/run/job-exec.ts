@@ -405,9 +405,14 @@ export async function executeJob(
       // `provider.create` takes no signal and can run for minutes, so race it against the stop (a
       // drain cut, a cancel): the attempt settles at once and a sandbox that is created late is
       // destroyed by id, so it is not leaked and a drain does not wait for the create (#827).
-      const made = await Promise.race([createCall, aborted]);
-      // Edge writes land before the attempt can settle, so an `end` is never dropped as late.
-      await capChain;
+      let made: Awaited<typeof createCall> | "abort";
+      try {
+        made = await Promise.race([createCall, aborted]);
+      } finally {
+        // Edge writes land before the attempt can settle, so an `end` is never dropped as late,
+        // including when create throws (a capacity timeout).
+        await capChain;
+      }
       if (made === "abort") {
         creating = false;
         // The create settles later: record the sandbox where the sweep and the orphan reaper look

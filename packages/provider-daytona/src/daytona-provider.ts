@@ -1444,6 +1444,7 @@ export class DaytonaProvider implements Provider {
       // account is full, so wait (the same budget as every other capacity wait) and try again.
       const quotaDeadline = this.now() + this.capacityWaitMs;
       let warned = false;
+      let quotaWaiting = false;
       let startedAt = 0;
       let gateMs = 0;
       let sb: DaytonaSandbox;
@@ -1455,7 +1456,9 @@ export class DaytonaProvider implements Provider {
       for (;;) {
         await this.waitForCapacity(need, ticket, wait);
         // Capacity is reserved: the wait is over; the slot queue and the POST are not capacity time.
-        wait.end();
+        // After a quota refusal the wait stays open until the POST settles, so a retry loop is one
+        // span (two events), not a start/end pair per poll.
+        if (!quotaWaiting) wait.end();
         // Capacity is reserved: now queue for a slot (POST and setup are what the slots bound).
         slot.release = await this.takeSlot();
         startedAt = this.now();
@@ -1465,9 +1468,13 @@ export class DaytonaProvider implements Provider {
             json: body,
             timeoutMs: this.createTimeoutMs,
           });
+          wait.end();
           break;
         } catch (e) {
-          if (!(e instanceof DaytonaQuotaExceededError)) throw e;
+          if (!(e instanceof DaytonaQuotaExceededError)) {
+            wait.end();
+            throw e;
+          }
           // Waiting for room again: give the slot back so fitting creates are not held up.
           slot.release?.();
           slot.release = undefined;
@@ -1481,6 +1488,7 @@ export class DaytonaProvider implements Provider {
             );
           }
           wait.start();
+          quotaWaiting = true;
           await this.sleep(this.pollMs);
         }
       }
