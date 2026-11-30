@@ -94,3 +94,21 @@ test("a secret printed in its escaped form never reaches the stored log or annot
     }
   }
 });
+
+test("a short add-mask value is redacted in its escaped data and property forms", () => {
+  const v = ["p%ss", "1"].join(":");
+  const reg = new SecretRegistry({ warn: () => {} });
+  reg.registerMasked(v);
+  const stored = redactString(`::error::pw p%25ss:1\n::error title=p%25ss%3A1::boom\n`, reg);
+  expect(stored).not.toContain("p%25ss");
+  const ann = parseAnnotations(stored);
+  expect(JSON.stringify(ann)).not.toContain(v);
+});
+
+test("registering thousands of add-mask values stays within a time budget", () => {
+  const reg = new SecretRegistry({ warn: () => {} });
+  const t = Date.now();
+  for (let i = 0; i < 1000; i++) reg.registerMasked(`value-${i}-%${"x".repeat(20)}`);
+  for (let i = 0; i < 50; i++) redactString("a line of ordinary output\n", reg);
+  expect(Date.now() - t).toBeLessThan(5000);
+});

@@ -9,6 +9,9 @@ export type RegisterResult = { ok: true; forms: number } | { ok: false; reason: 
  */
 export class SecretRegistry {
   #forms = new Set<string>();
+  #sorted: string[] | undefined;
+  #maxLength = 0;
+  #hasNewline = false;
   #warn: (message: string) => void;
 
   constructor(opts: { warn?: (message: string) => void } = {}) {
@@ -41,29 +44,46 @@ export class SecretRegistry {
     for (const form of candidates) {
       // Derived forms must also clear the length floor (padding-stripped base64 can shrink).
       if (form.length >= MIN_SECRET_LENGTH && !this.#forms.has(form)) {
-        this.#forms.add(form);
+        this.#add(form);
         added++;
       }
     }
     return { ok: true, forms: added };
   }
 
-  /** All registered forms, longest first, so a long form wins over a prefix of it. */
+  /**
+   * Registers a value a step asked the runner to mask (`::add-mask::`). act already masks the
+   * plain value of any length, so the plain forms follow the usual length floor. The escaped
+   * forms `@actions/core` prints (`%25`, `%0A`, `%3A`, ...) are distinctive even when short, so
+   * they are registered whenever they differ from the value, bypassing the floor.
+   */
+  registerMasked(value: string): void {
+    if (value.length >= MIN_SECRET_LENGTH) this.register(value);
+    for (const form of [escapeCommandData(value), escapeCommandProperty(value)]) {
+      if (form !== value && !this.#forms.has(form)) this.#add(form);
+    }
+  }
+
+  #add(form: string): void {
+    this.#forms.add(form);
+    this.#sorted = undefined;
+    if (form.length > this.#maxLength) this.#maxLength = form.length;
+    if (form.includes("\n")) this.#hasNewline = true;
+  }
+
+  /** All registered forms, longest first, so a long form wins over a prefix of it. Cached. */
   forms(): string[] {
-    return [...this.#forms].toSorted((a, b) => b.length - a.length);
+    return (this.#sorted ??= [...this.#forms].toSorted((a, b) => b.length - a.length));
   }
 
   /** True when any registered form contains a newline (disables line-aware emission). */
   get hasNewline(): boolean {
-    for (const f of this.#forms) if (f.includes("\n")) return true;
-    return false;
+    return this.#hasNewline;
   }
 
   /** Length of the longest registered form (0 when empty). */
   get maxLength(): number {
-    let max = 0;
-    for (const f of this.#forms) if (f.length > max) max = f.length;
-    return max;
+    return this.#maxLength;
   }
 }
 

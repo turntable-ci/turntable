@@ -137,6 +137,11 @@ export interface JobOutcome {
   execStarted?: boolean;
 }
 
+/** Caps on `::add-mask::` values a job may register (untrusted step output). */
+const MAX_ADD_MASK_VALUES = 1000;
+const MAX_ADD_MASK_BYTES = 64 * 1024;
+const MAX_ADD_MASK_VALUE = 4096;
+
 const enc = new TextEncoder();
 
 /** Re-attach to an exec a dead controller started, instead of starting one. */
@@ -252,6 +257,9 @@ export async function executeJob(
    * `replay`: the event comes from output the stored log already holds (before the checkpoint).
    * It rebuilds the step map and the missing-tool watch, and writes nothing.
    */
+  let maskCount = 0;
+  let maskBytes = 0;
+  let maskCapped = false;
   const onAct = (e: ActEvent, replay = false): void => {
     // The generated output-export step is plumbing, not part of the user's job.
     if ((e.type === "step-start" || e.type === "step-end") && e.name === EXPORT_STEP_NAME) {
@@ -282,10 +290,26 @@ export async function executeJob(
     }
     // act masks only a command's `msg`, and not its escaped form; learn `::add-mask::` values so
     // the stored log and the annotations parsed from it never hold them.
-    if (e.type === "command" && e.command === "add-mask" && e.arg) env.registry.register(e.arg);
+    // Bounded: step output is untrusted, and every value costs the redactor time on each push.
+    if (e.type === "command" && e.command === "add-mask" && e.arg) {
+      if (
+        !maskCapped &&
+        maskCount < MAX_ADD_MASK_VALUES &&
+        maskBytes + e.arg.length <= MAX_ADD_MASK_BYTES &&
+        e.arg.length <= MAX_ADD_MASK_VALUE
+      ) {
+        maskCount++;
+        maskBytes += e.arg.length;
+        env.registry.registerMasked(e.arg);
+      } else {
+        // Fail safe: act still masks the plain value in output, but stop storing command lines
+        // (their escaped forms are no longer covered) for the rest of the job.
+        maskCapped = true;
+      }
+    }
     const tool = watch.see(e);
     if (replay) return;
-    log.push(renderEvent(e));
+    if (!(maskCapped && e.type === "command")) log.push(renderEvent(e));
     // A failed step whose output ends in a shell "not found" says which tool the image lacks. The
     // result is act's, unchanged.
     if (tool) log.push(missingToolNotice(tool));
