@@ -25,6 +25,7 @@ import { ReleaseFiles } from "./files";
 import type { ForgeFacts } from "./forge";
 import { planAssets, publishGithubRelease } from "./publish/github-release";
 import { verifyOciImage } from "./publish/oci";
+import { resolveDistTag } from "./publish/dist-tag";
 import { inspectNpmTarball, npmTarballOf, publishNpm } from "./publish/npm";
 import type { PublishTarget, PublishWiring, TargetResult } from "./publish/types";
 
@@ -100,6 +101,7 @@ export type LaneDenial =
   | "no_signing_key"
   | "npm_tarball_check"
   | "publish_plan_refused"
+  | "bad_dist_tag"
   | "signature_invalid"
   | "signature_not_minimal_der"
   | `signer:${string}`;
@@ -559,6 +561,8 @@ export class ReleaseLane {
         const insp = bytes ? inspectNpmTarball(bytes, t.package, req.tag) : undefined;
         if (!insp?.ok)
           return no(insp?.reason ?? "artifact_bytes_missing", insp?.detail ?? found.file);
+        const dist = resolveDistTag(t.tag, insp.version);
+        if (!dist.ok) return no("bad_dist_tag", dist.detail);
         out.push({
           key,
           kind: t.kind,
@@ -566,7 +570,7 @@ export class ReleaseLane {
           package: t.package,
           file: found.file,
           version: insp.version,
-          dist_tag: t.tag,
+          dist_tag: dist.tag,
           after: keys.filter((k) => targets[k]!.kind === "github-release"),
         });
       } else {

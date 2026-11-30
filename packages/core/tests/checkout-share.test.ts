@@ -178,7 +178,7 @@ describe("shared checkout", () => {
     expect(c.disposed()).toBe(3);
   });
 
-  test("the sweep interval is at most five minutes and never holds the process open", async () => {
+  test("the sweep interval is at most 30 seconds and never holds the process open", async () => {
     const real = globalThis.setInterval;
     const seen: { ms: unknown; unref: boolean }[] = [];
     globalThis.setInterval = ((fn: () => void, ms?: number) => {
@@ -201,7 +201,7 @@ describe("shared checkout", () => {
       (await co(run("r1", SHA_A), repo, { keep: async () => true })).dispose?.();
       await new Promise((r) => setTimeout(r, 20));
       expect(seen).toHaveLength(1);
-      expect(seen[0]?.ms).toBe(300_000);
+      expect(seen[0]?.ms).toBe(30_000);
       expect(seen[0]?.unref).toBe(true);
       co.close();
     } finally {
@@ -228,6 +228,54 @@ describe("a finished run frees its kept checkouts (#855)", () => {
     co.forgetRun("r2");
     await settle();
     expect(c.disposed()).toBe(3);
+    co.close();
+  });
+});
+
+describe("kept checkouts are capped by bytes (#859)", () => {
+  const big = (n: number) => async (): Promise<Checkout> => ({
+    tarball: new Uint8Array(n),
+    readFile: () => undefined,
+    dispose: () => void disposed.push(n),
+  });
+  const disposed: number[] = [];
+  const keep = async (): Promise<boolean> => true;
+  const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 5));
+
+  test("the oldest kept go first until the rest fit, and one over the cap is never kept", async () => {
+    disposed.length = 0;
+    const co = sharedCheckout(big(40), { keepMaxBytes: 100 });
+    (await co(run("r1", SHA_A), repo, { keep })).dispose?.();
+    await settle();
+    (await co(run("r2", SHA_A), repo, { keep })).dispose?.();
+    await settle();
+    expect(disposed).toHaveLength(0);
+    (await co(run("r3", SHA_A), repo, { keep })).dispose?.();
+    await settle();
+    // 120 > 100: the oldest (r1) goes
+    expect(disposed).toHaveLength(1);
+    co.close();
+    await settle();
+    disposed.length = 0;
+    const one = sharedCheckout(big(200), { keepMaxBytes: 100 });
+    (await one(run("r9", SHA_A), repo, { keep })).dispose?.();
+    await settle();
+    expect(disposed).toEqual([200]);
+    one.close();
+  });
+
+  test("the sweep drops a kept checkout whose run ended elsewhere, and keeps one with jobs left", async () => {
+    const c = counting();
+    c.release();
+    const co = sharedCheckout(c.fn, { keepMax: 4, sweepMs: 10 });
+    const settle = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+    let more = true;
+    (await co(run("r1", SHA_A), repo, { keep: async () => more })).dispose?.();
+    await settle(40);
+    expect(c.disposed()).toBe(0); // jobs left: kept
+    more = false; // cancelled by another process: no hook fired here
+    await settle(40);
+    expect(c.disposed()).toBe(1);
     co.close();
   });
 });

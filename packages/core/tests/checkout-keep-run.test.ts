@@ -13,7 +13,7 @@ import {
   openDatabase,
   type Scope,
 } from "../src/db";
-import { getRun } from "../src/db/repos";
+import { cancelRunJobs, getRun, onRunTerminal } from "../src/db/repos";
 import { laterJobsPending, sharedCheckout } from "../src/scheduler/act-runner";
 import { Scheduler } from "../src/scheduler";
 import { DrainState } from "../src/scheduler/drain";
@@ -99,5 +99,32 @@ describe("a run that ends", () => {
     expect((await getRun(db, scope, run.id))?.status).toBe("failure");
     expect(disposed).toBe(1);
     co.close();
+  });
+});
+
+describe("any terminal transition frees the kept checkout (#859)", () => {
+  test("cancelling a run whose jobs are all queued drops it right after", async () => {
+    const run = await newRun();
+    await newJob(run.id, "a");
+    await newJob(run.id, "b");
+    let disposed = 0;
+    const co = sharedCheckout(async () => ({
+      tarball: new Uint8Array(),
+      readFile: () => undefined,
+      dispose: () => void disposed++,
+    }));
+    const off = onRunTerminal((id) => co.forgetRun(id));
+    try {
+      (await co(run, { owner: "acme", repo: "web" }, { keep: async () => true })).dispose?.();
+      await Bun.sleep(5);
+      expect(disposed).toBe(0);
+      await cancelRunJobs(db, scope, run.id);
+      await Bun.sleep(5);
+      expect((await getRun(db, scope, run.id))?.status).toBe("cancelled");
+      expect(disposed).toBe(1);
+    } finally {
+      off();
+      co.close();
+    }
   });
 });
