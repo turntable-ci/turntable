@@ -209,6 +209,21 @@ function labelSet(pr: PullRequest): { names: string[]; key: string } {
   return { names, key };
 }
 
+/**
+ * A bounded form of a label set for the rolling marker: `poll_seen.event` is in a primary key, so
+ * raw names could overflow a Postgres btree row. 8 hex chars per label, at most 150 labels.
+ */
+function labelHashes(names: string[]): string[] {
+  return names
+    .map((n) => createHash("sha256").update(n).digest("hex").slice(0, 8))
+    .sort()
+    .slice(0, 150);
+}
+
+/** Whether a workflow's text reads the PR's labels (the trigger then ignores `types` for a label change). */
+const readsLabels = (yaml: string): boolean =>
+  /github\.event\.(pull_request\.labels|label)\b/.test(yaml);
+
 const labelKeyMarker = (cfg: PollRepoConfig, pr: PullRequest, key: string) => ({
   repo: cfg.repo,
   workflowPath: cfg.workflow,
@@ -237,7 +252,7 @@ async function markLabelState(
     sha: pr.headSha,
   };
   const old = await pollMarkerEvent(deps.db, scope, { ...cur, prefix: LABELS_CURRENT });
-  const event = `${LABELS_CURRENT}${JSON.stringify(names)}`;
+  const event = `${LABELS_CURRENT}${labelHashes(names).join(",")}`;
   if (old === event) return;
   if (old !== undefined) await clearPollMarker(deps.db, scope, { ...cur, event: old });
   await markPollSkipped(deps.db, scope, { ...cur, event, now });
@@ -276,7 +291,11 @@ async function prHandled(
   }
   if (cfg.prMode !== "allowlist") return { seen: true };
   const { names, key } = labelSet(pr);
-  if (await pollSeen(deps.db, scope, labelKeyMarker(cfg, pr, key))) return { seen: true };
+  if (await pollSeen(deps.db, scope, labelKeyMarker(cfg, pr, key))) {
+    // Keep the rolling baseline on the set now shown, so the next change is diffed against it.
+    await markLabelState(deps, cfg, scope, pr, now);
+    return { seen: true };
+  }
   const prev = await pollMarkerEvent(deps.db, scope, {
     repo: cfg.repo,
     workflowPath: cfg.workflow,
@@ -288,14 +307,8 @@ async function prHandled(
     await markLabelState(deps, cfg, scope, pr, now);
     return { seen: true };
   }
-  let before: string[] = [];
-  try {
-    const parsed: unknown = JSON.parse(prev.slice(LABELS_CURRENT.length));
-    if (Array.isArray(parsed)) before = parsed.filter((x): x is string => typeof x === "string");
-  } catch {
-    // an unreadable marker counts as an empty set
-  }
-  const action = names.some((n) => !before.includes(n)) ? "labeled" : "unlabeled";
+  const before = prev.slice(LABELS_CURRENT.length).split(",");
+  const action = labelHashes(names).some((h) => !before.includes(h)) ? "labeled" : "unlabeled";
   return { seen: false, action, labelKey: key };
 }
 
@@ -1564,17 +1577,30 @@ async function pollRepoInner(
       const localFiles = /uses:\s*['"]?\.\.?\//.test(yaml)
         ? await fetchLocalActions(deps.github, repo, c.sha, yaml)
         : new Map<string, string>();
-      wp = planWorkflow(yaml, event, {
-        readFile: (p) => {
-          assertRepoRelative(p);
-          return localFiles.get(p);
-        },
-        github: githubExtra,
-        vars: cfg.vars ?? {},
-        ...(cfg.splits ? { splits: cfg.splits } : {}),
-        ...(shardFiles ? { shardChangedFiles: shardFiles } : {}),
-        ...(changedSource ? { changedSource } : {}),
-      });
+      const planWith = (ev: WorkflowEvent) =>
+        planWorkflow(yaml, ev, {
+          readFile: (p) => {
+            assertRepoRelative(p);
+            return localFiles.get(p);
+          },
+          github: githubExtra,
+          vars: cfg.vars ?? {},
+          ...(cfg.splits ? { splits: cfg.splits } : {}),
+          ...(shardFiles ? { shardChangedFiles: shardFiles } : {}),
+          ...(changedSource ? { changedSource } : {}),
+        });
+      wp = planWith(event);
+      // A workflow whose jobs read the labels runs on a label change even when `types` omits
+      // labeled/unlabeled (#838); branch and path filters still apply.
+      if (
+        !wp.trigger.matched &&
+        (c.action === "labeled" || c.action === "unlabeled") &&
+        wp.trigger.reason.startsWith("activity type") &&
+        readsLabels(yaml)
+      ) {
+        const { action: _action, ...noAction } = event;
+        wp = planWith(noAction);
+      }
     } catch (err) {
       const reason = `plan rejected: ${err instanceof Error ? err.message : String(err)}`;
       await markPollSkipped(deps.db, scope, { ...key, now });

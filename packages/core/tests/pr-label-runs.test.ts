@@ -17,12 +17,12 @@ const wf = (types: string) =>
 const DEFAULT = "opened, synchronize, reopened";
 const WITH_LABELS = "opened, synchronize, reopened, labeled, unlabeled";
 
-async function setup(types: string, extra: Record<string, unknown> = {}) {
+async function setup(types: string, extra: Record<string, unknown> = {}, yaml: string = wf(types)) {
   const db = openDatabase(":memory:");
   opened.push(db);
   const scope = (await ensureLocalTenant(db)) as Required<Scope>;
   const gh = makeGithub();
-  gh.state.files.set("*", wf(types));
+  gh.state.files.set("*", yaml);
   const cfg = pollConfigSchema.parse({
     allowUnauthenticated: true,
     repos: [
@@ -118,4 +118,42 @@ test("a new head runs as before, and a label change counts under maxRunsPerHour"
   const r = await t.poll();
   expect(await t.prRuns()).toHaveLength(2);
   expect(r.refused.some((x) => x.reason.includes("hourly run cap"))).toBe(true);
+});
+
+test("toggling back keeps the baseline: [x,y] -> [x] -> [x,y] -> [y] is unlabeled", async () => {
+  const t = await setup("opened, synchronize, reopened, unlabeled");
+  t.labels(["x", "y"]);
+  await t.poll();
+  t.labels(["x"]);
+  await t.poll();
+  t.labels(["x", "y"]); // already ran: no run, baseline moves
+  await t.poll();
+  t.labels(["y"]);
+  await t.poll();
+  const runs = await t.prRuns();
+  expect(runs).toHaveLength(3);
+  expect(actions(runs as never).filter((a) => a === "unlabeled")).toHaveLength(2);
+});
+
+test("a very large label set does not break the marker", async () => {
+  const t = await setup(WITH_LABELS);
+  const big = (n: number) => Array.from({ length: n }, (_, i) => `label-${i}-${"z".repeat(40)}`);
+  t.labels(big(100));
+  await t.poll();
+  t.labels(big(99));
+  await t.poll();
+  expect(await t.prRuns()).toHaveLength(2);
+});
+
+test("a workflow whose jobs read the labels runs on a label change without labeled in types", async () => {
+  const yaml = wf(DEFAULT).replace(
+    "- run: echo hi",
+    "- if: contains(github.event.pull_request.labels.*.name, 'ci:full')\n        run: echo hi",
+  );
+  const t = await setup(DEFAULT, {}, yaml);
+  t.labels([]);
+  await t.poll();
+  t.labels(["ci:full"]);
+  await t.poll();
+  expect(await t.prRuns()).toHaveLength(2);
 });
