@@ -14,6 +14,7 @@ import {
   type Scope,
 } from "../src/db";
 import {
+  PREEMPTED,
   REPLACED_BY_PENDING_RUN,
   REPLACED_BY_PR_PUSH,
   SUPERSEDED_BY_RUN,
@@ -122,10 +123,9 @@ test("a cancel with the stored superseded reason does not use the rerun cap", as
 });
 
 test("automatic retries and preempted attempts do not use the rerun budgets", async () => {
-  // Attempts without a rerun reason: infra retries and a preempted (superseded) one.
+  // Attempts without a rerun reason: infra retries and a real preempted one.
   for (let i = 1; i < 10; i++) {
-    if (i === 3)
-      await end("cancelled", supersededReason("all", { id: "run_x", concurrencyGroup: "g" }));
+    if (i === 3) await end("cancelled", PREEMPTED);
     else await end("infra_error");
     await createAttempt(db, scope, { jobId, provider: "fake" });
   }
@@ -138,27 +138,42 @@ test("automatic retries and preempted attempts do not use the rerun budgets", as
   await expect(rerun()).rejects.toThrow(/already rerun 2 times/);
 });
 
-test("other runs on the same commit do not use this job's rerun budgets", async () => {
-  for (const wf of ["a.yml", "b.yml", "c.yml", "d.yml", "e.yml"]) {
-    const r = await createRun(db, scope, {
-      workflowPath: wf,
-      event: "push",
-      ref: "main",
-      sha: "a".repeat(40),
-    });
-    const j = (await createJob(db, scope, {
-      runId: r.id,
-      jobKey: "build",
-      name: "build",
-      needs: [],
-    }))!;
-    await createAttempt(db, scope, { jobId: j.id, provider: "fake" });
-  }
+test("reruns of the same job key in other runs on the commit share the budgets", async () => {
+  const other = await createRun(db, scope, {
+    workflowPath: "b.yml",
+    event: "push",
+    ref: "main",
+    sha: "a".repeat(40),
+  });
+  const otherJob = (await createJob(db, scope, {
+    runId: other.id,
+    jobKey: "build",
+    name: "build",
+    needs: [],
+  }))!;
+  await createAttempt(db, scope, { jobId: otherJob.id, provider: "fake" });
+  const endOther = async (state: string) => {
+    const latest = (await listAttempts(db, scope, otherJob.id)).at(-1)!;
+    await db.orm
+      .update(schema.jobAttempts)
+      .set({ state } as never)
+      .where(eq(schema.jobAttempts.id, latest.id));
+    await db.orm
+      .update(schema.jobs)
+      .set({ state } as never)
+      .where(eq(schema.jobs.id, otherJob.id));
+  };
+  const rerunOther = () =>
+    rerunJobs(db, scope, { runId: other.id, jobs: ["build"], reason: "again" });
+  // Two job-outcome reruns in the other run spend this run's job-outcome budget.
+  await endOther("failure");
+  await rerunOther();
+  await endOther("failure");
+  await rerunOther();
+  await end("failure");
+  await expect(rerun()).rejects.toThrow(/already rerun 2 times/);
+  // The infra budget is separate and still has its 5 reruns here.
   await end("infra_error");
   await rerun();
-  await end("infra_error");
-  await rerun();
-  await end("infra_error");
-  await rerun(); // a third rerun still works: 7 rows on the sha, 3 attempts of this job
-  expect((await listAttempts(db, scope, jobId)).length).toBe(4);
+  expect((await listAttempts(db, scope, jobId)).length).toBe(2);
 });

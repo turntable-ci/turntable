@@ -68,9 +68,9 @@ export function isSupersededOrDrained(errorClass: string | null): boolean {
 
 /**
  * An attempt is infra-caused when it ended in `infra_error`, was cancelled because its run was
- * superseded or drained, or it never started (skipped or
- * cancelled) because a dependency ended in `infra_error`. Neither is the user's fault, so a rerun
- * that replaces one uses the infra budget.
+ * superseded or drained, or never started (skipped or cancelled) because a dependency ended in
+ * `infra_error`. None of these is the user's fault, so a rerun that replaces one uses the infra
+ * budget instead of the job-outcome budget.
  */
 export function isInfraCaused(a: {
   state: string;
@@ -88,7 +88,8 @@ export function isInfraCaused(a: {
 
 /**
  * A rerun counts against the infra budget when the attempt it replaced was infra-caused (the
- * instance's fault), and against the user budget otherwise.
+ * instance's fault), and against the user budget otherwise. Counts cover every run on the commit
+ * (or the run itself when it has no sha) for the same job key, so reruns in other runs share them.
  */
 async function rerunsUsed(db: Db, scope: Scope, run: Run, jobKey: string): Promise<RerunCounts> {
   const rows = await db.orm
