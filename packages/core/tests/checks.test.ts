@@ -236,7 +236,7 @@ describe("reporter", () => {
       jobId: first.job.id,
       provider: "fake",
     }))!;
-    await setAttemptCheckRunId(world.db, world.scope, next.id, checkId!);
+    await setAttemptCheckRunId(world.db, world.scope, next.id, checkId!, "live");
     const retry: Claim = { ...first, attempt: next };
     rep.started(retry);
     await rep.idle();

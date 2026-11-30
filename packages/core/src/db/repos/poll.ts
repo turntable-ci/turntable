@@ -6,6 +6,7 @@ import {
   eq,
   gte,
   inArray,
+  isNotNull,
   isNull,
   like,
   lt,
@@ -512,10 +513,25 @@ async function markChecksBackfill(
         .set({
           checkDismissedAt: null,
           checkDismissedReason: BACKFILL_MARKER,
-          ...(forgetIds ? { checkRunId: null } : {}),
         })
         .where(and(eq(s.jobAttempts.projectId, scope.projectId), inArray(s.jobAttempts.id, ids))),
     );
+    // Forget the old check ids, except a check still queued: its sweep closes it (as cancelled,
+    // under the old mode's name) and forgets it then, so it never stays queued on the forge.
+    if (forgetIds) {
+      await h.run((x) =>
+        x.orm
+          .update(s.jobAttempts)
+          .set({ checkRunId: null, checkQueuedAt: null, checkQueuedMode: null })
+          .where(
+            and(
+              eq(s.jobAttempts.projectId, scope.projectId),
+              inArray(s.jobAttempts.id, ids),
+              isNull(s.jobAttempts.checkQueuedAt),
+            ),
+          ),
+      );
+    }
   }
   if (forgetIds) {
     for (let i = 0; i < skipped.length; i += 200) {
@@ -523,8 +539,20 @@ async function markChecksBackfill(
       await h.run((x) =>
         x.orm
           .update(s.jobAttempts)
-          .set({ checkRunId: null, skipCheckClaimedAt: null, checkDismissedAt: null })
-          .where(and(eq(s.jobAttempts.projectId, scope.projectId), inArray(s.jobAttempts.id, ids))),
+          .set({
+            checkRunId: null,
+            checkQueuedAt: null,
+            checkQueuedMode: null,
+            skipCheckClaimedAt: null,
+            checkDismissedAt: null,
+          })
+          .where(
+            and(
+              eq(s.jobAttempts.projectId, scope.projectId),
+              inArray(s.jobAttempts.id, ids),
+              isNull(s.jobAttempts.checkQueuedAt),
+            ),
+          ),
       );
     }
   }
@@ -642,6 +670,22 @@ export function getAttemptCheckRunId(
   });
 }
 
+/** The check run stored on an attempt with the mode it was posted under (null: stored before modes). */
+export function getAttemptCheckRun(
+  db: Db,
+  scope: Scope,
+  attemptId: string,
+): Promise<{ id: string; mode: string | null } | null> {
+  return db.run(async (h) => {
+    const [row] = await h.orm
+      .select({ id: s.jobAttempts.checkRunId, mode: s.jobAttempts.checkQueuedMode })
+      .from(s.jobAttempts)
+      .where(scoped(scope, ATTEMPT_SCOPE, eq(s.jobAttempts.id, attemptId)))
+      .limit(1);
+    return row?.id != null ? { id: row.id, mode: row.mode } : null;
+  });
+}
+
 /**
  * Attempts that ended `skipped` without ever starting (the scheduler resolved the job: a false
  * `if:`, a failed need, every shard path-skipped) and have no forge check yet and were not dismissed, newest first, across
@@ -663,7 +707,11 @@ export function listUnreportedSkips(
           eq(s.jobAttempts.state, "skipped"),
           isNull(s.jobAttempts.startedAt),
           isNull(s.jobAttempts.checkRunId),
-          isNull(s.jobAttempts.checkDismissedAt),
+          // A dismissal made while the job waited (#733) does not hide its skipped check.
+          or(
+            isNull(s.jobAttempts.checkDismissedAt),
+            like(s.jobAttempts.checkDismissedReason, "queued:%"),
+          ),
           eq(s.runs.local, false),
           gte(s.jobAttempts.createdAt, opts.since),
         ),
@@ -717,14 +765,83 @@ export function isRunSuperseded(db: Db, run: Run): Promise<boolean> {
 }
 
 /**
+ * How a run was superseded: `same_sha` when a newer run of the same workflow exists on its commit
+ * (or the run that cancelled it is on that commit), `other_sha` when a concurrency group cancelled
+ * it from a run on another commit, `none` otherwise. The old commit can still be a PR head in the
+ * `other_sha` case, so its queued check must not pass a required check (#733).
+ */
+export async function supersedeKind(db: Db, run: Run): Promise<"none" | "same_sha" | "other_sha"> {
+  return db.run(async (h) => {
+    const [newer] = await h.orm
+      .select({ id: s.runs.id })
+      .from(s.runs)
+      .where(
+        and(
+          eq(s.runs.orgId, run.orgId),
+          eq(s.runs.projectId, run.projectId),
+          eq(s.runs.workflowPath, run.workflowPath),
+          sameRepoAs(run),
+          run.sha === null ? isNull(s.runs.sha) : eq(s.runs.sha, run.sha),
+          sql`${s.runs.id} > ${run.id}`,
+          eq(s.runs.local, false),
+        ),
+      )
+      .limit(1);
+    if (newer) return "same_sha";
+    const cuts = await h.orm
+      .select({ errorClass: s.jobAttempts.errorClass })
+      .from(s.jobAttempts)
+      .innerJoin(s.jobs, eq(s.jobs.id, s.jobAttempts.jobId))
+      .where(
+        and(
+          eq(s.jobs.runId, run.id),
+          eq(s.jobAttempts.state, "cancelled"),
+          or(
+            like(s.jobAttempts.errorClass, `${SUPERSEDED_BY_RUN}%`),
+            like(s.jobAttempts.errorClass, `${REPLACED_BY_PENDING_RUN}%`),
+          ),
+        ),
+      );
+    if (cuts.length === 0) return "none";
+    for (const c of cuts) {
+      const head = [SUPERSEDED_BY_RUN, REPLACED_BY_PENDING_RUN].find((x) =>
+        c.errorClass?.startsWith(x),
+      );
+      const byId = head ? c.errorClass?.slice(head.length).trim().split(" ")[0] : undefined;
+      if (!byId) continue;
+      const [by] = await h.orm
+        .select({ sha: s.runs.sha })
+        .from(s.runs)
+        .where(
+          and(
+            eq(s.runs.id, byId),
+            eq(s.runs.orgId, run.orgId),
+            eq(s.runs.projectId, run.projectId),
+          ),
+        )
+        .limit(1);
+      if (by && (by.sha ?? null) === (run.sha ?? null)) return "same_sha";
+    }
+    return "other_sha";
+  });
+}
+
+/**
  * The jobs of NEWER runs of the same repo and sha (any workflow) that already hold a check run
  * (#648). A check for a (sha, name) one of them holds must not be created by an older run: GitHub
  * shows the most recently created check run per name.
  */
-export function listNewerCheckedJobs(db: Db, run: Run): Promise<{ job: Job; run: Run }[]> {
+export function listNewerCheckedJobs(
+  db: Db,
+  run: Run,
+): Promise<{ job: Job; run: Run; checkMode: string | null }[]> {
   return db.run((h) =>
     h.orm
-      .selectDistinct({ job: s.jobs, run: s.runs })
+      .select({
+        job: s.jobs,
+        run: s.runs,
+        queuedMode: s.jobAttempts.checkQueuedMode,
+      })
       .from(s.jobAttempts)
       .innerJoin(s.jobs, eq(s.jobs.id, s.jobAttempts.jobId))
       .innerJoin(s.runs, eq(s.runs.id, s.jobs.runId))
@@ -737,6 +854,13 @@ export function listNewerCheckedJobs(db: Db, run: Run): Promise<{ job: Job; run:
           sql`${s.runs.id} > ${run.id}`,
           sql`${s.jobAttempts.checkRunId} is not null`,
         ),
+      )
+      .then((rows) =>
+        rows.map((r) => ({
+          job: r.job,
+          run: r.run,
+          checkMode: r.queuedMode,
+        })),
       ),
   );
 }
@@ -833,11 +957,14 @@ export function setAttemptCheckRunId(
   scope: Scope,
   attemptId: string,
   checkRunId: string,
+  mode: string | null,
 ): Promise<void> {
+  // The mode is kept on every stored id, not only queued ones: a superseded run's check is covered
+  // only by a newer holder whose check provably carries the same mode's name.
   return db.run(async (h) => {
     await h.orm
       .update(s.jobAttempts)
-      .set({ checkRunId })
+      .set({ checkRunId, checkQueuedMode: mode })
       .where(
         scoped(
           scope,
@@ -846,6 +973,140 @@ export function setAttemptCheckRunId(
         ),
       );
   });
+}
+
+const ATTEMPT_SCOPE = { orgId: s.jobAttempts.orgId, projectId: s.jobAttempts.projectId };
+
+/**
+ * Records a check posted as `queued` (#733): its id, when, and the mode whose name it carries, so
+ * a sweep can close it later and a mode flip never reuses a check under the wrong name.
+ */
+export function setAttemptCheckQueued(
+  db: Db,
+  scope: Scope,
+  attemptId: string,
+  checkRunId: string,
+  now: number,
+  mode: string,
+): Promise<void> {
+  return db.run(async (h) => {
+    await h.orm
+      .update(s.jobAttempts)
+      .set({ checkRunId, checkQueuedAt: now, checkQueuedMode: mode })
+      .where(scoped(scope, ATTEMPT_SCOPE, eq(s.jobAttempts.id, attemptId)));
+  });
+}
+
+/** The check no longer waits (it is running or completed): forget the queued mark, keep its mode. */
+export function clearAttemptCheckQueued(db: Db, scope: Scope, attemptIds: string[]): Promise<void> {
+  return db.run(async (h) => {
+    if (attemptIds.length === 0) return;
+    await h.orm
+      .update(s.jobAttempts)
+      .set({ checkQueuedAt: null })
+      .where(scoped(scope, ATTEMPT_SCOPE, inArray(s.jobAttempts.id, attemptIds)));
+  });
+}
+
+/** Forgets a queued check an attempt cannot reuse (its mode changed): the next post makes a new one. */
+export function forgetAttemptQueuedCheck(
+  db: Db,
+  scope: Scope,
+  attemptIds: string[],
+): Promise<void> {
+  return db.run(async (h) => {
+    if (attemptIds.length === 0) return;
+    await h.orm
+      .update(s.jobAttempts)
+      .set({ checkRunId: null, checkQueuedAt: null, checkQueuedMode: null })
+      .where(scoped(scope, ATTEMPT_SCOPE, inArray(s.jobAttempts.id, attemptIds)));
+  });
+}
+
+/** The queued mark of an attempt's check: when it was posted and under which mode, or null. */
+export function getAttemptCheckQueued(
+  db: Db,
+  scope: Scope,
+  attemptId: string,
+): Promise<{ at: number; mode: string | null } | null> {
+  return db.run(async (h) => {
+    const [row] = await h.orm
+      .select({
+        at: s.jobAttempts.checkQueuedAt,
+        id: s.jobAttempts.checkRunId,
+        mode: s.jobAttempts.checkQueuedMode,
+      })
+      .from(s.jobAttempts)
+      .where(scoped(scope, ATTEMPT_SCOPE, eq(s.jobAttempts.id, attemptId)))
+      .limit(1);
+    return row?.at != null && row.id !== null ? { at: row.at, mode: row.mode } : null;
+  });
+}
+
+/**
+ * Attempts still waiting for a sandbox that have no check yet (#733): a `queued` check is posted
+ * for each. Not local runs, not dismissed, and within the window (a check on an old commit is moot).
+ */
+export function listAttemptsNeedingQueuedCheck(
+  db: Db,
+  opts: { since: number; limit: number },
+): Promise<{ attempt: JobAttempt; job: Job; run: Run }[]> {
+  return db.run((h) =>
+    h.orm
+      .select({ attempt: s.jobAttempts, job: s.jobs, run: s.runs })
+      .from(s.jobAttempts)
+      .innerJoin(s.jobs, eq(s.jobs.id, s.jobAttempts.jobId))
+      .innerJoin(s.runs, eq(s.runs.id, s.jobs.runId))
+      .where(
+        and(
+          eq(s.jobAttempts.state, "queued"),
+          isNull(s.jobAttempts.checkRunId),
+          isNull(s.jobAttempts.checkQueuedAt),
+          isNull(s.jobAttempts.checkDismissedAt),
+          eq(s.runs.local, false),
+          gte(s.jobAttempts.createdAt, opts.since),
+          // A dynamic matrix placeholder is renamed when it expands (#797): its legs get their own
+          // checks, so a queued one under the template name would never be completed.
+          sql`(${s.jobs.planned} IS NULL OR ${s.jobs.planned} NOT LIKE '%"dynamicMatrix"%')`,
+        ),
+      )
+      .orderBy(desc(s.jobAttempts.id))
+      .limit(opts.limit),
+  );
+}
+
+/**
+ * Attempts whose queued check is still pending although the attempt is no longer queued or
+ * running (it was skipped or cancelled without ever starting, or superseded): a sweep completes
+ * the check. An attempt that ran clears its mark through the event path.
+ */
+export function listSettledQueuedChecks(
+  db: Db,
+  opts: { since: number; limit: number },
+): Promise<{ attempt: JobAttempt; job: Job; run: Run }[]> {
+  return db.run((h) =>
+    h.orm
+      .select({ attempt: s.jobAttempts, job: s.jobs, run: s.runs })
+      .from(s.jobAttempts)
+      .innerJoin(s.jobs, eq(s.jobs.id, s.jobAttempts.jobId))
+      .innerJoin(s.runs, eq(s.runs.id, s.jobs.runId))
+      .where(
+        and(
+          isNotNull(s.jobAttempts.checkQueuedAt),
+          isNotNull(s.jobAttempts.checkRunId),
+          inArray(s.jobAttempts.state, [
+            "success",
+            "failure",
+            "infra_error",
+            "cancelled",
+            "skipped",
+          ]),
+          gte(s.jobAttempts.createdAt, opts.since),
+        ),
+      )
+      .orderBy(desc(s.jobAttempts.id))
+      .limit(opts.limit),
+  );
 }
 
 export function setProjectEgress(db: Db, scope: Scope, egress: EgressMode): Promise<void> {
