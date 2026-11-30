@@ -328,6 +328,13 @@ export type IngestDeps = {
   overCap?: Set<string>;
   /** Tag facts kept between polls by the long-lived poller. A poll with none keeps its own. */
   tagCaches?: TagCaches;
+  /** Protected-branch verdicts (key: repo, branch, sha; value: expiry ms) kept between polls. */
+  protectedVerdicts?: Map<string, number>;
+  /**
+   * Called with the running attempts a poll cancelled when the poll then throws (a rate limit), so
+   * their sandboxes are still destroyed. A normal return carries them in `result.superseded`.
+   */
+  onSuperseded?: (running: Superseded["running"]) => void;
   /**
    * How the poll's client authenticates. An `anonymous` poll (60 requests per hour) skips the
    * closed-PR check, whose per-PR reads would starve ingest. Left unset by direct callers.
@@ -646,6 +653,10 @@ async function queueCandidates(
 
 /** Most UNSEEN branch heads one poll turns into candidates for `pushBranches`. Seen ones are free. */
 const MAX_UNSEEN_PUSH_BRANCHES_PER_POLL = 20;
+/** Most forge calls (branchProtected, commitInfo) one poll spends on `pushBranches` heads. */
+const MAX_PUSH_BRANCH_REQUESTS_PER_POLL = 40;
+/** How long a protected verdict for one (branch, sha) is trusted. */
+const PROTECTED_VERDICT_TTL_MS = 300_000;
 
 /**
  * The live branches `pushBranches` covers: each glob's literal prefix is listed (matching refs),
@@ -690,6 +701,10 @@ async function pushBranchCandidates(
 ): Promise<void> {
   const repo = cfg.repo;
   let unseen = 0;
+  let added = 0;
+  let requests = 0;
+  const verdicts = (deps.protectedVerdicts ??= new Map());
+  const nowMs = (deps.now ?? Date.now)();
   for (const b of heads) {
     const name = b.ref.slice("refs/heads/".length);
     const seen = {
@@ -710,7 +725,6 @@ async function pushBranchCandidates(
     }
     if (await pollSeen(deps.db, scope, seen)) continue;
     if (unseen >= MAX_UNSEEN_PUSH_BRANCHES_PER_POLL) break;
-    unseen += 1;
     // The hourly cap first, so a capped poll makes no forge calls for the heads it cannot run.
     const used = await countPolledSince(
       deps.db,
@@ -719,14 +733,30 @@ async function pushBranchCandidates(
       cfg.workflow,
       (deps.now ?? Date.now)() - 3_600_000,
     );
-    if (used + out.length >= cfg.maxRunsPerHour) {
+    // Only the heads this function added count: `out` also holds candidates (the default branch
+    // head, pull requests) that may never be created. The main loop enforces the real cap.
+    if (used + added >= cfg.maxRunsPerHour) {
       result.refused.push({ what, reason: "hourly run cap reached" });
       break;
     }
-    if ((await deps.github.branchProtected(repo, name)) === true) {
+    // A protected verdict is kept per (branch, sha) so it is not asked again every poll.
+    const vkey = `${repo}\0${name}\0${b.sha}`;
+    const kept = verdicts.get(vkey);
+    if (kept !== undefined && kept > nowMs) {
       result.refused.push({ what, reason: "the forge reports this branch as protected" });
       continue;
     }
+    if (requests + 2 > MAX_PUSH_BRANCH_REQUESTS_PER_POLL) break;
+    requests += 1;
+    if ((await deps.github.branchProtected(repo, name)) === true) {
+      verdicts.set(vkey, nowMs + PROTECTED_VERDICT_TTL_MS);
+      result.refused.push({ what, reason: "the forge reports this branch as protected" });
+      continue;
+    }
+    // Only a branch that can become a run uses an unseen slot; a protected one never does.
+    unseen += 1;
+    requests += 1;
+    added += 1;
     const info = await deps.github.commitInfo(repo, b.sha);
     out.push({
       event: "push",
@@ -1298,7 +1328,11 @@ export async function pollRepo(deps: IngestDeps, cfg: PollRepoConfig): Promise<I
     const heads = await pushBranchHeads(deps, cfg);
     await pushBranchCandidates(deps, cfg, scope, candidates, result, heads);
     await cancelDeletedBranchRuns(deps, cfg, scope, heads, result).catch((err) => {
-      if (err instanceof RateLimited) throw err;
+      if (err instanceof RateLimited) {
+        // The poll ends here, so hand over what was cancelled so far or the sandboxes leak.
+        if (result.superseded.length > 0) deps.onSuperseded?.(result.superseded.splice(0));
+        throw err;
+      }
       log(`poll ${repo}: deleted-branch cancel failed: ${String(err)}`);
     });
   }

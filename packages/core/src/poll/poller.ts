@@ -122,6 +122,7 @@ export class Poller {
   readonly #mintWarned = new Map<string, number>();
   readonly #anonCancelNoted = new Set<string>();
   readonly #tagCaches = newTagCaches();
+  readonly #protectedVerdicts = new Map<string, number>();
   readonly #busy = new Set<string>();
   readonly #again = new Set<string>();
   readonly #lastStart = new Map<string, number>();
@@ -743,6 +744,8 @@ export class Poller {
             provider: this.#o.config.provider,
             overCap: this.#overCap,
             tagCaches: this.#tagCaches,
+            protectedVerdicts: this.#protectedVerdicts,
+            ...(this.#o.onSuperseded ? { onSuperseded: this.#o.onSuperseded } : {}),
             authMode: mode,
             notices: this.#noticesFor(entry),
             ...(this.#o.now ? { now: this.#o.now } : {}),
