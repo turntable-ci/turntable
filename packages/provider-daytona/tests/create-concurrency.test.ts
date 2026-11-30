@@ -316,4 +316,31 @@ describe("create concurrency", () => {
     expect(err.message).toContain("kept going stale");
     expect(internals.waitSince.has(7)).toBe(true);
   });
+
+  test("parallel creates with a usage that shows only one of them do not free the others' room", async () => {
+    primed();
+    mock.usage.rows = [row(0)];
+    const posts: number[] = [];
+    const f = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      if (init?.method === "POST" && String(input).endsWith("/api/sandbox")) {
+        posts.push(Date.now());
+        // From the first POST on, the usage lags: it shows one sandbox of 2 vCPU, never more.
+        mock.usage.rows = [row(2)];
+      }
+      return fetch(input, init);
+    }) as typeof fetch;
+    const p = make({
+      fetch: f,
+      pollMs: 100,
+      sleep: (ms) => Bun.sleep(Math.min(ms, 20)),
+      ownerCiPreflight: { cpuLimit: 6 },
+      capacityWaitMs: 10_000,
+    });
+    await Promise.all([p.create(spec("a", 2)), p.create(spec("b", 2)), p.create(spec("c", 2))]);
+    const last3 = Math.max(...posts);
+    await p.create(spec("d", 2));
+    expect(posts).toHaveLength(4);
+    // d waits for the grace of the others instead of being admitted at 8 vCPU against 6.
+    expect(posts[3]! - last3).toBeGreaterThanOrEqual(150);
+  });
 });

@@ -977,7 +977,12 @@ export class DaytonaProvider implements Provider {
         const barred = this.olderStarved(ticket);
         if (!stale && ownTotal < this.maxLive && foreign < foreignAt && roomOk && !barred) {
           this.reservations.set(ticket, need);
-          this.baselines.set(ticket, this.lastUsage?.cpu);
+          // Reservations held by parallel creates may not show in that reading either: their CPU
+          // is part of what the usage must reach before this sandbox can count as seen.
+          this.baselines.set(
+            ticket,
+            this.lastUsage === undefined ? undefined : this.lastUsage.cpu + held.cpu,
+          );
           return;
         }
         this.blocked.set(ticket, since);
