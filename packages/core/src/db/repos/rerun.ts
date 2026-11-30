@@ -29,16 +29,6 @@ export const MAX_RERUNS_PER_JOB_PER_SHA = 2;
  */
 export const MAX_INFRA_RERUNS_PER_JOB_PER_SHA = 5;
 
-/**
- * Hard backstop on one job's attempts: its first attempt plus its manual reruns (attempts with a
- * rerun reason). Automatic infra retries, drain requeues and preempted attempts carry no rerun
- * reason and are not counted, so they can never use up a customer's reruns. The value is the first
- * attempt plus both budgets (1 + 2 + 5 = 8): a lower one would cut the infra budget short once a
- * user rerun had been spent.
- */
-export const MAX_ATTEMPTS_PER_JOB_PER_SHA =
-  1 + MAX_RERUNS_PER_JOB_PER_SHA + MAX_INFRA_RERUNS_PER_JOB_PER_SHA;
-
 export class RerunError extends Error {
   readonly code:
     "unknown_job" | "not_finished" | "never_ran" | "limit" | "nothing_to_rerun" | "conflict";
@@ -62,7 +52,7 @@ export type RerunResult = {
 };
 
 /** Reruns already made of a job key on this commit (or in this run when it has no sha). */
-type RerunCounts = { user: number; infra: number; attempts: number };
+type RerunCounts = { user: number; infra: number };
 
 /** A cancel the run's own newer sibling or a deploy drain caused, never the job's code. */
 export function isSupersededOrDrained(errorClass: string | null): boolean {
@@ -100,13 +90,7 @@ export function isInfraCaused(a: {
  * A rerun counts against the infra budget when the attempt it replaced was infra-caused (the
  * instance's fault), and against the user budget otherwise.
  */
-async function rerunsUsed(
-  db: Db,
-  scope: Scope,
-  run: Run,
-  job: { id: string; jobKey: string },
-): Promise<RerunCounts> {
-  const jobKey = job.jobKey;
+async function rerunsUsed(db: Db, scope: Scope, run: Run, jobKey: string): Promise<RerunCounts> {
   const rows = await db.orm
     .select({
       jobId: s.jobAttempts.jobId,
@@ -129,14 +113,7 @@ async function rerunsUsed(
     );
   const prev = new Map<string, (typeof rows)[number]>();
   for (const r of rows) prev.set(`${r.jobId}:${r.attempt}`, r);
-  // The hard limit counts this job's own first attempt and manual reruns only: automatic retries,
-  // requeues and preempted attempts (no rerun reason) and other runs' jobs spend neither budget.
-  const counts: RerunCounts = {
-    user: 0,
-    infra: 0,
-    attempts: rows.filter((r) => r.jobId === job.id && (r.attempt === 1 || r.rerunReason !== null))
-      .length,
-  };
+  const counts: RerunCounts = { user: 0, infra: 0 };
   for (const r of rows) {
     if (r.rerunReason === null) continue;
     const replaced = prev.get(`${r.jobId}:${r.attempt - 1}`);
@@ -219,7 +196,7 @@ export function rerunJobs(
     }
     const used = new Map<string, number>();
     for (const job of selected) {
-      const n = await rerunsUsed(h, scope, run, job);
+      const n = await rerunsUsed(h, scope, run, job.jobKey);
       const infra = isInfraCaused({
         state: job.state,
         errorClass: latestClass(job.id),
@@ -234,12 +211,6 @@ export function rerunJobs(
           infra
             ? `job ${job.jobKey} was already rerun ${n.infra} times after infra errors on this commit (infra limit ${MAX_INFRA_RERUNS_PER_JOB_PER_SHA}); ${left}`
             : `job ${job.jobKey} was already rerun ${n.user} times on this commit (limit ${MAX_RERUNS_PER_JOB_PER_SHA}); ${left}`,
-        );
-      }
-      if (n.attempts >= MAX_ATTEMPTS_PER_JOB_PER_SHA) {
-        throw new RerunError(
-          "limit",
-          `job ${job.jobKey} already has ${n.attempts} attempts on this commit (limit ${MAX_ATTEMPTS_PER_JOB_PER_SHA}, counting the first attempt and manual reruns)`,
         );
       }
       used.set(job.id, infra ? n.user : n.user + 1);

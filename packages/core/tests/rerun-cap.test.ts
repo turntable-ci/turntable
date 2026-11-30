@@ -19,7 +19,7 @@ import {
   SUPERSEDED_BY_RUN,
   supersededReason,
 } from "../src/db/repos/lease";
-import { isSupersededOrDrained, MAX_ATTEMPTS_PER_JOB_PER_SHA } from "../src/db/repos/rerun";
+import { isSupersededOrDrained } from "../src/db/repos/rerun";
 
 let db: Db;
 let scope: Required<Scope>;
@@ -92,23 +92,6 @@ test("a drain cut does not use the rerun cap", async () => {
   expect((await listAttempts(db, scope, jobId)).length).toBe(6);
 });
 
-test("the attempt cap equals the first attempt plus both budgets", async () => {
-  expect(MAX_ATTEMPTS_PER_JOB_PER_SHA).toBe(8);
-  for (let i = 0; i < 5; i++) {
-    await end("infra_error");
-    await rerun();
-  }
-  for (let i = 0; i < 2; i++) {
-    await end("failure");
-    await rerun();
-  }
-  expect((await listAttempts(db, scope, jobId)).length).toBe(MAX_ATTEMPTS_PER_JOB_PER_SHA);
-  await end("failure");
-  await expect(rerun()).rejects.toMatchObject({ code: "limit" });
-  await end("infra_error");
-  await expect(rerun()).rejects.toMatchObject({ code: "limit" });
-});
-
 test("isSupersededOrDrained matches reasons built by the writers", () => {
   const run = { id: "run_x", concurrencyGroup: "ci-main" };
   expect(isSupersededOrDrained(supersededReason("all", run))).toBe(true);
@@ -138,15 +121,15 @@ test("a cancel with the stored superseded reason does not use the rerun cap", as
   expect((await listAttempts(db, scope, jobId)).length).toBe(6);
 });
 
-test("automatic retries and preempted attempts do not count toward the hard limit", async () => {
+test("automatic retries and preempted attempts do not use the rerun budgets", async () => {
   // Attempts without a rerun reason: infra retries and a preempted (superseded) one.
-  for (let i = 1; i < MAX_ATTEMPTS_PER_JOB_PER_SHA + 2; i++) {
+  for (let i = 1; i < 10; i++) {
     if (i === 3)
       await end("cancelled", supersededReason("all", { id: "run_x", concurrencyGroup: "g" }));
     else await end("infra_error");
     await createAttempt(db, scope, { jobId, provider: "fake" });
   }
-  expect((await listAttempts(db, scope, jobId)).length).toBe(MAX_ATTEMPTS_PER_JOB_PER_SHA + 2);
+  expect((await listAttempts(db, scope, jobId)).length).toBe(10);
   await end("failure");
   await rerun(); // both budgets are unspent, so the rerun is allowed
   await end("failure");
@@ -155,7 +138,7 @@ test("automatic retries and preempted attempts do not count toward the hard limi
   await expect(rerun()).rejects.toThrow(/already rerun 2 times/);
 });
 
-test("other runs on the same commit do not use this job's attempt limit", async () => {
+test("other runs on the same commit do not use this job's rerun budgets", async () => {
   for (const wf of ["a.yml", "b.yml", "c.yml", "d.yml", "e.yml"]) {
     const r = await createRun(db, scope, {
       workflowPath: wf,
@@ -178,18 +161,4 @@ test("other runs on the same commit do not use this job's attempt limit", async 
   await end("infra_error");
   await rerun(); // a third rerun still works: 7 rows on the sha, 3 attempts of this job
   expect((await listAttempts(db, scope, jobId)).length).toBe(4);
-});
-
-test("the hard limit refuses past the attempt limit whatever the budgets say", async () => {
-  // Seed what the budgets alone cannot reach: manual reruns spent as user reruns beyond the user
-  // budget, then an infra_error whose own budget is untouched.
-  for (let i = 1; i < MAX_ATTEMPTS_PER_JOB_PER_SHA; i++) {
-    await end("failure");
-    await createAttempt(db, scope, { jobId, provider: "fake", rerunReason: "seeded" });
-  }
-  await end("infra_error");
-  expect((await listAttempts(db, scope, jobId)).length).toBe(MAX_ATTEMPTS_PER_JOB_PER_SHA);
-  await expect(rerun()).rejects.toThrow(
-    /already has 8 attempts on this commit \(limit 8, counting the first attempt and manual reruns\)/,
-  );
 });
