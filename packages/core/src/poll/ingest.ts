@@ -46,7 +46,13 @@ import {
   type PollRepoConfig,
 } from "./config";
 import { decideRun, type ForgePermission, needsApproval } from "../trust";
-import { type GithubClient, type PullRequest, RateLimited, type TagRuleset } from "./github";
+import {
+  type GithubClient,
+  type PullRequest,
+  RateLimited,
+  REF_NAME_RE,
+  type TagRuleset,
+} from "./github";
 import { patternProtected, protectingRulesets, type TagProtection } from "./tag-protection";
 import type { PollAuthMode } from "./status";
 import { releaseLabelApprovals } from "./label-approval";
@@ -638,14 +644,15 @@ async function queueCandidates(
   }
 }
 
-/** Most branch heads one poll turns into candidates for `pushBranches`. */
-const MAX_PUSH_BRANCHES_PER_POLL = 20;
+/** Most UNSEEN branch heads one poll turns into candidates for `pushBranches`. Seen ones are free. */
+const MAX_UNSEEN_PUSH_BRANCHES_PER_POLL = 20;
 
 /**
  * The live branches `pushBranches` covers: each glob's literal prefix is listed (matching refs),
  * then filtered by the glob and by the forbidden refs again, so a name can never reach a
- * protected or release ref even if the config check were bypassed. Newest listing order, at most
- * 20, each branch once.
+ * protected or release ref even if the config check were bypassed. Each branch once, in the
+ * listing's (alphabetical) order. The listing is not capped here: the cap counts only unseen heads
+ * (see `pushBranchCandidates`), so stale seen branches never crowd out a new one.
  */
 async function pushBranchHeads(
   deps: IngestDeps,
@@ -663,7 +670,7 @@ async function pushBranchHeads(
       found.set(b.ref, b.sha);
     }
   }
-  return [...found].slice(0, MAX_PUSH_BRANCHES_PER_POLL).map(([ref, sha]) => ({ ref, sha }));
+  return [...found].map(([ref, sha]) => ({ ref, sha }));
 }
 
 /**
@@ -682,6 +689,7 @@ async function pushBranchCandidates(
   heads: { ref: string; sha: string }[],
 ): Promise<void> {
   const repo = cfg.repo;
+  let unseen = 0;
   for (const b of heads) {
     const name = b.ref.slice("refs/heads/".length);
     const seen = {
@@ -690,8 +698,31 @@ async function pushBranchCandidates(
       event: `branch:${name}`,
       sha: b.sha,
     };
-    if (await pollSeen(deps.db, scope, seen)) continue;
     const what = `push ${b.sha.slice(0, 7)} ${name}`;
+    // Before the cap: a name this poller never looks up is never marked seen, so counting it would
+    // let a few such branches use the whole cap on every poll and starve real ones.
+    if (!REF_NAME_RE.test(name)) {
+      result.refused.push({
+        what,
+        reason: "branch name has characters this poller does not look up",
+      });
+      continue;
+    }
+    if (await pollSeen(deps.db, scope, seen)) continue;
+    if (unseen >= MAX_UNSEEN_PUSH_BRANCHES_PER_POLL) break;
+    unseen += 1;
+    // The hourly cap first, so a capped poll makes no forge calls for the heads it cannot run.
+    const used = await countPolledSince(
+      deps.db,
+      scope,
+      repo,
+      cfg.workflow,
+      (deps.now ?? Date.now)() - 3_600_000,
+    );
+    if (used + out.length >= cfg.maxRunsPerHour) {
+      result.refused.push({ what, reason: "hourly run cap reached" });
+      break;
+    }
     if ((await deps.github.branchProtected(repo, name)) === true) {
       result.refused.push({ what, reason: "the forge reports this branch as protected" });
       continue;
@@ -712,13 +743,16 @@ async function pushBranchCandidates(
 
 /**
  * Cancels the active runs of `pushBranches` branches that no longer exist. A branch is judged
- * gone only when its own ref lookup says so, never by missing from a capped listing. Audited.
+ * gone only when its own ref lookup says so, never by missing from a listing. A name the lookup
+ * refuses to ask about (see `REF_NAME_RE`) is unknown, never gone. Attempts that were running are
+ * added to `result.superseded` so the sandbox is destroyed. Audited.
  */
 async function cancelDeletedBranchRuns(
   deps: IngestDeps,
   cfg: PollRepoConfig,
   scope: Required<Scope>,
   live: { ref: string }[],
+  result: IngestResult,
 ): Promise<void> {
   const liveRefs = new Set(live.map((b) => b.ref));
   const forbidden = pushBranchForbidden(cfg);
@@ -727,9 +761,18 @@ async function cancelDeletedBranchRuns(
     if (liveRefs.has(ref) || !matchesPatterns(globs, ref) || matchesPatterns(forbidden, ref))
       continue;
     const name = ref.slice("refs/heads/".length);
+    if (!REF_NAME_RE.test(name)) {
+      result.refused.push({
+        what: `cancel ${name}`,
+        reason: "branch name has characters this poller does not look up; not cancelled",
+      });
+      continue;
+    }
     if ((await deps.github.refObject(cfg.repo, "heads", name)) !== undefined) continue;
     for (const runId of runIds) {
-      if (!(await cancelRunJobs(deps.db, scope, runId))) continue;
+      const res = await cancelRunJobs(deps.db, scope, runId);
+      if (!res) continue;
+      result.superseded.push(...res.running);
       await appendAudit(deps.db, scope, {
         principalKind: "system",
         principalId: "poller",
@@ -1022,9 +1065,13 @@ const MAX_CLOSED_PR_CHECKS = 20;
  * A PR is judged closed only by its own state from the forge, never by absence from the open
  * list. Audited as a system action. Best effort per PR: a failed look is retried next poll.
  */
-export async function cancelClosedPrRuns(deps: IngestDeps, cfg: PollRepoConfig): Promise<string[]> {
+export async function cancelClosedPrRuns(
+  deps: IngestDeps,
+  cfg: PollRepoConfig,
+): Promise<{ runIds: string[]; running: Superseded["running"] }> {
   const scope = await targetScope(deps.db, cfg);
   const cancelledRuns: string[] = [];
+  const running: Superseded["running"] = [];
   const active = await listActivePrRuns(deps.db, scope, cfg.repo);
   for (const pr of active.slice(0, MAX_CLOSED_PR_CHECKS)) {
     let state: "open" | "closed" | "unknown";
@@ -1039,6 +1086,7 @@ export async function cancelClosedPrRuns(deps: IngestDeps, cfg: PollRepoConfig):
       const res = await cancelRunJobs(deps.db, scope, runId);
       if (!res) continue;
       cancelledRuns.push(runId);
+      running.push(...res.running);
       await appendAudit(deps.db, scope, {
         principalKind: "system",
         principalId: "poller",
@@ -1054,7 +1102,7 @@ export async function cancelClosedPrRuns(deps: IngestDeps, cfg: PollRepoConfig):
       `poll ${cfg.repo}: cancelled ${cancelledRuns.length} run(s) of closed PRs`,
     );
   }
-  return cancelledRuns;
+  return { runIds: cancelledRuns, running };
 }
 
 export async function pollRepo(deps: IngestDeps, cfg: PollRepoConfig): Promise<IngestResult> {
@@ -1081,9 +1129,11 @@ export async function pollRepo(deps: IngestDeps, cfg: PollRepoConfig): Promise<I
   // Runs of pull requests that closed or merged since the last poll stop here, before new work.
   // Skipped on an anonymous poll: up to 20 reads per poll would eat the 60 per hour budget.
   if (deps.authMode !== "anonymous") {
-    await cancelClosedPrRuns(deps, cfg).catch((err) => {
+    const closed = await cancelClosedPrRuns(deps, cfg).catch((err) => {
       log(`poll ${repo}: closed-PR cancel failed: ${String(err)}`);
+      return undefined;
     });
+    if (closed) result.superseded.push(...closed.running);
   }
 
   const candidates: Candidate[] = [];
@@ -1247,7 +1297,7 @@ export async function pollRepo(deps: IngestDeps, cfg: PollRepoConfig): Promise<I
   if (cfg.pushBranches.length > 0) {
     const heads = await pushBranchHeads(deps, cfg);
     await pushBranchCandidates(deps, cfg, scope, candidates, result, heads);
-    await cancelDeletedBranchRuns(deps, cfg, scope, heads).catch((err) => {
+    await cancelDeletedBranchRuns(deps, cfg, scope, heads, result).catch((err) => {
       if (err instanceof RateLimited) throw err;
       log(`poll ${repo}: deleted-branch cancel failed: ${String(err)}`);
     });

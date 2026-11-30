@@ -121,6 +121,12 @@ export type PrTimeline = {
   lastPush: number | undefined;
 };
 
+/**
+ * Ref names `refObject` will look up. A name outside this set is refused, which a caller must read
+ * as "unknown" and never as "does not exist".
+ */
+export const REF_NAME_RE = /^[A-Za-z0-9._/-]{1,200}$/;
+
 export class GithubClient {
   readonly #fetch: FetchLike;
   readonly #base: string;
@@ -754,7 +760,7 @@ export class GithubClient {
     kind: "heads" | "tags",
     name: string,
   ): Promise<{ type: "commit" | "tag"; sha: string } | undefined> {
-    if (!/^[A-Za-z0-9._/-]{1,200}$/.test(name)) return undefined;
+    if (!REF_NAME_RE.test(name)) return undefined;
     try {
       const body = (await this.#get(
         `/repos/${repo}/git/ref/${kind}/${name.split("/").map(encodeURIComponent).join("/")}`,
