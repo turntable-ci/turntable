@@ -1041,6 +1041,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
           klass: effectiveClass ?? ctx.attempt.trustClass,
         })
       : undefined;
+    if (size.class) await ctx.store.setExec({ sandboxClass: size.class });
     // Past the last early exit: from here `executeJob` owns the sandbox and destroys it.
     handedOff.add(ctx.attempt.id);
     const res = await withShadow(shadow, () =>

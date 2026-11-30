@@ -1,0 +1,95 @@
+// The usage report (#743): per-job rows, daily totals per org and provider equal the sum of the
+// rows, a reader sees only its own org, and the rows carry the berth id and an estimated cost.
+import { beforeEach, describe, expect, test } from "bun:test";
+import { eq } from "drizzle-orm";
+import { createAttempt, type Db, getAttempt, recordJobUsage, usageByDay } from "../src/db";
+import { estimateCostMicroUsd } from "../src/berth-catalog";
+import * as s from "../src/db/schema";
+import { dispatch, registry } from "../src/ops";
+import { mintToken, seedWorld, type Tenant } from "./ops-helpers";
+
+const DAY = 86_400_000;
+const D0 = Date.UTC(2026, 10, 20);
+const NOW = D0 + 2 * DAY + 12 * 3_600_000;
+
+let db: Db;
+let a: Tenant;
+let b: Tenant;
+beforeEach(async () => {
+  ({ db, a, b } = await seedWorld());
+});
+
+/** An attempt that had a sandbox for `mins` minutes, ready `readyMs` after create. */
+async function job(t: Tenant, provider: string, day: number, mins: number, readyMs: number | null) {
+  const att = (await createAttempt(db, t.scope, { jobId: t.jobId, provider }))!;
+  const created = D0 + day * DAY + 3_600_000;
+  await db.orm
+    .update(s.jobAttempts)
+    .set({
+      sandboxCreatedAt: created,
+      sandboxDestroyedAt: created + mins * 60_000,
+      sandboxReadyAt: readyMs === null ? null : created + readyMs,
+      sandboxClass: "container",
+    })
+    .where(eq(s.jobAttempts.id, att.id));
+  await recordJobUsage(db.orm, (await getAttempt(db, t.scope, att.id))!, NOW);
+  return att.id;
+}
+
+describe("usage rows", () => {
+  test("daily totals per org and provider equal the sum of the job rows", async () => {
+    await job(a, "daytona", 2, 10, 2000);
+    await job(a, "daytona", 2, 20, 4000);
+    await job(a, "docker", 2, 5, null);
+    await job(a, "daytona", 1, 60, 1000);
+    await job(b, "daytona", 2, 99, 1000);
+    const rows = await usageByDay(db, a.scope, { fromDay: "2026-11-20", toDay: "2026-11-22" });
+    const today = rows.find((r) => r.day === "2026-11-22" && r.provider === "daytona")!;
+    expect(today).toMatchObject({ jobs: 2, wallMs: 30 * 60_000, avgCreateToReadyMs: 3000 });
+    const all = await db.orm.select().from(s.jobUsage);
+    const mine = all.filter((r) => r.orgId === a.scope.orgId);
+    expect(rows.reduce((n, r) => n + r.wallMs, 0)).toBe(mine.reduce((n, r) => n + r.wallMs, 0));
+    expect(rows.reduce((n, r) => n + r.estCostMicroUsd, 0)).toBe(
+      mine.reduce((n, r) => n + (r.estCostMicroUsd ?? 0), 0),
+    );
+    expect(rows.find((r) => r.provider === "docker")!.pricedJobs).toBe(0);
+    // The instance view spans both orgs and still sums the rows.
+    const inst = await usageByDay(db, undefined, { fromDay: "2026-11-20", toDay: "2026-11-22" });
+    expect(inst.reduce((n, r) => n + r.wallMs, 0)).toBe(all.reduce((n, r) => n + r.wallMs, 0));
+  });
+
+  test("an attempt with no sandbox writes no row, and a row is written once", async () => {
+    const att = (await createAttempt(db, a.scope, { jobId: a.jobId, provider: "daytona" }))!;
+    await recordJobUsage(db.orm, (await getAttempt(db, a.scope, att.id))!, NOW);
+    expect(await db.orm.select().from(s.jobUsage)).toHaveLength(0);
+    const id = await job(a, "daytona", 2, 10, 1000);
+    await recordJobUsage(db.orm, (await getAttempt(db, a.scope, id))!, NOW);
+    expect(await db.orm.select().from(s.jobUsage)).toHaveLength(1);
+  });
+
+  test("the cost estimate is priced for daytona and null for docker", () => {
+    expect(estimateCostMicroUsd("daytona", "container", 3_600_000)).toBeGreaterThan(0);
+    expect(estimateCostMicroUsd("docker", null, 3_600_000)).toBeNull();
+  });
+});
+
+describe("usage_report", () => {
+  test("a reader gets its own org over the op, and the shape is read-only MCP", async () => {
+    await job(a, "daytona", 2, 30, 1000);
+    await job(b, "daytona", 2, 45, 1000);
+    const tok = (await mintToken(db, a.scope, "reader")).secret;
+    const r = await dispatch(
+      { registry, db, now: () => NOW },
+      { kind: "bearer", token: tok },
+      "usage_report",
+      { days: 3 },
+    );
+    expect(r.ok).toBe(true);
+    const out = (r as { output: any }).output;
+    expect(out.total_jobs).toBe(1);
+    expect(out.total_wall_minutes).toBe(30);
+    expect(out.rows[0]).toMatchObject({ day: "2026-11-22", provider: "daytona", jobs: 1 });
+    expect(registry.get("usage_report")).toMatchObject({ effect: "read", mcp: true });
+    expect(registry.get("instance_usage_report")).toMatchObject({ effect: "read", mcp: false });
+  });
+});

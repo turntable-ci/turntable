@@ -37,6 +37,8 @@ export interface AttemptStore {
     sandboxTtlSeconds?: number;
     sandboxImageIdentity?: string;
     sandboxDestroyedAt?: number;
+    /** The size class the sandbox was sized for (#743). */
+    sandboxClass?: string;
     /** Why another controller may not re-attach (#761); null: it may. */
     adoptBlock?: string | null;
     /** What another controller needs to rebuild the attempt's credentials (#787); never a secret. */

@@ -49,6 +49,7 @@ export * from "./project-delete";
 export * from "./dismissals";
 export * from "./readiness";
 export * from "./usage";
+export * from "./job-usage";
 export * from "./insights";
 export * from "./compare";
 export * from "./rerun";
