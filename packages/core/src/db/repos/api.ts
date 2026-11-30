@@ -376,6 +376,18 @@ export async function treeOfSha(db: Db, scope: Scope, sha: string): Promise<stri
   });
 }
 
+/** True when the scope has at least one green run with a recorded tree (a cheap pre-check). */
+export async function hasGreenTreeRun(db: Db, scope: Scope): Promise<boolean> {
+  return db.run(async (h) => {
+    const [r] = await h.orm
+      .select({ id: s.runs.id })
+      .from(s.runs)
+      .where(scoped(scope, RUN_COLS, eq(s.runs.status, "success"), sql`${s.runs.tree} is not null`))
+      .limit(1);
+    return r !== undefined;
+  });
+}
+
 /** Finished green (success) runs whose commit has this tree, newest first, other shas only. */
 export function greenRunsByTree(
   db: Db,

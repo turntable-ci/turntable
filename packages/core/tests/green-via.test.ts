@@ -1,6 +1,15 @@
 import { beforeEach, expect, test } from "bun:test";
-import { bindRepo, createJob, createRun, type Db, setRunStatus, setRunTree } from "../src/db";
+import {
+  bindRepo,
+  createJob,
+  createProject,
+  createRun,
+  type Db,
+  setRunStatus,
+  setRunTree,
+} from "../src/db";
 import type { RepoReader } from "../src/poll/onboarding-forge";
+import { resetTreeCache } from "../src/ops/definitions/checks-for-sha";
 import { dispatch, type DispatchEnv, registry } from "../src/ops";
 import { mintToken, seedWorld, type Tenant } from "./ops-helpers";
 
@@ -25,6 +34,7 @@ const reader: RepoReader = {
 beforeEach(async () => {
   ({ db, a } = await seedWorld());
   treeAnswer = undefined;
+  resetTreeCache();
   env = { registry, db, now: () => Date.now(), repoReader: async () => reader };
   token = (await mintToken(db, { orgId: a.orgId }, "operator")).secret;
   await bindRepo(db, a.scope, {
@@ -116,4 +126,52 @@ test("green_via is informational: no state change, no check, and a finished run 
   const red = await checks(SHA("c"));
   expect(red.state).toBe("RED");
   expect(red.green_via).toBeNull();
+});
+
+test("an org-scoped token never matches a green run of another project in the org", async () => {
+  const other = await createProject(db, { orgId: a.orgId }, { slug: "fork", name: "Fork" });
+  const oscope = { orgId: a.orgId, projectId: other.id };
+  const g = await createRun(db, oscope, {
+    workflowPath: WF,
+    event: "push",
+    ref: "refs/heads/f",
+    sha: SHA("b"),
+  });
+  await setRunTree(db, oscope, g.id, TREE("1"));
+  await setRunStatus(db, oscope, g.id, "success");
+  // project A's own run on the sha, finished green, with the same tree
+  const own = await createRun(db, a.scope, {
+    workflowPath: WF,
+    event: "push",
+    ref: "refs/heads/main",
+    sha: SHA("c"),
+  });
+  await setRunTree(db, a.scope, own.id, TREE("1"));
+  await setRunStatus(db, a.scope, own.id, "failure");
+  const orgToken = (await mintToken(db, { orgId: a.orgId }, "operator")).secret;
+  const res = await dispatch(env, { kind: "bearer", token: orgToken }, "checks_for_sha", {
+    sha: SHA("c"),
+  });
+  if (!res.ok) throw new Error(res.error.message);
+  expect((res.output as Record<string, any>).green_via).toBeNull();
+  // and with no run on the sha, an org token has no project to search: null
+  const none = await dispatch(env, { kind: "bearer", token: orgToken }, "checks_for_sha", {
+    sha: SHA("e"),
+  });
+  if (!none.ok) throw new Error(none.error.message);
+  expect((none.output as Record<string, any>).green_via).toBeNull();
+});
+
+test("the forge is not asked when the project has no green run with a tree", async () => {
+  let calls = 0;
+  env = {
+    ...env,
+    repoReader: async () => ({ ...reader, treeOf: async () => (calls++, TREE("1")) }),
+  };
+  expect((await checks(SHA("d"))).green_via).toBeNull();
+  expect(calls).toBe(0);
+  await greenRun(SHA("b"), TREE("1"));
+  await checks(SHA("d"));
+  await checks(SHA("d"));
+  expect(calls).toBe(1); // the second lookup is served from the cache
 });

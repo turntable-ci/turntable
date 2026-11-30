@@ -1,6 +1,13 @@
 import { z } from "zod";
 import { checkName, checkScopeOf } from "../../checks/mapping";
-import { greenRunsByTree, jobsForRuns, listRepos, runsForSha, treeOfSha } from "../../db/repos";
+import {
+  greenRunsByTree,
+  hasGreenTreeRun,
+  jobsForRuns,
+  listRepos,
+  runsForSha,
+  treeOfSha,
+} from "../../db/repos";
 import type { RunJobRow } from "../../db/repos";
 import type { JobState } from "../../db/schema";
 import { JOB_STATES } from "../../db/schema";
@@ -39,6 +46,14 @@ export function verdict(latest: readonly JobState[]): CheckState {
 /** Run states that count as a finished run of a workflow for `green_via`. */
 const FINISHED: readonly string[] = ["success", "failure", "infra_error", "skipped"];
 
+const TREE_CACHE_MAX = 1000;
+const TREE_CACHE = new Map<string, { tree: string | undefined; until: number }>();
+
+/** Test hook: forget every cached sha-to-tree answer. */
+export function resetTreeCache(): void {
+  TREE_CACHE.clear();
+}
+
 type GreenVia = { run_id: string; sha: string; ref: string; trust_class: string | null };
 
 function trustClassOf(trust: string | null): string | null {
@@ -63,30 +78,55 @@ async function findGreenVia(
   sha: string,
   onSha: readonly RunRow[],
 ): Promise<GreenVia | null> {
-  let tree = onSha.find((r) => r.tree !== null)?.tree ?? (await treeOfSha(ctx.db, scope, sha));
-  if (tree === undefined || tree === null) {
+  // Only ever the project of the sha's own runs, or the project in scope: an org-wide scope must
+  // not match a green run of another project (a fork bound to the same code).
+  const projectIds = scope.projectId
+    ? [scope.projectId]
+    : [...new Set(onSha.map((r) => r.projectId))];
+  if (projectIds.length === 0) return null;
+  const scopes = projectIds.map((projectId) => ({ orgId: scope.orgId, projectId }));
+  let tree = onSha.find((r) => r.tree !== null)?.tree ?? undefined;
+  for (const sc of scopes) {
+    if (tree !== undefined) break;
+    tree = await treeOfSha(ctx.db, sc, sha);
+  }
+  if (tree === undefined) {
+    // The forge is only asked when some project here has a green run with a tree to match.
     if (!ctx.repoReader || !scope.projectId) return null;
+    if (!(await hasGreenTreeRun(ctx.db, scope))) return null;
     const bindings = (await listRepos(ctx.db, scope)).filter(
       (r) => r.forge === "github" && r.installationId,
     );
     const want = repoInput?.toLowerCase();
     const binding = bindings.find((r) => want === undefined || `${r.owner}/${r.repo}` === want);
     if (!binding?.installationId) return null;
-    try {
-      const reader = await ctx.repoReader(
-        binding.installationId,
-        `${binding.owner}/${binding.repo}`,
-      );
-      tree = await reader.treeOf?.(sha);
-    } catch {
-      return null;
+    const key = `${binding.installationId}:${binding.owner}/${binding.repo}:${sha}`;
+    const cached = TREE_CACHE.get(key);
+    if (cached && cached.until > Date.now()) {
+      tree = cached.tree;
+    } else {
+      try {
+        const reader = await ctx.repoReader(
+          binding.installationId,
+          `${binding.owner}/${binding.repo}`,
+        );
+        tree = await reader.treeOf?.(sha);
+      } catch {
+        return null;
+      }
+      // A commit's tree never changes; a miss may be a not-yet-pushed commit, so cache it briefly.
+      if (TREE_CACHE.size >= TREE_CACHE_MAX) TREE_CACHE.delete(TREE_CACHE.keys().next().value!);
+      TREE_CACHE.set(key, { tree, until: Date.now() + (tree ? 3_600_000 : 30_000) });
     }
     if (tree === undefined) return null;
   }
   const finished = new Set(
     onSha.filter((r) => FINISHED.includes(r.status)).map((r) => `${r.projectId}:${r.workflowPath}`),
   );
-  const green = await greenRunsByTree(ctx.db, scope, tree, sha);
+  // Up to 50 newest candidates per project: older same-tree runs are missed, fine for a hint.
+  const green = (await Promise.all(scopes.map((sc) => greenRunsByTree(ctx.db, sc, tree, sha))))
+    .flat()
+    .sort((x, y) => (x.id < y.id ? 1 : x.id > y.id ? -1 : 0));
   const hit = green.find((r) => !finished.has(`${r.projectId}:${r.workflowPath}`));
   return hit && hit.sha
     ? { run_id: hit.id, sha: hit.sha, ref: hit.ref, trust_class: trustClassOf(hit.trust) }

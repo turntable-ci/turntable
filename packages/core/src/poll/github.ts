@@ -272,7 +272,7 @@ export class GithubClient {
     };
   }
 
-  /** The git tree sha of a commit, or undefined when the commit is not found (#899). */
+  /** The git tree sha of a commit, or undefined when the commit is not found (#899). GitHub answers 422 for an unknown sha (404 for an unknown repo); both mean not found. */
   async commitTree(repo: string, sha: string): Promise<string | undefined> {
     if (!/^[0-9a-f]{40,64}$/i.test(sha)) throw new GithubError(400, "/commits/<invalid sha>");
     try {
@@ -284,7 +284,8 @@ export class GithubClient {
         ? tree.toLowerCase()
         : undefined;
     } catch (err) {
-      if (err instanceof GithubError && err.status === 404) return undefined;
+      if (err instanceof GithubError && (err.status === 404 || err.status === 422))
+        return undefined;
       throw err;
     }
   }
