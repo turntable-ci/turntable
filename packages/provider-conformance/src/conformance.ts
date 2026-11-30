@@ -376,6 +376,23 @@ export function runConformance(
       },
     );
 
+    t(
+      "a reader whose ack is past the head but short of the tail keeps every byte at exit",
+      async () => {
+        const id = await sandbox(p);
+        const total = cap.head + cap.tail + cap.slack + 1000;
+        const execId = await startBig(p, id, total, 0);
+        const mid = cap.head + 500;
+        // Acknowledge an offset past HEAD but well short of total - TAIL, then stall.
+        await p.exec.logs(id, execId, { fromOffset: mid, maxBytes: 1024 });
+        await waitDone(p, id, execId);
+        const got = await readAll(p, id, execId, 256 * 1024);
+        expect(got.cuts).toEqual([]);
+        expect(got.bytes.length).toBe(total);
+        expect(Buffer.from(got.bytes).equals(Buffer.from(at(0, total)))).toBe(true);
+      },
+    );
+
     t("files: binary round trip and byte caps", async () => {
       const id = await sandbox(p);
       const bytes = Uint8Array.from({ length: 256 }, (_, i) => i);
