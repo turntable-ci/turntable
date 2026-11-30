@@ -337,10 +337,17 @@ describe("an orphaned or hungry child stops", () => {
   });
 
   test("a REAL child exits by itself when its parent is killed (it waits on a server that never answers)", async () => {
+    // The parent is killed only once the child has reached the server: a fixed sleep let a slow
+    // start (CPU load) outlast it, and a child that starts after its parent died never sees it go.
+    let reached: () => void = () => {};
+    const hit = new Promise<void>((r) => (reached = r));
     const stall = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
-      fetch: () => new Promise<Response>(() => {}),
+      fetch: () => {
+        reached();
+        return new Promise<Response>(() => {});
+      },
     });
     const parent = join(tmp, "orphan-parent.ts");
     const main = new URL("../src/main.ts", import.meta.url).pathname;
@@ -348,11 +355,14 @@ describe("an orphaned or hungry child stops", () => {
       parent,
       `const c = Bun.spawn([process.execPath, ${JSON.stringify(main)}, "fetch-source", "--dir", ${JSON.stringify(join(tmp, "orph-dir"))}, "--out", ${JSON.stringify(join(tmp, "orph.tgz"))}, "--url", "http://127.0.0.1:${stall.port}/a/b.git", "--allow-host", "127.0.0.1", "--", "acme/web", "${SHA}"], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
 console.log(c.pid);
-await Bun.sleep(1500);
-process.kill(process.pid, "SIGKILL");`,
+await Bun.sleep(600_000);`,
     );
     const p = Bun.spawn([process.execPath, parent], { stdout: "pipe", stderr: "ignore" });
-    const pid = Number((await new Response(p.stdout).text()).trim().split("\n")[0]);
+    const reader = p.stdout.getReader();
+    const first = await reader.read();
+    const pid = Number(new TextDecoder().decode(first.value).trim().split("\n")[0]);
+    await Promise.race([hit, Bun.sleep(20_000)]);
+    p.kill("SIGKILL");
     await p.exited;
     expect(Number.isInteger(pid) && pid > 1).toBe(true);
     const alive = (): boolean => {
