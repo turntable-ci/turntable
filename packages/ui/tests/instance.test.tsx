@@ -342,6 +342,23 @@ describe("network status (#698)", () => {
     expect(html).toContain("ENOTFOUND");
   });
 
+  test("after the give-up the banner says gave up, not plain degraded (#785)", () => {
+    const html = renderToStaticMarkup(
+      <NetworkView
+        status={{
+          state: "gave_up",
+          since: Date.UTC(2026, 0, 1),
+          windows: [{ start: Date.UTC(2026, 0, 1), end: null }],
+          consecutiveFailures: 40,
+          targets: [],
+        }}
+      />,
+    );
+    expect(html).toContain('data-network="gave_up"');
+    expect(html).toContain("gave up waiting");
+    expect(html).not.toContain("Network degraded since");
+  });
+
   test("healthy shows one line and past windows", () => {
     const html = renderToStaticMarkup(
       <NetworkView

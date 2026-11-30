@@ -64,6 +64,7 @@ import {
   processNetwork,
 } from "./network";
 import { systemOrgId } from "./audit/failures";
+import { auditNetworkGiveUp } from "./audit/network-give-up";
 import { SecretStore } from "./secrets/store";
 import { relyingPartyFromEnv } from "./approvals/config";
 import { createOidcHandler, type OidcHandler } from "./oidc/http";
@@ -335,10 +336,14 @@ async function startBackground(
         }
       : {}),
     maxDegradedMs: netCfg.maxDegradedMs,
-    onGiveUp: () =>
+    onGiveUp: (snap) => {
       log(
         `network still degraded after ${Math.round(netCfg.maxDegradedMs / 60_000)} min: claims resume anyway; check the probe's targets (doctor egress)`,
-      ),
+      );
+      void auditNetworkGiveUp(db, snap, netCfg.maxDegradedMs).catch((err) =>
+        log(`network give-up not audited: ${String(err)}`),
+      );
+    },
     onChange: (state, snap) => {
       log(
         `network ${state}${state === "degraded" ? ": no new attempt starts until it recovers" : ""}`,

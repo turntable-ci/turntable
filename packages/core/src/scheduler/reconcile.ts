@@ -18,6 +18,9 @@ import { type NetworkHealth, processNetwork } from "../network";
 import type { ProviderResolver } from "./types";
 import { workflowReadiness } from "./workflow-readiness";
 
+/** A probe younger than this is reused by the pre-sandbox check, so one outage costs one probe. */
+const PROBE_REUSE_MS = 10_000;
+
 export type ReconcileReport = {
   /** Attempts whose lease had expired and that were marked infra_error. */
   resolved: { attemptId: string; sandboxId: string | null; probe: string }[];
@@ -162,7 +165,7 @@ export async function reconcileExpired(
     // attempt cannot have had side effects, so it is requeued and keeps the job's one retry.
     if (!attempt.sandboxId && !attempt.execId && requeue === "no") {
       const net = opts.network ?? processNetwork;
-      await net.probeNow();
+      await net.probeIfStale(PROBE_REUSE_MS);
       if (net.degraded || net.suspect) {
         const again = await requeuePreSandbox(db, scope, {
           attemptId: attempt.id,

@@ -744,7 +744,11 @@ export class Scheduler {
 
     const store: AttemptStore = {
       setExec: async (where) => {
-        await recordExec(db, scope, attempt.id, owner, where);
+        // Fail closed: a lost lease (the attempt was requeued) must stop this worker, never let
+        // it run on beside its replacement.
+        if (!(await recordExec(db, scope, attempt.id, owner, where))) {
+          throw new Error("lease lost: attempt no longer owned by this worker");
+        }
       },
       // The late-create record runs after the attempt row is settled, so it is not lease-fenced.
       setLateSandbox: async (sandboxId, createdAt) => {

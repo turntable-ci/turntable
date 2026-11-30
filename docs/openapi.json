@@ -4787,7 +4787,7 @@
       "get": {
         "operationId": "network_status",
         "summary": "Whether the instance's outbound network is healthy, and its recent degraded windows.",
-        "description": "The instance's outbound network state (#698). A probe every 15 s resolves and GETs the forge's `/rate_limit` and calls the sandbox provider; two failures in a row mean `degraded`, two successes mean `healthy` (`unknown` until a probe has run, and on a process that does not run it). While degraded no new attempt is claimed, an attempt that failed before its sandbox existed is re-queued without using its retry, and check posts wait. The state and the windows live in the server process and reset on a restart. Use it to tell why queued work is waiting. No probe detail is returned. Read-only and cheap.\n\nRequired role: reader. Read-only.",
+        "description": "The instance's outbound network state (#698). A probe every 15 s resolves and GETs the forge's `/rate_limit` and calls the sandbox provider; two failures in a row mean `degraded`, two successes mean `healthy` (`gave_up` once a degraded window passed its maximum and claims resumed anyway; `unknown` until a probe has run, and on a process that does not run it). While degraded no new attempt is claimed, an attempt that failed before its sandbox existed is re-queued without using its retry, and check posts wait. The state and the windows live in the server process and reset on a restart. Use it to tell why queued work is waiting. No probe detail is returned. Read-only and cheap.\n\nRequired role: reader. Read-only.",
         "parameters": [
           {
             "name": "org",
@@ -4827,7 +4827,7 @@
                   "properties": {
                     "state": {
                       "type": "string",
-                      "enum": ["healthy", "degraded", "unknown"]
+                      "enum": ["healthy", "degraded", "gave_up", "unknown"]
                     },
                     "since": {
                       "description": "When the current state began, or null since boot.",
@@ -18355,7 +18355,7 @@
       "get": {
         "operationId": "instance_network_status",
         "summary": "The instance's network state, recent degraded windows and the last probe's timings.",
-        "description": "The instance's outbound network state (#698). A probe every 15 s resolves and GETs the forge's `/rate_limit` and calls the sandbox provider; two failures in a row mean `degraded`, two successes mean `healthy` (`unknown` until a probe has run, and on a process that does not run it). While degraded no new attempt is claimed, an attempt that failed before its sandbox existed is re-queued without using its retry, and check posts wait. The state and the windows live in the server process and reset on a restart. For the instance administrator it adds the consecutive failure count, the last probe time and, per probe target (a fixed label, never a URL), the DNS and GET timings and the error code. Reads are not audited (the admin banner polls it). Only the instance administrator can call it. Read-only. Not an MCP tool.\n\nInstance administrator only: a `tti_` token minted on the host with `turntable token create --instance`. No org token of any role can call it. Not an MCP tool. Read-only.",
+        "description": "The instance's outbound network state (#698). A probe every 15 s resolves and GETs the forge's `/rate_limit` and calls the sandbox provider; two failures in a row mean `degraded`, two successes mean `healthy` (`gave_up` once a degraded window passed its maximum and claims resumed anyway; `unknown` until a probe has run, and on a process that does not run it). While degraded no new attempt is claimed, an attempt that failed before its sandbox existed is re-queued without using its retry, and check posts wait. The state and the windows live in the server process and reset on a restart. For the instance administrator it adds the consecutive failure count, the last probe time and, per probe target (a fixed label, never a URL), the DNS and GET timings and the error code. Reads are not audited (the admin banner polls it). Only the instance administrator can call it. Read-only. Not an MCP tool.\n\nInstance administrator only: a `tti_` token minted on the host with `turntable token create --instance`. No org token of any role can call it. Not an MCP tool. Read-only.",
         "parameters": [],
         "responses": {
           "200": {
@@ -18372,7 +18372,7 @@
                   "properties": {
                     "state": {
                       "type": "string",
-                      "enum": ["healthy", "degraded", "unknown"]
+                      "enum": ["healthy", "degraded", "gave_up", "unknown"]
                     },
                     "since": {
                       "description": "When the current state began, or null since boot.",
