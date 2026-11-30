@@ -13,6 +13,13 @@ import {
   schema,
   type Scope,
 } from "../src/db";
+import {
+  REPLACED_BY_PENDING_RUN,
+  REPLACED_BY_PR_PUSH,
+  SUPERSEDED_BY_RUN,
+  supersededReason,
+} from "../src/db/repos/lease";
+import { isSupersededOrDrained, MAX_ATTEMPTS_PER_JOB_PER_SHA } from "../src/db/repos/rerun";
 
 let db: Db;
 let scope: Required<Scope>;
@@ -51,7 +58,7 @@ async function end(state: string, errorClass: string | null = null): Promise<voi
 const rerun = () => rerunJobs(db, scope, { runId, jobs: ["build"], reason: "again" });
 
 test("a superseded cancel and an infra_error do not use the rerun cap", async () => {
-  await end("cancelled", "superseded by a newer run");
+  await end("cancelled", supersededReason("all", { id: "run_x", concurrencyGroup: "g" }));
   await rerun(); // replaces the superseded attempt
   await end("infra_error");
   await rerun(); // replaces the infra_error
@@ -85,19 +92,48 @@ test("a drain cut does not use the rerun cap", async () => {
   expect((await listAttempts(db, scope, jobId)).length).toBe(6);
 });
 
-test("the hard limit refuses past 6 attempts whatever the reasons", async () => {
-  for (let i = 0; i < 3; i++) {
-    await end("cancelled", "drain_cut");
+test("the attempt cap equals the first attempt plus both budgets", async () => {
+  expect(MAX_ATTEMPTS_PER_JOB_PER_SHA).toBe(8);
+  for (let i = 0; i < 5; i++) {
+    await end("infra_error");
     await rerun();
   }
   for (let i = 0; i < 2; i++) {
     await end("failure");
     await rerun();
   }
-  expect((await listAttempts(db, scope, jobId)).length).toBe(6);
-  // Both budgets still have room (3 of 5 infra, 2 of 2 user is spent), but 6 attempts is the cap.
-  await end("infra_error");
-  await expect(rerun()).rejects.toThrow(/limit 6/);
+  expect((await listAttempts(db, scope, jobId)).length).toBe(MAX_ATTEMPTS_PER_JOB_PER_SHA);
   await end("failure");
   await expect(rerun()).rejects.toMatchObject({ code: "limit" });
+  await end("infra_error");
+  await expect(rerun()).rejects.toMatchObject({ code: "limit" });
+});
+
+test("isSupersededOrDrained matches reasons built by the writers", () => {
+  const run = { id: "run_x", concurrencyGroup: "ci-main" };
+  expect(isSupersededOrDrained(supersededReason("all", run))).toBe(true);
+  expect(isSupersededOrDrained(supersededReason("pending", run))).toBe(true);
+  expect(isSupersededOrDrained(REPLACED_BY_PR_PUSH)).toBe(true);
+  expect(isSupersededOrDrained(`${REPLACED_BY_PR_PUSH} (concurrency group "g")`)).toBe(true);
+  expect(isSupersededOrDrained(`${SUPERSEDED_BY_RUN} ${run.id}`)).toBe(true);
+  expect(isSupersededOrDrained(`${REPLACED_BY_PENDING_RUN} ${run.id}`)).toBe(true);
+  expect(isSupersededOrDrained("test failed")).toBe(false);
+  expect(isSupersededOrDrained(null)).toBe(false);
+});
+
+test("a cancel with the stored superseded reason does not use the rerun cap", async () => {
+  const run = { id: "run_x", concurrencyGroup: "ci-main" };
+  for (const reason of [
+    supersededReason("all", run),
+    supersededReason("pending", run),
+    REPLACED_BY_PR_PUSH,
+  ]) {
+    await end("cancelled", reason);
+    await rerun();
+  }
+  await end("failure");
+  await rerun();
+  await end("failure");
+  await rerun();
+  expect((await listAttempts(db, scope, jobId)).length).toBe(6);
 });

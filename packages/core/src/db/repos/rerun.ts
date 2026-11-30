@@ -9,7 +9,12 @@ import type { JobState } from "../schema";
 import { appendEvent } from "./events";
 import { DEPENDENCY_SKIP_PREFIX } from "./readiness";
 import { listRunAttempts } from "./api";
-import { drainCutLabel } from "./lease";
+import {
+  drainCutLabel,
+  REPLACED_BY_PENDING_RUN,
+  REPLACED_BY_PR_PUSH,
+  SUPERSEDED_BY_RUN,
+} from "./lease";
 import { createAttempt, getRun, type Job, listAttempts, listJobs, type Run } from "./index";
 import { type Scope, scoped } from "./scope";
 import { HELD_FOR_APPROVAL } from "./waiting";
@@ -26,9 +31,12 @@ export const MAX_INFRA_RERUNS_PER_JOB_PER_SHA = 5;
 
 /**
  * Hard backstop on attempts per job key on one commit, whatever ended them. It bounds the sum of
- * both budgets above, so a job cannot loop through mixed reasons.
+ * both budgets above, so a job cannot loop through mixed reasons: the first attempt, plus every
+ * user rerun, plus every infra rerun (1 + 2 + 5 = 8). A lower value would cut the infra budget
+ * short once a user rerun had been spent.
  */
-export const MAX_ATTEMPTS_PER_JOB_PER_SHA = 6;
+export const MAX_ATTEMPTS_PER_JOB_PER_SHA =
+  1 + MAX_RERUNS_PER_JOB_PER_SHA + MAX_INFRA_RERUNS_PER_JOB_PER_SHA;
 
 export class RerunError extends Error {
   readonly code:
@@ -56,11 +64,14 @@ export type RerunResult = {
 type RerunCounts = { user: number; infra: number; attempts: number };
 
 /** A cancel the run's own newer sibling or a deploy drain caused, never the job's code. */
-function isSupersededOrDrained(errorClass: string | null): boolean {
+export function isSupersededOrDrained(errorClass: string | null): boolean {
+  // The stored reason is the prefix plus the newer run and group (#888), so match the prefix.
   return (
-    errorClass === "superseded by a newer run" ||
-    errorClass === "replaced by a newer pending run" ||
-    drainCutLabel(errorClass) !== null
+    errorClass !== null &&
+    (errorClass.startsWith(SUPERSEDED_BY_RUN) ||
+      errorClass.startsWith(REPLACED_BY_PENDING_RUN) ||
+      errorClass.startsWith(REPLACED_BY_PR_PUSH) ||
+      drainCutLabel(errorClass) !== null)
   );
 }
 
