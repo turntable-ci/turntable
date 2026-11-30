@@ -1100,7 +1100,7 @@ export const DRAIN_CUT_LABEL = "cancelled by deploy drain";
 export function drainCutLabel(errorClass: string | null | undefined): string | null {
   if (!errorClass) return null;
   return errorClass === DRAIN_CUT ||
-    errorClass.startsWith(`${CONTROLLER_LOST} (drain cancel)`) ||
+    errorClass.startsWith(`${CONTROLLER_LOST} (drain cancel`) ||
     errorClass === DRAIN_CUT_NOT_RETRIED
     ? DRAIN_CUT_LABEL
     : null;

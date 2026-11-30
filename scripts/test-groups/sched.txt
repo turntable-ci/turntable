@@ -27,3 +27,4 @@ packages/core/tests/result-cache-runner.test.ts
 packages/core/tests/result-cache-finish.test.ts
 packages/core/tests/log-reader-lag.test.ts
 packages/core/tests/rerun-cap.test.ts
+packages/core/tests/drain-reconcile-label-794.test.ts

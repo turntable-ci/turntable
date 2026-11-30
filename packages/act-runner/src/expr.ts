@@ -20,6 +20,25 @@ export class ExprError extends Error {
 /** The most characters one expression function, or one interpolated string, may produce. */
 export const EXPR_OUTPUT_MAX = 64 * 1024;
 
+/** The most output characters all expressions of one plan may produce together (#794). */
+export const PLAN_EVAL_BUDGET_MAX = 4 * 1024 * 1024;
+
+let planBudget: { n: number; max: number } | null = null;
+
+/**
+ * Runs `fn` with a shared output budget: every capped call inside it counts against `max` total
+ * characters, so a large workflow cannot add up many calls that are each under the per-call cap.
+ */
+export function withEvalBudget<T>(fn: () => T, max: number = PLAN_EVAL_BUDGET_MAX): T {
+  const prev = planBudget;
+  planBudget = { n: 0, max };
+  try {
+    return fn();
+  } finally {
+    planBudget = prev;
+  }
+}
+
 /** Appends to `parts` and throws as soon as the running total passes the cap (never builds then slices). */
 class Budget {
   private n = 0;
@@ -29,6 +48,15 @@ class Budget {
     this.what = what;
   }
   add(s: string): void {
+    if (planBudget) {
+      planBudget.n += s.length;
+      if (planBudget.n > planBudget.max) {
+        throw new ExprError(
+          "evaluation budget",
+          `the workflow's expressions produce over ${planBudget.max / 1024} KiB in total`,
+        );
+      }
+    }
     this.n += s.length;
     if (this.n > EXPR_OUTPUT_MAX) {
       throw new ExprError(
@@ -45,22 +73,31 @@ class Budget {
 
 /** JSON.stringify(v, null, 2) with the output cap enforced while writing. */
 function boundedJson(v: Value, b: Budget, depth: number): void {
-  if (typeof v === "string") return b.add(JSON.stringify(v));
-  if (typeof v === "number") return b.add(Number.isFinite(v) ? String(v) : "null");
-  if (v === null || typeof v === "boolean") return b.add(String(v));
+  if (depth > 100) throw new ExprError("toJSON", "toJSON() value is nested too deeply");
+  const t = typeof v as string;
+  if (t === "string") return b.add(JSON.stringify(v));
+  if (t === "number") return b.add(Number.isFinite(v as number) ? String(v) : "null");
+  if (v === null || t === "boolean") return b.add(String(v));
+  // Like JSON.stringify: undefined, functions and symbols are null at the top and in arrays.
+  if (t === "undefined" || t === "function" || t === "symbol") return b.add("null");
+  if (t === "bigint") throw new ExprError("toJSON", "toJSON() cannot serialize a BigInt");
   const pad = "  ".repeat(depth + 1);
   const end = "  ".repeat(depth);
   if (Array.isArray(v)) {
     if (v.length === 0) return b.add("[]");
     b.add("[\n");
-    v.forEach((x, i) => {
+    for (let i = 0; i < v.length; i++) {
       b.add(pad);
-      boundedJson(x, b, depth + 1);
+      boundedJson(v[i] as Value, b, depth + 1);
       b.add(i < v.length - 1 ? ",\n" : "\n");
-    });
+    }
     return b.add(end + "]");
   }
-  const entries = Object.entries(v);
+  // ...and dropped from objects.
+  const entries = Object.entries(v as object).filter(([, x]) => {
+    const xt = typeof x;
+    return xt !== "undefined" && xt !== "function" && xt !== "symbol";
+  }) as [string, Value][];
   if (entries.length === 0) return b.add("{}");
   b.add("{\n");
   entries.forEach(([k, x], i) => {
