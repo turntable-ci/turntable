@@ -97,7 +97,41 @@ export type CreatedProject = { org: string; project: string; id: string; name: s
 export type BackupResult = { path: string; sizeBytes: number; sha256: string };
 export type RotatedToken = { id: string; secret: string; expiresAt: number; revokedId: string };
 
+/**
+ * A provider row managed at runtime (#906). The credential is only `set`, `missing` or
+ * `not_needed`: the API never returns it, and this type has no field that could hold it.
+ */
+export type ProviderRow = {
+  name: string;
+  kind: string;
+  state: "active" | "draining" | "disabled";
+  /** True for the row the environment or TOML defines: read only here. */
+  locked: boolean;
+  authState: "set" | "missing" | "not_needed";
+  config: Record<string, unknown>;
+  limits: { maxLive?: number; cpuLimit?: number };
+  availableTo: string;
+  liveSandboxes: number;
+};
+export type ProviderPut = {
+  name: string;
+  kind: string;
+  config: Record<string, unknown>;
+  /** Write-only. Blank on an edit keeps the stored one. */
+  credential?: string;
+  limits?: { maxLive?: number };
+};
+export type ProviderTestResult = {
+  ok: boolean;
+  errorClass?: "auth" | "network" | "config" | "error";
+};
+
 export interface InstanceApi {
+  listProviderRows(): Promise<ProviderRow[]>;
+  putProvider(args: ProviderPut): Promise<ProviderRow>;
+  testProvider(name: string): Promise<ProviderTestResult>;
+  drainProvider(args: { name: string; resume?: boolean }): Promise<ProviderRow>;
+  removeProvider(name: string): Promise<void>;
   whoami(): Promise<InstanceWhoami>;
   listOrgs(): Promise<InstanceOrg[]>;
   networkStatus(): Promise<NetworkStatus>;
@@ -178,7 +212,65 @@ export function createInstanceApi(options: InstanceApiOptions): InstanceApi {
     usage: w.usage,
   });
 
+  type WireRow = {
+    name: string;
+    kind: string;
+    state: ProviderRow["state"];
+    locked: boolean;
+    auth_state: ProviderRow["authState"];
+    config: Record<string, unknown>;
+    limits: { max_live?: number; cpu_limit?: number };
+    available_to: string;
+    live_sandboxes: number;
+  };
+  const rowOf = (r: WireRow): ProviderRow => ({
+    name: r.name,
+    kind: r.kind,
+    state: r.state,
+    locked: r.locked,
+    authState: r.auth_state,
+    config: r.config,
+    limits: {
+      ...(r.limits.max_live !== undefined ? { maxLive: r.limits.max_live } : {}),
+      ...(r.limits.cpu_limit !== undefined ? { cpuLimit: r.limits.cpu_limit } : {}),
+    },
+    availableTo: r.available_to,
+    liveSandboxes: r.live_sandboxes,
+  });
+
   return {
+    async listProviderRows() {
+      const w = await call<{ rows?: WireRow[] }>("GET", "/providers");
+      return (w.rows ?? []).map(rowOf);
+    },
+    async putProvider(a) {
+      const w = await call<{ provider: WireRow }>("POST", "/providers/put", {
+        name: a.name,
+        kind: a.kind,
+        config: a.config,
+        ...(a.credential ? { credential: a.credential } : {}),
+        ...(a.limits?.maxLive !== undefined ? { limits: { max_live: a.limits.maxLive } } : {}),
+      });
+      return rowOf(w.provider);
+    },
+    async testProvider(name) {
+      const w = await call<{ ok: boolean; error_class?: ProviderTestResult["errorClass"] }>(
+        "POST",
+        "/providers/test",
+        { name },
+      );
+      return { ok: w.ok, ...(w.error_class ? { errorClass: w.error_class } : {}) };
+    },
+    async drainProvider({ name, resume }) {
+      const w = await call<{ provider: WireRow }>("POST", "/providers/drain", {
+        name,
+        ...(resume ? { resume: true } : {}),
+      });
+      return rowOf(w.provider);
+    },
+    async removeProvider(name) {
+      await call("POST", "/providers/remove", { name });
+    },
     async whoami() {
       const w = await call<{ id: string; name: string; expires_at: string | null }>(
         "GET",

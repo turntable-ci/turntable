@@ -3,6 +3,7 @@ import { sanitize } from "@/log/parser";
 import { useAsync } from "@/lib/use-async";
 import { logos } from "./berth-logos.generated";
 import { Page, PageHeader, Refusal } from "./parts";
+import { ProviderRowsSection } from "./provider-rows";
 
 const when = (ms: number | null): string =>
   ms === null ? "" : new Date(ms).toISOString().replace("T", " ").slice(0, 19);
@@ -213,8 +214,8 @@ export function NoProviders() {
         <span className="font-mono">docker</span> or <span className="font-mono">daytona</span>),
         its options in <span className="font-mono">TURNTABLE_PROVIDER_CONFIG</span> (a file) or{" "}
         <span className="font-mono">TURNTABLE_PROVIDER_CONFIG_JSON</span>, and{" "}
-        <span className="font-mono">TURNTABLE_WORKER=1</span>. A web-only process lists none. Adding
-        and configuring providers from this page is coming in #662.
+        <span className="font-mono">TURNTABLE_WORKER=1</span>. A web-only process lists none.
+        Providers you add below are kept in the database and need no restart.
       </p>
     </div>
   );
@@ -235,14 +236,16 @@ export function ProvidersView({ providers }: { providers: ProviderInfo[] }) {
 /** Compute providers: `instance_list_providers`, read only. */
 export function InstanceProvidersPage() {
   const list = useAsync(() => getInstanceApi().listProviders(), []);
+  const rows = useAsync(() => getInstanceApi().listProviderRows(), []);
   return (
     <Page>
       <PageHeader title="Compute providers">
-        Where jobs run. This page only shows them: a provider is set at boot, and its credential is
-        shown as set or missing, never its value.
+        Where jobs run. The provider set at boot is locked here; the ones you add are managed on
+        this page. A credential is shown as set or missing, never its value.
       </PageHeader>
-      <Refusal message={list.error} />
+      <Refusal message={list.error ?? rows.error} />
       {list.data ? <ProvidersView providers={list.data} /> : null}
+      {rows.data ? <ProviderRowsSection rows={rows.data} reload={rows.reload} /> : null}
     </Page>
   );
 }

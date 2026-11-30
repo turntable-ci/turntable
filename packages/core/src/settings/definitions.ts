@@ -872,6 +872,28 @@ export const providerDaytonaCreateConcurrencySetting = defineSetting({
   toml: "provider.daytona.create_concurrency",
 });
 
+/**
+ * Which provider row new sandboxes are created on (#906). The `default` row (the environment or
+ * TOML provider) unless the instance administrator names another active row. A row that is
+ * draining, disabled or missing fails jobs closed with a reason.
+ */
+export const defaultProviderSetting = defineSetting({
+  key: "default_provider",
+  scope: "instance",
+  type: z
+    .string()
+    .regex(/^(?:[a-z][a-z0-9]*(-[a-z0-9]+)*)?$/)
+    .max(20),
+  default: "default",
+  role: "instance_admin",
+  instanceAdminOnly: true,
+  mcpEditable: false,
+  mcpReason: "it decides which compute provider account every job runs on",
+  description:
+    "The name of the compute provider row new sandboxes are created on (`default`, the provider the environment or TOML configures, unless named). The row must be active: a draining, disabled or missing row fails jobs closed with a reason. Running sandboxes are never moved. Rows are managed with `instance_provider_put`.",
+  toml: "provider.default",
+});
+
 /** The shipped registry. */
 /**
  * Checkout size budgets (#677): what a checkout of a repository may fetch, unpack and pack. The
@@ -1010,6 +1032,7 @@ export const settingsRegistry = createSettingsRegistry([
   providerDaytonaMaxLiveSetting,
   providerDaytonaCpuLimitSetting,
   providerDaytonaCreateConcurrencySetting,
+  defaultProviderSetting,
   sessionIdleHoursSetting,
   sessionAbsoluteDaysSetting,
   selfServeOrgsSetting,

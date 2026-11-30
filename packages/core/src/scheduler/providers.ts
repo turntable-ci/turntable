@@ -77,6 +77,11 @@ export function createProvider(
     };
     /** Server log sink for the provider's own lines (Daytona create timing, retries, quota). */
     log?: (message: string) => void;
+    /**
+     * A runtime row's own fleet and credential (#906). With a credential the config may not name
+     * an `apiKeyFile` or `apiKeyEnv`, and `fleet` comes only from here.
+     */
+    row?: { fleet: string; credential: () => Promise<string> };
   } = {},
 ): Provider {
   if (!isProviderName(name)) {
@@ -89,7 +94,7 @@ export function createProvider(
       `plugin ${name} (${path}) matches its pinned digest, but this build has no external provider loader; use one of: ${PROVIDER_NAMES.join(", ")}`,
     );
   }
-  const provider = build(name, config, opts.limits, opts.log);
+  const provider = build(name, config, opts.limits, opts.log, opts.row);
   // The declaration is checked at registration, before the scheduler relies on it.
   checkProviderInfo(name, provider.info, BUILTIN_CEILINGS[name]);
   return provider;
@@ -104,6 +109,7 @@ function build(
     createConcurrency?: number | undefined;
   },
   log?: (message: string) => void,
+  row?: { fleet: string; credential: () => Promise<string> },
 ): Provider {
   switch (name) {
     case "docker": {
@@ -121,7 +127,7 @@ function build(
       });
     }
     case "daytona":
-      return createDaytona(config, limits, log);
+      return createDaytona(config, limits, log, row);
   }
 }
 
@@ -254,7 +260,14 @@ function createDaytona(
     createConcurrency?: number | undefined;
   },
   log?: (message: string) => void,
+  row?: { fleet: string; credential: () => Promise<string> },
 ): Provider {
+  if (row) {
+    const forbidden = ["apiKeyFile", "apiKeyEnv", "fleet"].filter((k) => config[k] !== undefined);
+    if (forbidden.length > 0) {
+      throw new Error(`a runtime provider may not set ${forbidden.join(", ")}`);
+    }
+  }
   const unknown = Object.keys(config).filter((k) => !DAYTONA_KEYS.has(k));
   if (unknown.length > 0) {
     throw new Error(
@@ -282,7 +295,7 @@ function createDaytona(
   const baseUrl = str(config, "baseUrl");
   const snapshot = str(config, "snapshot");
   const target = str(config, "target");
-  const fleet = str(config, "fleet");
+  const fleet = row ? row.fleet : str(config, "fleet");
   if (fleet !== undefined) parseFleetName(fleet);
   const maxLive = int(config, "maxLive", 1, HARD_MAX_LIVE);
   const createConcurrency = int(config, "createConcurrency", 1, MAX_CREATE_CONCURRENCY);
@@ -290,7 +303,7 @@ function createDaytona(
   const wait = int(config, "capacityWaitSeconds", 1, 3600);
   const createTimeout = int(config, "createTimeoutSeconds", 10, 1800);
   return new DaytonaProvider({
-    apiKey: keyFile !== undefined ? { file: keyFile } : { env: keyEnv },
+    apiKey: row ? row.credential : keyFile !== undefined ? { file: keyFile } : { env: keyEnv },
     ...(baseUrl ? { baseUrl } : {}),
     ...(snapshot ? { snapshot } : {}),
     ...(target ? { target } : {}),

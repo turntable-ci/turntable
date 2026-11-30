@@ -43,6 +43,7 @@ export * from "./waiting";
 export * from "./org-summary";
 export * from "./run-summary";
 export * from "./instance-tokens";
+export * from "./sandbox-providers";
 export * from "./poll";
 export * from "./onboardings";
 export * from "./project-delete";
@@ -732,6 +733,8 @@ export function updateAttempt(
   patch: {
     state?: JobState;
     sandboxId?: string | null;
+    /** The provider row the attempt runs on, set once at the start (#906). */
+    provider?: string;
     execId?: string | null;
     exitCode?: number | null;
     errorClass?: string | null;

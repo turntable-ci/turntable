@@ -163,6 +163,14 @@ const MCP_OFF: Record<string, string> = {
     "instance administrator ops are REST only: cancelling a tenant's run is the operator's act, never an agent's",
   rerun_job_instance:
     "instance administrator ops are REST only: rerunning a tenant's job is the operator's act, never an agent's",
+  instance_provider_put:
+    "instance administrator ops are REST only: it takes a provider credential, which never lands in an agent's context",
+  instance_provider_test:
+    "instance administrator ops are REST only: it makes a call to the instance's compute provider account, the operator's act, never an agent's",
+  instance_provider_drain:
+    "instance administrator ops are REST only: stopping new sandboxes on a provider is the operator's act, never an agent's",
+  instance_provider_remove:
+    "instance administrator ops are REST only: deleting a provider and its credential is the operator's act, never an agent's",
   instance_org_summary:
     "instance administrator ops are REST only: cross-tenant identity counts are the operator's check, never an agent's",
   instance_run_activity:

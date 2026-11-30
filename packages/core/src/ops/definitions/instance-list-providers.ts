@@ -6,7 +6,9 @@ import {
   providerDaytonaMaxLiveSetting,
   settingsRegistry,
 } from "../../settings/definitions";
+import { listSandboxProviders } from "../../db/repos";
 import { defineOp } from "../define";
+import { providerView, viewOfRow } from "./instance-providers";
 
 const limit = z.object({
   name: z.enum(["max_live", "cpu_limit", "create_concurrency"]),
@@ -100,9 +102,16 @@ export const instanceListProvidersOp = defineOp({
     "limits with the setting keys that hold them, its name, links and auth methods from the berth " +
     "catalog (each input is `set` or `missing`, never the value; `auth_state` is the key's), the live sandbox count of this instance's fleet, and the health from the " +
     "last create or preflight (an error shows its class only). Empty on a process with no " +
-    "provider (web-only). Only the instance administrator can call it. Read-only. Not an MCP tool.",
+    "provider (web-only). Only the instance administrator can call it. `rows` lists the runtime provider rows (`instance_provider_put`). Read-only. Not an MCP tool.",
   input: z.object({}),
-  output: z.object({ providers: z.array(provider) }),
+  output: z.object({
+    providers: z.array(provider),
+    rows: z
+      .array(providerView)
+      .describe(
+        "The provider rows managed at runtime (#906), with state, lock and credential `set` or `missing`.",
+      ),
+  }),
   effect: "read",
   auth: { type: "instance", minRole: "admin" },
   untrustedOutput: false,
@@ -137,6 +146,8 @@ export const instanceListProvidersOp = defineOp({
               : { ...h, at: new Date(h.at).toISOString() },
       });
     }
-    return { providers };
+    const rows = [];
+    for (const r of await listSandboxProviders(ctx.db)) rows.push(await viewOfRow(ctx, r));
+    return { providers, rows };
   },
 });

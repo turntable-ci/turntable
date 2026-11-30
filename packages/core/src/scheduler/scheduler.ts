@@ -50,6 +50,7 @@ import {
   resetAttemptOutput,
   truncateAttemptOutput,
   upsertStep,
+  updateAttempt,
 } from "../db/repos";
 import { type NetworkHealth, processNetwork } from "../network";
 import { effectiveChecksMode } from "../ops/setting-guard";
@@ -78,6 +79,12 @@ export type SchedulerOptions = {
   db: Db;
   runner: AttemptRunner;
   providers: ProviderResolver;
+  /**
+   * Picks the provider row a NEW attempt's sandbox is created on (#906). Absent: the name the
+   * attempt carries. A refusal fails the attempt closed with its reason; a resumed attempt keeps
+   * the row it started on.
+   */
+  route?: () => Promise<{ ok: true; name: string } | { ok: false; reason: string }>;
   /** Unique per worker process. Default: a random id. */
   owner?: string;
   /** How long a claim lasts without a heartbeat. Default 30 s. */
@@ -170,6 +177,7 @@ export class Scheduler {
     Omit<
       SchedulerOptions,
       | "owner"
+      | "route"
       | "log"
       | "readiness"
       | "onlyRun"
@@ -189,6 +197,7 @@ export class Scheduler {
     observer?: AttemptObserver | undefined;
     onRunFinished?: ((runId: string) => void) | undefined;
     onlyRun?: string | undefined;
+    route?: SchedulerOptions["route"];
     settings?: SettingsRuntime | undefined;
     log: (message: string) => void;
     readiness: Readiness;
@@ -227,6 +236,7 @@ export class Scheduler {
       db: o.db,
       runner: o.runner,
       providers: o.providers,
+      ...(o.route ? { route: o.route } : {}),
       leaseMs,
       heartbeatMs: o.heartbeatMs ?? Math.max(1, Math.floor(leaseMs / 3)),
       pollMs: o.pollMs ?? 1000,
@@ -844,14 +854,28 @@ export class Scheduler {
     const run = async (): Promise<void> => {
       let outcome: AttemptOutcome;
       try {
-        const provider = this.#o.providers(attempt.provider);
-        if (!provider) {
-          outcome = infra(`no provider named ${attempt.provider}`);
+        let providerName = attempt.provider;
+        let refused: string | undefined;
+        if (!resume && this.#o.route) {
+          const r = await this.#o.route();
+          if (r.ok) {
+            providerName = r.name;
+            if (r.name !== attempt.provider) {
+              await updateAttempt(db, scope, attempt.id, { provider: r.name });
+            }
+          } else refused = r.reason;
+        }
+        const provider = refused ? undefined : this.#o.providers(providerName);
+        if (refused) {
+          outcome = infra(refused);
+        } else if (!provider) {
+          outcome = infra(`no provider named ${providerName}`);
         } else {
           const notices = resume ? [] : await this.#networkNotices(claim);
           const ctx: AttemptContext = {
             ...(notices.length > 0 ? { notices } : {}),
-            attempt,
+            attempt:
+              providerName === attempt.provider ? attempt : { ...attempt, provider: providerName },
             job: claim.job,
             run: claim.run,
             scope,

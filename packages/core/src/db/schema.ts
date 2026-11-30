@@ -21,6 +21,7 @@ export const jobUsage = (DIALECT === "pg" ? pg.jobUsage : sqlite.jobUsage) as un
 export const logChunks = (DIALECT === "pg" ? pg.logChunks : sqlite.logChunks) as unknown as typeof sqlite.logChunks;
 export const apiTokens = (DIALECT === "pg" ? pg.apiTokens : sqlite.apiTokens) as unknown as typeof sqlite.apiTokens;
 export const instanceTokens = (DIALECT === "pg" ? pg.instanceTokens : sqlite.instanceTokens) as unknown as typeof sqlite.instanceTokens;
+export const sandboxProviders = (DIALECT === "pg" ? pg.sandboxProviders : sqlite.sandboxProviders) as unknown as typeof sqlite.sandboxProviders;
 export const auditLog = (DIALECT === "pg" ? pg.auditLog : sqlite.auditLog) as unknown as typeof sqlite.auditLog;
 export const auditCheckpoints = (DIALECT === "pg" ? pg.auditCheckpoints : sqlite.auditCheckpoints) as unknown as typeof sqlite.auditCheckpoints;
 export const auditExportCursors = (DIALECT === "pg" ? pg.auditExportCursors : sqlite.auditExportCursors) as unknown as typeof sqlite.auditExportCursors;

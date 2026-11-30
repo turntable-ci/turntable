@@ -44,6 +44,14 @@ export const MAX_OVERLAP_MS = 7 * 24 * 60 * 60 * 1000;
 export const MAX_VALUE_BYTES = 16 * 1024;
 
 const NAME = /^[A-Za-z][A-Za-z0-9_.-]{0,127}$/;
+
+/**
+ * The provider-only scope (#906): a compute provider's credential lives in the system org under
+ * `provider/<row name>`. The `/` is outside NAME, so no job, secret rule or `set_secret` can name
+ * one, and `use` and `usePublishCredential` refuse the prefix again at resolution.
+ */
+export const PROVIDER_SECRET_PREFIX = "provider/";
+export const providerSecretName = (row: string): string => `${PROVIDER_SECRET_PREFIX}${row}`;
 const ENVIRONMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const REF_PATTERN = /^[A-Za-z0-9._/*-]{1,200}$/;
 const HOST_PATTERN = /^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/;
@@ -263,6 +271,99 @@ export class SecretVault {
     return { secret: (await this.#viewById(orgId, existing.id))!, created: false };
   }
 
+  /**
+   * Stores a compute provider's credential (#906) in the provider-only scope of `systemOrgId`.
+   * Deliverable to no class and no host, so even a rule that somehow named it would be refused.
+   * The value is never returned: only the secret name goes into the provider row.
+   */
+  async setProviderCredential(
+    systemOrgId: string,
+    actor: string,
+    row: string,
+    value: string,
+  ): Promise<string> {
+    checkValue(value);
+    const name = providerSecretName(row);
+    const key = scopeKeyOf(null, null, null);
+    const existing = await findVaultSecret(this.#db, systemOrgId, name, key);
+    if (!existing) {
+      await insertVaultSecret(
+        this.#db,
+        systemOrgId,
+        {
+          name,
+          projectId: null,
+          environment: null,
+          refPattern: null,
+          trustClasses: [],
+          destinations: [],
+          createdBy: actor,
+        },
+        (id, version) =>
+          seal(this.#key, value, vaultAad(systemOrgId, id, version, name), "job", systemOrgId),
+      );
+    } else {
+      await addVaultVersion(
+        this.#db,
+        systemOrgId,
+        existing.id,
+        { createdBy: actor, previousValidUntil: this.#now() },
+        (version) =>
+          seal(
+            this.#key,
+            value,
+            vaultAad(systemOrgId, existing.id, version, name),
+            "job",
+            systemOrgId,
+          ),
+      );
+    }
+    return name;
+  }
+
+  /** The credential for the provider registry only, which builds the provider with it. */
+  async readProviderCredential(systemOrgId: string, row: string): Promise<string | undefined> {
+    const name = providerSecretName(row);
+    const secret = await findVaultSecret(this.#db, systemOrgId, name, scopeKeyOf(null, null, null));
+    if (!secret) return undefined;
+    const rec = await getVersionCiphertext(this.#db, systemOrgId, secret.id, secret.currentVersion);
+    if (!rec) return undefined;
+    try {
+      return open(
+        this.#key,
+        rec.ciphertext,
+        vaultAad(systemOrgId, secret.id, secret.currentVersion, name),
+        "job",
+        systemOrgId,
+      );
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Whether the row has a credential stored: set or missing, never the value. */
+  async hasProviderCredential(systemOrgId: string, row: string): Promise<boolean> {
+    return (
+      (await findVaultSecret(
+        this.#db,
+        systemOrgId,
+        providerSecretName(row),
+        scopeKeyOf(null, null, null),
+      )) !== undefined
+    );
+  }
+
+  async deleteProviderCredential(systemOrgId: string, row: string): Promise<boolean> {
+    const secret = await findVaultSecret(
+      this.#db,
+      systemOrgId,
+      providerSecretName(row),
+      scopeKeyOf(null, null, null),
+    );
+    if (!secret) return false;
+    return deleteVaultSecret(this.#db, systemOrgId, secret.id);
+  }
+
   /** Adds a version. The previous one stays usable for `overlapMs` (0 to 7 days). */
   async rotate(
     orgId: string,
@@ -394,6 +495,7 @@ export class SecretVault {
       return { ok: false, reason };
     };
 
+    if (req.name.startsWith(PROVIDER_SECRET_PREFIX)) return deny("no_match");
     const run = await getRun(this.#db, scope, req.runId);
     const job = await getJob(this.#db, scope, req.jobId);
     const attempt = await getAttempt(this.#db, scope, req.attemptId);
@@ -513,6 +615,7 @@ export class SecretVault {
       return { ok: false, reason };
     };
     if (this.#lane !== "release") return deny("release_lane_only");
+    if (req.name.startsWith(PROVIDER_SECRET_PREFIX)) return deny("no_match");
     const ref = normalizeRef(`refs/tags/${req.tag}`);
     const matching = (await vaultCandidates(this.#db, req.orgId, req.name)).filter(
       (c) =>

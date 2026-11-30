@@ -8,7 +8,7 @@ import { type JobAttempt, listAttemptsByIds, listAttemptsBySandboxIds } from "..
 import type { Db } from "../db";
 import { appendEvent } from "../db/repos/events";
 import type { FleetSandbox, Provider, ReapGuard } from "@turntable/provider-sdk";
-import { ATTEMPT_LABEL, INSTANCE_LABEL } from "./sandbox-labels";
+import { ATTEMPT_LABEL, INSTANCE_LABEL, PROVIDER_LABEL } from "./sandbox-labels";
 import type { ProviderResolver } from "./types";
 
 export type ReapReason =
@@ -22,7 +22,7 @@ export type ReapReason =
 
 export type ReaperMode = "off" | "dry-run" | "on";
 
-export { ATTEMPT_LABEL, INSTANCE_LABEL };
+export { ATTEMPT_LABEL, INSTANCE_LABEL, PROVIDER_LABEL };
 
 /** A sandbox in one of these states for longer than this is stuck. */
 export const TRANSITIONAL_MAX_MS = 30 * 60_000;
@@ -150,7 +150,8 @@ export interface SandboxReaper {
 export function createSandboxReaper(o: {
   db: Db;
   providers: ProviderResolver;
-  providerNames: readonly string[];
+  /** The rows to reap: each is listed through its own provider, so within its own fleet. */
+  providerNames: readonly string[] | (() => Promise<readonly string[]>);
   mode: ReaperMode;
   /** This instance's persisted id. Sandboxes labelled with another id are never touched. */
   instanceId: string;
@@ -182,6 +183,7 @@ export function createSandboxReaper(o: {
 
   async function reapProvider(
     p: Provider,
+    row: string,
     report: ReapTickReport,
     budget: { left: number },
   ): Promise<void> {
@@ -208,6 +210,13 @@ export function createSandboxReaper(o: {
     );
     for (const sb of fleet) {
       const attempt = byId.get(sb.labels[ATTEMPT_LABEL] ?? "") ?? bySandbox.get(sb.id);
+      // A sandbox made on another row is that row's to reap. One with no label predates rows and
+      // is whatever this provider's own fleet listing says it is.
+      const onRow = sb.labels[PROVIDER_LABEL];
+      if (onRow !== undefined && onRow !== row) {
+        report.skipped++;
+        continue;
+      }
       const owner = sb.labels[INSTANCE_LABEL];
       if (owner !== undefined && owner !== o.instanceId) {
         report.skipped++; // another instance's sandbox
@@ -256,11 +265,13 @@ export function createSandboxReaper(o: {
       if (o.mode === "off" || t - lastRun < intervalMs) return report;
       lastRun = t;
       const budget = { left: maxDeletes };
-      for (const name of o.providerNames) {
+      const names =
+        typeof o.providerNames === "function" ? await o.providerNames() : o.providerNames;
+      for (const name of names) {
         const p = o.providers(name);
         if (!p) continue;
         try {
-          await reapProvider(p, report, budget);
+          await reapProvider(p, name, report, budget);
         } catch (err) {
           // Fail closed: an unreadable fleet or database deletes nothing.
           log(`sandbox reaper: skipped ${name} this time: ${String(err)}`);
