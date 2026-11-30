@@ -371,8 +371,10 @@ describe("store outage", () => {
     const fake = fakeClickHouse();
     fake.down = new Error("connect ECONNREFUSED");
     const errs: string[] = [];
+    // The timer never fires on its own: settled() drains once, after every drop is reported. A short
+    // delay let a slow loop split the drops into two drains, and so into two cuts.
     const reporter = createDropReporter(db, {
-      delayMs: 5,
+      delayMs: 60_000,
       onError: (e) => errs.push((e as Error).stack ?? ""),
     });
     const store = new ClickHouseLogStore({
