@@ -46,9 +46,22 @@ export interface ActionCredentialOptions {
    * ask again. Only a pass is stored. A failure or a refusal never is.
    */
   publicCache?: {
-    get(repo: string): Promise<boolean>;
+    /** The newest recorded pass for the repo, of any age up to the stale limit, or undefined. */
+    get(repo: string): Promise<{ checkedAt: number } | undefined>;
     put(repo: string): Promise<void>;
+    /** Forgets the repo: it was found private or gone. */
+    drop(repo: string): Promise<void>;
   };
+  /** How long a pass is trusted without asking GitHub. Default 24 hours. */
+  publicTtlMs?: number;
+  /**
+   * On a network error or a 5xx, a pass up to this old is used instead of failing (stale-if-error).
+   * Default 7 days.
+   */
+  publicStaleMs?: number;
+  now?: () => number;
+  /** Called each time a stale pass stands in for a failed check (log it). */
+  onStalePublic?: (repo: string, ageMs: number, why: string) => void;
   backoff: Backoff;
   fetch?: SafeFetch;
   apiBase?: string;
@@ -60,6 +73,15 @@ export interface ActionCredentials {
   isOwn(owner: string, repo: string): boolean;
   /** Throws a policy failure when a token-backed request would reach a private repo that is not the run's own. */
   assertPublic(owner: string, repo: string): Promise<void>;
+}
+
+export const DEFAULT_PUBLIC_TTL_MS = 24 * 3_600_000;
+export const DEFAULT_PUBLIC_STALE_MS = 7 * 86_400_000;
+
+let staleUses = 0;
+/** How many times a stale "public" answer stood in for a failed check, since the process began. */
+export function publicStaleUseCount(): number {
+  return staleUses;
 }
 
 const notAvailable = (key: string): string => `action not available: ${key}`;
@@ -83,7 +105,19 @@ export function actionCredentials(o: ActionCredentialOptions): ActionCredentials
     let p = checked.get(key);
     if (!p) {
       p = (async () => {
-        if (await o.publicCache?.get(key)) return;
+        const now = o.now ?? Date.now;
+        const ttl = o.publicTtlMs ?? DEFAULT_PUBLIC_TTL_MS;
+        const staleMax = o.publicStaleMs ?? DEFAULT_PUBLIC_STALE_MS;
+        const hit = await o.publicCache?.get(key);
+        const age = hit ? now() - hit.checkedAt : undefined;
+        if (age !== undefined && age < ttl) return;
+        // A pass past its TTL but inside the stale limit stands in when GitHub cannot answer.
+        const useStale = (why: string): boolean => {
+          if (age === undefined || age >= staleMax) return false;
+          staleUses++;
+          o.onStalePublic?.(key, age, why);
+          return true;
+        };
         let res: Response;
         try {
           res = await fetchWithBackoff(
@@ -103,14 +137,19 @@ export function actionCredentials(o: ActionCredentialOptions): ActionCredentials
           );
         } catch (e) {
           // Cannot tell whether it is private: do not proceed with a token.
+          if (!(e instanceof RateLimitedError) && useStale("cannot reach GitHub")) return;
           const why = e instanceof RateLimitedError ? e.message : "cannot reach GitHub";
           throw new InfraError(`checking whether ${key} is public: ${why}`, e);
         }
         // Fail closed: proceed only on a 200 that says `private: false` in so many words.
         // A private repo and one that does not exist answer with the SAME words, so a workflow
         // cannot use this check to learn which private repositories exist.
-        if (res.status === 404) throw new PlanError("action-unavailable", notAvailable(key));
+        if (res.status === 404) {
+          await o.publicCache?.drop(key).catch(() => undefined);
+          throw new PlanError("action-unavailable", notAvailable(key));
+        }
         if (!res.ok) {
+          if (res.status >= 500 && useStale(`HTTP ${res.status}`)) return;
           // 401, 403, 5xx and the rest: GitHub's state, not an answer. Retryable, never a pass.
           throw new InfraError(`checking whether ${key} is public: HTTP ${res.status}`);
         }
@@ -121,6 +160,7 @@ export function actionCredentials(o: ActionCredentialOptions): ActionCredentials
           throw new InfraError(`checking whether ${key} is public: unreadable response`, e);
         }
         if (info.private === true) {
+          await o.publicCache?.drop(key).catch(() => undefined);
           throw new PlanError("action-unavailable", notAvailable(key));
         }
         if (info.private !== false) {

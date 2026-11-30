@@ -54,6 +54,28 @@ export const orgTokenRemintDelaySetting = defineSetting({
   toml: "org_remint_delay_hours",
 });
 
+/** Hours an action repo found public is remembered before GitHub is asked again (#889). */
+export const DEFAULT_PUBLIC_REPO_TTL_HOURS = 24;
+
+export const publicRepoTtlSetting = defineSetting({
+  key: "action_public_ttl_hours",
+  scope: "instance",
+  type: z.int().min(1).max(168),
+  default: DEFAULT_PUBLIC_REPO_TTL_HOURS,
+  role: "instance_admin",
+  instanceAdminOnly: true,
+  mcpEditable: false,
+  mcpReason:
+    "it bounds how long a repo made private is still read with a token, so only a person changes it",
+  description:
+    "Hours an action repo that GitHub reported public is remembered before GitHub is asked again (1 to 168). When GitHub cannot be reached or answers 5xx, an answer up to 7 days old is used instead of failing the job. A 404 or a private answer refuses at once and forgets the entry.",
+  warning:
+    "Raising this lengthens the window in which a repo made private is still read with the run's token.",
+  env: ["TURNTABLE_ACTION_PUBLIC_TTL_HOURS"],
+  envParse: (raw) => (/^\d+$/.test(raw) ? Number(raw) : raw),
+  toml: "action_public_ttl_hours",
+});
+
 /** Minutes between exports of every org's latest audit anchor, besides one on each checkpoint. */
 export const DEFAULT_AUDIT_ANCHOR_EXPORT_MINUTES = 60;
 
@@ -842,6 +864,7 @@ export const settingsRegistry = createSettingsRegistry([
   approverRebootstrapDelaySetting,
   defaultProjectMaxConcurrentSetting,
   orgTokenRemintDelaySetting,
+  publicRepoTtlSetting,
   auditAnchorSinkUrlSetting,
   auditAnchorExportIntervalSetting,
   untrustedRunApprovalSetting,
