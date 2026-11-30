@@ -367,9 +367,9 @@ const runCreatedHooks = new Set<RunCreatedHook>();
 
 /**
  * Calls `fn` with each run right after it is created (#857), so work that overlaps the queue wait
- * can start early. Runs right after the insert, so a rolled back outer transaction may still call
- * it: use it only for work that is safe to do early and to throw away (a checkout prefetch). A
- * throwing hook is ignored. Returns the function that removes it.
+ * can start early. Runs after the commit of the creating transaction, with the run as inserted
+ * (status `queued`, whatever hold the caller applied next in the same transaction): the hook must
+ * re-read the run before it acts on its state. A throwing hook is ignored. Returns the function that removes it.
  */
 export function onRunCreated(fn: RunCreatedHook): () => void {
   runCreatedHooks.add(fn);
@@ -378,13 +378,17 @@ export function onRunCreated(fn: RunCreatedHook): () => void {
 
 export async function createRun(db: Db, scope: Scope, input: RunInput): Promise<Run> {
   const run = await createRunRow(db, scope, input);
-  for (const fn of runCreatedHooks) {
-    try {
-      fn(scope, run);
-    } catch {
-      // a hook never fails the creation
+  // After the outermost commit, so a rolled back creation never fires and a hook's reads see the
+  // committed state (a hold, the jobs) instead of joining the creating transaction.
+  db.afterCommit(() => {
+    for (const fn of runCreatedHooks) {
+      try {
+        fn(scope, run);
+      } catch {
+        // a hook never fails the creation
+      }
     }
-  }
+  });
   return run;
 }
 

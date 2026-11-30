@@ -1,5 +1,6 @@
 // A new run's first checkout starts before any job is claimed (#857).
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { eq } from "drizzle-orm";
 import { FakeWorld } from "@turntable/provider-sdk/testing";
 import {
   bindRepo,
@@ -11,8 +12,10 @@ import {
   openDatabase,
   type Run,
   type Scope,
+  setRunStatus,
 } from "../src/db";
 import { onRunCreated } from "../src/db/repos";
+import * as s from "../src/db/schema";
 import {
   type Checkout,
   prefetchRunCheckout,
@@ -36,7 +39,13 @@ afterEach(() => world.dispose());
 
 const sha = "a".repeat(40);
 const newRun = (): Promise<Run> =>
-  createRun(db, scope, { workflowPath: "w.yml", event: "push", ref: "main", sha });
+  createRun(db, scope, {
+    workflowPath: "w.yml",
+    event: "push",
+    ref: "main",
+    sha,
+    trust: JSON.stringify({ class: "protected", workflowHash: "x" }),
+  });
 const bound = { owner: "acme", repo: "web", installationId: null };
 
 /** An inner source whose fetch takes `ms` and honours its signal. */
@@ -181,6 +190,57 @@ describe("prefetchRunCheckout", () => {
     });
     for (const run of [local, noSha, pr]) await prefetchRunCheckout({ db, source, scope, run });
     expect(seen.length).toBe(0);
+  });
+
+  test("a run with no recorded trust or an unknown class is skipped (fails closed)", async () => {
+    const { seen, source } = spy();
+    const base = { workflowPath: "w.yml", event: "pull_request", ref: "r", sha };
+    const none = await createRun(db, scope, base);
+    const odd = await createRun(db, scope, {
+      ...base,
+      trust: JSON.stringify({ class: "mystery", workflowHash: "x" }),
+    });
+    for (const run of [none, odd]) await prefetchRunCheckout({ db, source, scope, run });
+    expect(seen.length).toBe(0);
+  });
+
+  test("a held run (release class) is skipped, by run status or by a job awaiting approval", async () => {
+    const { seen, source } = spy();
+    const trust = JSON.stringify({ class: "release", workflowHash: "x" });
+    const mk = () =>
+      createRun(db, scope, { workflowPath: "w.yml", event: "push", ref: "v1", sha, trust });
+    // The hook is handed the run as inserted (queued); the hold lands afterwards.
+    const byRun = await mk();
+    await setRunStatus(db, scope, byRun.id, "awaiting_approval");
+    const byJob = await mk();
+    const job = await createJob(db, scope, { runId: byJob.id, jobKey: "a", name: "a" });
+    await db.orm
+      .update(s.jobs)
+      .set({ state: "awaiting_approval" })
+      .where(eq(s.jobs.id, job?.id ?? ""));
+    for (const run of [byRun, byJob]) await prefetchRunCheckout({ db, source, scope, run });
+    expect(seen.length).toBe(0);
+    // The same class, not held, is fetched.
+    await prefetchRunCheckout({ db, source, scope, run: await mk() });
+    expect(seen.length).toBe(1);
+  });
+
+  test("the hook waits for the commit: never for a rolled back creation", async () => {
+    const got: string[] = [];
+    const off = onRunCreated((_s, r) => void got.push(r.id));
+    await db
+      .transaction(async (tx) => {
+        await createRun(tx, scope, { workflowPath: "w.yml", event: "push", ref: "main", sha });
+        expect(got.length).toBe(0);
+        throw new Error("rollback");
+      })
+      .catch(() => {});
+    expect(got.length).toBe(0);
+    await db.transaction((tx) =>
+      createRun(tx, scope, { workflowPath: "w.yml", event: "push", ref: "main", sha }),
+    );
+    off();
+    expect(got.length).toBe(1);
   });
 
   test("the created hook fires on createRun", async () => {

@@ -46,7 +46,7 @@ import { ambientSettings } from "../settings/ambient";
 import { resolveSetting, type SettingsRuntime } from "../settings/resolve";
 import { publicRepoTtlSetting } from "../settings/definitions";
 import { getOrgById, logSize } from "../db/repos/api";
-import { finishShadow, listJobs, listRepos, setRunTree, type Run } from "../db/repos";
+import { finishShadow, getRun, listJobs, listRepos, setRunTree, type Run } from "../db/repos";
 import { SecretRegistry } from "@turntable/redact";
 import { DEFAULT_IMAGE, executeJob } from "../run/job-exec";
 import { prefixedOut } from "../run/prefixed-out";
@@ -740,6 +740,9 @@ export async function runHasPendingJobs(db: Db, scope: Scope, runId: string): Pr
   );
 }
 
+/** Trust classes whose first checkout may start before a job is claimed. Anything else waits. */
+const PREFETCH_TRUST_CLASSES: ReadonlySet<string> = new Set(["protected", "trusted_pr", "release"]);
+
 /**
  * Starts a new run's first checkout in the background (#857), so the fetch overlaps the queue wait
  * and the sandbox's creation instead of following them. The key is the one the run's first job
@@ -755,9 +758,15 @@ export async function prefetchRunCheckout(o: {
   run: Run;
 }): Promise<void> {
   try {
-    const { run } = o;
-    if (!o.source.prefetch || run.local || run.sha === null) return;
-    if (parseTrust(run)?.class === "untrusted_pr") return;
+    if (!o.source.prefetch) return;
+    // The hook sees the run as inserted: read the committed state, which has any hold by now.
+    const run = await getRun(o.db, o.scope, o.run.id);
+    if (!run || run.local || run.sha === null || run.status !== "queued") return;
+    // Fail closed: only a class listed here is fetched for before a job is claimed.
+    const klass = parseTrust(run)?.class;
+    if (klass === undefined || !PREFETCH_TRUST_CLASSES.has(klass)) return;
+    if ((await listJobs(o.db, o.scope, run.id)).some((j) => j.state === "awaiting_approval"))
+      return;
     const repo = (await listRepos(o.db, o.scope))[0];
     if (!repo) return;
     const limits = await effectiveCheckoutLimits(
