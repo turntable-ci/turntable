@@ -1892,6 +1892,37 @@
                           "infra_error_reason": {
                             "description": "Set for infra_error: the sandbox failed, the excerpt says nothing about the code.",
                             "type": ["string", "null"]
+                          },
+                          "slow_create": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "create_ms": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991,
+                                    "description": "Attempt start to the sandbox create's return, in ms."
+                                  },
+                                  "median_ms": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991,
+                                    "description": "Median of the org's recent creates on the same provider."
+                                  },
+                                  "factor": {
+                                    "type": "number",
+                                    "description": "create_ms over median_ms."
+                                  }
+                                },
+                                "required": ["create_ms", "median_ms", "factor"],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "Set when this attempt's sandbox create took 3 times the recent median or more (and at least 30 s): the provider was slow, which may explain a timeout or a slow job. Null otherwise."
                           }
                         },
                         "required": [
@@ -1904,7 +1935,8 @@
                           "basis",
                           "excerpt",
                           "truncated",
-                          "infra_error_reason"
+                          "infra_error_reason",
+                          "slow_create"
                         ],
                         "additionalProperties": false
                       }

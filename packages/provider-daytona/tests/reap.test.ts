@@ -102,3 +102,20 @@ describe("listFleet and reap", () => {
     expect(await make().reap("nope-1", {})).toBe("gone");
   });
 });
+
+describe("created-id set (#829)", () => {
+  const createdOf = (p: DaytonaProvider): Set<string> =>
+    (p as unknown as { created: Set<string> }).created;
+
+  test("a destroy that finds the sandbox gone, and a reap of a gone one, drop its id", async () => {
+    const p = make();
+    const a = await p.create(spec(600));
+    const b = await p.create(spec(600));
+    expect(createdOf(p).has(a.id)).toBe(true);
+    mock.sandboxes.delete(a.id);
+    mock.sandboxes.delete(b.id);
+    await p.destroy(a.id);
+    expect(await p.reap(b.id, {})).toBe("gone");
+    expect(createdOf(p).size).toBe(0);
+  });
+});

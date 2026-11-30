@@ -1622,6 +1622,11 @@ export async function requeuePreSandbox(
     /** Default `network`. `create_timeout` is bounded by `maxWaitMs` from the chain's first attempt. */
     cause?: RequeueCause;
     maxWaitMs?: number;
+    /**
+     * A sandbox was recorded but lost before act started (#829). Still needs no exec and no
+     * started step, so nothing ran: only the sandbox itself is allowed.
+     */
+    allowSandbox?: boolean;
   },
 ): Promise<boolean> {
   const cause = input.cause ?? "network";
@@ -1646,7 +1651,7 @@ export async function requeuePreSandbox(
     if (input.requireExpired && (cur.leaseExpiresAt === null || cur.leaseExpiresAt >= input.now)) {
       return false;
     }
-    if (cur.sandboxId !== null || cur.execId !== null) return false;
+    if ((cur.sandboxId !== null && !input.allowSandbox) || cur.execId !== null) return false;
     const [started] = await tx.orm
       .select({ stepKey: s.attemptSteps.stepKey })
       .from(s.attemptSteps)

@@ -337,6 +337,9 @@ export class DaytonaProvider implements Provider {
    * Ids this process got back from a create call. Such a sandbox may not carry our label yet (the
    * label applies a moment after the create), so `destroy` may delete it by id anyway (#814). The
    * label check guards every other id: one we were only told about, or one a caller invented.
+   * An id leaves the set when its destroy, a reap or the recorded-id sweep finds it gone (#829).
+   * The set lives in memory only: after a restart it is empty, and a sandbox of the earlier
+   * process (adopted into `recorded`) is deleted only once its label is seen, like any other.
    */
   private readonly created = new Set<string>();
   /** Creates running now (capacity wait, POST and setup): bounded by `createConcurrency`. */
@@ -632,6 +635,7 @@ export class DaytonaProvider implements Provider {
           );
           if (!this.fleet.isOwn(sb) || sb.state === "destroyed") {
             this.recorded.delete(id);
+            this.created.delete(id);
             this.known.delete(id);
             return undefined;
           }
@@ -639,6 +643,7 @@ export class DaytonaProvider implements Provider {
         } catch (e) {
           if (e instanceof SandboxNotFoundError) {
             this.recorded.delete(id);
+            this.created.delete(id);
             this.known.delete(id);
             return undefined;
           }
@@ -1707,6 +1712,7 @@ export class DaytonaProvider implements Provider {
     } catch (e) {
       if (e instanceof SandboxNotFoundError) {
         this.recorded.delete(id);
+        this.created.delete(id);
         return;
       }
       throw e;
@@ -1797,12 +1803,14 @@ export class DaytonaProvider implements Provider {
     } catch (e) {
       if (e instanceof SandboxNotFoundError) {
         this.recorded.delete(id);
+        this.created.delete(id);
         return "gone";
       }
       throw e;
     }
     if (sb.state === "destroyed") {
       this.recorded.delete(id);
+      this.created.delete(id);
       return "gone";
     }
     if (!this.fleet.isOwn(sb)) {

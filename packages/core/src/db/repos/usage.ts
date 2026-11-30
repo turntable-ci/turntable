@@ -5,13 +5,13 @@
 // runs to now. An estimated end (no confirmed destroy) never exceeds the attempt's recorded
 // sandbox TTL. The interval is clipped to the window. An attempt's own duration also covers
 // waiting for provider capacity, so it is not used.
-import { and, eq, gt, gte, inArray, isNotNull, isNull, lt, or, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, or, sql, type SQL } from "drizzle-orm";
 import type { Db, Orm } from "..";
 import * as s from "../schema";
 import { asBigint, greatestOf, leastOf } from "../sql-dialect";
 import { PREEMPTED } from "./lease";
 import { yieldProjects } from "./project-settings";
-import type { Scope } from "./scope";
+import { type Scope, scoped } from "./scope";
 
 const DAY_MS = 86_400_000;
 
@@ -343,4 +343,31 @@ export async function sandboxSeconds(
     estimated += r.estimated;
   }
   return { seconds: round3(ms / 1000), estimated };
+}
+
+/**
+ * How long recent attempts of a provider took from their start to the create's return (#829),
+ * newest first, for the org in `scope`. Covers the capacity wait too, as the attempt records it.
+ */
+export async function recentCreateDurations(
+  db: Db,
+  scope: Scope,
+  provider: string,
+  limit = 50,
+): Promise<number[]> {
+  const rows = await db.orm
+    .select({ started: s.jobAttempts.startedAt, created: s.jobAttempts.sandboxCreatedAt })
+    .from(s.jobAttempts)
+    .where(
+      scoped(
+        scope,
+        { orgId: s.jobAttempts.orgId, projectId: s.jobAttempts.projectId },
+        eq(s.jobAttempts.provider, provider),
+        isNotNull(s.jobAttempts.startedAt),
+        isNotNull(s.jobAttempts.sandboxCreatedAt),
+      ),
+    )
+    .orderBy(desc(s.jobAttempts.sandboxCreatedAt))
+    .limit(limit);
+  return rows.map((r) => r.created! - r.started!).filter((ms) => ms >= 0);
 }

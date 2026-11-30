@@ -2,6 +2,9 @@
 // spending the job's infra retry, up to a bounded total wait, then infra_error with a clear reason.
 // "failed to resolve container IP" is a lost sandbox. Doctor shows the recent timeout rate.
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { planJob, resolveActions, staticResolver } from "@turntable/act-runner";
+import { eq } from "drizzle-orm";
+import { SecretRegistry } from "@turntable/redact";
 import { FakeWorld } from "@turntable/provider-sdk/testing";
 import {
   createAttempt,
@@ -13,13 +16,22 @@ import {
   getJob,
   listAttempts,
   openDatabase,
+  recordExec,
   rerunJobs,
   type Scope,
 } from "../src/db";
+import * as schema from "../src/db/schema";
+import { digestJob } from "../src/ops/definitions/failure-digest";
 import { checkCreateTimeouts } from "../src/doctor/checks";
 import { NetworkHealth } from "../src/network";
 import { type AttemptOutcome, type AttemptRunner, DrainState, Scheduler } from "../src/scheduler";
-import { CreateStats, isCreateTimeout, isSandboxLostMessage } from "../src/scheduler/create-stats";
+import { executeJob } from "../src/run/job-exec";
+import {
+  CreateStats,
+  isCreateTimeout,
+  isSandboxLostMessage,
+  slowCreate,
+} from "../src/scheduler/create-stats";
 import { classifyInfra } from "../src/checks/mapping";
 
 setDefaultTimeout(30_000);
@@ -72,7 +84,8 @@ async function setup(maxWait?: number) {
       if (n === 0) break;
     }
   };
-  return { db, scope, job, clock, sched, drive };
+  const ctx = { db, scope } as never;
+  return { db, scope, job, clock, sched, drive, ctx };
 }
 
 describe("create timeout requeue", () => {
@@ -107,6 +120,79 @@ describe("create timeout requeue", () => {
     const all = await listAttempts(t.db, t.scope, t.job.id);
     expect(all.map((a) => a.state)).toEqual(["infra_error", "success"]);
     expect(all[0]!.errorClass).toStartWith("sandbox_create_timeout");
+  });
+
+  test("a sandbox lost mid-run before act starts is requeued, through job-exec (#829)", async () => {
+    const t = await setup();
+    let n = 0;
+    const s = t.sched(async (ctx) => {
+      if (++n === 2) return ok;
+      const prov = world.provider();
+      // The sandbox exists and is recorded, then the first exec finds it gone.
+      prov.exec.start = async () => {
+        throw new Error(
+          "Daytona 400 (POST /toolbox): failed to resolve container IP after 3 attempts. Is the Sandbox started?",
+        );
+      };
+      const out = await executeJob(
+        {
+          provider: prov,
+          store: {
+            setSandbox: async (_a: string, id: string) => {
+              await recordExec(t.db, t.scope, ctx.attempt.id, ctx.attempt.leaseOwner!, {
+                sandboxId: id,
+              });
+            },
+            setSandboxDestroyed: async () => {},
+            finishJob: async () => {},
+            appendLog: async () => {},
+            recordStep: async () => {},
+          },
+          out: () => {},
+          registry: new SecretRegistry(),
+          image: "img",
+          repoTarball: new Uint8Array(1),
+          egress: "none" as const,
+          signal: ctx.signal,
+        } as never,
+        { runId: ctx.run.id, jobId: ctx.job.id, attemptId: ctx.attempt.id },
+        await resolveActions(
+          planJob(
+            "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n",
+            "build",
+            {
+              workflowPath: "w.yml",
+              readFile: () => undefined,
+            },
+          ),
+          staticResolver({}),
+        ),
+      );
+      return { state: out.state, reason: out.reason, infraKind: out.infraKind } as AttemptOutcome;
+    });
+    await t.drive(s);
+    const all = await listAttempts(t.db, t.scope, t.job.id);
+    expect(all.map((a) => a.state)).toEqual(["infra_error", "success"]);
+    expect(all[0]!.sandboxId).not.toBeNull();
+    expect(all[0]!.errorClass).toStartWith("sandbox_create_timeout");
+    expect(all[0]!.infraKind).toBeNull();
+  });
+
+  test("a chain that ends on a non-timeout error says so (#829)", async () => {
+    const t = await setup(40_000);
+    const lost: AttemptOutcome = {
+      state: "infra_error",
+      infraKind: "sandbox_create_failed",
+      reason: "Daytona 400: failed to resolve container IP. Is the Sandbox started?",
+    };
+    const s = t.sched(async () => {
+      t.clock.t += 15_000;
+      return lost;
+    });
+    await t.drive(s);
+    const last = (await listAttempts(t.db, t.scope, t.job.id)).at(-1)!;
+    expect(last.errorClass ?? "").toContain("the last one not a timeout");
+    expect(last.errorClass ?? "").not.toContain("after repeated timeouts");
   });
 
   test("past the total wait the job ends infra_error with a clear reason", async () => {
@@ -168,9 +254,22 @@ describe("create timeout requeue", () => {
 
 describe("classification and rate", () => {
   test("message classifiers", () => {
-    expect(isCreateTimeout("request timed out")).toBe(true);
+    expect(isCreateTimeout("Daytona request timed out (POST /sandbox)")).toBe(true);
     expect(isCreateTimeout("Daytona sandbox did not start within 180000 ms (creating)")).toBe(true);
     expect(isCreateTimeout("key rejected")).toBe(false);
+    expect(isCreateTimeout("Daytona request failed: POST /sandbox (TimeoutError)")).toBe(true);
+    // A capacity check that timed out, and a 4xx body that mentions a timeout, are not creates.
+    expect(isCreateTimeout("Daytona request failed: GET /sandbox (TimeoutError)")).toBe(false);
+    expect(isCreateTimeout("Daytona request failed: GET /users/me/usage (TimeoutError)")).toBe(
+      false,
+    );
+    expect(isCreateTimeout("Daytona 400 (POST /sandbox): snapshot timeout setting invalid")).toBe(
+      false,
+    );
+    expect(slowCreate(100_000, [10_000, 12_000, 9_000, 11_000, 10_000])?.factor).toBe(10);
+    expect(slowCreate(25_000, [1_000, 1_000, 1_000, 1_000, 1_000])).toBeNull(); // under the floor
+    expect(slowCreate(100_000, [10_000, 12_000])).toBeNull(); // too few samples
+    expect(slowCreate(20_000, [10_000, 12_000, 9_000, 11_000, 10_000])).toBeNull();
     expect(isSandboxLostMessage("failed to resolve container IP: no IP address found")).toBe(true);
     expect(classifyInfra("Daytona 400: failed to resolve container IP")).toBe("exec_lost");
   });
@@ -185,5 +284,39 @@ describe("classification and rate", () => {
     expect(c.summary).toContain("daytona 2/4 (50%)");
     clock.t += 2 * 60 * 60_000; // older than the hour window
     expect(checkCreateTimeouts(stats).summary).toContain("no sandbox create");
+  });
+});
+
+describe("failure digest flags a slow create (#829)", () => {
+  test("3x the recent median is flagged, a normal create is not", async () => {
+    const t = await setup();
+    const times = [10_000, 12_000, 9_000, 11_000, 10_000];
+    const jobs = [t.job];
+    for (const [i] of times.entries()) {
+      const j = (await createJob(t.db, t.scope, {
+        runId: t.job.runId,
+        jobKey: `j${i}`,
+        name: `j${i}`,
+      }))!;
+      await createAttempt(t.db, t.scope, { jobId: j.id, provider: "fake" });
+      jobs.push(j);
+    }
+    const stamp = async (jobId: string, ms: number) => {
+      const a = (await listAttempts(t.db, t.scope, jobId)).at(-1)!;
+      await t.db.orm
+        .update(schema.jobAttempts)
+        .set({ startedAt: 1_000_000, sandboxCreatedAt: 1_000_000 + ms })
+        .where(eq(schema.jobAttempts.id, a.id));
+    };
+    for (const [i, ms] of times.entries()) await stamp(jobs[i + 1]!.id, ms);
+    await stamp(t.job.id, 100_000);
+    const slow = await digestJob(t.ctx, { id: t.job.id, jobKey: "build", state: "infra_error" });
+    expect(slow.slow_create).toEqual({ create_ms: 100_000, median_ms: 10_500, factor: 9.5 });
+    const fine = await digestJob(t.ctx, {
+      id: jobs[1]!.id,
+      jobKey: "j0",
+      state: "infra_error",
+    });
+    expect(fine.slow_create).toBeNull();
   });
 });

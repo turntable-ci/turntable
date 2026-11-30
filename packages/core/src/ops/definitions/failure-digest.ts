@@ -2,6 +2,7 @@ import { redactString } from "@turntable/redact";
 import { z } from "zod";
 import {
   getJob,
+  recentCreateDurations,
   getRunRow,
   listAttempts,
   listJobs,
@@ -14,6 +15,7 @@ import { defineOp, type OpContext } from "../define";
 import { OpError } from "../errors";
 import { annotationSchema } from "../annotation-schema";
 import { attemptAnnotations, type LogAnnotation } from "../annotations";
+import { slowCreate } from "../../scheduler/create-stats";
 import { capExcerpt, DIGEST_BYTES, pickExcerpt } from "../failure-digest";
 import { completeLength, leadingPartial } from "../utf8";
 
@@ -57,6 +59,17 @@ const digestSchema = z.object({
     .string()
     .nullable()
     .describe("Set for infra_error: the sandbox failed, the excerpt says nothing about the code."),
+  slow_create: z
+    .object({
+      create_ms: z.int().describe("Attempt start to the sandbox create's return, in ms."),
+      median_ms: z.int().describe("Median of the org's recent creates on the same provider."),
+      factor: z.number().describe("create_ms over median_ms."),
+    })
+    .nullable()
+    .describe(
+      "Set when this attempt's sandbox create took 3 times the recent median or more (and at " +
+        "least 30 s): the provider was slow, which may explain a timeout or a slow job. Null otherwise.",
+    ),
 });
 
 export type Digest = z.infer<typeof digestSchema>;
@@ -80,12 +93,20 @@ export async function digestJob(
     excerpt: "",
     truncated: false,
     infra_error_reason: null as string | null,
+    slow_create: null as Digest["slow_create"],
   };
   const attempt = (await listAttempts(ctx.db, ctx.scope, job.id)).at(-1);
   if (!attempt) return base;
   base.attempt = attempt.attempt;
   base.infra_error_reason = job.state === "infra_error" ? (attempt.errorClass ?? null) : null;
 
+  if (attempt.startedAt != null && attempt.sandboxCreatedAt != null) {
+    const createMs = attempt.sandboxCreatedAt - attempt.startedAt;
+    const recent = await recentCreateDurations(ctx.db, ctx.scope, attempt.provider);
+    const slow = createMs >= 0 ? slowCreate(createMs, recent) : null;
+    if (slow)
+      base.slow_create = { create_ms: createMs, median_ms: slow.medianMs, factor: slow.factor };
+  }
   const [steps, total] = await Promise.all([
     listSteps(ctx.db, ctx.scope, attempt.id),
     logSize(ctx.db, ctx.scope, attempt.id),
