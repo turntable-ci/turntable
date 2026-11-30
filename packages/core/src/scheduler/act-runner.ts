@@ -419,6 +419,8 @@ export function sharedCheckout(
     bytes: number;
     /** When it was last released into the kept set; undefined while held. */
     keptAt?: number | undefined;
+    /** The caller's answer to "do later jobs of the run still need this?", re-asked on the sweep. */
+    keep?: (() => Promise<boolean>) | undefined;
   }
   const keepMax = o.keepMax ?? DEFAULT_CHECKOUT_CONFIG.keepMax;
   const keepMaxBytes = o.keepMaxBytes ?? DEFAULT_CHECKOUT_CONFIG.keepMaxBytes;
@@ -454,9 +456,9 @@ export function sharedCheckout(
     }
   };
   // While anything is kept, a timer enforces the age and the cap, so an idle source frees its
-  // memory without waiting for the next checkout call. At most five minutes apart, unref'd (it
+  // memory without waiting for the next checkout call. At most 30 seconds apart, unref'd (it
   // never holds the process open), stopped when nothing is kept and on `close`.
-  const sweepMs = Math.min(o.sweepMs ?? 300_000, 300_000);
+  const sweepMs = Math.min(o.sweepMs ?? 30_000, 30_000);
   let sweeper: ReturnType<typeof setInterval> | undefined;
   const hasKept = (): boolean =>
     [...entries.values()].some((e) => e.refs === 0 && e.keptAt !== undefined);
@@ -464,11 +466,34 @@ export function sharedCheckout(
     if (sweeper) clearInterval(sweeper);
     sweeper = undefined;
   };
+  // A run can end in another process (a web role, another worker), whose hook never reaches this
+  // one. So each sweep asks again whether the run still has jobs to start, and frees the entry
+  // when it has none. A failed question keeps the entry; the age cap still bounds it.
+  const recheck = (): void => {
+    for (const [k, e] of [...entries]) {
+      const ask = e.keep;
+      if (e.refs !== 0 || e.keptAt === undefined || !ask) continue;
+      const at = e.keptAt;
+      void ask().then(
+        (more) => {
+          if (!more && e.refs === 0 && e.keptAt === at && entries.get(k) === e) {
+            drop(k, e);
+            if (!hasKept()) stopSweeper();
+          }
+        },
+        () => {},
+      );
+    }
+  };
+  const tick = (): void => {
+    recheck();
+    trimAndWatch();
+  };
   const trimAndWatch = (): void => {
     trim();
     if (!hasKept()) return stopSweeper();
     if (sweeper) return;
-    sweeper = setInterval(trimAndWatch, sweepMs);
+    sweeper = setInterval(tick, sweepMs);
     sweeper.unref?.();
   };
   const fn: RepoSource["checkout"] = async (run, bound, opts) => {
@@ -525,6 +550,7 @@ export function sharedCheckout(
         // Someone took it while the answer was awaited: they own it now.
         if (entry.refs > 0 || entries.get(key) !== entry) return;
         if (!keep) return drop(key, entry);
+        entry.keep = opts.keep;
         entry.keptAt = now();
         trimAndWatch();
       })();

@@ -178,7 +178,7 @@ describe("shared checkout", () => {
     expect(c.disposed()).toBe(3);
   });
 
-  test("the sweep interval is at most five minutes and never holds the process open", async () => {
+  test("the sweep interval is at most 30 seconds and never holds the process open", async () => {
     const real = globalThis.setInterval;
     const seen: { ms: unknown; unref: boolean }[] = [];
     globalThis.setInterval = ((fn: () => void, ms?: number) => {
@@ -201,7 +201,7 @@ describe("shared checkout", () => {
       (await co(run("r1", SHA_A), repo, { keep: async () => true })).dispose?.();
       await new Promise((r) => setTimeout(r, 20));
       expect(seen).toHaveLength(1);
-      expect(seen[0]?.ms).toBe(300_000);
+      expect(seen[0]?.ms).toBe(30_000);
       expect(seen[0]?.unref).toBe(true);
       co.close();
     } finally {
@@ -262,5 +262,20 @@ describe("kept checkouts are capped by bytes (#859)", () => {
     await settle();
     expect(disposed).toEqual([200]);
     one.close();
+  });
+
+  test("the sweep drops a kept checkout whose run ended elsewhere, and keeps one with jobs left", async () => {
+    const c = counting();
+    c.release();
+    const co = sharedCheckout(c.fn, { keepMax: 4, sweepMs: 10 });
+    const settle = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+    let more = true;
+    (await co(run("r1", SHA_A), repo, { keep: async () => more })).dispose?.();
+    await settle(40);
+    expect(c.disposed()).toBe(0); // jobs left: kept
+    more = false; // cancelled by another process: no hook fired here
+    await settle(40);
+    expect(c.disposed()).toBe(1);
+    co.close();
   });
 });
