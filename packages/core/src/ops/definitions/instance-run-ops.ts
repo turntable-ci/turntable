@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { SYSTEM_ORG_SLUG } from "../../audit/failures";
+import { SYSTEM_ORG_SLUG, systemOrgId } from "../../audit/failures";
 import {
   appendAudit,
   cancelRunJobs,
@@ -42,7 +42,7 @@ export const getRunInstanceOp = defineOp({
     "Reads one run of any org without an org token: its jobs and attempts with states, timings, " +
     "exit codes, `error_class` and `infra_kind`, as `get_run` returns them. Use it to find a hung " +
     "attempt before `cancel_attempt_instance`. An unknown org, project or run and the system org " +
-    "are all the same `not_found`. Read-only. Names and refs come from the forge: untrusted text. " +
+    "are all the same `not_found`. Read-only, but audited in the system org's chain and the target org's own. Names and refs come from the forge: untrusted text. " +
     "Only the instance administrator can call it. Not an MCP tool.",
   input: z.object(target),
   output: runDetailSchema,
@@ -53,8 +53,24 @@ export const getRunInstanceOp = defineOp({
   http: { method: "POST", path: "/instance/runs/get" },
   mcp: false,
   async handler(ctx, i) {
-    const { scope } = await targetScope(ctx.db, i.target_org, i.target_project);
-    return loadRunDetail(ctx.db, scope, i.run_id);
+    const { scope, orgSlug } = await targetScope(ctx.db, i.target_org, i.target_project);
+    const run = await loadRunDetail(ctx.db, scope, i.run_id);
+    const input = {
+      target_org: orgSlug,
+      target_project: i.target_project,
+      run_id: i.run_id,
+    };
+    const row = {
+      principalKind: "instance" as const,
+      principalId: ctx.principal.id,
+      op: "get_run_instance",
+      effect: "read" as const,
+      outcome: "ok" as const,
+      input,
+    };
+    await appendAudit(ctx.db, { orgId: await systemOrgId(ctx.db) }, row);
+    await appendAudit(ctx.db, scope, row);
+    return run;
   },
 });
 
@@ -63,7 +79,7 @@ export const cancelAttemptInstanceOp = defineOp({
   summary: "Cancel a run in any org, destroying its sandboxes (instance administrator only).",
   description:
     "Clears a hung run when the org has no usable token. Like `cancel`: every queued, running or " +
-    "awaiting-approval job of the run becomes cancelled, a running job's worker is told to abort and " +
+    "awaiting-approval job of the run (or only `job_key` when given; sibling jobs keep running) becomes cancelled, a running job's worker is told to abort and " +
     "its sandbox is destroyed, and the forge check is posted as cancelled. Finished jobs are left as " +
     "they are. Idempotent. `reason` is required and recorded. Audited in the system org's chain and " +
     "in the target org's own. An unknown org, project or run is the same `not_found`. Only the " +
@@ -75,7 +91,9 @@ export const cancelAttemptInstanceOp = defineOp({
       .min(1)
       .max(100)
       .optional()
-      .describe("Optional: must name a job of the run; the whole run is cancelled."),
+      .describe(
+        "Optional: cancel only this job of the run (it must exist); without it the whole run is cancelled.",
+      ),
     reason: z.string().min(1).max(500).describe("Why: recorded in both audit chains."),
   }),
   output: z.object({
@@ -101,6 +119,7 @@ export const cancelAttemptInstanceOp = defineOp({
     }
     const res = await cancelRunJobs(ctx.db, scope, i.run_id, {
       errorClass: "cancelled by instance administrator",
+      ...(i.job_key !== undefined ? { jobKeys: [i.job_key] } : {}),
     });
     if (!res) throw new OpError("not_found", "run not found");
     await appendAudit(ctx.db, scope, {
@@ -113,6 +132,7 @@ export const cancelAttemptInstanceOp = defineOp({
         target_org: orgSlug,
         target_project: i.target_project,
         run_id: i.run_id,
+        ...(i.job_key !== undefined ? { job_key: i.job_key } : {}),
         reason: i.reason,
         cancelled_jobs: res.cancelled,
       },

@@ -2,7 +2,7 @@
 // administrator clears a hung attempt without an org token.
 import { beforeEach, describe, expect, test } from "bun:test";
 import { systemOrgId } from "../src/audit/failures";
-import { listAudit, updateAttempt, type Db } from "../src/db";
+import { createAttempt, createJob, listAudit, updateAttempt, type Db } from "../src/db";
 import { createInstanceTokenFromCli } from "../src/ops/instance-token-cli";
 import { dispatch, registry, type DispatchEnv } from "../src/ops";
 import { mcpTools } from "../src/ops/mcp";
@@ -65,6 +65,59 @@ describe("instance run ops (#826)", () => {
         if (!r.ok) expect(r.error.code, op).toBe("not_found");
       }
     }
+  });
+
+  test("get_run_instance writes an audit row in the system chain and the target org's chain", async () => {
+    const sys = { orgId: await systemOrgId(db) };
+    const count = async (s: typeof sys | Tenant["scope"]) =>
+      (await listAudit(db, s)).filter((x) => x.op === "get_run_instance");
+    expect(await count(sys)).toHaveLength(0);
+    const r = await asInstance("get_run_instance", target(a));
+    expect(r.ok).toBe(true);
+    for (const s of [sys, a.scope]) {
+      const rows = await count(s);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.principalKind).toBe("instance");
+      expect(rows[0]!.outcome).toBe("ok");
+      expect(rows[0]!.input).toContain(a.runId);
+    }
+    expect(await count(b.scope)).toHaveLength(0);
+    // A refused read leaves nothing in the target's chain.
+    await asInstance("get_run_instance", { ...target(a), run_id: "nope" });
+    expect(await count(a.scope)).toHaveLength(1);
+  });
+
+  test("cancel with job_key cancels only that job and records job_key in the org's chain", async () => {
+    await startRunning(a);
+    const deploy = (await createJob(db, a.scope, {
+      runId: a.runId,
+      jobKey: "deploy",
+      name: "deploy",
+    }))!;
+    const att = (await createAttempt(db, a.scope, { jobId: deploy.id, provider: "test" }))!;
+    await transitionJob(db, a.scope, deploy.id, "running");
+    await updateAttempt(db, a.scope, att.id, { state: "running" });
+    const r = await asInstance("cancel_attempt_instance", {
+      ...target(a),
+      job_key: "build",
+      reason: "hung aggregator",
+    });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect((r.output as any).cancelled_jobs).toBe(1);
+    expect((r.output as any).unchanged_jobs).toBe(1);
+    const got = (await asInstance("get_run_instance", target(a))) as any;
+    const state = (k: string) => got.output.jobs.find((j: any) => j.job_key === k);
+    expect(state("build").state).toBe("cancelled");
+    expect(state("build").attempts[0].state).toBe("cancelled");
+    expect(state("deploy").state).toBe("running");
+    expect(state("deploy").attempts[0].state).toBe("running");
+    const own = (await listAudit(db, a.scope)).filter((x) => x.op === "cancel_attempt_instance");
+    expect(own).toHaveLength(1);
+    expect(JSON.parse(own[0]!.input as string).job_key).toBe("build");
+    // Without job_key the whole run is cancelled.
+    const all = await asInstance("cancel_attempt_instance", { ...target(a), reason: "rest" });
+    expect(all.ok && (all.output as any).cancelled_jobs).toBe(1);
   });
 
   test("cancel cancels the run, audits both chains", async () => {
