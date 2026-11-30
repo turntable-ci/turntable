@@ -54,6 +54,7 @@ export * from "./insights";
 export * from "./compare";
 export * from "./rerun";
 export * from "./web-auth";
+export * from "./oauth";
 export * from "./pending-approvals";
 export * from "./pending-approvals";
 

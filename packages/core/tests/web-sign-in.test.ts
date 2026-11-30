@@ -818,6 +818,7 @@ describe.each(dialects)("web sign-in (%s)", (_name, open) => {
     expect(inst.ok).toBe(false);
     expect([...SESSION_WRITE_OPS]).toEqual([
       "invite_member", // a viewer or member invite needs no step-up (admin and owner invites do)
+      "revoke_api_token", // an admin or owner any token, a member their own OAuth one (#795)
       "session_step_up_challenge", // the challenge is how a session obtains a step-up at all
       "first_approver_challenge", // an owner session under 10 minutes from GitHub sign-in (#587)
       "enrol_first_approver", // the same gate, enforced again in one transaction

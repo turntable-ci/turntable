@@ -5,6 +5,7 @@ import type { CacheService } from "./cache/service";
 import type { Db } from "./db";
 import type { BackupConfig } from "./db/backup";
 import type { SettingsRuntime } from "./settings/resolve";
+import { createMcpOAuth } from "./auth/mcp-oauth";
 import { registry } from "./ops";
 import type { ArtifactBlobs, ImageRegistrar } from "./ops/define";
 import { buildOpenApi } from "./ops/openapi";
@@ -243,7 +244,11 @@ export function startServer(options: ServeOptions) {
     db: options.db,
     ...(options.trustedProxies ? { trustedProxies: options.trustedProxies } : {}),
   });
-  const mcp = createMcpHttp(env);
+  // The instance is its own OAuth server for MCP when web sign-in is on (#795).
+  const mcpOauth = options.webAuth
+    ? createMcpOAuth({ db: options.db, sessions: options.webAuth.sessions })
+    : undefined;
+  const mcp = createMcpHttp(env, mcpOauth);
   const realtime = createRealtime({
     env,
     ...(options.allowedOrigins ? { allowedOrigins: options.allowedOrigins } : {}),
@@ -283,6 +288,8 @@ export function startServer(options: ServeOptions) {
     if (claimed) return claimed;
     const signedIn = await options.webAuth?.handler.handle(req);
     if (signedIn) return signedIn;
+    const oauth = await mcpOauth?.handle(req);
+    if (oauth) return oauth;
     const idp = await options.oidc?.handle(req);
     if (idp) return idp;
     const cached = await options.cache?.handle(req);

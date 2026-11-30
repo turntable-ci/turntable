@@ -832,4 +832,27 @@ export type InsightsQuery = {
   conclusion?: string | undefined;
   bucketStart?: string | undefined;
   /** Price of one sandbox minute, to estimate cost. */
+/** One row of the org's API tokens (`list_api_tokens`). The secret is never part of it. */
+export type ApiTokenRow = {
+  id: string;
+  name: string;
+  role: "reader" | "operator" | "release_operator";
+  kind: "agent" | "person";
+  /** Set when the token is scoped to one project, else null (the whole org). */
+  projectId: string | null;
+  createdAt: string;
+  /** Who made it: `session:<user>` for the web, `oauth:<user>` for an MCP client's own token. */
+  createdBy: string;
+  lastUsedAt: string | null;
+  expiresAt: string | null;
+  revokedAt: string | null;
+  status: "active" | "revoked" | "expired";
+};
+
+/** What `create_api_token` returns once. `token` is the secret and exists only in this object. */
+export type CreatedApiToken = {
+  id: string;
+  name: string;
+  token: string;
+  expiresAt: string;
 };

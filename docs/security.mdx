@@ -220,6 +220,18 @@ Limits still apply to short-lived children: a token has at most 20 active childr
 
 The web UI signs people in with GitHub through the instance's own GitHub App ([Signing in to the web UI](/web-sign-in)). The identity is the numeric GitHub user id; roles come only from Turntable's membership rows, created by an invite or by the instance administrator, never from GitHub org membership or repo access. The OAuth `state` is an HMAC with a single-use nonce that is also bound to the browser by a `__Host-` cookie, and the nonce is spent before the code is exchanged. The session cookie is `__Host-`, `Secure`, `HttpOnly`, `SameSite=Lax`; only its hash is stored; it has an idle and an absolute lifetime and is revoked on sign-out. Every state-changing request from a session must carry an `Origin` equal to the configured public origin. A session is a REST credential only, and may make a few named writes with no step-up (`invite_member` for a viewer or member, and the onboarding writes below): every other write is refused by default or needs a fresh passkey step-up.
 
+### MCP OAuth
+
+The instance is its own OAuth authorization server for `/mcp` (RFC 9728 and RFC 8414 metadata, RFC 7591 registration), on instances with web sign-in. The consent page sits behind the GitHub sign-in. What it enforces:
+
+- **Clients.** Public clients only. Registration is unauthenticated, so it is rate limited, capped at 5000 clients (unused ones expire after 7 days) and takes no secret. A client has no standing: everything it gets comes from a person's consent.
+- **Redirects.** PKCE `S256` is required and nothing weaker is accepted. The redirect URI must match a registered one exactly (a loopback URI may differ in port) and is checked before anything redirects, so an unknown client or URI gets an error page, never a redirect. `state` is required and echoed. The consent page's `form-action` allows only this origin and the redirect URI's origin.
+- **Consent CSRF.** The consent form is a `POST` that needs the `Origin` of the instance and a token derived from the session id, like sign-out. The role comes from the database at submit time, not from the form.
+- **Codes.** A code is 256 random bits, stored as a hash, valid 5 minutes and single use. It is spent before the PKCE check, so a wrong verifier burns it, and presenting a spent code again revokes the grant it produced.
+- **Tokens.** The access token is an ordinary `tt_` agent token (1 hour), so tenant isolation, roles, scope, audit and revocation are the existing ones. The refresh token rotates on every use; presenting an already used one (a theft or a replay) revokes the whole grant and its access token. The grant ends 30 days after consent. A refresh re-reads the person's role and ends the grant when they no longer hold the role the token has. Revoking the access token ends the grant.
+- **A stolen client.** A malicious registered client can only get a token by sending a person through the consent page, which names the client and shows where it will redirect. It cannot mint tokens (`create_api_token` refuses an OAuth token) and cannot hold a role above operator.
+- **Not yet.** Passkey step-up for the write role is not asked on the consent page: the person picks `operator` on a page they reached by signing in, and revoking is one click. This is tracked as a follow-up.
+
 ### The account principal and self-serve orgs
 
 A web session reaches an org op as the `session` principal, in one org, with the role Turntable's membership row gives. Onboarding adds a second shape, the `account` principal: a signed-in GitHub user who has not picked an org (`githubUserId`, `login`, the session hash). It holds no org grant and no role.

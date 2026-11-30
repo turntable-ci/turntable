@@ -1,0 +1,713 @@
+// MCP OAuth (#795): discovery, registration, PKCE, consent, token, refresh rotation, replay and
+// revocation, against the real handler and database (SQLite and Postgres).
+import { afterAll, describe, expect, test } from "bun:test";
+import { createHash, randomBytes } from "node:crypto";
+import {
+  createMcpOAuth,
+  pkceChallenge,
+  redirectUriAllowed,
+  validRedirectUri,
+} from "../src/auth/mcp-oauth";
+import { sanitizeReturnTarget } from "../src/auth/return-target";
+import {
+  csrfToken,
+  newSessionId,
+  SESSION_COOKIE,
+  sessionHash,
+  WebSessions,
+} from "../src/auth/web-sessions";
+import {
+  addMember,
+  createOrg,
+  createProject,
+  createUser,
+  type Db,
+  openDatabase,
+  schema,
+} from "../src/db";
+import { testDb } from "../src/db/dialect";
+import { openPostgres } from "../src/db/pg";
+import { createMcpHttp } from "../src/mcp/http";
+import { authenticate, dispatch, registry, type DispatchEnv } from "../src/ops";
+import type { MemberRole } from "../src/db/schema";
+
+const ORIGIN = "https://ci.example.test";
+const REDIRECT = "http://127.0.0.1:41234/callback";
+const T0 = Date.now();
+
+const pgTarget = (): Parameters<typeof openPostgres>[0] => {
+  const t = testDb();
+  return t && t !== "pglite" ? { url: t, schema: `lstest_oauth_${process.pid}` } : { pglite: true };
+};
+const opened: Db[] = [];
+const dialects: [string, () => Db][] = [
+  ["sqlite", () => openDatabase(":memory:")],
+  ["postgres", () => openPostgres(pgTarget(), { fresh: true })],
+];
+afterAll(() => {
+  for (const db of opened) db.close();
+});
+
+describe("redirect URI rules", () => {
+  test("only https or loopback http, no fragment, no userinfo", () => {
+    expect(validRedirectUri("https://app.example.com/cb")).toBeDefined();
+    expect(validRedirectUri("http://127.0.0.1:9/cb")).toBeDefined();
+    expect(validRedirectUri("http://localhost:9/cb")).toBeDefined();
+    expect(validRedirectUri("http://[::1]:9/cb")).toBeDefined();
+    for (const bad of [
+      "http://evil.example.com/cb",
+      "javascript:alert(1)",
+      "https://app.example.com/cb#frag",
+      "https://user:pw@app.example.com/cb",
+      "http://127.0.0.1.evil.com/cb",
+      "//evil.example.com",
+      "https://app.example.com/a b",
+      "",
+    ]) {
+      expect(validRedirectUri(bad)).toBeUndefined();
+    }
+  });
+  test("exact match, except a loopback port", () => {
+    const reg = ["https://app.example.com/cb", "http://127.0.0.1:1/cb"];
+    expect(redirectUriAllowed(reg, "https://app.example.com/cb")).toBe(true);
+    expect(redirectUriAllowed(reg, "https://app.example.com/cb2")).toBe(false);
+    expect(redirectUriAllowed(reg, "https://app.example.com:8443/cb")).toBe(false);
+    expect(redirectUriAllowed(reg, "http://127.0.0.1:55555/cb")).toBe(true);
+    expect(redirectUriAllowed(reg, "http://127.0.0.1:55555/other")).toBe(false);
+    expect(redirectUriAllowed(reg, "http://localhost:55555/cb")).toBe(false);
+  });
+  test("sign-in resumes an authorization request, and nothing else off-site", () => {
+    const ok = `/oauth/authorize?client_id=c&redirect_uri=${encodeURIComponent(REDIRECT)}&state=s`;
+    expect(sanitizeReturnTarget(ok)).toBe(ok.replace("%3A", "%3A"));
+    expect(sanitizeReturnTarget("/oauth/authorize?evil=1")).toBeUndefined();
+    expect(sanitizeReturnTarget("//evil.example.com/oauth/authorize")).toBeUndefined();
+    expect(sanitizeReturnTarget("/oauth/token")).toBeUndefined();
+  });
+});
+
+describe.each(dialects)("MCP OAuth (%s)", (_name, open) => {
+  async function harness() {
+    const db = open();
+    opened.push(db);
+    let now = T0;
+    const sessions = new WebSessions({ db, publicUrl: ORIGIN, now: () => now });
+    const oauth = createMcpOAuth({ db, sessions });
+    const env: DispatchEnv = { registry, db, sessions, now: () => now };
+    const org = await createOrg(db, { slug: "acme", name: "Acme" });
+    const other = await createOrg(db, { slug: "other", name: "Other" });
+    const project = await createProject(db, { orgId: org.id }, { slug: "app", name: "App" });
+    const person = async (role: MemberRole, orgId = org.id) => {
+      const user = await createUser(db, { displayName: role });
+      await addMember(db, { orgId }, { userId: user.id, role });
+      const id = newSessionId();
+      await db.run(async (h) => {
+        await h.orm.insert(schema.webSessions).values({
+          id: sessionHash(id),
+          userId: user.id,
+          createdAt: now,
+          lastSeenAt: now,
+          expiresAt: now + 86_400_000,
+        });
+      });
+      return { user, cookie: id };
+    };
+    const call = async (path: string, init?: RequestInit): Promise<Response> =>
+      (await oauth.handle(new Request(`${ORIGIN}${path}`, init)))!;
+    const register = async (uris: unknown = [REDIRECT], extra: object = {}) => {
+      const res = (await call("/oauth/register", {
+        method: "POST",
+        body: JSON.stringify({ client_name: "Claude Code", redirect_uris: uris, ...extra }),
+      }))!;
+      return { res, body: (await res.json()) as Record<string, unknown> };
+    };
+    const verifier = () => randomBytes(32).toString("base64url");
+    const authzQuery = (clientId: string, v: string, over: Record<string, string> = {}) =>
+      new URLSearchParams({
+        response_type: "code",
+        client_id: clientId,
+        redirect_uri: REDIRECT,
+        code_challenge: pkceChallenge(v),
+        code_challenge_method: "S256",
+        state: "st-123",
+        ...over,
+      });
+    const consent = (cookie: string | undefined, q: URLSearchParams) =>
+      call(
+        `/oauth/authorize?${q}`,
+        cookie ? { headers: { cookie: `${SESSION_COOKIE}=${cookie}` } } : {},
+      );
+    const allow = (
+      cookie: string,
+      q: URLSearchParams,
+      form: Record<string, string>,
+      opts: { origin?: string | null; csrf?: string } = {},
+    ) => {
+      const body = new URLSearchParams(q);
+      body.set("csrf", opts.csrf ?? csrfToken(cookie));
+      for (const [k, v] of Object.entries(form)) body.set(k, v);
+      return call("/oauth/authorize", {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          cookie: `${SESSION_COOKIE}=${cookie}`,
+          ...(opts.origin === null ? {} : { origin: opts.origin ?? ORIGIN }),
+        },
+        body,
+      });
+    };
+    const token = (form: Record<string, string>) =>
+      call("/oauth/token", {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams(form),
+      });
+    /** Registers, consents and returns the code. */
+    async function getCode(
+      p: { cookie: string },
+      form: Record<string, string> = {
+        decision: "allow",
+        role: "operator",
+        scope: `org:${org.id}`,
+      },
+    ) {
+      const reg = await register();
+      const clientId = reg.body.client_id as string;
+      const v = verifier();
+      const q = authzQuery(clientId, v);
+      const res = await allow(p.cookie, q, form);
+      const loc = res.headers.get("location") ? new URL(res.headers.get("location")!) : undefined;
+      return { clientId, v, q, res, loc, code: loc?.searchParams.get("code") ?? undefined };
+    }
+    const exchange = (g: { clientId: string; v: string; code?: string | undefined }, over = {}) =>
+      token({
+        grant_type: "authorization_code",
+        client_id: g.clientId,
+        code: g.code ?? "",
+        redirect_uri: REDIRECT,
+        code_verifier: g.v,
+        ...over,
+      });
+    const refresh = (clientId: string, refreshToken: string) =>
+      token({ grant_type: "refresh_token", client_id: clientId, refresh_token: refreshToken });
+    const usable = async (access: string) =>
+      authenticate(env, { kind: "bearer", token: access }).then(
+        () => true,
+        () => false,
+      );
+    return {
+      db,
+      env,
+      org,
+      other,
+      project,
+      person,
+      call,
+      register,
+      verifier,
+      authzQuery,
+      consent,
+      allow,
+      token,
+      getCode,
+      exchange,
+      refresh,
+      usable,
+      advance: (ms: number) => {
+        now += ms;
+      },
+    };
+  }
+
+  test("discovery documents conform: S256 only, public clients, this origin", async () => {
+    const h = await harness();
+    const prm = (await (await h.call("/.well-known/oauth-protected-resource")).json()) as Record<
+      string,
+      unknown
+    >;
+    expect(prm.resource).toBe(`${ORIGIN}/mcp`);
+    expect(prm.authorization_servers).toEqual([ORIGIN]);
+    expect((await h.call("/.well-known/oauth-protected-resource/mcp")).status).toBe(200);
+    const as = (await (await h.call("/.well-known/oauth-authorization-server")).json()) as Record<
+      string,
+      unknown
+    >;
+    expect(as.issuer).toBe(ORIGIN);
+    expect(as.code_challenge_methods_supported).toEqual(["S256"]);
+    expect(as.token_endpoint_auth_methods_supported).toEqual(["none"]);
+    expect(as.response_types_supported).toEqual(["code"]);
+    expect(as.registration_endpoint).toBe(`${ORIGIN}/oauth/register`);
+    expect(as.authorization_endpoint).toBe(`${ORIGIN}/oauth/authorize`);
+    expect(as.token_endpoint).toBe(`${ORIGIN}/oauth/token`);
+  });
+
+  test("an MCP 401 points at the protected-resource metadata", async () => {
+    const h = await harness();
+    const oauth = createMcpOAuth({
+      db: h.db,
+      sessions: new WebSessions({ db: h.db, publicUrl: ORIGIN }),
+    });
+    const mcp = createMcpHttp(h.env, oauth);
+    const res = (await mcp(new Request(`${ORIGIN}/mcp`, { method: "POST", body: "{}" })))!;
+    expect(res.status).toBe(401);
+    expect(res.headers.get("www-authenticate")).toContain(
+      `resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource"`,
+    );
+  });
+
+  test("registration: loopback and https accepted; hostile URIs and secret methods refused", async () => {
+    const h = await harness();
+    const ok = await h.register([REDIRECT, "https://app.example.com/cb"]);
+    expect(ok.res.status).toBe(201);
+    expect(ok.body.token_endpoint_auth_method).toBe("none");
+    expect(String(ok.body.client_id)).toStartWith("ttc_");
+    for (const uris of [
+      ["http://evil.example.com/cb"],
+      ["javascript:alert(1)"],
+      ["https://a.example.com/cb#x"],
+      [],
+      "https://a.example.com/cb",
+    ]) {
+      const r = await h.register(uris);
+      expect(r.res.status).toBe(400);
+      expect(r.body.error).toBe("invalid_redirect_uri");
+    }
+    const secret = await h.register([REDIRECT], {
+      token_endpoint_auth_method: "client_secret_basic",
+    });
+    expect(secret.res.status).toBe(400);
+  });
+
+  test("authorize never redirects to an unregistered redirect URI", async () => {
+    const h = await harness();
+    const { body } = await h.register();
+    const v = h.verifier();
+    for (const uri of ["https://evil.example.com/cb", "http://127.0.0.1:1/other", ""]) {
+      const res = await h.consent(
+        undefined,
+        h.authzQuery(body.client_id as string, v, { redirect_uri: uri }),
+      );
+      expect(res.status).toBe(400);
+      expect(res.headers.get("location")).toBeNull();
+    }
+    const unknown = await h.consent(undefined, h.authzQuery("ttc_nope", v));
+    expect(unknown.status).toBe(400);
+    expect(unknown.headers.get("location")).toBeNull();
+  });
+
+  test("authorize needs state and PKCE S256, and refuses plain or none", async () => {
+    const h = await harness();
+    const { body } = await h.register();
+    const id = body.client_id as string;
+    const v = h.verifier();
+    const refused = async (over: Record<string, string>, drop?: string) => {
+      const q = h.authzQuery(id, v, over);
+      if (drop) q.delete(drop);
+      const res = await h.consent(undefined, q);
+      expect(res.status).toBe(303);
+      const loc = new URL(res.headers.get("location")!);
+      expect(`${loc.origin}${loc.pathname}`).toBe("http://127.0.0.1:41234/callback");
+      expect(loc.searchParams.get("error")).toBeTruthy();
+      expect(loc.searchParams.get("code")).toBeNull();
+    };
+    await refused({ code_challenge_method: "plain" });
+    await refused({}, "code_challenge_method");
+    await refused({}, "code_challenge");
+    await refused({ code_challenge: "short" });
+    await refused({ response_type: "token" });
+    await refused({ state: "" });
+    await refused({}, "state");
+    await refused({ resource: "https://other.example.com/mcp" });
+  });
+
+  test("not signed in: sent to sign-in, then back to the same request", async () => {
+    const h = await harness();
+    const { body } = await h.register();
+    const q = h.authzQuery(body.client_id as string, h.verifier());
+    const res = await h.consent(undefined, q);
+    expect(res.status).toBe(303);
+    const loc = new URL(res.headers.get("location")!, ORIGIN);
+    expect(loc.pathname).toBe("/auth/github/login");
+    const next = loc.searchParams.get("next")!;
+    expect(sanitizeReturnTarget(next)).toBe(next);
+    expect(new URL(next, ORIGIN).searchParams.get("state")).toBe("st-123");
+  });
+
+  test("full flow: consent, code, token, MCP tools/list with no manual token", async () => {
+    const h = await harness();
+    const p = await h.person("admin");
+    const reg = await h.register();
+    const clientId = reg.body.client_id as string;
+    const v = h.verifier();
+    const q = h.authzQuery(clientId, v);
+    const page = await h.consent(p.cookie, q);
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(html).toContain("Claude Code");
+    expect(html).toContain(`org:${h.org.id}`);
+    expect(page.headers.get("content-security-policy")).toContain(
+      "form-action 'self' http://127.0.0.1:41234",
+    );
+    const res = await h.allow(p.cookie, q, {
+      decision: "allow",
+      role: "operator",
+      scope: `org:${h.org.id}`,
+    });
+    expect(res.status).toBe(303);
+    const loc = new URL(res.headers.get("location")!);
+    expect(loc.searchParams.get("state")).toBe("st-123");
+    expect(loc.searchParams.get("iss")).toBe(ORIGIN);
+    const tok = await h.exchange({ clientId, v, code: loc.searchParams.get("code")! });
+    expect(tok.status).toBe(200);
+    expect(tok.headers.get("cache-control")).toBe("no-store");
+    const t = (await tok.json()) as Record<string, string | number>;
+    expect(t.token_type).toBe("Bearer");
+    expect(t.expires_in).toBe(3600);
+    expect(String(t.access_token)).toStartWith("tt_");
+    expect(String(t.refresh_token)).toStartWith("ttr_");
+    const mcp = createMcpHttp(h.env);
+    const list = (await mcp(
+      new Request(`${ORIGIN}/mcp`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${t.access_token}`,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      }),
+    ))!;
+    expect(list.status).toBe(200);
+    const tools = (await list.json()) as { result: { tools: { name: string }[] } };
+    expect(tools.result.tools.length).toBeGreaterThan(5);
+    // The token is an agent token bound to the person, in their org, and it is listed.
+    const who = await authenticate(h.env, { kind: "bearer", token: String(t.access_token) });
+    expect(who).toMatchObject({
+      kind: "token",
+      orgId: h.org.id,
+      role: "operator",
+      tokenKind: "agent",
+    });
+  });
+
+  test("the token cannot exceed the consenting user's role, nor an agent's operator ceiling", async () => {
+    const h = await harness();
+    const viewer = await h.person("viewer");
+    const reg = await h.register();
+    const q = h.authzQuery(reg.body.client_id as string, h.verifier());
+    const denied = await h.allow(viewer.cookie, q, {
+      decision: "allow",
+      role: "operator",
+      scope: `org:${h.org.id}`,
+    });
+    expect(denied.status).toBe(400);
+    expect(denied.headers.get("location")).toBeNull();
+    const reader = await h.allow(viewer.cookie, q, {
+      decision: "allow",
+      role: "reader",
+      scope: `org:${h.org.id}`,
+    });
+    expect(reader.status).toBe(303);
+    for (const role of ["release_operator", "admin", "owner"]) {
+      const owner = await h.person("owner");
+      const r = await h.allow(owner.cookie, q, {
+        decision: "allow",
+        role,
+        scope: `org:${h.org.id}`,
+      });
+      expect(r.status).toBe(400);
+    }
+    // An org the person does not belong to, or a project of another org.
+    const none = await h.allow(viewer.cookie, q, {
+      decision: "allow",
+      role: "reader",
+      scope: `org:${h.other.id}`,
+    });
+    expect(none.status).toBe(400);
+    const otherProject = await createProject(h.db, { orgId: h.other.id }, { slug: "x", name: "X" });
+    const cross = await h.allow(viewer.cookie, q, {
+      decision: "allow",
+      role: "reader",
+      scope: `project:${h.org.id}:${otherProject.id}`,
+    });
+    expect(cross.status).toBe(400);
+  });
+
+  test("a demotion shows at the next refresh", async () => {
+    const h = await harness();
+    const p = await h.person("admin");
+    const g = await h.getCode(p);
+    const t = (await (await h.exchange(g)).json()) as Record<string, string>;
+    await h.db.run(async (h2) => {
+      const { and, eq } = await import("drizzle-orm");
+      await h2.orm
+        .update(schema.orgMembers)
+        .set({ role: "viewer" })
+        .where(and(eq(schema.orgMembers.orgId, h.org.id), eq(schema.orgMembers.userId, p.user.id)));
+    });
+    const r = await h.refresh(g.clientId, t.refresh_token!);
+    expect(r.status).toBe(400);
+  });
+
+  test("a project-scoped consent gives a project-scoped token", async () => {
+    const h = await harness();
+    const p = await h.person("member");
+    const g = await h.getCode(p, {
+      decision: "allow",
+      role: "reader",
+      scope: `project:${h.org.id}:${h.project.id}`,
+    });
+    const t = (await (await h.exchange(g)).json()) as Record<string, string>;
+    const who = await authenticate(h.env, { kind: "bearer", token: t.access_token! });
+    expect(who).toMatchObject({ kind: "token", projectId: h.project.id, role: "reader" });
+  });
+
+  test("consent CSRF: Origin, token and session are all required", async () => {
+    const h = await harness();
+    const a = await h.person("admin");
+    const b = await h.person("admin");
+    const reg = await h.register();
+    const q = h.authzQuery(reg.body.client_id as string, h.verifier());
+    const form = { decision: "allow", role: "reader", scope: `org:${h.org.id}` };
+    expect((await h.allow(a.cookie, q, form, { origin: null })).status).toBe(400);
+    expect((await h.allow(a.cookie, q, form, { origin: "https://evil.example.com" })).status).toBe(
+      400,
+    );
+    expect((await h.allow(a.cookie, q, form, { csrf: "x" })).status).toBe(400);
+    // Another person's CSRF token does not work for this session.
+    expect((await h.allow(a.cookie, q, form, { csrf: csrfToken(b.cookie) })).status).toBe(400);
+    // No session at all.
+    const anon = await h.call("/oauth/authorize", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin: ORIGIN },
+      body: new URLSearchParams({ ...Object.fromEntries(q), ...form }),
+    });
+    expect(anon.status).toBe(400);
+    expect((await h.allow(a.cookie, q, form)).status).toBe(303);
+  });
+
+  test("deny returns access_denied with the state", async () => {
+    const h = await harness();
+    const p = await h.person("admin");
+    const g = await h.getCode(p, { decision: "deny", role: "reader", scope: `org:${h.org.id}` });
+    expect(g.loc?.searchParams.get("error")).toBe("access_denied");
+    expect(g.loc?.searchParams.get("state")).toBe("st-123");
+    expect(g.code).toBeUndefined();
+  });
+
+  test("PKCE: a wrong verifier fails and burns the code", async () => {
+    const h = await harness();
+    const p = await h.person("admin");
+    const g = await h.getCode(p);
+    const bad = await h.exchange(g, { code_verifier: h.verifier() });
+    expect(bad.status).toBe(400);
+    expect(((await bad.json()) as { error: string }).error).toBe("invalid_grant");
+    // The right verifier no longer works: the code was spent.
+    expect((await h.exchange(g)).status).toBe(400);
+    // A verifier shorter than RFC 7636 allows is refused up front.
+    const g2 = await h.getCode(p);
+    expect((await h.exchange(g2, { code_verifier: "short" })).status).toBe(400);
+    // The challenge is S256 of the verifier, nothing weaker.
+    expect(pkceChallenge("a".repeat(43))).toBe(
+      createHash("sha256").update("a".repeat(43)).digest("base64url"),
+    );
+  });
+
+  test("a code is bound to its client and redirect URI", async () => {
+    const h = await harness();
+    const p = await h.person("admin");
+    const g = await h.getCode(p);
+    const other = await h.register();
+    expect((await h.exchange({ ...g, clientId: other.body.client_id as string })).status).toBe(400);
+    const g2 = await h.getCode(p);
+    expect(
+      (await h.exchange(g2, { redirect_uri: "http://127.0.0.1:41234/elsewhere" })).status,
+    ).toBe(400);
+    const g3 = await h.getCode(p);
+    expect((await h.exchange(g3)).status).toBe(200);
+  });
+
+  test("a code expires", async () => {
+    const h = await harness();
+    const p = await h.person("admin");
+    const g = await h.getCode(p);
+    h.advance(6 * 60_000);
+    expect((await h.exchange(g)).status).toBe(400);
+  });
+
+  test("a code replayed revokes the tokens it produced", async () => {
+    const h = await harness();
+    const p = await h.person("admin");
+    const g = await h.getCode(p);
+    const t = (await (await h.exchange(g)).json()) as Record<string, string>;
+    expect(await h.usable(t.access_token!)).toBe(true);
+    expect((await h.exchange(g)).status).toBe(400);
+    expect(await h.usable(t.access_token!)).toBe(false);
+    expect((await h.refresh(g.clientId, t.refresh_token!)).status).toBe(400);
+  });
+
+  test("refresh rotates both tokens; the old access token stops at once", async () => {
+    const h = await harness();
+    const p = await h.person("admin");
+    const g = await h.getCode(p);
+    const t1 = (await (await h.exchange(g)).json()) as Record<string, string>;
+    const r = await h.refresh(g.clientId, t1.refresh_token!);
+    expect(r.status).toBe(200);
+    const t2 = (await r.json()) as Record<string, string>;
+    expect(t2.access_token).not.toBe(t1.access_token);
+    expect(t2.refresh_token).not.toBe(t1.refresh_token);
+    expect(await h.usable(t1.access_token!)).toBe(false);
+    expect(await h.usable(t2.access_token!)).toBe(true);
+    // Another client cannot use it.
+    const other = await h.register();
+    expect((await h.refresh(other.body.client_id as string, t2.refresh_token!)).status).toBe(400);
+    expect(await h.usable(t2.access_token!)).toBe(true);
+  });
+
+  test("refresh replay: the stolen, already-used token ends the whole grant", async () => {
+    const h = await harness();
+    const p = await h.person("admin");
+    const g = await h.getCode(p);
+    const t1 = (await (await h.exchange(g)).json()) as Record<string, string>;
+    const t2 = (await (await h.refresh(g.clientId, t1.refresh_token!)).json()) as Record<
+      string,
+      string
+    >;
+    // The thief (or the client) presents the used one again.
+    expect((await h.refresh(g.clientId, t1.refresh_token!)).status).toBe(400);
+    expect(await h.usable(t2.access_token!)).toBe(false);
+    expect((await h.refresh(g.clientId, t2.refresh_token!)).status).toBe(400);
+  });
+
+  test("the grant ends at its absolute limit, and a refresh never extends it", async () => {
+    const h = await harness();
+    const p = await h.person("admin");
+    const g = await h.getCode(p);
+    const t1 = (await (await h.exchange(g)).json()) as Record<string, string>;
+    h.advance(29 * 86_400_000);
+    const t2 = (await (await h.refresh(g.clientId, t1.refresh_token!)).json()) as Record<
+      string,
+      string
+    >;
+    expect(t2.refresh_token).toBeDefined();
+    h.advance(2 * 86_400_000);
+    expect((await h.refresh(g.clientId, t2.refresh_token!)).status).toBe(400);
+  });
+
+  test("revoking in the UI (revoke_api_token) stops MCP access and the refresh at once", async () => {
+    const h = await harness();
+    const admin = await h.person("admin");
+    const g = await h.getCode(admin);
+    const t = (await (await h.exchange(g)).json()) as Record<string, string>;
+    const who = await authenticate(h.env, { kind: "bearer", token: t.access_token! });
+    expect(await h.usable(t.access_token!)).toBe(true);
+    const listed = await dispatch(
+      h.env,
+      { kind: "session", cookie: admin.cookie },
+      "list_api_tokens",
+      {},
+    );
+    expect(
+      listed.ok &&
+        (listed.output as { tokens: { id: string }[] }).tokens.map((x: { id: string }) => x.id),
+    ).toContain(who.id);
+    // A viewer of the org cannot revoke it.
+    const viewer = await h.person("viewer");
+    const no = await dispatch(
+      h.env,
+      { kind: "session", cookie: viewer.cookie },
+      "revoke_api_token",
+      {
+        token_id: who.id,
+        reason: "no",
+        confirm_lockout: true,
+      },
+    );
+    expect(no.ok).toBe(false);
+    expect(await h.usable(t.access_token!)).toBe(true);
+    const done = await dispatch(
+      h.env,
+      { kind: "session", cookie: admin.cookie },
+      "revoke_api_token",
+      {
+        token_id: who.id,
+        reason: "ui revoke",
+        confirm_lockout: true,
+      },
+    );
+    expect(done.ok).toBe(true);
+    expect(await h.usable(t.access_token!)).toBe(false);
+    const mcp = createMcpHttp(h.env);
+    const res = (await mcp(
+      new Request(`${ORIGIN}/mcp`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${t.access_token}`, "content-type": "application/json" },
+        body: "{}",
+      }),
+    ))!;
+    expect(res.status).toBe(401);
+    expect((await h.refresh(g.clientId, t.refresh_token!)).status).toBe(400);
+  });
+
+  test("a member revokes their own OAuth token, not someone else's", async () => {
+    const h = await harness();
+    const mine = await h.person("member");
+    const theirs = await h.person("member");
+    const g = await h.getCode(mine, {
+      decision: "allow",
+      role: "reader",
+      scope: `org:${h.org.id}`,
+    });
+    const t = (await (await h.exchange(g)).json()) as Record<string, string>;
+    const who = await authenticate(h.env, { kind: "bearer", token: t.access_token! });
+    const input = { token_id: who.id, reason: "mine", confirm_lockout: true };
+    const other = await dispatch(
+      h.env,
+      { kind: "session", cookie: theirs.cookie },
+      "revoke_api_token",
+      input,
+    );
+    expect(other.ok).toBe(false);
+    const own = await dispatch(
+      h.env,
+      { kind: "session", cookie: mine.cookie },
+      "revoke_api_token",
+      input,
+    );
+    expect(own.ok).toBe(true);
+    expect(await h.usable(t.access_token!)).toBe(false);
+  });
+
+  test("an OAuth token cannot mint tokens", async () => {
+    const h = await harness();
+    const p = await h.person("admin");
+    const g = await h.getCode(p);
+    const t = (await (await h.exchange(g)).json()) as Record<string, string>;
+    const r = await dispatch(
+      h.env,
+      { kind: "bearer", token: t.access_token! },
+      "create_api_token",
+      {
+        name: "child",
+        role: "reader",
+      },
+    );
+    expect(r.ok).toBe(false);
+  });
+
+  test("token endpoint: form only, unknown client and unknown grant type refused", async () => {
+    const h = await harness();
+    const json = await h.call("/oauth/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    expect(json.status).toBe(400);
+    expect(
+      (await h.token({ grant_type: "authorization_code", client_id: "ttc_nope" })).status,
+    ).toBe(401);
+    const reg = await h.register();
+    const odd = await h.token({ grant_type: "password", client_id: reg.body.client_id as string });
+    expect(((await odd.json()) as { error: string }).error).toBe("unsupported_grant_type");
+    expect((await h.call("/oauth/token")).status).toBe(405);
+  });
+});

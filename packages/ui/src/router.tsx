@@ -13,6 +13,7 @@ import { QuotasPage } from "@/features/runs/quotas-page";
 import { InsightsPage } from "@/features/runs/insights-page";
 import { UsagePage } from "@/features/runs/usage-page";
 import { OrgSettingsPage } from "@/features/settings/org-settings-page";
+import { ApiTokensPage } from "@/features/settings/api-tokens-page";
 import { ReleaseLanePage } from "@/features/settings/release-lane-page";
 import { InstanceSettingsPage } from "@/features/instance/settings-page";
 import { InstanceProvidersPage } from "@/features/instance/providers-page";
@@ -178,6 +179,12 @@ const orgSettingsRoute = createRoute({
   component: OrgSettingsPage,
 });
 
+const apiTokensRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/$org/-/tokens",
+  component: ApiTokensPage,
+});
+
 const releaseLaneRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/$org/-/release-lane",
@@ -226,6 +233,7 @@ export const routeTree = rootRoute.addChildren([
   usageRoute,
   insightsRoute,
   orgSettingsRoute,
+  apiTokensRoute,
   releaseLaneRoute,
   settingsRoute,
   notificationsRoute,

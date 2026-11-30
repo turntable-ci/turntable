@@ -38,6 +38,7 @@ import type {
   LaneKey,
   LaneCosignKey,
   LaneSecretStatus,
+  ApiTokenRow,
   ApprovalPolicy,
   StepUpChallenge,
   Whoami,
@@ -711,6 +712,73 @@ export function createHttpApi(options: HttpApiOptions): TurntableApi {
       return out
         .map(mapSetting)
         .filter((s) => (args?.project === undefined ? s.scope === "org" : s.scope === "project"));
+    },
+
+    async listApiTokens() {
+      const out: ApiTokenRow[] = [];
+      let cursor: string | undefined;
+      do {
+        const w = await call<{
+          tokens: {
+            id: string;
+            name: string;
+            role: ApiTokenRow["role"];
+            kind: ApiTokenRow["kind"];
+            project_id: string | null;
+            created_at: string;
+            created_by: string;
+            last_used_at: string | null;
+            expires_at: string | null;
+            revoked_at: string | null;
+            status: ApiTokenRow["status"];
+          }[];
+          next_cursor: string | null;
+        }>("GET", "/tokens", { org: org(), limit: 100, cursor });
+        for (const t of w.tokens) {
+          out.push({
+            id: t.id,
+            name: t.name,
+            role: t.role,
+            kind: t.kind,
+            projectId: t.project_id,
+            createdAt: t.created_at,
+            createdBy: t.created_by,
+            lastUsedAt: t.last_used_at,
+            expiresAt: t.expires_at,
+            revokedAt: t.revoked_at,
+            status: t.status,
+          });
+        }
+        cursor = w.next_cursor ?? undefined;
+      } while (cursor);
+      return out;
+    },
+
+    async createApiToken({ name, role, kind, expiresInDays, project, stepUp }) {
+      const w = await call<{ id: string; name: string; token: string; expires_at: string }>(
+        "POST",
+        "/tokens",
+        {},
+        {
+          org: org(),
+          ...(project ? { project } : {}),
+          name,
+          role,
+          kind,
+          expires_in_days: expiresInDays,
+          step_up: stepUp,
+        },
+      );
+      return { id: w.id, name: w.name, token: w.token, expiresAt: w.expires_at };
+    },
+
+    async revokeApiToken({ tokenId, reason }) {
+      await call(
+        "POST",
+        `/tokens/${encodeURIComponent(tokenId)}/revoke`,
+        {},
+        { org: org(), reason },
+      );
     },
 
     async stepUpChallenge({ action, input }): Promise<StepUpChallenge> {

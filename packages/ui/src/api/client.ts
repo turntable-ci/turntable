@@ -45,6 +45,8 @@ import type {
   LaneCosignKey,
   LaneSecretStatus,
   ApprovalPolicy,
+  ApiTokenRow,
+  CreatedApiToken,
   StepUpChallenge,
   StepUpProof,
   Whoami,
@@ -277,9 +279,26 @@ export interface TurntableApi {
     keyPolicy: "any" | "hardware";
     stepUp?: StepUpProof;
   }): Promise<ApprovalPolicy>;
+  /** The org's API tokens, newest first, revoked and expired included (`list_api_tokens`). */
+  listApiTokens(): Promise<ApiTokenRow[]>;
+  /**
+   * Creates a token (`create_api_token`) for the whole org or one project. From a web session it
+   * carries the passkey `stepUp` for exactly these arguments. The secret is in the result once.
+   */
+  createApiToken(args: {
+    name: string;
+    role: "reader" | "operator";
+    kind: "agent" | "person";
+    expiresInDays: number;
+    project?: string;
+    stepUp: StepUpProof;
+  }): Promise<CreatedApiToken>;
+  /** Revokes a token at once (`revoke_api_token`). */
+  revokeApiToken(args: { tokenId: string; reason: string }): Promise<void>;
   /** Starts a passkey confirmation for `set_setting` with exactly `input` (`session_step_up_challenge`). */
   stepUpChallenge(args: {
     action:
+      | "create_api_token"
       | "set_setting"
       | "set_approval_policy"
       | "change_project_pr_policy"
