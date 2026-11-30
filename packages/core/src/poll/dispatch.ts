@@ -16,8 +16,10 @@
 //    dispatch never skips an approval a push or tag would need.
 import {
   githubContext,
+  MAX_WORKFLOW_BYTES,
   planWorkflow,
   workflowHeadCheckouts,
+  workflowTooLargeMessage,
   type Value,
 } from "@turntable/act-runner";
 import { createHash, randomUUID } from "node:crypto";
@@ -219,6 +221,9 @@ export async function dispatchWorkflow(
       "not_found",
       `${req.workflow} does not exist at ${target.sha.slice(0, 12)}`,
     );
+  }
+  if (yaml.length > MAX_WORKFLOW_BYTES) {
+    throw new DispatchError("invalid_input", workflowTooLargeMessage(yaml));
   }
   const parsed = validateDispatchInputs(yaml, req.inputs);
   if (!parsed.ok) throw new DispatchError("invalid_input", parsed.reason);

@@ -6,6 +6,7 @@ import {
   interpolate,
   referencedContexts,
   wholeExpression,
+  withEvalBudget,
   type ExprContext,
   type Value,
 } from "./expr";
@@ -779,6 +780,23 @@ function isStatic(expr: string): boolean {
  * for schedule time (evaluateCondition with the real needs results).
  */
 export function planWorkflow(
+  yaml: string,
+  event: WorkflowEvent,
+  opts: PlanWorkflowOptions,
+): WorkflowPlan {
+  if (yaml.length > MAX_WORKFLOW_BYTES) throw new PlanError("size", workflowTooLargeMessage(yaml));
+  return withEvalBudget(() => planWorkflowInner(yaml, event, opts));
+}
+
+/** The most characters a workflow file may have; a larger one is refused before it is parsed (#794). */
+export const MAX_WORKFLOW_BYTES = 512 * 1024;
+
+/** The refusal text for an oversized workflow file. */
+export function workflowTooLargeMessage(yaml: string): string {
+  return `workflow file is ${Math.ceil(yaml.length / 1024)} KiB, over the ${MAX_WORKFLOW_BYTES / 1024} KiB limit`;
+}
+
+function planWorkflowInner(
   yaml: string,
   event: WorkflowEvent,
   opts: PlanWorkflowOptions,

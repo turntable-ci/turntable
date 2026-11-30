@@ -146,12 +146,14 @@ export async function reconcileExpired(
     // cut after a step started ends with its own reason instead (#565). Any other loss, and a
     // second one, ends the job.
     let errorClass = `${CONTROLLER_LOST} (${probe})`.slice(0, 200);
+    // The requeue of a drain-cut attempt keeps the drain label (#794), with the probe after it.
+    const drainRequeueClass = `${CONTROLLER_LOST} (drain cancel: ${probe})`.slice(0, 200);
     const requeue =
       attempt.errorClass === DRAIN_CUT
         ? await requeueLostAttemptOnce(db, scope, {
             attemptId: attempt.id,
             owner: attempt.leaseOwner ?? "",
-            errorClass,
+            errorClass: drainRequeueClass,
             now,
             retryableAfterSteps,
           })

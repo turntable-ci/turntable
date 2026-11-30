@@ -1,9 +1,11 @@
 import {
   githubContext,
   localActionDir,
+  MAX_WORKFLOW_BYTES,
   matchesPatterns,
   planWorkflow,
   workflowHeadCheckouts,
+  workflowTooLargeMessage,
   type Value,
   type WorkflowEvent,
 } from "@turntable/act-runner";
@@ -1422,6 +1424,11 @@ async function pollRepoInner(
     const yaml = await readWorkflow(c.sha);
     if (yaml === undefined) {
       result.refused.push({ what, reason: "workflow not found at that commit" });
+      continue;
+    }
+    if (yaml.length > MAX_WORKFLOW_BYTES) {
+      await markPollSkipped(deps.db, scope, { ...key, now });
+      result.refused.push({ what, reason: `plan rejected: ${workflowTooLargeMessage(yaml)}` });
       continue;
     }
 
