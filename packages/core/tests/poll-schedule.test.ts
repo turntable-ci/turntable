@@ -252,6 +252,45 @@ describe("scheduled runs", () => {
     expect(out.created).toHaveLength(0);
     expect(logs.some((m) => m.includes("for schedules"))).toBe(true);
   });
+
+  test("a failed schedule read does not fail the push candidate's planning read", async () => {
+    const gh = makeGithub("acme/web");
+    gh.state.files.set("*", WORKFLOW.replace("on:\n  schedule:", "on:\n  push:\n  schedule:"));
+    const cfg = pollConfigSchema.parse({
+      allowUnauthenticated: true,
+      repos: [
+        {
+          repo: "acme/web",
+          workflow: ".github/workflows/ci.yml",
+          defaultBranch: "main",
+          prMode: "off",
+        },
+      ],
+    });
+    const logs: string[] = [];
+    let failed = false;
+    const flaky = (async (url: string, init?: RequestInit) => {
+      if (url.includes("/contents/") && !failed) {
+        failed = true;
+        return new Response("bad gateway", { status: 502 });
+      }
+      return gh.fetch(url, init);
+    }) as typeof gh.fetch;
+    now = at("2026-03-10T02:00:00Z");
+    const out = await pollRepo(
+      {
+        db,
+        github: new GithubClient({ fetch: flaky, baseUrl: "https://api.github.com" }),
+        provider: "docker",
+        now: () => now,
+        log: (m) => logs.push(m),
+      },
+      cfg.repos[0]!,
+    );
+    expect(failed).toBe(true);
+    expect(logs.some((m) => m.includes("for schedules"))).toBe(true);
+    expect(out.created).toHaveLength(1);
+  });
 });
 
 describe("steady-state request cost", () => {

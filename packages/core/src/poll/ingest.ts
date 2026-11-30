@@ -1248,7 +1248,14 @@ async function pollRepoInner(
   const workflowReads = new Map<string, Promise<string | undefined>>();
   const readWorkflow = (sha: string): Promise<string | undefined> => {
     let r = workflowReads.get(sha);
-    if (r === undefined) workflowReads.set(sha, (r = deps.github.fileAt(repo, cfg.workflow, sha)));
+    if (r === undefined) {
+      const read = deps.github.fileAt(repo, cfg.workflow, sha);
+      workflowReads.set(sha, (r = read));
+      // A failed read is not kept: the planning read below must be a fresh request.
+      read.catch(() => {
+        if (workflowReads.get(sha) === read) workflowReads.delete(sha);
+      });
+    }
     return r;
   };
 
