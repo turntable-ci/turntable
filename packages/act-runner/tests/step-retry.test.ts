@@ -1,9 +1,17 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createActParser } from "../src/events";
-import { RETRY_MARKER, STEP_RETRY_SCRIPT, wrapStepsForRetry } from "../src/step-retry";
+import { STEP_SHIM } from "../src/step-env";
+import {
+  DEFAULT_SHELL,
+  RETRY_MARKER,
+  STEP_RETRY_SCRIPT,
+  wrapStepsForRetry,
+} from "../src/step-retry";
+
+const SHIMS = "/tt/shims";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -49,7 +57,7 @@ describe("tt-retry wrapper", () => {
   });
 
   test("at most once: a second transient failure fails the step", () => {
-    const r = runWrapper("read ECONNRESET", 5, 3);
+    const r = runWrapper("npm ERR! code ECONNRESET", 5, 3);
     expect(r).toMatchObject({ code: 3, runs: 2 });
   });
 
@@ -62,6 +70,59 @@ describe("tt-retry wrapper", () => {
   test("a 403 policy refusal is never retried", () => {
     expect(runWrapper("HTTP 403 Forbidden: blocked by policy", 1).runs).toBe(1);
   });
+
+  test("test assertions that mention a status or an error name are never retried", () => {
+    for (const t of [
+      "AssertionError: expected status 503 to equal 200",
+      "Tests: 1 failed (handles ECONNRESET from the mock)",
+      "maps upstream failure to 502 Bad Gateway",
+    ]) {
+      expect(runWrapper(t, 1).runs).toBe(1);
+    }
+  });
+
+  test("curl and npm transport errors are transient", () => {
+    expect(runWrapper("curl: (56) Recv failure: Connection reset by peer", 1).runs).toBe(2);
+    expect(runWrapper("npm ERR! code ECONNRESET", 1).runs).toBe(2);
+  });
+
+  test("TT_NO_RETRY opts the step out", () => {
+    const dir = mkdtempSync(join(tmpdir(), "tt-retry-"));
+    dirs.push(dir);
+    const wrapper = join(dir, "tt-retry");
+    writeFileSync(wrapper, STEP_RETRY_SCRIPT, { mode: 0o755 });
+    const count = join(dir, "count");
+    writeFileSync(count, "");
+    const script = join(dir, "step.sh");
+    writeFileSync(script, `echo x >> ${count}; echo 'npm ERR! code ECONNRESET'; exit 1\n`);
+    const p = Bun.spawnSync(["sh", wrapper, "sh", script], {
+      env: { ...process.env, TT_NO_RETRY: "1" },
+    });
+    expect(p.exitCode).toBe(1);
+    expect(readFileSync(count, "utf8").split("\n").filter(Boolean).length).toBe(1);
+  });
+
+  test("a SIGKILL of the wrapper still takes the step down (the shim's kill guard)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tt-retry-"));
+    dirs.push(dir);
+    const shims = join(dir, "shims");
+    Bun.spawnSync(["mkdir", "-p", shims]);
+    writeFileSync(join(shims, "step-shim"), STEP_SHIM, { mode: 0o755 });
+    Bun.spawnSync(["ln", "-s", "step-shim", join(shims, "sh")]);
+    writeFileSync(join(shims, "tt-retry"), STEP_RETRY_SCRIPT, { mode: 0o755 });
+    const marker = join(dir, "marker");
+    const script = join(dir, "step.sh");
+    writeFileSync(script, `sleep 4; echo survived > ${marker}\n`);
+    const p = Bun.spawn([join(shims, "tt-retry"), "sh", script], {
+      env: { ...process.env, PATH: `${shims}:${process.env.PATH}`, TURNTABLE_STEP_GRACE: "1" },
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    await Bun.sleep(1200);
+    p.kill("SIGKILL");
+    await Bun.sleep(5500);
+    expect(existsSync(marker)).toBe(false);
+  }, 15000);
 
   test("a signature far above the end of a long output is not seen", () => {
     const filler = Array.from({ length: 60 }, () => "line").join("\\n");
@@ -95,24 +156,42 @@ jobs:
 `;
 
   test("wraps run steps with a known shell and leaves the rest", () => {
-    const { text, wrapped } = wrapStepsForRetry(wf);
+    const { text, wrapped } = wrapStepsForRetry(wf, SHIMS);
     expect(wrapped).toBe(2);
-    expect(text).toContain("shell: tt-retry sh -e {0}");
-    expect(text).toContain("shell: tt-retry bash --noprofile --norc -e -o pipefail {0}");
+    expect(text).toContain(`shell: ${SHIMS}/tt-retry sh -e {0}`);
+    expect(text).toContain(`shell: ${SHIMS}/tt-retry bash --noprofile --norc -e -o pipefail {0}`);
     expect(text).toContain("shell: python");
     expect(text).toContain("uses: actions/checkout@v4");
     expect(text).not.toContain("tt-retry pwsh");
   });
 
-  test("a step with no shell anywhere gets the default bash template", () => {
-    const { text } = wrapStepsForRetry("on: push\njobs:\n  a:\n    steps:\n      - run: x\n");
-    expect(text).toContain("shell: tt-retry bash -e {0}");
+  test("a step with no shell anywhere gets act's own bash template, pipefail included", () => {
+    const { text } = wrapStepsForRetry(
+      "on: push\njobs:\n  a:\n    steps:\n      - run: x\n",
+      SHIMS,
+    );
+    expect(DEFAULT_SHELL).toBe("bash --noprofile --norc -e -o pipefail {0}");
+    expect(text).toContain(`shell: ${SHIMS}/tt-retry ${DEFAULT_SHELL}`);
+  });
+
+  test("a job with an environment is never wrapped", () => {
+    const wf2 =
+      "on: push\njobs:\n  deploy:\n    environment: prod\n    steps:\n      - run: kubectl apply -f x\n  build:\n    steps:\n      - run: make\n";
+    const r = wrapStepsForRetry(wf2, SHIMS);
+    expect(r.wrapped).toBe(1);
+    expect(r.text.match(/tt-retry/g)?.length).toBe(1);
+  });
+
+  test("long lines are not re-folded", () => {
+    const long = `echo ${"word ".repeat(40).trim()}`;
+    const r = wrapStepsForRetry(`on: push\njobs:\n  a:\n    steps:\n      - run: ${long}\n`, SHIMS);
+    expect(r.text).toContain(long);
   });
 
   test("unparseable text and workflows with no run step come back unchanged", () => {
-    expect(wrapStepsForRetry("a: [")).toEqual({ text: "a: [", wrapped: 0 });
+    expect(wrapStepsForRetry("a: [", SHIMS)).toEqual({ text: "a: [", wrapped: 0 });
     const none = "on: push\njobs:\n  a:\n    steps:\n      - uses: x/y@v1\n";
-    expect(wrapStepsForRetry(none)).toEqual({ text: none, wrapped: 0 });
+    expect(wrapStepsForRetry(none, SHIMS)).toEqual({ text: none, wrapped: 0 });
   });
 });
 

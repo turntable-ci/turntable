@@ -87,79 +87,94 @@ describe("check summary (#741)", () => {
 });
 
 describe("runner records the retry (#741)", () => {
-  test("a marker line from the wrapper becomes `retries` on that step only, never more than 1", async () => {
-    const { FakeWorld } = await import("@turntable/provider-sdk/testing");
-    const { SecretRegistry } = await import("@turntable/redact");
-    const { RETRY_MARKER } = await import("@turntable/act-runner");
-    const { executeJob } = await import("../src/run/job-exec");
-    const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
-    const { tmpdir } = await import("node:os");
-    const { join } = await import("node:path");
-    const line = (o: object) =>
-      JSON.stringify({
-        jobID: "j",
-        job: "CI/j",
-        level: "info",
-        time: "2026-11-22T10:00:00Z",
-        ...o,
-      });
-    const step = (id: string, name: string, extra: object[], result = "success") => [
-      line({ msg: `⭐ Run Main ${name}`, stage: "Main", step: name, stepID: [id] }),
-      ...extra.map((e) =>
-        line({ raw_output: true, stage: "Main", step: name, stepID: [id], ...e }),
-      ),
-      line({ msg: "done", stage: "Main", step: name, stepID: [id], stepResult: result }),
-    ];
-    const marker = { msg: `${RETRY_MARKER} the step failed with a transient error\n` };
-    const lines = [
-      ...step("0", "install", [marker, marker, { msg: "ok\n" }]),
-      ...step("1", "test", [{ msg: "ok\n" }]),
-      line({ jobResult: "success" }),
-    ];
-    const dir = mkdtempSync(join(tmpdir(), "tt-stream-"));
-    const file = join(dir, "act.jsonl");
-    writeFileSync(file, `${lines.join("\n")}\n`);
-    const world = new FakeWorld();
-    try {
-      const provider = world.provider();
-      const sb = await provider.create({
-        name: "job",
-        labels: {},
-        ttlSeconds: 600,
-        network: { egress: "none" },
-      });
-      const { execId } = await provider.exec.start(sb.id, {
-        argv: ["cat", file],
-        timeoutSeconds: 30,
-      });
-      const recorded: any[] = [];
-      const store = {
-        setSandbox: async () => {},
-        setExec: async () => {},
-        resetOutput: async () => {},
-        appendLog: async () => {},
-        recordStep: async (_id: string, s: unknown) => void recorded.push(s),
-        finishJob: async () => {},
-      } as any;
-      await executeJob(
-        {
-          provider,
-          store,
-          out: () => {},
-          registry: new SecretRegistry(),
-          pollMs: 25,
-          idleFlushMs: 20,
-        },
-        { runId: "r", jobId: "j", attemptId: "a" },
-        undefined,
-        { sandboxId: sb.id, execId },
-      );
-      const done = (name: string) => recorded.findLast((s) => s.name === name && s.result);
-      expect(done("install").retries).toBe(1);
-      expect(done("test").retries ?? 0).toBe(0);
-    } finally {
-      world.dispose();
-      rmSync(dir, { recursive: true, force: true });
-    }
+  // With `step_retry` off a step can still echo the marker: it must not become a record.
+  test.each([
+    [true, 1],
+    [false, 0],
+  ])(
+    "a marker line with step_retry %p gives retries %p on that step only, never more than 1",
+    async (stepRetry, want) => {
+      const { FakeWorld } = await import("@turntable/provider-sdk/testing");
+      const { SecretRegistry } = await import("@turntable/redact");
+      const { RETRY_MARKER } = await import("@turntable/act-runner");
+      const { executeJob } = await import("../src/run/job-exec");
+      const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+      const { tmpdir } = await import("node:os");
+      const { join } = await import("node:path");
+      const line = (o: object) =>
+        JSON.stringify({
+          jobID: "j",
+          job: "CI/j",
+          level: "info",
+          time: "2026-11-22T10:00:00Z",
+          ...o,
+        });
+      const step = (id: string, name: string, extra: object[], result = "success") => [
+        line({ msg: `⭐ Run Main ${name}`, stage: "Main", step: name, stepID: [id] }),
+        ...extra.map((e) =>
+          line({ raw_output: true, stage: "Main", step: name, stepID: [id], ...e }),
+        ),
+        line({ msg: "done", stage: "Main", step: name, stepID: [id], stepResult: result }),
+      ];
+      const marker = { msg: `${RETRY_MARKER} the step failed with a transient error\n` };
+      const lines = [
+        ...step("0", "install", [marker, marker, { msg: "ok\n" }]),
+        ...step("1", "test", [{ msg: "ok\n" }]),
+        line({ jobResult: "success" }),
+      ];
+      const dir = mkdtempSync(join(tmpdir(), "tt-stream-"));
+      const file = join(dir, "act.jsonl");
+      writeFileSync(file, `${lines.join("\n")}\n`);
+      const world = new FakeWorld();
+      try {
+        const provider = world.provider();
+        const sb = await provider.create({
+          name: "job",
+          labels: {},
+          ttlSeconds: 600,
+          network: { egress: "none" },
+        });
+        const { execId } = await provider.exec.start(sb.id, {
+          argv: ["cat", file],
+          timeoutSeconds: 30,
+        });
+        const recorded: any[] = [];
+        const store = {
+          setSandbox: async () => {},
+          setExec: async () => {},
+          resetOutput: async () => {},
+          appendLog: async () => {},
+          recordStep: async (_id: string, s: unknown) => void recorded.push(s),
+          finishJob: async () => {},
+        } as any;
+        await executeJob(
+          {
+            provider,
+            store,
+            out: () => {},
+            registry: new SecretRegistry(),
+            pollMs: 25,
+            idleFlushMs: 20,
+            ...(stepRetry ? { stepRetry: true } : {}),
+          },
+          { runId: "r", jobId: "j", attemptId: "a" },
+          undefined,
+          { sandboxId: sb.id, execId },
+        );
+        const done = (name: string) => recorded.findLast((s) => s.name === name && s.result);
+        expect(done("install").retries ?? 0).toBe(want);
+        expect(done("test").retries ?? 0).toBe(0);
+      } finally {
+        world.dispose();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
+describe("step_retry setting (#741)", () => {
+  test("an agent cannot turn it on: it re-runs steps with side effects", async () => {
+    const { stepRetrySetting } = await import("../src/settings/definitions");
+    expect(stepRetrySetting.mcpEditable).toBe(false);
   });
 });

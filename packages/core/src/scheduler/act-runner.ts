@@ -1035,8 +1035,10 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
     // The project's own snapshot (set by the instance operator) beats the provider's default.
     const { sandboxSnapshot } = await getProjectSandboxSettings(o.db, ctx.scope);
     // Host mode only: the retry wrapper rides the step shim directory (#741).
+    // Never in a release-class run: a publish step must not run twice.
     const stepRetry =
       !dockerMode &&
+      (effectiveClass ?? ctx.attempt.trustClass) !== "release" &&
       (await effectiveStepRetry(
         o.settings ?? ambientSettings(),
         o.db,

@@ -272,7 +272,7 @@ export async function executeJob(
       return;
     }
     if ((e.type === "output" || e.type === "command") && hidden.has(e.stepKey)) return;
-    if (e.type === "output" && e.text.trimStart().startsWith(RETRY_MARKER)) {
+    if (env.stepRetry && e.type === "output" && e.text.trimStart().startsWith(RETRY_MARKER)) {
       // The retry wrapper's line (#741). A step is retried at most once, so a repeated or forged
       // line never counts for more. It lands in the record at the step's end.
       const open = [...steps.values()].findLast(

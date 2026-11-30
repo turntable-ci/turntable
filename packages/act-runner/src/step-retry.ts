@@ -9,7 +9,7 @@
 // that tail holds a signature below. It prints one marker line each time, which the runner counts
 // per step (job-exec.ts) and stores as `retries`.
 //
-// Never retried: a step that passed, a step whose failure shows no signature (a test assertion, a
+// Never retried: a job with an `environment:`, a step with `TT_NO_RETRY` set in its env, a step that passed, a step whose failure shows no signature (a test assertion, a
 // policy refusal, a lint error), a step killed by a timeout or a cancel, a `uses:` step, and a step
 // with another `shell:` (python, pwsh, a custom template). The list is a whitelist, so a refusal
 // by the egress policy or the secrets proxy (which is not one of these) is never run again.
@@ -19,20 +19,24 @@ import { isMap, isScalar, isSeq, parseDocument, type Document } from "yaml";
 export const RETRY_MARKER = "[turntable] step retry:";
 
 /**
- * Transient failures worth one more run: a connection reset or timeout, a TLS handshake timeout,
- * and a 502, 503 or 504 from a registry or gateway. An extended regex, matched case-insensitively
- * against the last lines of the step's output. Name-resolution and 403 or 401 failures are left
- * out on purpose: under `egress: none` or a policy refusal they are what a blocked job shows.
+ * Transient failures worth one more run, in the forms real tools print: npm and node network
+ * errors, a curl transfer error, a git transport failure, a registry pull timeout or gateway error.
+ * An extended regex, matched case-insensitively against the last lines of the step's output. A bare
+ * "ECONNRESET" or "status 503" is not enough: a test that asserts on such text is not a flaky
+ * network. Name-resolution, refused-connection and 401 or 403 failures are left out on purpose:
+ * under \`egress: none\` or a policy refusal they are what a blocked job shows.
  */
 export const TRANSIENT_SIGNATURES: readonly string[] = [
-  "ECONNRESET",
-  "ETIMEDOUT",
-  "socket hang up",
-  "connection reset by peer",
-  "TLS handshake timeout",
-  "(status|error|HTTP)[ :]+(code )?50[234]([^0-9]|$)",
-  "50[234] (Bad Gateway|Service Unavailable|Gateway Time-?out)",
-  "Service Temporarily Unavailable",
+  "npm (ERR!|error) .*(ECONNRESET|ETIMEDOUT|socket hang up)",
+  "npm (ERR!|error) network",
+  "^(npm ERR! )?(Error|FetchError): (read |connect |write )?(ECONNRESET|ETIMEDOUT)",
+  "request to https?://[^ ]+ failed, reason: .*(ECONNRESET|ETIMEDOUT|socket hang up)",
+  "curl: \\((28|35|52|55|56)\\)",
+  "The requested URL returned error: 50[234]",
+  "fatal: unable to access .*(timed out|Connection reset|error: 50[234])",
+  "RPC failed; .*(curl (28|55|56)|HTTP 50[234])",
+  "(error pulling image|received unexpected HTTP status|Error response from daemon).*(50[234]|TLS handshake timeout|timeout)",
+  "net/http: TLS handshake timeout",
 ];
 
 /** How many lines at the end of the step's output are searched for a signature. */
@@ -48,21 +52,41 @@ export const retryPath = (shimDir: string): string => `${shimDir}/tt-retry`;
  */
 export const STEP_RETRY_SCRIPT = `#!/bin/sh
 # Turntable step retry: see packages/act-runner/src/step-retry.ts.
-out=$(mktemp 2>/dev/null) && rc=$(mktemp 2>/dev/null) || exec "$@"
-trap 'rm -f "$out" "$rc"' EXIT
+# A step that opted out (TT_NO_RETRY set and not empty) runs plainly.
+[ -z "\${TT_NO_RETRY:-}" ] || exec "$@"
+out=$(mktemp 2>/dev/null) || exec "$@"
+fifo="$out.fifo"
+wpid=$$
+stopped=
+child=
+watch=
+cleanup() { rm -f "$out" "$fifo"; }
+trap cleanup EXIT
+# act's step timeout and cancel SIGKILL this wrapper, which cannot be trapped. A watcher then sends
+# TERM to the step (the shim, which takes its interpreter's group down) and removes the output.
+# A TERM, INT or HUP sent to the wrapper is passed on the same way and the step is never retried.
+trap 'stopped=1; [ -z "$child" ] || kill -TERM "$child" 2>/dev/null' TERM INT HUP
 run() {
-  : > "$rc"
-  { "$@"; echo $? > "$rc"; } 2>&1 | tee "$out"
-  code=
-  read code < "$rc" || :
-  # No code: the step's shell was killed (a step timeout or a cancel). Never retried.
-  [ -n "$code" ] || return 1
-  ran=1
+  rm -f "$fifo"
+  mkfifo "$fifo" || return 125
+  : > "$out"
+  tee "$out" < "$fifo" &
+  tee=$!
+  "$@" > "$fifo" 2>&1 &
+  child=$!
+  ( while kill -0 "$wpid" 2>/dev/null; do sleep 1; done
+    kill -TERM "$child" 2>/dev/null; sleep 1; rm -f "$out" "$fifo" ) < /dev/null > /dev/null 2>&1 &
+  watch=$!
+  wait "$child"; code=$?
+  while kill -0 "$child" 2>/dev/null; do wait "$child"; code=$?; done
+  wait "$tee"
+  kill "$watch" 2>/dev/null
+  child=
   return "$code"
 }
 run "$@" && exit 0
 code=$?
-[ "$ran" = 1 ] || exit "$code"
+[ -z "$stopped" ] || exit "$code"
 [ "$code" -lt 126 ] || exit "$code"
 if tail -n ${RETRY_TAIL_LINES} "$out" | grep -Eiq '${TRANSIENT_SIGNATURES.join("|")}'; then
   printf '%s %s\\n' '${RETRY_MARKER}' 'the step failed with a transient error, running it once more'
@@ -79,11 +103,15 @@ printf '%s\\n' "$2" > "$1/tt-retry"
 chmod 0755 "$1/tt-retry"
 `;
 
-const DEFAULT_SHELL = "bash -e {0}";
-const SHELLS: Record<string, string> = {
+/**
+ * What act runs for each shell, with no wrapper. An empty shell is act's `bash` (host mode), with
+ * `-o pipefail`: a failing pipeline must fail the step the same way with or without a retry.
+ */
+export const SHELLS: Record<string, string> = {
   bash: "bash --noprofile --norc -e -o pipefail {0}",
   sh: "sh -e {0}",
 };
+export const DEFAULT_SHELL = SHELLS.bash as string;
 
 const str = (n: unknown): string | undefined =>
   isScalar(n) && typeof n.value === "string" ? n.value : undefined;
@@ -97,7 +125,10 @@ function defaultShell(doc: Document, path: (string | number)[]): string | undefi
  * The workflow text with a retrying `shell:` on every step that can have one. Text it cannot parse,
  * or a workflow with no such step, comes back unchanged: a retry is never a reason to fail a job.
  */
-export function wrapStepsForRetry(text: string): { text: string; wrapped: number } {
+export function wrapStepsForRetry(
+  text: string,
+  shimDir: string,
+): { text: string; wrapped: number } {
   let doc: Document;
   try {
     doc = parseDocument(text);
@@ -112,6 +143,8 @@ export function wrapStepsForRetry(text: string): { text: string; wrapped: number
   for (const jobPair of jobs.items) {
     const jobId = str(jobPair.key);
     if (jobId === undefined || !isMap(jobPair.value)) continue;
+    // A deployment (a job with an `environment:`) is never retried: its steps have side effects.
+    if (jobPair.value.has("environment")) continue;
     const steps = jobPair.value.get("steps", true);
     if (!isSeq(steps)) continue;
     const jobShell = defaultShell(doc, ["jobs", jobId]) ?? workflowShell;
@@ -121,9 +154,9 @@ export function wrapStepsForRetry(text: string): { text: string; wrapped: number
       const shell = own === undefined ? jobShell : (str(own) ?? "?");
       const template = shell === undefined ? DEFAULT_SHELL : SHELLS[shell];
       if (template === undefined) continue;
-      step.set("shell", `tt-retry ${template}`);
+      step.set("shell", `${retryPath(shimDir)} ${template}`);
       wrapped++;
     }
   }
-  return wrapped === 0 ? { text, wrapped } : { text: String(doc), wrapped };
+  return wrapped === 0 ? { text, wrapped } : { text: doc.toString({ lineWidth: 0 }), wrapped };
 }

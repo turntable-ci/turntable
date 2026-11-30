@@ -556,7 +556,9 @@ export async function* runJob(
             sandboxId,
             `${L.repo}/${f.path}`,
             enc.encode(
-              i === 0 && input.stepRetry && !plan.docker ? wrapStepsForRetry(f.text).text : f.text,
+              i === 0 && input.stepRetry && !plan.docker
+                ? wrapStepsForRetry(f.text, L.shims).text
+                : f.text,
             ),
           ),
         maxErr,
