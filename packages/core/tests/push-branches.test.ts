@@ -351,3 +351,69 @@ test("running attempts cancelled before a rate limit still reach onSuperseded", 
   expect((await listRuns(db, scope)).find((r) => r.id === r7.id)!.status).toBe("cancelled");
   expect((await listRuns(db, scope)).find((r) => r.id === r8.id)!.status).toBe("queued");
 });
+
+test("a rate limit after a deleted-branch cancel still hands the running attempts over", async () => {
+  const gh = world();
+  await poll(gh);
+  const r7 = (await listRuns(db, scope)).find((r) => r.ref === "refs/heads/queue/7")!;
+  const attemptId = await startRunning(r7.id);
+  gh.state.branches.delete("queue/7");
+  gh.state.branches.set("queue/9", SHA("e")); // a new head: its workflow is read next
+  const limited: typeof fetch = ((input: unknown, init?: unknown) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (url.includes("/contents/"))
+      return Promise.resolve(new Response("slow down", { status: 429 }));
+    return gh.fetch(input as never, init as never);
+  }) as never;
+  const seen: unknown[] = [];
+  await expect(
+    pollRepo(
+      {
+        db,
+        github: new GithubClient({ baseUrl: "https://api.github.test", fetch: limited as never }),
+        provider: "docker",
+        now: () => 1_800_000_000_000,
+        onSuperseded: (r) => seen.push(...r),
+      },
+      config(),
+    ),
+  ).rejects.toThrow(/rate limit/i);
+  expect(seen).toEqual([{ attemptId, sandboxId: "sbx-1", provider: "docker" }]);
+});
+
+test("at a 600 s interval, 45 protected branches sorting first do not stop a later one; the budget is recorded; expired verdicts are pruned", async () => {
+  const gh = world();
+  gh.state.branches.delete("queue/7");
+  for (let i = 0; i < 45; i++) {
+    const n = `queue/a${String(i).padStart(2, "0")}`;
+    gh.state.branches.set(n, SHA("c"));
+    gh.state.protectedBranches.add(n);
+  }
+  gh.state.branches.set("queue/zz-real", SHA("e"));
+  const verdicts = new Map<string, number>();
+  const at = (now: number) =>
+    pollRepo(
+      {
+        db,
+        github: new GithubClient({ baseUrl: "https://api.github.test", fetch: gh.fetch }),
+        provider: "docker",
+        now: () => now,
+        protectedVerdicts: verdicts,
+      },
+      config({ intervalSeconds: 600 }),
+    );
+  const t0 = 1_800_000_000_000;
+  const first = await at(t0);
+  expect(first.refused.some((r) => r.reason.includes("deferred to the next poll"))).toBe(true);
+  expect((await listRuns(db, scope)).some((r) => r.ref === "refs/heads/queue/zz-real")).toBe(false);
+  // One interval later the kept verdicts still stand, so the budget reaches the later branch.
+  const second = await at(t0 + 600_000 - 1);
+  expect(second.refused.some((r) => r.reason.includes("deferred to the next poll"))).toBe(false);
+  expect((await listRuns(db, scope)).some((r) => r.ref === "refs/heads/queue/zz-real")).toBe(true);
+  // Pruning: far later, with the branches gone, every expired entry is dropped.
+  for (const n of [...gh.state.branches.keys()])
+    if (n.startsWith("queue/")) gh.state.branches.delete(n);
+  gh.state.branches.set("queue/new", SHA("f"));
+  await at(t0 + 10 * 3_600_000);
+  expect(verdicts.size).toBe(0);
+});
