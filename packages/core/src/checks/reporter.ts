@@ -18,6 +18,7 @@ import {
   settleBackfill,
   claimSkippedCheck,
   type DismissReason,
+  queuedDismissal,
   dismissSkippedCheck,
   getAttemptCheckRunId,
   getOrgById,
@@ -318,12 +319,18 @@ export class CheckReporter {
       dismissSkippedCheck(db, scope, attempt.id, (this.#o.now ?? Date.now)(), reason);
     if (await isRunSuperseded(db, run)) return dismiss("superseded");
     const gateKey = `${scope.projectId}:${run.repo}`;
+    // A gate reason that a later event can resolve (checks turned on, a repo bound) must not hide
+    // the skipped check this job may still get, so it is stored as a queue-time dismissal.
+    const gateDismiss = (reason: DismissReason): Promise<void> =>
+      reason === "checks_off" || reason === "no_binding" || reason === "no_installation"
+        ? dismiss(queuedDismissal(reason))
+        : dismiss(reason);
     const known = nothing.get(gateKey);
-    if (known !== undefined) return dismiss(known);
+    if (known !== undefined) return gateDismiss(known);
     const target = await this.#gate(claim);
     if ("reason" in target) {
       nothing.set(gateKey, target.reason);
-      return dismiss(target.reason);
+      return gateDismiss(target.reason);
     }
     const { mode, token, repo, sha } = target;
     const mine = shardGroup(job.planned);

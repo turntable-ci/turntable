@@ -513,10 +513,25 @@ async function markChecksBackfill(
         .set({
           checkDismissedAt: null,
           checkDismissedReason: BACKFILL_MARKER,
-          ...(forgetIds ? { checkRunId: null, checkQueuedAt: null, checkQueuedMode: null } : {}),
         })
         .where(and(eq(s.jobAttempts.projectId, scope.projectId), inArray(s.jobAttempts.id, ids))),
     );
+    // Forget the old check ids, except a check still queued: its sweep closes it (as cancelled,
+    // under the old mode's name) and forgets it then, so it never stays queued on the forge.
+    if (forgetIds) {
+      await h.run((x) =>
+        x.orm
+          .update(s.jobAttempts)
+          .set({ checkRunId: null, checkQueuedAt: null, checkQueuedMode: null })
+          .where(
+            and(
+              eq(s.jobAttempts.projectId, scope.projectId),
+              inArray(s.jobAttempts.id, ids),
+              isNull(s.jobAttempts.checkQueuedAt),
+            ),
+          ),
+      );
+    }
   }
   if (forgetIds) {
     for (let i = 0; i < skipped.length; i += 200) {
@@ -531,7 +546,13 @@ async function markChecksBackfill(
             skipCheckClaimedAt: null,
             checkDismissedAt: null,
           })
-          .where(and(eq(s.jobAttempts.projectId, scope.projectId), inArray(s.jobAttempts.id, ids))),
+          .where(
+            and(
+              eq(s.jobAttempts.projectId, scope.projectId),
+              inArray(s.jobAttempts.id, ids),
+              isNull(s.jobAttempts.checkQueuedAt),
+            ),
+          ),
       );
     }
   }
@@ -670,7 +691,11 @@ export function listUnreportedSkips(
           eq(s.jobAttempts.state, "skipped"),
           isNull(s.jobAttempts.startedAt),
           isNull(s.jobAttempts.checkRunId),
-          isNull(s.jobAttempts.checkDismissedAt),
+          // A dismissal made while the job waited (#733) does not hide its skipped check.
+          or(
+            isNull(s.jobAttempts.checkDismissedAt),
+            like(s.jobAttempts.checkDismissedReason, "queued:%"),
+          ),
           eq(s.runs.local, false),
           gte(s.jobAttempts.createdAt, opts.since),
         ),

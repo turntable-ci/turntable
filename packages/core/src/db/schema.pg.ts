@@ -445,6 +445,7 @@ export const jobAttempts = pgTable(
      * on a settled attempt means a check still pending on the forge, which a sweep completes.
      */
     checkQueuedAt: bigint("check_queued_at", { mode: "number" }),
+    /** The checks mode (`live` or `shadow`) the queued check was named under, so a flip closes it. */
     checkQueuedMode: text("check_queued_mode"),
     /**
      * The resolved job plan (actions pinned to shas, layout, argv, files) as JSON text, stored

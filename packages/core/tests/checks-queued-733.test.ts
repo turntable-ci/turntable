@@ -289,6 +289,49 @@ describe("#733 queued checks", () => {
     expect(live?.conclusion).toBe("success");
   });
 
+  test("checks off while it waits, then on, then skipped before start: the skipped check is posted", async () => {
+    const { api, runs } = fakeApi();
+    await setProjectChecksMode(db, world.scope, "off");
+    const { claim } = await makeRun();
+    const r = reporter(api);
+    await r.sweepQueued();
+    await r.idle();
+    expect(runs.size).toBe(0);
+    // Turned on later (not through the clearing event), then the job is skipped unstarted.
+    await db.run((h) =>
+      h.orm
+        .update(s.projects)
+        .set({ checksMode: "live" } as never)
+        .where(eq(s.projects.id, world.scope.projectId!)),
+    );
+    await setState(claim.attempt.id, "skipped");
+    await db.run((h) =>
+      h.orm
+        .update(s.jobs)
+        .set({ state: "skipped" } as never)
+        .where(eq(s.jobs.id, claim.job.id)),
+    );
+    await r.sweepSkipped();
+    await r.idle();
+    expect([...runs.values()].map((b) => b.name)).toEqual(["turntable / build"]);
+  });
+
+  test("shadow to live flip, cancelled before the sweep: the shadow check is closed, not left queued", async () => {
+    const { api, runs } = fakeApi();
+    await setProjectChecksMode(db, world.scope, "shadow");
+    const { claim } = await makeRun();
+    const r = reporter(api);
+    await r.sweepQueued();
+    await r.idle();
+    const id = (await getAttemptCheckRunId(db, world.scope, claim.attempt.id))!;
+    await setState(claim.attempt.id, "cancelled", "cancelled by user");
+    await setProjectChecksMode(db, world.scope, "live");
+    await r.sweepQueued();
+    await r.idle();
+    expect(runs.get(id)?.status).toBe("completed");
+    expect(runs.get(id)?.conclusion).toBe("cancelled");
+  });
+
   test("a requeued attempt takes the check and its queued mark; the old attempt never closes it", async () => {
     const { api, runs } = fakeApi();
     const { claim, job } = await makeRun();
