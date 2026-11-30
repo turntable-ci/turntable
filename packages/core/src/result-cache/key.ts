@@ -5,25 +5,22 @@ import { createHash } from "node:crypto";
 
 export const KEY_VERSION = 1;
 
-/** Fields that differ between two runs of the same work. Stripped from the plan, at any depth. */
-const VOLATILE = new Set([
-  "id_token",
-  "run_id",
-  "runid",
-  "run_number",
-  "attempt",
-  "attemptid",
-  "attempt_id",
-  "run_attempt",
-  "created_at",
-  "createdat",
-  "started_at",
-  "startedat",
-  "finished_at",
-  "finishedat",
-  "timestamp",
-  "now",
-]);
+/**
+ * Fields of the plan that differ between two runs of the same work, by path from the plan's root.
+ * Only these exact paths are dropped: a user's matrix key or input that happens to be named
+ * `attempt` or `now` lives elsewhere (`planned.matrix.attempt`) and stays in the key.
+ */
+const VOLATILE_PATHS: readonly (readonly string[])[] = [
+  ["id_token"],
+  ["planned", "id_token"],
+  ["planned", "run_id"],
+  ["planned", "run_number"],
+  ["planned", "run_attempt"],
+  ["planned", "attempt_id"],
+  ["planned", "created_at"],
+  ["planned", "started_at"],
+  ["planned", "finished_at"],
+];
 
 export type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
 
@@ -53,16 +50,22 @@ export function canonicalJson(v: unknown): string {
 
 export const sha256 = (s: string): string => createHash("sha256").update(s).digest("hex");
 
-/** The value without volatile members at any depth. */
-export function stripVolatile(v: unknown): unknown {
-  if (Array.isArray(v)) return v.map(stripVolatile);
-  if (typeof v !== "object" || v === null) return v;
-  const out: Record<string, unknown> = {};
-  for (const [k, x] of Object.entries(v)) {
-    if (VOLATILE.has(k.toLowerCase())) continue;
-    out[k] = stripVolatile(x);
-  }
-  return out;
+/** The plan without its known volatile fields (by path, see VOLATILE_PATHS). Does not mutate. */
+export function stripVolatile(plan: unknown): unknown {
+  const drop = (v: unknown, depth: number, live: readonly (readonly string[])[]): unknown => {
+    if (live.length === 0 || typeof v !== "object" || v === null || Array.isArray(v)) return v;
+    const out: Record<string, unknown> = {};
+    for (const [k, x] of Object.entries(v)) {
+      if (live.some((p) => p.length === depth + 1 && p[depth] === k)) continue;
+      out[k] = drop(
+        x,
+        depth + 1,
+        live.filter((p) => p.length > depth + 1 && p[depth] === k),
+      );
+    }
+    return out;
+  };
+  return drop(plan, 0, VOLATILE_PATHS);
 }
 
 export type ContextRefs = {
@@ -219,8 +222,8 @@ function sortedNeeds(n: Record<string, Record<string, string>>): Json {
 }
 
 /**
- * The inputs as stored for debugging next to a result: the values of `vars.*` and of the needs
- * outputs are replaced by their sha256, so no value that could be sensitive sits in clear.
+ * The inputs as stored for debugging next to a result: the plan, the values of `vars.*` and of the
+ * needs outputs are replaced by their sha256, so no value that could be sensitive sits in clear.
  */
 export function storableInputs(i: KeyInputs): Json {
   const ctx: Record<string, Json> = {};
@@ -233,7 +236,9 @@ export function storableInputs(i: KeyInputs): Json {
   }
   return {
     v: KEY_VERSION,
-    plan: stripVolatile(i.plan) as Json,
+    // Hashed whole: the planner has already put `vars.*` values into the job name, `runs-on` and
+    // the labels, and the plan carries the docker image, so no part of it is stored in clear.
+    plan_sha256: sha256(canonicalJson(stripVolatile(i.plan))),
     workflow_blob: i.workflowBlob,
     image: i.image,
     needs_outputs: needs,

@@ -2,7 +2,7 @@
 // gives its reason, would_hit follows decideConsumption for every class pair plus the one uplift,
 // every job still runs in shadow mode and the report counts what happened.
 import { beforeEach, describe, expect, test } from "bun:test";
-import type { PlannedJob } from "@turntable/act-runner";
+import { type PlannedJob, planWorkflow } from "@turntable/act-runner";
 import { createHash } from "node:crypto";
 import type { Db } from "../src/db";
 import { putSandboxImage } from "../src/db/repos/sandbox-images";
@@ -19,7 +19,7 @@ import {
   lookup,
   mayConsume,
 } from "../src/result-cache/eligibility";
-import { shadowBegin, type ShadowInput } from "../src/result-cache/shadow";
+import { shadowBegin, type ShadowInput, withShadow } from "../src/result-cache/shadow";
 import { putStoredSetting } from "../src/db/repos/settings";
 import {
   resultCacheSetting,
@@ -476,6 +476,88 @@ describe("shadow record and report", () => {
     expect(await sweepJobResults(db, T0 + DAY / 2)).toEqual({ results: 0, shadows: 0 });
     expect((await sweepJobResults(db, T0 + 2 * DAY)).results).toBe(1);
     expect((await db.orm.select().from(s.jobResults)).length).toBe(0);
+  });
+
+  test("vars interpolated into the plan by the planner are in no stored row", async () => {
+    const HOST = "known-host-name-424242";
+    const LABEL = "known-label-717171";
+    const yaml =
+      "on: push\njobs:\n  test:\n    name: deploy ${{ vars.HOST }}\n    runs-on: ${{ vars.LABEL }}\n    steps:\n      - run: bun test\n";
+    const job = planWorkflow(
+      yaml,
+      { name: "push", ref: "refs/heads/main" },
+      { readFile: () => undefined, vars: { HOST, LABEL } },
+    ).jobs[0]!;
+    // The planner did put both strings into the plan.
+    expect(JSON.stringify(job)).toContain(HOST);
+    expect(JSON.stringify(job)).toContain(LABEL);
+    const i = input(a, {
+      job: { id: "job-v", jobKey: "test", planned: job },
+      workflowYaml: yaml,
+      plan: {
+        actions: [],
+        files: [{ path: ".github/workflows/ci.yml", text: yaml }],
+        labels: [LABEL],
+        docker: { image: `${HOST}/img` },
+      },
+    });
+    await (await shadowBegin(db, i))!.finish({ state: "success" });
+    const rows = [
+      ...(await db.orm.select().from(s.jobResults)),
+      ...(await db.orm.select().from(s.jobResultShadow)),
+    ];
+    expect(rows.length).toBe(2);
+    expect((await db.orm.select().from(s.jobResults))[0]!.inputs).not.toBeNull();
+    const text = JSON.stringify(rows);
+    expect(text).not.toContain(HOST);
+    expect(text).not.toContain(LABEL);
+    // The key still depends on them.
+    const j2 = planWorkflow(
+      yaml,
+      { name: "push", ref: "refs/heads/main" },
+      { readFile: () => undefined, vars: { HOST: "other", LABEL } },
+    ).jobs[0]!;
+    await (await shadowBegin(
+      db,
+      input(a, { job: { id: "job-w", jobKey: "test", planned: j2 }, workflowYaml: yaml }),
+    ))!.finish({ state: "success" });
+    const keys = (await db.orm.select().from(s.jobResultShadow)).map((r) => r.key);
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  test("the report splits failure from cancelled and infra_error, and flags stale pending rows", async () => {
+    await (await shadowBegin(db, input(a)))!.finish({ state: "success" });
+    for (const state of ["failure", "cancelled", "infra_error"]) {
+      await (await shadowBegin(db, input(a)))!.finish({ state });
+    }
+    // A would-hit that never finished, started two days ago.
+    await shadowBegin(db, input(a, { now: () => T0 - 2 * DAY }));
+    const r = await report(a, T0 - 3 * DAY);
+    expect(r).toMatchObject({
+      would_hits: 4,
+      false_hits: 1,
+      cancelled_hits: 1,
+      infra_error_hits: 1,
+      pending_hits: 0,
+      stale_pending: 1,
+      by_identity: { digest: { would_hits: 4, false_hits: 1 } },
+    });
+  });
+
+  test("withShadow finishes the row as infra_error when the work throws, and rethrows", async () => {
+    const first = await shadowBegin(db, input(a));
+    await expect(
+      withShadow(first, () => Promise.reject(new Error("exec blew up"))),
+    ).rejects.toThrow("exec blew up");
+    const [row] = await db.orm.select().from(s.jobResultShadow);
+    expect(row).toMatchObject({ conclusion: "infra_error" });
+    expect(row!.finishedAt).not.toBeNull();
+    // An outcome is recorded as its state.
+    const second = await shadowBegin(db, input(a));
+    await withShadow(second, async () => ({ state: "failure" }));
+    expect(
+      (await db.orm.select().from(s.jobResultShadow)).map((x) => x.conclusion).toSorted(),
+    ).toEqual(["failure", "infra_error"]);
   });
 
   test("a failure inside the shadow never throws", async () => {
