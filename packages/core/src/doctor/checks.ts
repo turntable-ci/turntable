@@ -1079,11 +1079,13 @@ export function checkCheckoutMemory(i: DoctorInputs): DoctorCheck {
   );
 }
 
-/** Every check, in a fixed order. A check that throws is reported as a fail, never as a crash. */
 /** Above this much in `<data>/tmp` the doctor warns: checkouts are piling up or not being cleaned. */
 export const CHECKOUT_TMP_WARN_BYTES = 8 * 1024 ** 3;
 
-/** The checkout working files under `<data>/tmp`: how many and how large (disk use is bounded). */
+/**
+ * The checkout working files under `<data>/tmp`: how many and how large (disk use is bounded).
+ * Sizes are those of the tarball files; an in-flight checkout directory counts as its own entry only.
+ */
 export function checkCheckoutTmp(i: DoctorInputs): DoctorCheck {
   const dir = join(i.dataDir, "tmp");
   if (!i.fs.stat(dir)) return pass("checkout_tmp", "limits", "no checkout files on disk");
@@ -1101,6 +1103,7 @@ export function checkCheckoutTmp(i: DoctorInputs): DoctorCheck {
   return pass("checkout_tmp", "limits", `checkout files in the data directory's tmp: ${size}`);
 }
 
+/** Every check, in a fixed order. A check that throws is reported as a fail, never as a crash. */
 export async function runDoctor(i: DoctorInputs): Promise<DoctorReport> {
   const safe = async (
     id: string,

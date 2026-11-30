@@ -25,6 +25,7 @@ import {
   workflowSubmodulesJobs,
   workflowHeadCheckouts,
   type RepoTarball,
+  repoTarballBytes,
 } from "@turntable/act-runner";
 import { UPLOAD_GRANT_MS } from "../artifacts/grants";
 import type { JobArtifactProvider, JobArtifacts } from "../artifacts/job";
@@ -469,12 +470,13 @@ export function sharedCheckout(
   const entries = new Map<string, Entry>();
   const drop = (key: string, entry: Entry): void => {
     if (entries.get(key) === entry) entries.delete(key);
+    // An unsettled fetch is aborted, but it can still resolve (the child may have exited already),
+    // so its tarball file is disposed when it does.
     if (!entry.settled) entry.ctl.abort();
-    else
-      void entry.done.then(
-        (c) => c.dispose?.(),
-        () => {},
-      );
+    void entry.done.then(
+      (c) => c.dispose?.(),
+      () => {},
+    );
   };
   // Kept results over the cap or past their age go, oldest release first.
   const trim = (): void => {
@@ -565,7 +567,7 @@ export function sharedCheckout(
       fresh.done.then(
         (c) => {
           fresh.settled = true;
-          fresh.bytes = c.tarball.byteLength;
+          fresh.bytes = repoTarballBytes(c.tarball);
         },
         () => {
           fresh.settled = true;

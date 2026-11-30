@@ -94,6 +94,24 @@ describe("shared checkout", () => {
     expect(inner?.aborted).toBe(true);
   });
 
+  test("a result that resolves after its only waiter cancelled is still disposed", async () => {
+    let disposed = 0;
+    const co = sharedCheckout(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+      return {
+        tarball: new Uint8Array(),
+        readFile: () => undefined,
+        dispose: () => void disposed++,
+      };
+    });
+    const ctl = new AbortController();
+    const p = co(run("r1", SHA_A), repo, { signal: ctl.signal });
+    setTimeout(() => ctl.abort(), 5);
+    await expect(p).rejects.toThrow("cancelled");
+    await new Promise((r) => setTimeout(r, 80));
+    expect(disposed).toBe(1);
+  });
+
   test("a cancelled waiter rejects with 'the checkout was cancelled', not the abort reason", async () => {
     const co = sharedCheckout(() => new Promise<Checkout>(() => {}));
     const ctl = new AbortController();

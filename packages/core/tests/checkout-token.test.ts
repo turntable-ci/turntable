@@ -1,7 +1,7 @@
-import { repoTarballContents } from "@turntable/act-runner";
 // Private repositories (#576): the parent mints a one-repository `contents: read` installation
 // token and hands it to the checkout child on stdin; the child sends it only to the repository's
 // own origin and path. Real git is the server (git-http-server.ts); the App is a fake.
+import { repoTarballContents } from "@turntable/act-runner";
 import { afterAll, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {

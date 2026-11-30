@@ -1,8 +1,8 @@
-import { repoTarballContents } from "@turntable/act-runner";
 // Submodules (#685): a job that asks for `submodules: true|recursive` gets each gitlink's pinned
 // commit, fetched by the control plane (depth 1, under the checkout's own caps and scan) and
 // delivered under `.git/modules`, so the stub's offline `git submodule update --init --no-fetch`
 // succeeds. Real git is the server (git-http-server.ts) and runs the stub's script.
+import { repoTarballContents } from "@turntable/act-runner";
 import { afterAll, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
