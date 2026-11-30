@@ -516,6 +516,10 @@ export const jobAttempts = pgTable(
     sandboxImageIdentity: text("sandbox_image_identity"),
     /** The size class the sandbox was sized for (#743). Null: none known (a legacy row, a docker-class job). */
     sandboxClass: text("sandbox_class"),
+    /** The realised size, for pricing (#743). Null: none known. */
+    sandboxCpus: bigint("sandbox_cpus", { mode: "number" }),
+    sandboxMemoryMb: bigint("sandbox_memory_mb", { mode: "number" }),
+    sandboxDiskGb: bigint("sandbox_disk_gb", { mode: "number" }),
     /** When the job's exec started, so the sandbox was ready (#743). Null: it never got that far. */
     sandboxReadyAt: bigint("sandbox_ready_at", { mode: "number" }),
   },
@@ -556,8 +560,13 @@ export const jobUsage = pgTable(
     jobId: text("job_id").notNull(),
     /** The provider kind, which is its berth id. */
     provider: text("provider").notNull(),
-    /** The size class the sandbox ran as; null when none was recorded. */
+    /** The berth container type the price came from; null when the provider has no priced type. */
     containerType: text("container_type"),
+    /** The operator size class the sandbox ran as; null when none was recorded. */
+    sizeClass: text("size_class"),
+    cpus: bigint("cpus", { mode: "number" }),
+    memoryMb: bigint("memory_mb", { mode: "number" }),
+    diskGb: bigint("disk_gb", { mode: "number" }),
     /** The provider region; null until a provider reports one. */
     region: text("region"),
     /** UTC day of the sandbox's create, `YYYY-MM-DD`. */

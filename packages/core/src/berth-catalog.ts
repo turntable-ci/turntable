@@ -64,31 +64,46 @@ const TYPES: Record<string, CatalogType[]> = Object.fromEntries(
   ]),
 );
 
+/** The resources a sandbox ran with; a missing figure falls back to the priced type's minimum. */
+export interface PricedSize {
+  cpus?: number | null;
+  memoryMb?: number | null;
+  diskGb?: number | null;
+}
+
+/** The berth type id a sandbox on `provider` is priced as: `container` when priced, else the first priced type. */
+export function pricedTypeId(provider: string): string | null {
+  const priced = (Object.hasOwn(TYPES, provider) ? TYPES[provider]! : []).filter(
+    (t) => (t.price?.rates.length ?? 0) > 0,
+  );
+  return (priced.find((t) => t.id === "container") ?? priced[0])?.id ?? null;
+}
+
 /**
- * An estimate, in micro-USD, of `wallMs` of a sandbox on `provider`, from the catalog's price of
- * the matching container type (else the provider's first priced type) at its smallest size.
- * Null when the catalog has no price for the provider (Docker, an unknown kind). Per-hour rates
- * only; a rate in another unit is ignored.
+ * An estimate, in micro-USD, of `wallMs` of a sandbox of `size` on `provider`, from the rates of
+ * the provider's priced container type (see `pricedTypeId`). A size the job did not record falls
+ * back to that type's minimum. Null when the catalog has no price for the provider (Docker, an
+ * unknown kind). Per-hour rates only; a rate in another unit is ignored.
  */
 export function estimateCostMicroUsd(
   provider: string,
-  containerType: string | null,
+  size: PricedSize,
   wallMs: number,
 ): number | null {
-  const types = Object.hasOwn(TYPES, provider) ? TYPES[provider]! : [];
-  const priced = types.filter((t) => (t.price?.rates.length ?? 0) > 0);
-  const t = priced.find((x) => x.id === containerType) ?? priced[0];
+  const id = pricedTypeId(provider);
+  const t = id === null ? undefined : TYPES[provider]!.find((x) => x.id === id);
   if (!t?.price) return null;
   const hours = Math.max(0, wallMs) / 3_600_000;
   let usd = 0;
   for (const r of t.price.rates) {
     let qty: number | undefined;
-    if (r.unit === "per-vcpu-hour") qty = t.vcpu?.min;
+    if (r.unit === "per-vcpu-hour") qty = size.cpus ?? t.vcpu?.min;
     else if (r.unit === "per-gib-hour" && r.dimension === "memory")
-      qty = t.memoryMiB ? t.memoryMiB.min / 1024 : undefined;
+      qty = size.memoryMb ? size.memoryMb / 1024 : t.memoryMiB ? t.memoryMiB.min / 1024 : undefined;
     else if (r.unit === "per-gib-hour" && r.dimension === "disk") {
       const free = Number(/first (\d+) GiB free/.exec(r.raw?.unit ?? "")?.[1] ?? 0);
-      qty = t.diskGiB ? Math.max(0, t.diskGiB.min - free) : undefined;
+      const disk = size.diskGb ?? t.diskGiB?.min;
+      qty = disk === undefined ? undefined : Math.max(0, disk - free);
     }
     if (qty !== undefined) usd += qty * r.usd * hours;
   }

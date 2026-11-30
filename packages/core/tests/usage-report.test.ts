@@ -2,7 +2,14 @@
 // rows, a reader sees only its own org, and the rows carry the berth id and an estimated cost.
 import { beforeEach, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
-import { createAttempt, type Db, getAttempt, recordJobUsage, usageByDay } from "../src/db";
+import {
+  createAttempt,
+  type Db,
+  getAttempt,
+  recordJobUsage,
+  recordLateSandboxDestroyed,
+  usageByDay,
+} from "../src/db";
 import { estimateCostMicroUsd } from "../src/berth-catalog";
 import * as s from "../src/db/schema";
 import { dispatch, registry } from "../src/ops";
@@ -30,6 +37,8 @@ async function job(t: Tenant, provider: string, day: number, mins: number, ready
       sandboxDestroyedAt: created + mins * 60_000,
       sandboxReadyAt: readyMs === null ? null : created + readyMs,
       sandboxClass: "container",
+      state: "success",
+      finishedAt: created + mins * 60_000,
     })
     .where(eq(s.jobAttempts.id, att.id));
   await recordJobUsage(db.orm, (await getAttempt(db, t.scope, att.id))!, NOW);
@@ -68,8 +77,61 @@ describe("usage rows", () => {
   });
 
   test("the cost estimate is priced for daytona and null for docker", () => {
-    expect(estimateCostMicroUsd("daytona", "container", 3_600_000)).toBeGreaterThan(0);
-    expect(estimateCostMicroUsd("docker", null, 3_600_000)).toBeNull();
+    expect(estimateCostMicroUsd("daytona", {}, 3_600_000)).toBeGreaterThan(0);
+    expect(estimateCostMicroUsd("docker", {}, 3_600_000)).toBeNull();
+  });
+
+  test("the estimate follows the realised size, not the minimum", () => {
+    const min = estimateCostMicroUsd("daytona", {}, 3_600_000)!;
+    const big = estimateCostMicroUsd(
+      "daytona",
+      { cpus: 4, memoryMb: 8192, diskGb: 30 },
+      3_600_000,
+    )!;
+    expect(big).toBeGreaterThan(min * 3);
+  });
+});
+
+describe("attempts that end without the worker's finish", () => {
+  /** A cancelled attempt (the worker's finish is fenced out) with a sandbox not yet destroyed. */
+  async function cancelled(): Promise<string> {
+    const att = (await createAttempt(db, a.scope, { jobId: a.jobId, provider: "daytona" }))!;
+    const created = D0 + DAY + 3_600_000;
+    await db.orm
+      .update(s.jobAttempts)
+      .set({
+        state: "cancelled",
+        finishedAt: created + 10 * 60_000,
+        sandboxId: "sbx-1",
+        sandboxCreatedAt: created,
+        sandboxCpus: 4,
+        sandboxMemoryMb: 8192,
+        sandboxDiskGb: 30,
+        sandboxClass: "large",
+      })
+      .where(eq(s.jobAttempts.id, att.id));
+    return att.id;
+  }
+  const win = { fromDay: "2026-11-20", toDay: "2026-11-22" };
+
+  test("a cancelled attempt gets a row at its size, with the finish as its end", async () => {
+    const id = await cancelled();
+    const [r] = await usageByDay(db, a.scope, win, NOW);
+    expect(r).toMatchObject({ jobs: 1, wallMs: 10 * 60_000 });
+    const [row] = await db.orm.select().from(s.jobUsage).where(eq(s.jobUsage.attemptId, id));
+    expect(row).toMatchObject({ sizeClass: "large", cpus: 4, containerType: "container" });
+  });
+
+  test("a late destroy moves the row, and a second report writes nothing new", async () => {
+    const id = await cancelled();
+    await usageByDay(db, a.scope, win, NOW);
+    const at = D0 + DAY + 3_600_000 + 40 * 60_000;
+    expect(await recordLateSandboxDestroyed(db, a.scope, id, { sandboxId: "sbx-1", at })).toBe(
+      true,
+    );
+    const [r] = await usageByDay(db, a.scope, win, NOW);
+    expect(r).toMatchObject({ jobs: 1, wallMs: 40 * 60_000 });
+    expect(await db.orm.select().from(s.jobUsage)).toHaveLength(1);
   });
 });
 

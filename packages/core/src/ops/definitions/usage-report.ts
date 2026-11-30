@@ -9,7 +9,11 @@ const row = z.object({
   day: z.string().describe("UTC day of the sandbox create, YYYY-MM-DD."),
   provider: z.string().describe("The provider kind, which is its berth id."),
   jobs: z.int().describe("Attempts that had a sandbox this day."),
-  wall_minutes: z.number().describe("Sandbox create to confirmed destroy, summed."),
+  wall_minutes: z
+    .number()
+    .describe(
+      "Sandbox create to confirmed destroy, summed. Where no destroy was confirmed, the attempt finish ends it.",
+    ),
   est_cost_usd: z
     .number()
     .describe("Estimate from the berth catalog price, over the jobs that have a price."),
@@ -65,7 +69,7 @@ export const usageReportOp = defineOp({
   scope: "org",
   http: { method: "GET", path: "/usage/report" },
   async handler(ctx, inp) {
-    const rows = await usageByDay(ctx.db, ctx.scope, window(ctx.now(), inp.days));
+    const rows = await usageByDay(ctx.db, ctx.scope, window(ctx.now(), inp.days), ctx.now());
     return { rows: rows.map(mapRow), ...totals(rows) };
   },
 });
@@ -91,7 +95,7 @@ export const instanceUsageReportOp = defineOp({
   http: { method: "GET", path: "/instance/usage-report" },
   mcp: false,
   async handler(ctx, inp) {
-    const rows = await usageByDay(ctx.db, undefined, window(ctx.now(), inp.days));
+    const rows = await usageByDay(ctx.db, undefined, window(ctx.now(), inp.days), ctx.now());
     const slugs = new Map((await listAllOrgs(ctx.db)).map((o) => [o.id, o.slug]));
     await appendAudit(
       ctx.db,

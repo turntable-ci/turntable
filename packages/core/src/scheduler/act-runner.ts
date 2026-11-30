@@ -1041,7 +1041,15 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
           klass: effectiveClass ?? ctx.attempt.trustClass,
         })
       : undefined;
-    if (size.class) await ctx.store.setExec({ sandboxClass: size.class });
+    if (size.class) {
+      const res = realised.sandbox?.resources ?? size.resources;
+      await ctx.store.setExec({
+        sandboxClass: size.class,
+        ...(res?.cpus === undefined ? {} : { sandboxCpus: res.cpus }),
+        ...(res?.memoryMb === undefined ? {} : { sandboxMemoryMb: res.memoryMb }),
+        ...(res?.diskGb === undefined ? {} : { sandboxDiskGb: res.diskGb }),
+      });
+    }
     // Past the last early exit: from here `executeJob` owns the sandbox and destroys it.
     handedOff.add(ctx.attempt.id);
     const res = await withShadow(shadow, () =>

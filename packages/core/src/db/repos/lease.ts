@@ -777,6 +777,10 @@ export function recordExec(
     sandboxDestroyedAt?: number | undefined;
     /** The size class the sandbox was sized for (#743). */
     sandboxClass?: string | undefined;
+    /** The realised size, for pricing (#743). */
+    sandboxCpus?: number | undefined;
+    sandboxMemoryMb?: number | undefined;
+    sandboxDiskGb?: number | undefined;
     /** Why another controller may not re-attach (#761); null: it may. */
     adoptBlock?: string | null | undefined;
     /** What another controller needs to rebuild the attempt's credentials (#787); never a secret. */
@@ -794,6 +798,9 @@ export function recordExec(
           ? {}
           : { sandboxReadyAt: sql`coalesce(${s.jobAttempts.sandboxReadyAt}, ${Date.now()})` }),
         ...(where.sandboxClass === undefined ? {} : { sandboxClass: where.sandboxClass }),
+        ...(where.sandboxCpus === undefined ? {} : { sandboxCpus: where.sandboxCpus }),
+        ...(where.sandboxMemoryMb === undefined ? {} : { sandboxMemoryMb: where.sandboxMemoryMb }),
+        ...(where.sandboxDiskGb === undefined ? {} : { sandboxDiskGb: where.sandboxDiskGb }),
         ...(where.sandboxCreatedAt === undefined
           ? {}
           : { sandboxCreatedAt: where.sandboxCreatedAt }),

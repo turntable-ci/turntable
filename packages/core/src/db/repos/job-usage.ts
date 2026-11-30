@@ -1,38 +1,108 @@
 // Per-attempt usage rows (#743): what a sandbox ran on, how long it took to be ready, how long it
 // lived and what that cost by the berth catalog's price. One row per attempt that had a sandbox,
-// written when the attempt finishes. The org report, the instance report and the berth stats all
+// kept in step with the attempt rows (see syncJobUsage). The org report, the instance report and the berth stats all
 // sum these rows, so a total is always the sum of its rows.
-import { and, asc, gte, lt, sql } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, lt, sql } from "drizzle-orm";
 import type { Db, Orm } from "..";
-import { estimateCostMicroUsd } from "../../berth-catalog";
+import { estimateCostMicroUsd, pricedTypeId } from "../../berth-catalog";
+import { FINISHED_STATES } from "../job-state";
 import * as s from "../schema";
 import { scoped } from "./scope";
 import type { Scope } from "./scope";
 
 type Attempt = typeof s.jobAttempts.$inferSelect;
 
-/** Writes the usage row of a finished attempt; a no-op without a sandbox, and once per attempt. */
-export async function recordJobUsage(orm: Orm, a: Attempt, now: number): Promise<void> {
-  if (a.sandboxCreatedAt === null) return;
-  const end = a.sandboxDestroyedAt ?? now;
+type UsageValues = typeof s.jobUsage.$inferInsert;
+
+/** The usage row an attempt with a sandbox maps to, or null without one. Pure; `now` ends a sandbox not yet destroyed. */
+export function usageRowFor(a: Attempt, now: number): UsageValues | null {
+  if (a.sandboxCreatedAt === null) return null;
+  const end = a.sandboxDestroyedAt ?? a.finishedAt ?? now;
   const wallMs = Math.max(0, Math.round(end - a.sandboxCreatedAt));
+  return {
+    attemptId: a.id,
+    orgId: a.orgId,
+    projectId: a.projectId,
+    jobId: a.jobId,
+    provider: a.provider,
+    containerType: pricedTypeId(a.provider),
+    sizeClass: a.sandboxClass,
+    cpus: a.sandboxCpus,
+    memoryMb: a.sandboxMemoryMb,
+    diskGb: a.sandboxDiskGb,
+    region: null,
+    day: new Date(a.sandboxCreatedAt).toISOString().slice(0, 10),
+    createToReadyMs:
+      a.sandboxReadyAt === null ? null : Math.max(0, a.sandboxReadyAt - a.sandboxCreatedAt),
+    wallMs,
+    estCostMicroUsd: estimateCostMicroUsd(
+      a.provider,
+      { cpus: a.sandboxCpus, memoryMb: a.sandboxMemoryMb, diskGb: a.sandboxDiskGb },
+      wallMs,
+    ),
+  };
+}
+
+const VOLATILE = [
+  "wallMs",
+  "estCostMicroUsd",
+  "createToReadyMs",
+  "cpus",
+  "memoryMb",
+  "diskGb",
+] as const;
+
+/**
+ * Writes or refreshes the usage row of an attempt; a no-op without a sandbox. Idempotent: the row
+ * is a function of the attempt, so a later destroy or late create only moves its figures.
+ */
+export async function recordJobUsage(orm: Orm, a: Attempt, now: number): Promise<void> {
+  const v = usageRowFor(a, now);
+  if (!v) return;
+  const { attemptId: _id, createdAt: _c, ...rest } = v;
   await orm
     .insert(s.jobUsage)
-    .values({
-      attemptId: a.id,
-      orgId: a.orgId,
-      projectId: a.projectId,
-      jobId: a.jobId,
-      provider: a.provider,
-      containerType: a.sandboxClass,
-      region: null,
-      day: new Date(a.sandboxCreatedAt).toISOString().slice(0, 10),
-      createToReadyMs:
-        a.sandboxReadyAt === null ? null : Math.max(0, a.sandboxReadyAt - a.sandboxCreatedAt),
-      wallMs,
-      estCostMicroUsd: estimateCostMicroUsd(a.provider, a.sandboxClass, wallMs),
-    })
-    .onConflictDoNothing();
+    .values(v)
+    .onConflictDoUpdate({ target: s.jobUsage.attemptId, set: rest });
+}
+
+/**
+ * Brings the rows of every finished attempt created in the window up to date. Attempts end by many
+ * paths (a cancel, a preemption, a lost lease, an infra retry) that fence out the worker's own
+ * finish, and a sandbox's destroy or late create lands after the attempt ended, so rows are
+ * derived from the attempt rows here, not only at the worker's finish. Idempotent and cheap: only
+ * a missing or changed row is written.
+ */
+export function syncJobUsage(
+  db: Db,
+  scope: Scope | undefined,
+  w: UsageWindow,
+  now: number = Date.now(),
+): Promise<void> {
+  return db.run(async (h) => {
+    const from = Date.parse(`${w.fromDay}T00:00:00Z`);
+    const to = Date.parse(`${nextDay(w.toDay)}T00:00:00Z`);
+    const range = and(
+      inArray(s.jobAttempts.state, FINISHED_STATES),
+      gte(s.jobAttempts.sandboxCreatedAt, from),
+      lt(s.jobAttempts.sandboxCreatedAt, to),
+    );
+    const rows = await h.orm
+      .select({ a: s.jobAttempts, u: s.jobUsage })
+      .from(s.jobAttempts)
+      .leftJoin(s.jobUsage, eq(s.jobUsage.attemptId, s.jobAttempts.id))
+      .where(
+        scope
+          ? scoped(scope, { orgId: s.jobAttempts.orgId, projectId: s.jobAttempts.projectId }, range)
+          : range,
+      );
+    for (const { a, u } of rows) {
+      const v = usageRowFor(a, now);
+      if (!v) continue;
+      if (u && VOLATILE.every((k) => u[k] === v[k]) && u.provider === v.provider) continue;
+      await recordJobUsage(h.orm, a, now);
+    }
+  });
 }
 
 export interface UsageDay {
@@ -56,7 +126,13 @@ export interface UsageWindow {
 }
 
 /** Daily totals per org and provider over a window; `scope` limits it to one org (or project). */
-export function usageByDay(db: Db, scope: Scope | undefined, w: UsageWindow): Promise<UsageDay[]> {
+export async function usageByDay(
+  db: Db,
+  scope: Scope | undefined,
+  w: UsageWindow,
+  now: number = Date.now(),
+): Promise<UsageDay[]> {
+  await syncJobUsage(db, scope, w, now);
   return db.run(async (h) => {
     const range = and(gte(s.jobUsage.day, w.fromDay), lt(s.jobUsage.day, nextDay(w.toDay)));
     const rows = await h.orm
