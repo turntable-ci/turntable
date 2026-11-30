@@ -42,6 +42,7 @@
           "github-app",
           "hosted",
           "operations",
+          "benchmarks",
           "tenant-isolation",
           "postgres",
           "log-store",
