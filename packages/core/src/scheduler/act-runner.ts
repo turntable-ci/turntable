@@ -875,21 +875,6 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
           klass: effectiveClass ?? ctx.attempt.trustClass,
         })
       : undefined;
-    // A re-attached or adopted attempt has no shadow handle (its row was written by the controller
-    // that started the job): its row is finished directly. Never throws: the cache cannot fail a job.
-    const finishResumed = async (state: string): Promise<void> => {
-      if (shadow || shadowSeed || !ctx.resume || ctx.run.local) return;
-      try {
-        await finishShadow(o.db, ctx.scope, ctx.job.id, {
-          conclusion: state,
-          now: (o.now ?? Date.now)(),
-        });
-      } catch (e) {
-        console.warn(
-          `result cache: could not finish the shadow row: ${e instanceof Error ? e.message : String(e)}`,
-        );
-      }
-    };
     // Past the last early exit: from here `executeJob` owns the sandbox and destroys it.
     handedOff.add(ctx.attempt.id);
     const res = await withShadow(shadow, () =>
@@ -944,11 +929,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
             }
           : undefined,
       ).finally(() => sink?.flush()),
-    ).catch(async (e: unknown) => {
-      await finishResumed("infra_error");
-      throw e;
-    });
-    await finishResumed(res.state);
+    );
     return {
       state: res.state,
       ...(res.actExitCode === undefined ? {} : { exitCode: res.actExitCode }),
@@ -1697,9 +1678,37 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
     }
   };
 
+  // A re-attached or adopted attempt has no shadow handle (its row was written by the controller
+  // that started the job): its row is finished here, whichever way the attempt ends. Never throws:
+  // the cache cannot fail a job.
+  const finishResumedShadow = async (ctx: AttemptContext, state: string): Promise<void> => {
+    if (ctx.run.local) return;
+    try {
+      await finishShadow(o.db, ctx.scope, ctx.job.id, {
+        conclusion: state,
+        now: (o.now ?? Date.now)(),
+      });
+    } catch (e) {
+      console.warn(
+        `result cache: could not finish the shadow row: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+  };
+
   return async (ctx) => {
     // A fresh attempt has no sandbox yet: nothing to release.
     if (!ctx.resume) return attemptRunner(ctx);
+    try {
+      const outcome = await resumedAttempt(ctx);
+      await finishResumedShadow(ctx, outcome.state);
+      return outcome;
+    } catch (err) {
+      await finishResumedShadow(ctx, "infra_error");
+      throw err;
+    }
+  };
+
+  async function resumedAttempt(ctx: AttemptContext): Promise<AttemptOutcome> {
     const id = ctx.attempt.id;
     // The job-log lines an early exit writes. The stored log holds the dead worker's partial
     // output: when the runner exits before re-attaching, nothing can be replayed (the sandbox is
@@ -1756,7 +1765,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
     } finally {
       handedOff.delete(id);
     }
-  };
+  }
 }
 
 /** The rate limit behind an error (it is wrapped in an InfraError on the way up), if any. */

@@ -1,6 +1,7 @@
 // A re-attached attempt finishes the shadow row the first controller wrote (#878): the row gets the
 // real conclusion instead of staying pending forever.
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { eq } from "drizzle-orm";
 import { join } from "node:path";
 import { FakeWorld } from "@turntable/provider-sdk/testing";
 import type { Provider } from "@turntable/provider-sdk";
@@ -78,12 +79,12 @@ async function orphaned(pause?: string) {
   return { run, job, attempt, ...where };
 }
 
-const controller = (owner: string) =>
+const controller = (owner: string, src: typeof source = source) =>
   new Scheduler({
     db,
     owner,
     providers: () => provider,
-    runner: createActRunner({ db, source, pollMs: 20 }),
+    runner: createActRunner({ db, source: src, pollMs: 20 }),
     leaseMs: 60_000,
     drain: new DrainState(),
   });
@@ -94,6 +95,50 @@ const reconcile = (sched: Scheduler) =>
     leaseMs: 60_000,
     adopt: (c, r) => void sched.adopt(c, r),
   });
+
+const pendingRow = async (o: Awaited<ReturnType<typeof orphaned>>) => {
+  await putShadow(db, scope, {
+    runId: o.run.id,
+    jobId: o.job.id,
+    key: "k".repeat(64),
+    klass: "protected",
+    eligible: true,
+    reason: null,
+    wouldHit: true,
+    uplift: false,
+    imageIdentity: "digest",
+    now: Date.now() - 5000,
+  });
+};
+
+test("an adopted attempt that is lost before it runs still records its conclusion", async () => {
+  const o = await orphaned("0.05");
+  await pendingRow(o);
+  // An adoption record that needs an OIDC issuer this runner does not have: lost(...) exits early.
+  await db.orm
+    .update(s.jobAttempts)
+    .set({ plan: "{}", adoptSpec: JSON.stringify({ v: 1, oidc: true }), trustClass: "protected" })
+    .where(eq(s.jobAttempts.id, o.attempt.id));
+  const sched = controller("adopted");
+  expect((await reconcile(sched)).adopted).toHaveLength(1);
+  await sched.idle();
+  const [row] = await db.orm.select().from(s.jobResultShadow);
+  expect(row).toMatchObject({ conclusion: "infra_error" });
+});
+
+test("a resumed attempt whose runner throws records infra_error on the shadow row", async () => {
+  const o = await orphaned("0.05");
+  await pendingRow(o);
+  const sched = controller("throwing", {
+    checkout: async () => {
+      throw new Error("source down");
+    },
+  });
+  expect((await reconcile(sched)).adopted).toHaveLength(1);
+  await sched.idle();
+  const [row] = await db.orm.select().from(s.jobResultShadow);
+  expect(row).toMatchObject({ conclusion: "infra_error" });
+});
 
 test("a re-attached attempt records its conclusion on the shadow row", async () => {
   const o = await orphaned("0.05");

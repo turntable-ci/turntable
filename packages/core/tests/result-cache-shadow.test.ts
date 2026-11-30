@@ -527,20 +527,21 @@ describe("shadow record and report", () => {
 
   test("the report splits failure from cancelled and infra_error, and flags stale pending rows", async () => {
     await (await shadowBegin(db, input(a)))!.finish({ state: "success" });
-    for (const state of ["failure", "cancelled", "infra_error"]) {
+    for (const state of ["failure", "skipped", "cancelled", "infra_error"]) {
       await (await shadowBegin(db, input(a)))!.finish({ state });
     }
     // A would-hit that never finished, started two days ago.
     await shadowBegin(db, input(a, { now: () => T0 - 2 * DAY }));
     const r = await report(a, T0 - 3 * DAY);
     expect(r).toMatchObject({
-      would_hits: 4,
-      false_hits: 1,
+      would_hits: 5,
+      // A skipped job did not succeed either: it is a false hit, not in no bucket.
+      false_hits: 2,
       cancelled_hits: 1,
       infra_error_hits: 1,
       pending_hits: 0,
       stale_pending: 1,
-      by_identity: { digest: { would_hits: 4, false_hits: 1 } },
+      by_identity: { digest: { would_hits: 5, false_hits: 2 } },
     });
   });
 
