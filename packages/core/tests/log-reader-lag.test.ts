@@ -1,5 +1,6 @@
 // #693: a log reader that stops getting answers is visible: the job log says so, the runtime
 // health snapshot tracks it, and it says when the reader caught up.
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { join } from "node:path";
 import { outboundWatchdog } from "@turntable/net";
@@ -111,6 +112,21 @@ test("a really blocked event loop is measured by the real timer", async () => {
   await Bun.sleep(60);
   expect(h.snapshot().loop.max).toBeGreaterThan(200);
   h.stop();
+});
+
+test("a slow synchronous bun:sqlite query, the hosted path, is measured as loop lag (#891)", async () => {
+  const db = new Database(":memory:");
+  const h = new RuntimeHealth();
+  h.start({ sampleMs: 20, log: () => {} });
+  await Bun.sleep(60);
+  // A recursive CTE runs inside one synchronous call, like a slow query on the main thread.
+  db.query(
+    "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 20000000) SELECT count(*) FROM c",
+  ).get();
+  await Bun.sleep(60);
+  expect(h.snapshot().loop.max).toBeGreaterThan(100);
+  h.stop();
+  db.close();
 });
 
 test("a heartbeat line is written at least every minute, with the process's own numbers", () => {

@@ -966,6 +966,9 @@ export function checkCreateTimeouts(stats: CreateStats = processCreateStats): Do
     );
   }
   return pass("create_timeouts", "provider", `sandbox create timeouts in the last hour: ${text}`);
+}
+
+/**
  * Event-loop lag, hung outbound calls and lagging log readers, from the in-process monitor (#693).
  * Fixed sentences. A process without the monitor (the command line) passes: nothing to report.
  */
