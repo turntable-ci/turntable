@@ -17,6 +17,12 @@
 // checksum over the full content of every copied row is kept, and once the copy is checked the
 // snapshot is renewed and the source re-read: a row that changed meanwhile fails the run (the
 // target is emptied) instead of giving `verified: true` with stale contents.
+// Only one real copy runs at a time: the op holds an in-process mutex (`acquireCopySlot`), and a
+// real run also takes a session advisory lock on the target, so a second process pointed at the
+// same database is refused with "a copy is already running" instead of failing on its rows.
+// Every pass over a table (the stats on both sides and the final re-read) works in pages and
+// yields to the event loop between them, so no stretch of synchronous work is longer than one
+// page. The target is read by keyset on the primary key, never by OFFSET.
 // A failed copy empties what it wrote, which is safe because step 1 proved the target was empty.
 // A target is never judged "identical": a key checksum cannot see changed contents, so a target
 // that holds anything is refused and must be emptied first.
@@ -38,7 +44,7 @@ export type CopyTarget = { orm: PgOrm; close(): Promise<void> };
 let openTarget: (url: string) => Promise<CopyTarget> = async (url) => {
   const { drizzle } = await import("drizzle-orm/bun-sql");
   // the same TLS requirement as the server's own pool, since this target receives the whole database
-  const orm = drizzle({ connection: { url, ...poolSettings(url), max: 2 } } as never);
+  const orm = drizzle({ connection: { url, ...poolSettings(url), max: 3 } } as never);
   return {
     orm: orm as unknown as PgOrm,
     close: async () =>
@@ -89,6 +95,8 @@ export type CopyOptions = {
   /** Tables left out, e.g. the log tables once they live in the log store. */
   exclude: readonly string[];
   batchSize?: number;
+  /** Rows per page while checking and re-reading (default 5000); a test uses a small one. */
+  pageSize?: number;
   /** Called between batches; a real server yields to its event loop. */
   yieldNow?: () => Promise<void>;
 };
@@ -107,6 +115,54 @@ export type CopyReport = {
 
 export class CopyRefused extends Error {}
 
+const ALREADY_RUNNING = "a copy is already running";
+
+let slotTaken = false;
+
+/**
+ * The in-process mutex of real runs. Throws `CopyRefused` while another run holds it; the caller
+ * releases it when its run ends. It is taken before anything is written, so a refused second run
+ * leaves no trace.
+ */
+export function acquireCopySlot(): () => void {
+  if (slotTaken) throw new CopyRefused(ALREADY_RUNNING);
+  slotTaken = true;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    slotTaken = false;
+  };
+}
+
+/** A key for the target-side advisory lock that only this program uses. */
+const COPY_LOCK = 0x4c53_4350; // "LSCP"
+
+type Conn = { unsafe(t: string, p?: unknown[]): Promise<Row[]>; release(): void };
+
+/**
+ * A session advisory lock on the target, so a run in another process against the same database is
+ * refused. Bun's client holds it on a reserved connection (a pooled one would drop it); the
+ * server drops it if this process dies. PGlite has one connection, so the lock sits on it.
+ */
+async function lockTarget(orm: PgOrm): Promise<() => Promise<void>> {
+  const c = (orm as unknown as { $client: { reserve?: () => Promise<Conn> } }).$client;
+  const conn = typeof c.reserve === "function" ? await c.reserve() : undefined;
+  const run = (text: string): Promise<Row[]> =>
+    conn ? conn.unsafe(text, [COPY_LOCK]) : query(orm, text, [COPY_LOCK]);
+  try {
+    const [r] = await run("select pg_try_advisory_lock($1) as ok");
+    if (r?.ok !== true) throw new CopyRefused(ALREADY_RUNNING);
+  } catch (err) {
+    conn?.release();
+    throw err;
+  }
+  return async () => {
+    await run("select pg_advisory_unlock($1)").catch(() => {});
+    conn?.release();
+  };
+}
+
 const NOT_EMPTY = "the target already holds rows: use an empty database";
 
 /** Refuses a target that has rows in any of these tables (a table it lacks yet counts as empty). */
@@ -124,7 +180,17 @@ async function refuseNonEmpty(orm: PgOrm, names: readonly string[]): Promise<voi
 }
 
 type Col = { name: string; pg: string };
-type TableInfo = { name: string; pk: string[]; cols: Col[]; identity: string | null };
+type TableInfo = {
+  name: string;
+  pk: string[];
+  /** The primary key is declared, so it can be paged by keyset (else the pk is every column). */
+  keyed: boolean;
+  cols: Col[];
+  identity: string | null;
+};
+
+/** Rows read per page while checking. */
+const PAGE = 5000;
 
 /** Tables of the SQLite file that carry data (not migration bookkeeping, not SQLite's own). */
 function sourceTables(src: Database): string[] {
@@ -208,6 +274,7 @@ async function describeTables(src: Database, orm: PgOrm, tables: string[]): Prom
     out.push({
       name: t,
       pk: pk.length > 0 ? pk : cols.map((c) => c.name),
+      keyed: pk.length > 0,
       cols,
       identity: id ? String(id.column_name) : null,
     });
@@ -249,52 +316,91 @@ function contentKey(t: TableInfo, r: Row): string {
     .join("\u0001");
 }
 
+type Yield = () => Promise<void>;
+
 /** Digest of the full content of every row of one source table, as the open snapshot sees it. */
-function sourceContent(src: Database, t: TableInfo): string {
+async function sourceContent(
+  src: Database,
+  t: TableInfo,
+  yieldNow: Yield,
+  page: number,
+): Promise<string> {
   const cs = new Checksum();
   let last = 0;
   for (;;) {
-    const page = batchRows(src, t, last, 5000);
-    if (page.length === 0) break;
-    for (const r of page) cs.add(contentKey(t, r));
-    last = page.at(-1)!.__rowid as number;
+    const rows = batchRows(src, t, last, page);
+    if (rows.length === 0) break;
+    for (const r of rows) cs.add(contentKey(t, r));
+    last = rows.at(-1)!.__rowid as number;
+    // between pages, so the longest synchronous stretch is one page
+    await yieldNow();
   }
   return cs.hex();
 }
 
-function sourceStats(src: Database, t: TableInfo): { rows: number; checksum: string } {
+async function sourceStats(
+  src: Database,
+  t: TableInfo,
+  yieldNow: Yield,
+  page: number,
+): Promise<{ rows: number; checksum: string }> {
   const cs = new Checksum();
   let rows = 0;
   let last = 0;
   const cols = t.pk.map(q).join(", ");
   for (;;) {
-    const page = src
+    const got = src
       .query<Row, [number]>(
-        `select rowid as __rowid, ${cols} from ${q(t.name)} where rowid > ? order by rowid limit 5000`,
+        `select rowid as __rowid, ${cols} from ${q(t.name)} where rowid > ? order by rowid limit ${page}`,
       )
       .all(last);
-    if (page.length === 0) break;
-    for (const r of page) cs.add(rowKey(t, r));
-    rows += page.length;
-    last = page.at(-1)!.__rowid as number;
+    if (got.length === 0) break;
+    for (const r of got) cs.add(rowKey(t, r));
+    rows += got.length;
+    last = got.at(-1)!.__rowid as number;
+    await yieldNow();
   }
   return { rows, checksum: cs.hex() };
 }
 
-async function targetStats(orm: PgOrm, t: TableInfo): Promise<{ rows: number; checksum: string }> {
+/**
+ * Count and key checksum of one target table, paged by keyset: each page starts after the last
+ * key of the previous one, so a page costs the same at any depth (OFFSET rescans every earlier
+ * row, so a large table would grow with the square of its size and reach the statement timeout).
+ * A table without a declared primary key is paged on the physical row id instead; the checksum
+ * does not depend on order.
+ */
+async function targetStats(
+  orm: PgOrm,
+  t: TableInfo,
+  yieldNow: Yield,
+  page: number,
+): Promise<{ rows: number; checksum: string }> {
   const cs = new Checksum();
   let rows = 0;
   const cols = t.pk.map(q).join(", ");
-  // Keyset on the primary key would need typed comparisons; a count then one streamed read per
-  // chunk of 5000 by offset over a stable order is enough for a check that runs once.
-  for (let offset = 0; ; offset += 5000) {
-    const page = await query(
+  const order = t.keyed ? cols : "ctid";
+  const select = t.keyed ? cols : `${cols}, ctid::text as __ctid`;
+  let after: unknown[] | undefined;
+  for (;;) {
+    const where = after
+      ? t.keyed
+        ? `where (${cols}) > (${after.map((_, i) => `$${i + 1}`).join(", ")})`
+        : "where ctid > $1::tid"
+      : "";
+    const got = await query(
       orm,
-      `select ${cols} from ${q(t.name)} order by ${cols} limit 5000 offset ${offset}`,
+      `select ${select} from ${q(t.name)} ${where} order by ${order} limit ${page}`,
+      after ?? [],
     );
-    if (page.length === 0) break;
-    for (const r of page) cs.add(rowKey(t, r));
-    rows += page.length;
+    if (got.length === 0) break;
+    for (const r of got) cs.add(rowKey(t, r));
+    rows += got.length;
+    const lastRow = got.at(-1)!;
+    // a short page is the last one: no further query to learn that
+    if (got.length < page) break;
+    after = t.keyed ? t.pk.map((c) => lastRow[c]) : [lastRow.__ctid];
+    await yieldNow();
   }
   return { rows, checksum: cs.hex() };
 }
@@ -382,6 +488,8 @@ export async function copySqliteToPg(
   target: CopyTarget,
   opts: CopyOptions,
 ): Promise<CopyReport> {
+  // A real run holds the target's advisory lock for its whole length.
+  const unlock = opts.dryRun ? undefined : await lockTarget(target.orm);
   // One read transaction for the whole run (the first read below pins the snapshot). A handle
   // already inside a transaction is the caller's to manage, and then cannot be renewed.
   const owns = !src.inTransaction;
@@ -390,6 +498,7 @@ export async function copySqliteToPg(
     return await copyFromSnapshot(src, target, opts, owns);
   } finally {
     if (owns && src.inTransaction) src.run("ROLLBACK");
+    await unlock?.();
   }
 }
 
@@ -400,7 +509,10 @@ async function copyFromSnapshot(
   owns: boolean,
 ): Promise<CopyReport> {
   const { orm } = target;
-  const yieldNow = opts.yieldNow ?? (() => new Promise<void>((r) => setImmediate(r)));
+  // a timer, not setImmediate: it also lets timers and I/O run, and it does not stall when a
+  // previous client was just closed (seen under Bun with PGlite)
+  const yieldNow = opts.yieldNow ?? (() => new Promise<void>((r) => setTimeout(r, 0)));
+  const page = opts.pageSize ?? PAGE;
   const exclude = new Set(opts.exclude);
   const all = sourceTables(src);
   for (const e of exclude) {
@@ -417,8 +529,8 @@ async function copyFromSnapshot(
   const infos = await describeTables(src, orm, names);
   const reports: TableReport[] = [];
   for (const t of infos) {
-    const s = sourceStats(src, t);
-    const d = await targetStats(orm, t);
+    const s = await sourceStats(src, t, yieldNow, page);
+    const d = await targetStats(orm, t, yieldNow, page);
     // the migrations may have seeded rows: they would collide with the copy, so refuse them too
     if (d.rows > 0) throw new CopyRefused(NOT_EMPTY);
     reports.push({
@@ -490,8 +602,8 @@ async function copyFromSnapshot(
     }
 
     for (const [i, t] of infos.entries()) {
-      const s = sourceStats(src, t);
-      const d = await targetStats(orm, t);
+      const s = await sourceStats(src, t, yieldNow, page);
+      const d = await targetStats(orm, t, yieldNow, page);
       if (d.rows !== s.rows || d.checksum !== s.checksum) {
         throw new CopyRefused(
           `table ${t.name} does not match after the copy (counts or key checksum)`,
@@ -504,7 +616,10 @@ async function copyFromSnapshot(
       src.run("ROLLBACK");
       src.run("BEGIN");
       for (const t of infos) {
-        if (sourceContent(src, t) !== (content.get(t.name) ?? new Checksum()).hex()) {
+        if (
+          (await sourceContent(src, t, yieldNow, page)) !==
+          (content.get(t.name) ?? new Checksum()).hex()
+        ) {
           throw new CopyRefused(
             `table ${t.name} changed in the source during the copy: drain the instance and run again`,
           );

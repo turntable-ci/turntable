@@ -7,6 +7,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appendAudit, appendEvent, type Db, openDatabase } from "../src/db";
+import { applyMigrations } from "../src/db/migrate";
+import { migrations as sqliteMigrations } from "../src/db/migrations.generated";
 import {
   type CopyTarget,
   copySqliteToPg,
@@ -158,6 +160,62 @@ sqliteDescribe("copySqliteToPg", () => {
     ).rejects.toThrow(CopyRefused);
   });
 
+  test("the final re-read yields between pages: no synchronous stretch beyond one page", async () => {
+    const P = 3;
+    // a large table: far more rows than a page
+    const ins = src.query(
+      "insert into events (public_id, org_id, type) values (?, ?, 'run.queued')",
+    );
+    for (let i = 0; i < 50; i++) ins.run(`bulk-${i}`, a.orgId);
+    let yields = 0;
+    let atRenewal = -1;
+    let begins = 0;
+    // the second BEGIN is the renewed snapshot: everything after it is the final re-read
+    const spy = new Proxy(src, {
+      get(t, k) {
+        const v = Reflect.get(t, k, t);
+        if (typeof v !== "function") return v;
+        return (...args: unknown[]) => {
+          if (k === "run" && args[0] === "BEGIN" && ++begins === 2) atRenewal = yields;
+          return (v as (...a: unknown[]) => unknown).apply(t, args);
+        };
+      },
+    });
+    const target = await freshTarget();
+    const r = await copySqliteToPg(spy, target, {
+      dryRun: false,
+      exclude: [],
+      pageSize: P,
+      yieldNow: async () => {
+        yields++;
+      },
+    });
+    expect(r.verified).toBe(true);
+    expect(begins).toBe(2);
+    const pages = r.tables.reduce((n, t) => n + Math.ceil(t.source_rows / P), 0);
+    expect(r.tables.find((t) => t.table === "events")!.source_rows).toBeGreaterThan(50);
+    // one yield per page of the re-read, so a page (P rows) is the longest block
+    expect(yields - atRenewal).toBe(pages);
+  });
+
+  test("targetStats pages by key, never by OFFSET, and still verifies", async () => {
+    const target = await freshTarget();
+    const client = (target.orm as unknown as { $client: Q }).$client;
+    const seen: string[] = [];
+    const original = client.query.bind(client);
+    client.query = (text: string, p?: unknown[]) => {
+      seen.push(text);
+      return original(text, p);
+    };
+    const r = await copySqliteToPg(src, target, { dryRun: false, exclude: [], pageSize: 2 });
+    expect(r.verified).toBe(true);
+    const selects = seen.filter((t) => /^\s*select .* limit 2$/i.test(t));
+    expect(selects.length).toBeGreaterThan(0);
+    expect(seen.some((t) => /\boffset\s+\d/i.test(t))).toBe(false);
+    // a page after the first starts from the previous page's last key
+    expect(selects.some((t) => /where \(.*\) > \(\$1/.test(t))).toBe(true);
+  });
+
   test("foreign-key order: parents come before children", () => {
     const order = fkOrder(
       src,
@@ -289,6 +347,58 @@ sqliteDescribe("instance_db_copy op", () => {
       "select outcome from audit_log where op = 'instance_db_copy'",
     );
     expect(onTarget.map((r) => r.outcome)).toContain("started");
+  });
+
+  test("a second real run while one is running is refused: a copy is already running", async () => {
+    processDrain.set(true, "copy test", Date.now());
+    let opened!: () => void;
+    const inFirst = new Promise<void>((r) => (opened = r));
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    setCopyTargetOpener(async () => {
+      opened();
+      await gate;
+      lastTarget = await freshTarget();
+      return { orm: lastTarget.orm, close: async () => {} };
+    });
+    const first = call({ target_url_env: ENV, dry_run: false, exclude_tables: ["log_chunks"] });
+    await inFirst;
+    const auditsBefore = (
+      src
+        .query(
+          "select count(*) as n from audit_log where op = 'instance_db_copy' and outcome = 'started'",
+        )
+        .get() as {
+        n: number;
+      }
+    ).n;
+    const second = await call({ target_url_env: ENV, dry_run: false });
+    expect(second.ok).toBe(false);
+    if (!second.ok) {
+      expect(second.error.code).toBe("conflict");
+      expect(second.error.message).toBe("a copy is already running");
+    }
+    // the refused call wrote nothing of its own
+    expect(
+      (
+        src
+          .query(
+            "select count(*) as n from audit_log where op = 'instance_db_copy' and outcome = 'started'",
+          )
+          .get() as {
+          n: number;
+        }
+      ).n,
+    ).toBe(auditsBefore);
+    release();
+    const done = await first;
+    expect(done.ok).toBe(true);
+    // the slot is free again once the first run ended
+    setCopyTargetOpener(async () => {
+      lastTarget = await freshTarget();
+      return { orm: lastTarget.orm, close: async () => {} };
+    });
+    expect((await call({ target_url_env: ENV, dry_run: true })).ok).toBe(true);
   });
 
   test("it is audited, and the URL is never in the output or the audit", async () => {
@@ -427,6 +537,176 @@ const pgUrl = /^postgres(ql)?:\/\//i.test(process.env.TURNTABLE_TEST_DB ?? "")
     await c.unsafe(`drop schema if exists ${schema} cascade`).catch(() => {});
     await target.close();
   }
+});
+
+// A full copy through Bun SQL against the postgres job's server (#772): the source is a SQLite file
+// built here (this process runs on Postgres, so the suite's own database is not SQLite), the
+// target a database created for the test. `overriding system value`, `setval` and the cleanup on
+// failure run on the real driver, and a second run on the same target is refused by the lock.
+function seedSqliteSource(dir: string): Database {
+  const file = join(dir, "src.db");
+  const sq = new Database(file, { strict: true });
+  applyMigrations(sq, sqliteMigrations);
+  for (const o of ["o1", "o2", "o3"]) {
+    sq.query("insert into orgs (id, slug, name) values (?, ?, ?)").run(o, `slug-${o}`, o);
+  }
+  for (const u of ["u1", "u2"]) {
+    sq.query("insert into users (id, display_name) values (?, ?)").run(u, u);
+  }
+  sq.query("insert into org_members (org_id, user_id, role) values (?, ?, ?)").run(
+    "o1",
+    "u1",
+    "owner",
+  );
+  sq.query("insert into org_members (org_id, user_id, role) values (?, ?, ?)").run(
+    "o1",
+    "u2",
+    "member",
+  );
+  // explicit ids, with a gap: the copy keeps them and the sequence continues above the largest
+  for (const id of [5, 17, 4000]) {
+    sq.query(
+      "insert into events (id, public_id, org_id, type) values (?, ?, 'o1', 'run.queued')",
+    ).run(id, `evt-${id}`);
+  }
+  return sq;
+}
+
+describe("real Postgres through Bun SQL", () => {
+  let dir: string;
+  let admin: CopyTarget;
+  const created: string[] = [];
+  const adminSql = () =>
+    (
+      admin.orm as unknown as {
+        $client: { unsafe(t: string, p?: unknown[]): Promise<Record<string, unknown>[]> };
+      }
+    ).$client;
+  async function freshDatabase(): Promise<string> {
+    const name = `tt_copy_772_${Math.random().toString(36).slice(2, 10)}`;
+    await adminSql().unsafe(`create database ${name}`);
+    created.push(name);
+    const u = new URL(pgUrl!);
+    u.pathname = `/${name}`;
+    return u.toString();
+  }
+  beforeEach(async () => {
+    dir = mkdtempSync(join(tmpdir(), "tt-copy-pgreal-"));
+    admin = await connectCopyTarget(pgUrl!);
+  });
+  afterEach(async () => {
+    rmSync(dir, { recursive: true, force: true });
+    for (const n of created.splice(0)) {
+      await adminSql()
+        .unsafe(`drop database if exists ${n} with (force)`)
+        .catch(() => {});
+    }
+    await admin.close().catch(() => {});
+  });
+  const count = async (t: CopyTarget, table: string) =>
+    Number(
+      (
+        await (
+          t.orm as unknown as { $client: { unsafe(t: string): Promise<Record<string, unknown>[]> } }
+        ).$client.unsafe(`select count(*)::int as n from ${table}`)
+      )[0]!.n,
+    );
+
+  (pgUrl ? test : test.skip)("a full copy: ids kept, sequence continues, verified", async () => {
+    const sq = seedSqliteSource(dir);
+    const target = await connectCopyTarget(await freshDatabase());
+    try {
+      const r = await copySqliteToPg(sq, target, { dryRun: false, exclude: [], pageSize: 2 });
+      expect(r.verified).toBe(true);
+      expect(await count(target, "orgs")).toBe(3);
+      expect(await count(target, "org_members")).toBe(2);
+      const ev = r.sequences.find((x) => x.table === "events")!;
+      expect(ev.next).toBe(4001);
+      const c = (
+        target.orm as unknown as {
+          $client: { unsafe(t: string, p?: unknown[]): Promise<Record<string, unknown>[]> };
+        }
+      ).$client;
+      const ids = (await c.unsafe("select id from events order by id")).map((x) => Number(x.id));
+      expect(ids).toEqual([5, 17, 4000]);
+      // setval took effect: the next generated id is above every copied one
+      const [n] = await c.unsafe(
+        "insert into events (public_id, org_id, type) values ('new-evt', 'o1', 'run.queued') returning id",
+      );
+      expect(Number(n!.id)).toBe(4001);
+    } finally {
+      sq.close();
+      await target.close();
+    }
+  });
+
+  (pgUrl ? test : test.skip)("a failed copy deletes what it wrote", async () => {
+    const sq = seedSqliteSource(dir);
+    const url = await freshDatabase();
+    const target = await connectCopyTarget(url);
+    let changed = false;
+    try {
+      const snap = openSnapshotSource(sq);
+      await expect(
+        copySqliteToPg(snap.db, target, {
+          dryRun: false,
+          exclude: [],
+          batchSize: 1,
+          yieldNow: async () => {
+            if (changed) return;
+            changed = true;
+            sq.run("update orgs set name = 'changed mid-copy'");
+          },
+        }),
+      ).rejects.toThrow(/changed in the source during the copy/);
+      snap.close();
+      expect(changed).toBe(true);
+      expect(await count(target, "orgs")).toBe(0);
+      expect(await count(target, "events")).toBe(0);
+      expect(await count(target, "org_members")).toBe(0);
+    } finally {
+      sq.close();
+      await target.close();
+    }
+  });
+
+  (pgUrl ? test : test.skip)("a second run on the same target is refused by the lock", async () => {
+    const sq = seedSqliteSource(dir);
+    const url = await freshDatabase();
+    const t1 = await connectCopyTarget(url);
+    const t2 = await connectCopyTarget(url);
+    let hold!: () => void;
+    const gate = new Promise<void>((r) => (hold = r));
+    let inside!: () => void;
+    const started = new Promise<void>((r) => (inside = r));
+    try {
+      const snap = openSnapshotSource(sq);
+      const first = copySqliteToPg(snap.db, t1, {
+        dryRun: false,
+        exclude: [],
+        yieldNow: async () => {
+          inside();
+          await gate;
+        },
+      });
+      await started;
+      const sq2 = new Database(join(dir, "src.db"), { readonly: true, strict: true });
+      await expect(copySqliteToPg(sq2, t2, { dryRun: false, exclude: [] })).rejects.toThrow(
+        "a copy is already running",
+      );
+      sq2.close();
+      hold();
+      expect((await first).verified).toBe(true);
+      snap.close();
+      // released with the first run: the lock does not outlive it
+      expect((await count(t1, "orgs")) === 3).toBe(true);
+    } finally {
+      hold();
+      sq.close();
+      await t1.close();
+      await t2.close();
+    }
+  });
 });
 
 describe("poolSettings", () => {
