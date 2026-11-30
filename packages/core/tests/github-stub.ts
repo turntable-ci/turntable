@@ -46,6 +46,8 @@ export function makeGithub(repo = "acme/web", workflowPath = ".github/workflows/
       committerEmail?: string;
       message?: string;
     }[],
+    /** Names of the branches (other than main) the forge reports as protected. */
+    protectedBranches: new Set<string>(),
     /** Branches other than the default one, by name: the head commit. */
     branches: new Map<string, string>(),
     /** Tags by name: the commit, or (annotated) the tag object that points at it. */
@@ -212,6 +214,19 @@ export function makeGithub(repo = "acme/web", workflowPath = ".github/workflows/
     }
     if (path === `/repos/${repo}/git/matching-refs/heads/gh-readonly-queue/main/`) {
       return json(state.queue.map((q) => ({ ref: q.ref, object: { sha: q.sha } })));
+    }
+    const br = new RegExp(`^/repos/${repo}/branches/(.+)$`).exec(path);
+    if (br && decodeURIComponent(br[1] as string) !== "main") {
+      return json({ protected: state.protectedBranches.has(decodeURIComponent(br[1] as string)) });
+    }
+    const headList = new RegExp(`^/repos/${repo}/git/matching-refs/heads/(.+)$`).exec(path);
+    if (headList) {
+      const prefix = decodeURIComponent(headList[1] as string);
+      return json(
+        [...state.branches]
+          .filter(([name]) => name.startsWith(prefix))
+          .map(([name, sha]) => ({ ref: `refs/heads/${name}`, object: { sha } })),
+      );
     }
     const queued = new RegExp(`^/repos/${repo}/commits/([0-9a-f]{40})$`).exec(path);
     const qc = queued ? state.queue.find((q) => q.sha === queued[1]) : undefined;

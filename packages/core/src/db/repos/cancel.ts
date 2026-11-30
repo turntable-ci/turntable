@@ -113,3 +113,35 @@ export function listActivePrRuns(
     return [...byPr].map(([number, runIds]) => ({ number, runIds }));
   });
 }
+
+/**
+ * Active push runs of one repo as `{ ref, runIds }` per branch ref, for the poller to cancel the
+ * ones whose branch was deleted. Scoped to the project; the caller filters by its own branch globs.
+ */
+export function listActivePushRuns(
+  db: Db,
+  scope: Scope,
+  repo: string,
+): Promise<{ ref: string; runIds: string[] }[]> {
+  return db.run(async (h) => {
+    const { projectId } = requireProject(scope);
+    const rows = await h.orm
+      .select({ id: s.runs.id, ref: s.runs.ref })
+      .from(s.runs)
+      .where(
+        and(
+          eq(s.runs.orgId, scope.orgId),
+          eq(s.runs.projectId, projectId),
+          eq(s.runs.repo, repo.toLowerCase()),
+          eq(s.runs.event, "push"),
+          inArray(s.runs.status, [...ACTIVE_RUN]),
+        ),
+      );
+    const byRef = new Map<string, string[]>();
+    for (const r of rows) {
+      if (r.ref === null) continue;
+      byRef.set(r.ref, [...(byRef.get(r.ref) ?? []), r.id]);
+    }
+    return [...byRef].map(([ref, runIds]) => ({ ref, runIds }));
+  });
+}
