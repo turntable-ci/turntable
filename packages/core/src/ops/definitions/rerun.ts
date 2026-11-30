@@ -11,7 +11,7 @@ export const rerun = defineOp({
     "Puts jobs of a finished run back in the queue with a new attempt. jobs='failed' (default) " +
     "reruns every job that failed or hit an infrastructure error; a list of job keys reruns " +
     "exactly those (they must be finished). A reason is required and is recorded with the " +
-    "attempt and in the audit log. Each job may be rerun at most 2 times per commit; past that " +
+    "attempt and in the audit log. Each job may be rerun at most 2 times per commit after a real failure (attempts that ended `infra_error` or were cancelled as superseded or drained do not count), and has at most 6 attempts per commit in total; past that " +
     "the call is refused with a 409, so do not loop on it: look at the failure instead " +
     "(get_run, job_log). All or nothing: if any job is refused, nothing changes. A rerun never " +
     "bypasses approval: a job that needs approval goes back to awaiting_approval (see state in " +
