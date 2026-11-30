@@ -368,7 +368,12 @@ sqliteOnly("the backup worker (#310)", () => {
     // The proof is ordering: the health check and timer ticks complete while the worker is still
     // held, which can only happen if the copy is not running on the main thread.
     let ticks = 0;
+    let maxGap = 0;
+    let last = performance.now();
     const tick = setInterval(() => {
+      const t = performance.now();
+      maxGap = Math.max(maxGap, t - last);
+      last = t;
       ticks++;
     }, 10);
     try {
@@ -391,6 +396,8 @@ sqliteOnly("the backup worker (#310)", () => {
       expect(copyDone).toBe(false);
       expect(performance.now() - health).toBeLessThan(1000);
       expect(ticks).toBeGreaterThan(0);
+      // A copy and 2 s hold on the main thread would stall the 10 ms ticks for about 2 s.
+      expect(maxGap).toBeLessThan(1000);
       const r = await copy;
       expect(performance.now() - started).toBeGreaterThan(1500);
       const out = new Database(r.path, { readonly: true });
