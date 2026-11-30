@@ -1,5 +1,4 @@
-// A drain hands back attempts that have not started act (#827): no exec, no sandbox recorded and
-// no adopt block, so no user code ran. Attempts with an adopt block are still waited for.
+// A drain hands back attempts that have not started act (#827): no exec and no adopt block (and no credential once a sandbox exists, #835), so no user code ran. Attempts with an adopt block are still waited for.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { FakeWorld } from "@turntable/provider-sdk/testing";
 import {
@@ -60,7 +59,7 @@ async function queue(key: string) {
  * records `sandbox_id`. A stop that lands during the create settles as soon as it returns, with
  * the sandbox destroyed by id and nothing recorded, like job-exec does.
  */
-function setup() {
+function setup(opts: { execStarted?: boolean } = {}) {
   const created: string[] = [];
   const destroyed: string[] = [];
   const gates: (() => void)[] = [];
@@ -91,7 +90,11 @@ function setup() {
     await p.destroy(sb.id);
     destroyed.push(sb.id);
     return ctx.signal.aborted
-      ? { state: "cancelled", reason: "stopped" }
+      ? {
+          state: "cancelled",
+          reason: "stopped",
+          ...(opts.execStarted ? { execStarted: true } : {}),
+        }
       : { state: "success", reason: "ok" };
   };
   const drain = new DrainState();
@@ -184,11 +187,60 @@ describe("drain requeues attempts that have not started act (#827)", () => {
     await release(s);
   });
 
-  test("an attempt with a recorded sandbox is not requeued and counts as blocked", async () => {
+  test("an attempt with a recorded sandbox and a credential-free spec is requeued, sandbox destroyed by id (#835)", async () => {
     const job = await queue("uploading");
     const s = setup();
     expect(await s.sched.tick()).toBe(1);
     await until(async () => s.gates.length === 1);
+    s.gates.shift()!();
+    await until(async () => (await listAttempts(db, scope, job.id))[0]!.sandboxId !== null);
+    expect(await countRunningByAdoptability(db)).toMatchObject({
+      notAdoptableSetup: 1,
+      notAdoptableBlocked: 0,
+    });
+    const out = await s.sched.drainAndWait(30_000, "deploy", { handoff: true, handoffEveryMs: 20 });
+    expect(out.remaining).toBe(0);
+    expect(s.destroyed).toEqual(s.created);
+    expect(s.destroyed).toHaveLength(1);
+    expect((await getJob(db, scope, job.id))?.state).toBe("queued");
+    expect((await listAttempts(db, scope, job.id))[1]!.rerunReason ?? null).toBeNull();
+  });
+
+  test("a protected attempt with a recorded credential-free sandbox is requeued too (#835)", async () => {
+    const job = await queue("deploy");
+    const s = setup();
+    expect(await s.sched.tick()).toBe(1);
+    await until(async () => s.gates.length === 1);
+    s.gates.shift()!();
+    await until(async () => (await listAttempts(db, scope, job.id))[0]!.sandboxId !== null);
+    const [att] = await listAttempts(db, scope, job.id);
+    expect(await recordTrustClass(db, scope, att!.id, att!.leaseOwner!, "protected")).toBe(true);
+    const out = await s.sched.drainAndWait(30_000, "deploy", { handoff: true, handoffEveryMs: 20 });
+    expect(out.remaining).toBe(0);
+    expect((await getJob(db, scope, job.id))?.state).toBe("queued");
+  });
+
+  test("a protected attempt cut after act's exec latch closed is not requeued (#835)", async () => {
+    const job = await queue("deploy");
+    const s = setup({ execStarted: true });
+    expect(await s.sched.tick()).toBe(1);
+    await until(async () => s.gates.length === 1);
+    s.gates.shift()!();
+    await until(async () => (await listAttempts(db, scope, job.id))[0]!.sandboxId !== null);
+    const [att] = await listAttempts(db, scope, job.id);
+    expect(await recordTrustClass(db, scope, att!.id, att!.leaseOwner!, "protected")).toBe(true);
+    await s.sched.drainAndWait(30_000, "deploy", { handoff: true, handoffEveryMs: 20 });
+    expect((await getJob(db, scope, job.id))?.state).not.toBe("queued");
+    expect(await listAttempts(db, scope, job.id)).toHaveLength(1);
+  });
+
+  test("an attempt with a recorded sandbox and a credential in its spec is waited for and counts as blocked (#835)", async () => {
+    const job = await queue("proxied");
+    const s = setup();
+    expect(await s.sched.tick()).toBe(1);
+    await until(async () => s.gates.length === 1);
+    const [att] = await listAttempts(db, scope, job.id);
+    await recordExec(db, scope, att!.id, att!.leaseOwner!, { adoptSpec: '{"v":1,"oidc":true}' });
     s.gates.shift()!();
     await until(async () => (await listAttempts(db, scope, job.id))[0]!.sandboxId !== null);
     expect(await s.sched.requeueSetup()).toBe(0);

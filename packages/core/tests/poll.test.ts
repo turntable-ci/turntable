@@ -629,6 +629,7 @@ test("the GitHub client only ever sends GET, never puts the token in a URL, and 
     "changedFiles",
     "collaboratorPermission",
     "commitInfo",
+    "commitTree",
     "fileAt",
     "firstParentChain",
     "firstParentsSince",

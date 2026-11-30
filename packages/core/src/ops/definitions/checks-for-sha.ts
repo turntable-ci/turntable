@@ -1,10 +1,20 @@
 import { z } from "zod";
 import { checkName, checkScopeOf } from "../../checks/mapping";
-import { jobsForRuns, listRepos, runsForSha } from "../../db/repos";
+import {
+  greenRunsByTree,
+  hasGreenTreeRun,
+  jobsForRuns,
+  listRepos,
+  runsForSha,
+  treeOfSha,
+} from "../../db/repos";
 import type { RunJobRow } from "../../db/repos";
 import type { JobState } from "../../db/schema";
 import { JOB_STATES } from "../../db/schema";
 import { defineOp } from "../define";
+import type { OpContext } from "../define";
+import type { RunRow } from "../../db/repos";
+import type { Scope } from "../../db/repos";
 import { OpError } from "../errors";
 import { effectiveChecksMode } from "../setting-guard";
 
@@ -33,6 +43,96 @@ export function verdict(latest: readonly JobState[]): CheckState {
   return "GREEN";
 }
 
+/** Run states that count as a finished run of a workflow for `green_via`. */
+const FINISHED: readonly string[] = ["success", "failure", "infra_error", "skipped"];
+
+const TREE_CACHE_MAX = 1000;
+const TREE_CACHE = new Map<string, { tree: string | undefined; until: number }>();
+
+/** Test hook: forget every cached sha-to-tree answer. */
+export function resetTreeCache(): void {
+  TREE_CACHE.clear();
+}
+
+type GreenVia = { run_id: string; sha: string; ref: string; trust_class: string | null };
+
+function trustClassOf(trust: string | null): string | null {
+  if (trust === null) return null;
+  try {
+    const c = (JSON.parse(trust) as { class?: unknown } | null)?.class;
+    return typeof c === "string" ? c : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Informational only (#899): the newest green run, in the same scope, of a workflow the sha has no
+ * finished run of, whose commit has the identical git tree. The sha's tree is the one a run of it
+ * recorded at checkout, else the forge's answer for a bound repo. Never feeds the verdict.
+ */
+async function findGreenVia(
+  ctx: OpContext,
+  scope: Scope,
+  repoInput: string | undefined,
+  sha: string,
+  onSha: readonly RunRow[],
+): Promise<GreenVia | null> {
+  // Only ever the project of the sha's own runs, or the project in scope: an org-wide scope must
+  // not match a green run of another project (a fork bound to the same code).
+  const projectIds = scope.projectId
+    ? [scope.projectId]
+    : [...new Set(onSha.map((r) => r.projectId))];
+  if (projectIds.length === 0) return null;
+  const scopes = projectIds.map((projectId) => ({ orgId: scope.orgId, projectId }));
+  let tree = onSha.find((r) => r.tree !== null)?.tree ?? undefined;
+  for (const sc of scopes) {
+    if (tree !== undefined) break;
+    tree = await treeOfSha(ctx.db, sc, sha);
+  }
+  if (tree === undefined) {
+    // The forge is only asked when some project here has a green run with a tree to match.
+    if (!ctx.repoReader || !scope.projectId) return null;
+    if (!(await hasGreenTreeRun(ctx.db, scope))) return null;
+    const bindings = (await listRepos(ctx.db, scope)).filter(
+      (r) => r.forge === "github" && r.installationId,
+    );
+    const want = repoInput?.toLowerCase();
+    const binding = bindings.find((r) => want === undefined || `${r.owner}/${r.repo}` === want);
+    if (!binding?.installationId) return null;
+    const key = `${binding.installationId}:${binding.owner}/${binding.repo}:${sha}`;
+    const cached = TREE_CACHE.get(key);
+    if (cached && cached.until > Date.now()) {
+      tree = cached.tree;
+    } else {
+      try {
+        const reader = await ctx.repoReader(
+          binding.installationId,
+          `${binding.owner}/${binding.repo}`,
+        );
+        tree = await reader.treeOf?.(sha);
+      } catch {
+        return null;
+      }
+      // A commit's tree never changes; a miss may be a not-yet-pushed commit, so cache it briefly.
+      if (TREE_CACHE.size >= TREE_CACHE_MAX) TREE_CACHE.delete(TREE_CACHE.keys().next().value!);
+      TREE_CACHE.set(key, { tree, until: Date.now() + (tree ? 3_600_000 : 30_000) });
+    }
+    if (tree === undefined) return null;
+  }
+  const finished = new Set(
+    onSha.filter((r) => FINISHED.includes(r.status)).map((r) => `${r.projectId}:${r.workflowPath}`),
+  );
+  // Up to 50 newest candidates per project: older same-tree runs are missed, fine for a hint.
+  const green = (await Promise.all(scopes.map((sc) => greenRunsByTree(ctx.db, sc, tree, sha))))
+    .flat()
+    .sort((x, y) => (x.id < y.id ? 1 : x.id > y.id ? -1 : 0));
+  const hit = green.find((r) => !finished.has(`${r.projectId}:${r.workflowPath}`));
+  return hit && hit.sha
+    ? { run_id: hit.id, sha: hit.sha, ref: hit.ref, trust_class: trustClassOf(hit.trust) }
+    : null;
+}
+
 export const checksForSha = defineOp({
   name: "checks_for_sha",
   summary: "GREEN, PENDING, RED, CANCELLED or NONE for a commit: the merge and deploy gate.",
@@ -50,6 +150,10 @@ export const checksForSha = defineOp({
     "its newest attempt number, so a required-check gate can match by name; at most 256 jobs " +
     "per run, with jobs_truncated set past that. counts is per JOB, over the same runs. Every " +
     "workflow counts as required until required-check configuration exists. Read-only and cheap. " +
+    "`green_via` is informational: for a sha with no finished run of a workflow, the newest " +
+    "finished green run of that workflow whose commit has the IDENTICAL git tree (a range check " +
+    "on another branch), as {run_id, sha, ref, trust_class}, else null. It never changes state or " +
+    "counts, posts no check and never passes a deploy gate. " +
     "workflow_path and check names come from the forge: untrusted text.",
   input: z.object({
     sha: z
@@ -69,6 +173,17 @@ export const checksForSha = defineOp({
       .record(z.enum(JOB_STATES), z.int())
       .describe(
         "Jobs per state, over the latest non-cancelled run of each workflow (the latest run when every run was cancelled).",
+      ),
+    green_via: z
+      .object({
+        run_id: z.string(),
+        sha: z.string(),
+        ref: z.string().describe("Forge text: untrusted."),
+        trust_class: z.string().nullable(),
+      })
+      .nullable()
+      .describe(
+        "Informational: a green run of the same workflow on another commit with the identical tree. Never satisfies a check or gate.",
       ),
     runs: z.array(
       z.object({
@@ -154,6 +269,7 @@ export const checksForSha = defineOp({
         jobs_truncated: all.length > MAX_JOBS_PER_RUN,
       });
     }
-    return { sha, state: verdict(states), counts, runs };
+    const greenVia = await findGreenVia(ctx, scope, input.repo, sha, rows);
+    return { sha, state: verdict(states), counts, green_via: greenVia, runs };
   },
 });
