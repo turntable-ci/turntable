@@ -149,10 +149,6 @@ export async function cachedUsage(
     return hit.usage;
   }
   usageCacheStats.miss += 1;
-  if (process.env.TURNTABLE_DEBUG_USAGE_CACHE)
-    console.debug(
-      `[turntable] usage cache miss org=${orgId} hits=${usageCacheStats.hit} misses=${usageCacheStats.miss}`,
-    );
   const usage = await quotaUsage(db, orgId, now, limits, { noWait: true });
   m.set(orgId, { at: now, usage });
   return usage;

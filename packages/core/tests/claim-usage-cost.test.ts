@@ -79,12 +79,24 @@ describe("sandbox-span query at hosted size", () => {
     const q = spanRowsQuery(db.orm, { orgId: a.orgId }, W);
     let text: string;
     if (onPostgres) {
-      const pg = db.orm as unknown as { execute(q: unknown): Promise<unknown> };
-      const res = (await pg.execute(sql`explain ${q.getSQL()}`)) as unknown as
-        Record<string, string>[] | { rows: Record<string, string>[] };
-      text = (Array.isArray(res) ? res : res.rows)
-        .map((r) => Object.values(r).join(" "))
+      // With 40% of the rows inside the 48 h lead-in, Postgres rightly prefers a sequential scan
+      // by cost, so ask what the index can do: with seq scans off the range must be an index
+      // condition on both bounds, not a filter.
+      const res = await db.run(async (h) => {
+        const pg = h.orm as unknown as {
+          transaction<T>(
+            f: (tx: { execute(q: unknown): Promise<unknown> }) => Promise<T>,
+          ): Promise<T>;
+        };
+        return pg.transaction(async (tx) => {
+          await tx.execute(sql`set local enable_seqscan = off`);
+          return tx.execute(sql`explain ${q.getSQL()}`);
+        });
+      });
+      text = (Array.isArray(res) ? res : (res as { rows: Record<string, string>[] }).rows)
+        .map((r: Record<string, string>) => Object.values(r).join(" "))
         .join("\n");
+      expect(text).toMatch(/Index Cond:.*sandbox_created_at <.*sandbox_created_at >=/);
     } else {
       const rows = (await (db.orm as unknown as { all(q: unknown): unknown }).all(
         sql`explain query plan ${q.getSQL()}`,
@@ -105,6 +117,7 @@ describe("sandbox-span query at hosted size", () => {
     // 40k attempts a day, 5 minutes each, created inside the last 24 h or ending inside it.
     expect(out.seconds / 60).toBeGreaterThan(190_000);
     expect(out.seconds / 60).toBeLessThan(210_000);
+    console.log(`bench: sandboxSeconds over ${TOTAL} attempts took ${ms.toFixed(1)} ms`);
     expect(ms).toBeLessThan(50);
     // The SQL sum is the JS span arithmetic (usage.ts), not a second definition.
     const spans = await sandboxSpans(db, { orgId: a.orgId }, W);
