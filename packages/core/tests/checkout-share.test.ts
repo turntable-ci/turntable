@@ -231,3 +231,36 @@ describe("a finished run frees its kept checkouts (#855)", () => {
     co.close();
   });
 });
+
+describe("kept checkouts are capped by bytes (#859)", () => {
+  const big = (n: number) => async (): Promise<Checkout> => ({
+    tarball: new Uint8Array(n),
+    readFile: () => undefined,
+    dispose: () => void disposed.push(n),
+  });
+  const disposed: number[] = [];
+  const keep = async (): Promise<boolean> => true;
+  const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 5));
+
+  test("the oldest kept go first until the rest fit, and one over the cap is never kept", async () => {
+    disposed.length = 0;
+    const co = sharedCheckout(big(40), { keepMaxBytes: 100 });
+    (await co(run("r1", SHA_A), repo, { keep })).dispose?.();
+    await settle();
+    (await co(run("r2", SHA_A), repo, { keep })).dispose?.();
+    await settle();
+    expect(disposed).toHaveLength(0);
+    (await co(run("r3", SHA_A), repo, { keep })).dispose?.();
+    await settle();
+    // 120 > 100: the oldest (r1) goes
+    expect(disposed).toHaveLength(1);
+    co.close();
+    await settle();
+    disposed.length = 0;
+    const one = sharedCheckout(big(200), { keepMaxBytes: 100 });
+    (await one(run("r9", SHA_A), repo, { keep })).dispose?.();
+    await settle();
+    expect(disposed).toEqual([200]);
+    one.close();
+  });
+});

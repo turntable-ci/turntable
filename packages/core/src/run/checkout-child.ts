@@ -180,6 +180,11 @@ export interface CheckoutConfig {
    * (least recently used first out). Default 4; 0 keeps none.
    */
   keepMax: number;
+  /**
+   * Total tarball bytes the kept checkouts may hold (oldest release first out). Default 1 GiB;
+   * 0 keeps none.
+   */
+  keepMaxBytes: number;
 }
 
 export const DEFAULT_CHECKOUT_CONFIG: CheckoutConfig = {
@@ -188,6 +193,7 @@ export const DEFAULT_CHECKOUT_CONFIG: CheckoutConfig = {
   concurrency: 4,
   limits: {},
   keepMax: 4,
+  keepMaxBytes: 1024 * 1024 * 1024,
 };
 
 const MIB = 1024 * 1024;
@@ -241,6 +247,8 @@ export function checkoutConfigFromEnv(
   if (c !== undefined) cfg.concurrency = c;
   const keep = num("TURNTABLE_CHECKOUT_KEEP_MAX", 0, 64);
   if (keep !== undefined) cfg.keepMax = keep;
+  const keepMib = num("TURNTABLE_CHECKOUT_KEEP_MAX_MIB", 0, 65536);
+  if (keepMib !== undefined) cfg.keepMaxBytes = keepMib * MIB;
   const pack = num("TURNTABLE_CHECKOUT_MAX_PACK_MIB", 1, 4096);
   if (pack !== undefined) cfg.limits.maxPackBytes = pack * MIB;
   const unpacked = num("TURNTABLE_CHECKOUT_MAX_UNPACKED_MIB", 1, 16384);

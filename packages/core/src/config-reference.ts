@@ -685,7 +685,14 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
     area: "Worker and provider",
     default: "4",
     description:
-      "Shared checkouts kept in memory past a run's first job, so jobs that start later reuse the download, 0 to 64 (0 keeps none). Least recently used goes first; a kept checkout is dropped once the run has no job left to start, and after an hour at most. Each can hold a tarball up to the checkout's tarball budget.",
+      "Shared checkouts kept in memory past a run's first job, so jobs that start later reuse the download, 0 to 64 (0 keeps none). Least recently used goes first; a kept checkout is dropped when its run reaches a terminal state by any path, and after an hour at most. Each can hold a tarball up to the checkout's tarball budget.",
+  },
+  {
+    name: "TURNTABLE_CHECKOUT_KEEP_MAX_MIB",
+    area: "Worker and provider",
+    default: "1024",
+    description:
+      "Most MiB of tarball the kept shared checkouts may hold in memory in total (0 to 65536; 0 keeps none). Oldest release goes first, and a checkout larger than this is never kept. With `TURNTABLE_CHECKOUT_KEEP_MAX`, memory held by kept checkouts is at most the smaller of this and that count times the tarball budget, per controller.",
   },
   {
     name: "TURNTABLE_CHECKOUT_MAX_PACK_MIB",
