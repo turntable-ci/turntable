@@ -4,6 +4,8 @@ import { eq } from "drizzle-orm";
 import { createAttempt, createJob, createRun, type Db, upsertStep } from "../src/db";
 import * as s from "../src/db/schema";
 import { dispatch, registry } from "../src/ops";
+import { createRestApi } from "../src/ops/rest";
+import { handleRequest } from "../src/server";
 import { mintToken, seedWorld, type Tenant } from "./ops-helpers";
 
 const DAY = 86_400_000;
@@ -64,8 +66,10 @@ const call = async (t: Tenant, input: Record<string, unknown>) => {
 };
 const iso = (ms: number) => new Date(ms).toISOString();
 const win = {
-  before: { from: iso(D0), to: iso(D0 + DAY) },
-  after: { from: iso(D0 + DAY), to: iso(D0 + 2 * DAY) },
+  before_from: iso(D0),
+  before_to: iso(D0 + DAY),
+  after_from: iso(D0 + DAY),
+  after_to: iso(D0 + 2 * DAY),
 };
 
 describe("run_compare_periods", () => {
@@ -106,9 +110,49 @@ describe("run_compare_periods", () => {
   });
 
   test("rejects an inverted or over-long window", async () => {
-    const bad = await call(a, { ...win, before: { from: iso(D0 + DAY), to: iso(D0) } });
+    const bad = await call(a, { ...win, before_from: iso(D0 + DAY), before_to: iso(D0) });
     expect(bad.ok).toBe(false);
-    const long = await call(a, { ...win, after: { from: iso(D0 - 100 * DAY), to: iso(D0) } });
+    const long = await call(a, { ...win, after_from: iso(D0 - 100 * DAY), after_to: iso(D0) });
     expect(long.ok).toBe(false);
+  });
+
+  test("a sandbox stuck running for over 48 hours counts 0", async () => {
+    await seed(a, D0 + 1000, 100);
+    const r = await createRun(db, a.scope, {
+      workflowPath: ".github/workflows/ci.yml",
+      event: "push",
+      ref: "refs/heads/main",
+    });
+    const job = (await createJob(db, a.scope, { runId: r.id, jobKey: "x", name: "X" }))!;
+    const att = (await createAttempt(db, a.scope, { jobId: job.id, provider: "fake" }))!;
+    await db.orm
+      .update(s.runs)
+      .set({ createdAt: D0 + 2000 })
+      .where(eq(s.runs.id, r.id));
+    await db.orm
+      .update(s.jobAttempts)
+      .set({ createdAt: D0 + 2000, sandboxCreatedAt: D0 + 3000, state: "running" })
+      .where(eq(s.jobAttempts.id, att.id));
+    const out = await call(a, win);
+    expect(out.output.before.sandbox_minutes).toBe(1.75);
+    expect(out.output.before.sandbox_estimated_attempts).toBe(0);
+  });
+
+  test("a filter value cannot close the markdown code span", async () => {
+    const out = await call(a, { ...win, branch: "x`y" });
+    expect(out.output.markdown).toContain("Filter branch: `x'y`");
+  });
+
+  test("the REST route takes flat query parameters", async () => {
+    const tok = (await mintToken(db, a.scope, "reader")).secret;
+    const api = createRestApi({ registry, db });
+    const q = new URLSearchParams(win as Record<string, string>).toString();
+    const res = await handleRequest(
+      new Request(`http://localhost/api/v1/insights/compare-periods?${q}`, {
+        headers: { authorization: `Bearer ${tok}` },
+      }),
+      api,
+    );
+    expect(res?.status).toBe(200);
   });
 });

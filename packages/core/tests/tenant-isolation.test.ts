@@ -538,8 +538,10 @@ const OVERRIDE: Record<string, (w: World, input: Record<string, unknown>) => voi
   // The sampler gives both ends of a window the same time, which is an empty window.
   run_compare_periods: (_w, i) =>
     Object.assign(i, {
-      before: { from: "2026-01-01T00:00:00.000Z", to: "2026-01-02T00:00:00.000Z" },
-      after: { from: "2026-01-02T00:00:00.000Z", to: "2026-01-03T00:00:00.000Z" },
+      before_from: "2026-01-01T00:00:00.000Z",
+      before_to: "2026-01-02T00:00:00.000Z",
+      after_from: "2026-01-02T00:00:00.000Z",
+      after_to: "2026-01-03T00:00:00.000Z",
     }),
   // The sampler's name for a proxy rule would put the marker into B's own token list.
   create_api_token: (_w, i) => Object.assign(i, { name: "b-minted" }),
