@@ -1,5 +1,5 @@
 {
-  "id": "f7e741a7-31ad-4bb1-9a18-5aa4a21fc03c",
+  "id": "36ec8f78-1b23-4f51-bc4f-09484ab90f84",
   "prevId": "7b8dc33a-8f28-4adf-899c-e5a54dcea8fa",
   "version": "7",
   "dialect": "postgresql",
@@ -2831,12 +2831,6 @@
         "sandbox_ttl_seconds": {
           "name": "sandbox_ttl_seconds",
           "type": "bigint",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "sandbox_image_identity": {
-          "name": "sandbox_image_identity",
-          "type": "text",
           "primaryKey": false,
           "notNull": false
         }
@@ -5927,6 +5921,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "tree": {
+          "name": "tree",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "status": {
           "name": "status",
           "type": "text",
@@ -5993,6 +5993,33 @@
             },
             {
               "expression": "sha",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "runs_tree_idx": {
+          "name": "runs_tree_idx",
+          "columns": [
+            {
+              "expression": "org_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "project_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "tree",
               "isExpression": false,
               "asc": true,
               "nulls": "last"

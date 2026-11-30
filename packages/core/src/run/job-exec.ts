@@ -133,6 +133,8 @@ export interface JobOutcome {
   /** For infra_error: the underlying error's name and code (identifiers only), when known. */
   errorName?: string;
   errorCode?: string;
+  /** True once act's exec was about to start (the latch closed): a stop after this may have run user code. */
+  execStarted?: boolean;
 }
 
 const enc = new TextEncoder();
@@ -173,6 +175,8 @@ export async function executeJob(
 ): Promise<JobOutcome> {
   const clean = (text: string): string => redactString(text, env.registry);
 
+  // Closed by `beforeExec`, just before act's exec starts: a cut after this may have run user code.
+  let execStarting = false;
   const finish = async (
     state: Verdict,
     rawReason: string,
@@ -197,6 +201,7 @@ export async function executeJob(
       ...(state === "infra_error" && infraKind ? { infraKind } : {}),
       ...(state === "infra_error" && detail?.name ? { errorName: detail.name } : {}),
       ...(state === "infra_error" && detail?.code ? { errorCode: detail.code } : {}),
+      ...(execStarting ? { execStarted: true } : {}),
     };
   };
 
@@ -560,6 +565,12 @@ export async function executeJob(
             lastRead = undefined;
           },
           ...(env.onHome ? { onHome: env.onHome } : {}),
+          // A stop that landed during the upload or the docker wait must not start act (#835).
+          beforeExec: () => {
+            // An atomic check-and-set: the abort handler cannot run between the two (#835).
+            if (cancelled) throw new Error("cancelled before act started");
+            execStarting = true;
+          },
         },
       );
     }

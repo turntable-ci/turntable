@@ -648,8 +648,16 @@ export const migrations: Migration[] = [
     ]
   },
   {
-    "tag": "0061_attempt_image_identity",
-    "when": 1796050267818,
+    "tag": "0061_runs_tree",
+    "when": 1796045337888,
+    "statements": [
+      "ALTER TABLE `runs` ADD `tree` text;",
+      "CREATE INDEX `runs_tree_idx` ON `runs` (`org_id`,`project_id`,`tree`);"
+    ]
+  },
+  {
+    "tag": "0062_attempt_image_identity",
+    "when": 1796064061344,
     "statements": [
       "ALTER TABLE `job_attempts` ADD `sandbox_image_identity` text;"
     ]

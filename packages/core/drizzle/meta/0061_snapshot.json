@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "92434f78-a48f-41c7-a559-84824ae31314",
+  "id": "16a49aa0-31ef-41b9-b898-a5a4f29e91c1",
   "prevId": "ad53da9c-23c8-4cbe-8f7e-e8c81c33b307",
   "tables": {
     "action_pins": {
@@ -2774,13 +2774,6 @@
         "sandbox_ttl_seconds": {
           "name": "sandbox_ttl_seconds",
           "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "sandbox_image_identity": {
-          "name": "sandbox_image_identity",
-          "type": "text",
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
@@ -5861,6 +5854,13 @@
           "notNull": false,
           "autoincrement": false
         },
+        "tree": {
+          "name": "tree",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "status": {
           "name": "status",
           "type": "text",
@@ -5907,6 +5907,15 @@
           "columns": [
             "org_id",
             "sha"
+          ],
+          "isUnique": false
+        },
+        "runs_tree_idx": {
+          "name": "runs_tree_idx",
+          "columns": [
+            "org_id",
+            "project_id",
+            "tree"
           ],
           "isUnique": false
         },

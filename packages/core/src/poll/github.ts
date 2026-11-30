@@ -279,6 +279,24 @@ export class GithubClient {
     };
   }
 
+  /** The git tree sha of a commit, or undefined when the commit is not found (#899). GitHub answers 422 for an unknown sha (404 for an unknown repo); both mean not found. */
+  async commitTree(repo: string, sha: string): Promise<string | undefined> {
+    if (!/^[0-9a-f]{40,64}$/i.test(sha)) throw new GithubError(400, "/commits/<invalid sha>");
+    try {
+      const body = (await this.#get(`/repos/${repo}/commits/${sha.toLowerCase()}`)) as {
+        commit?: { tree?: { sha?: string } };
+      };
+      const tree = body.commit?.tree?.sha;
+      return typeof tree === "string" && /^[0-9a-f]{40,64}$/i.test(tree)
+        ? tree.toLowerCase()
+        : undefined;
+    } catch (err) {
+      if (err instanceof GithubError && (err.status === 404 || err.status === 422))
+        return undefined;
+      throw err;
+    }
+  }
+
   /**
    * The repo's recent push events (the events API: the last few hundred events, delayed by up to
    * minutes), with the ref, the sha pushed and the sha the ref was at before: GitHub's own
