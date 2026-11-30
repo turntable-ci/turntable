@@ -239,7 +239,7 @@ describe("the memory reading is missing or the child is gone", () => {
         runCheckoutChild(
           req(hog, { config: { memoryMb: 200 }, pollMs: 50, log: (m) => logs.push(m) }),
         ),
-      ).rejects.toThrow(/more than 200 MiB/);
+      ).rejects.toThrow(/memory limit of 200 MiB/);
       expect(Date.now() - t0).toBeLessThan(20_000);
       expect(logs).toEqual([]);
     },

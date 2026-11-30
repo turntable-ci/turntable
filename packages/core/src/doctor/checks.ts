@@ -2,7 +2,6 @@ import { createPrivateKey, X509Certificate } from "node:crypto";
 import { type CreateStats, processCreateStats } from "../scheduler/create-stats";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { sql } from "drizzle-orm";
-import { checkoutConfigFromEnv, procRssReadable } from "../run/checkout-child";
 import { ingestStatus, POLL_RESERVE } from "../poll/status";
 import { type NetworkHealth, processNetwork } from "../network";
 import { processDrain } from "../scheduler/drain";
@@ -19,6 +18,7 @@ import { anchorKeyMessage } from "../secrets/master-key";
 import { SECRET_APP_ID, SECRET_PRIVATE_KEY, SECRET_WEBHOOK } from "../github/app-auth";
 import {
   checkoutConfigFromEnv,
+  procRssReadable,
   DEFAULT_CHECKOUT_CONFIG,
   limitsFor,
   unpackedBudget,
