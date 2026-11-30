@@ -13,6 +13,8 @@ import {
 } from "../src/db";
 import * as s from "../src/db/schema";
 import {
+  getAttemptCheckQueued,
+  getAttemptCheckRun,
   getAttemptCheckRunId,
   listAttempts,
   setAttemptCheckRunId,
@@ -171,6 +173,49 @@ describe("#733 queued checks", () => {
     await r.sweepQueued();
     await r.idle();
     expect(runs.get(idA)?.conclusion).not.toBe("neutral");
+  });
+
+  test("live, shadow, live flip: a shard that borrows a sibling's check keeps the sibling's mode", async () => {
+    const { api } = fakeApi();
+    const run = await createRun(db, world.scope, {
+      workflowPath: ".github/workflows/ci.yml",
+      event: "push",
+      ref: "refs/heads/main",
+      sha: world.sha,
+      repo: "acme/web",
+    });
+    const shard = async (i: number) => {
+      const job = (await createJob(db, world.scope, {
+        runId: run.id,
+        jobKey: `tests[${i}]`,
+        name: "tests",
+        planned: {
+          key: `tests[${i}]`,
+          id: "tests",
+          name: "tests",
+          shard: { index: i, total: 2, partition: [] },
+        },
+      }))!;
+      return (await createAttempt(db, world.scope, { jobId: job.id, provider: "fake" }))!;
+    };
+    const first = await shard(0);
+    const r = reporter(api);
+    await r.sweepQueued();
+    await r.idle();
+    expect((await getAttemptCheckQueued(db, world.scope, first.id))?.mode).toBe("live");
+    // The mode flips to shadow, then a second shard starts waiting and borrows the live check.
+    await setProjectChecksMode(db, world.scope, "shadow");
+    const second = await shard(1);
+    await r.sweepQueued();
+    await r.idle();
+    const borrowed = await getAttemptCheckRun(db, world.scope, second.id);
+    const firstId = await getAttemptCheckRunId(db, world.scope, first.id);
+    expect(borrowed?.id).toBeDefined();
+    expect(borrowed?.id).toEqual(firstId as string);
+    expect(borrowed?.mode).toBe("live");
+    // Back to live: the borrowed check is still recorded as live, never as shadow.
+    await setProjectChecksMode(db, world.scope, "live");
+    expect((await getAttemptCheckRun(db, world.scope, second.id))?.mode).toBe("live");
   });
 
   test("live, shadow, live flip: a newer holder whose check started under shadow does not cover the old name", async () => {

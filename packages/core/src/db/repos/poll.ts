@@ -670,6 +670,22 @@ export function getAttemptCheckRunId(
   });
 }
 
+/** The check run stored on an attempt with the mode it was posted under (null: stored before modes). */
+export function getAttemptCheckRun(
+  db: Db,
+  scope: Scope,
+  attemptId: string,
+): Promise<{ id: string; mode: string | null } | null> {
+  return db.run(async (h) => {
+    const [row] = await h.orm
+      .select({ id: s.jobAttempts.checkRunId, mode: s.jobAttempts.checkQueuedMode })
+      .from(s.jobAttempts)
+      .where(scoped(scope, ATTEMPT_SCOPE, eq(s.jobAttempts.id, attemptId)))
+      .limit(1);
+    return row?.id != null ? { id: row.id, mode: row.mode } : null;
+  });
+}
+
 /**
  * Attempts that ended `skipped` without ever starting (the scheduler resolved the job: a false
  * `if:`, a failed need, every shard path-skipped) and have no forge check yet and were not dismissed, newest first, across
@@ -941,7 +957,7 @@ export function setAttemptCheckRunId(
   scope: Scope,
   attemptId: string,
   checkRunId: string,
-  mode: string,
+  mode: string | null,
 ): Promise<void> {
   // The mode is kept on every stored id, not only queued ones: a superseded run's check is covered
   // only by a newer holder whose check provably carries the same mode's name.

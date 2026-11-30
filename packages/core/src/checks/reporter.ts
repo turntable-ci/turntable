@@ -20,6 +20,7 @@ import {
   type DismissReason,
   queuedDismissal,
   dismissSkippedCheck,
+  getAttemptCheckRun,
   getAttemptCheckRunId,
   getOrgById,
   listAttempts,
@@ -339,9 +340,10 @@ export class CheckReporter {
     if (mine) {
       // The shards share one check: a sibling that has it lends it.
       for (const a of members) {
-        const cid = await getAttemptCheckRunId(db, scope, a.id);
-        if (cid === null) continue;
-        await setAttemptCheckRunId(db, scope, attempt.id, cid, mode);
+        const lent = await getAttemptCheckRun(db, scope, a.id);
+        if (lent === null) continue;
+        // The borrowed check keeps the mode it was posted under, never the current one.
+        await setAttemptCheckRunId(db, scope, attempt.id, lent.id, lent.mode);
         return;
       }
     }
@@ -654,9 +656,9 @@ export class CheckReporter {
     if (mine) {
       // A shard ran: the job's check exists (or its last shard makes it). This one joins it.
       for (const a of latest.values()) {
-        const cid = await getAttemptCheckRunId(db, scope, a.id);
-        if (cid !== null) {
-          await setAttemptCheckRunId(db, scope, attempt.id, cid, target.mode);
+        const lent = await getAttemptCheckRun(db, scope, a.id);
+        if (lent !== null) {
+          await setAttemptCheckRunId(db, scope, attempt.id, lent.id, lent.mode);
           return "posted";
         }
       }
@@ -770,7 +772,7 @@ export class CheckReporter {
       // Started, or re-attached after a restart: the id already stored means it exists. A check
       // still marked queued (#733) moves to running now.
       if (id === null && group?.sharedId !== undefined) {
-        await setAttemptCheckRunId(db, scope, attempt.id, group.sharedId, mode);
+        await setAttemptCheckRunId(db, scope, attempt.id, group.sharedId, group.sharedMode);
         id = group.sharedId;
       }
       if (id !== null) {
@@ -819,7 +821,7 @@ export class CheckReporter {
     if (group) {
       // Another shard is still going: the one check stays running. It is completed by the last.
       if (group.sharedId !== undefined && id === null)
-        await setAttemptCheckRunId(db, scope, attempt.id, group.sharedId, mode);
+        await setAttemptCheckRunId(db, scope, attempt.id, group.sharedId, group.sharedMode);
       if (!group.othersDone) return;
       id = id ?? group.sharedId ?? null;
     }
@@ -949,13 +951,17 @@ export class CheckReporter {
     const terminal = ["success", "failure", "infra_error", "cancelled", "skipped"];
     const othersDone = others.every((j) => terminal.includes(j.state));
     let sharedId: string | undefined;
+    let sharedMode: string | null = null;
     const lines: string[] = [];
     let failedJob: (typeof all)[number] | undefined;
     for (const o of others) {
       const attempts = await listAttempts(db, scope, o.id);
       const latest = attempts.at(-1);
-      const cid = latest ? await getAttemptCheckRunId(db, scope, latest.id) : null;
-      if (cid !== null && sharedId === undefined) sharedId = cid;
+      const lent = latest ? await getAttemptCheckRun(db, scope, latest.id) : null;
+      if (lent !== null && sharedId === undefined) {
+        sharedId = lent.id;
+        sharedMode = lent.mode;
+      }
       const g = shardGroup(o.planned)!;
       lines.push(`shard ${g.index + 1} of ${g.total}: ${o.state}`);
       if (o.state === "failure" && failedJob === undefined) failedJob = o;
@@ -964,6 +970,7 @@ export class CheckReporter {
     if (attempt.attempt > 1 && othersDone) sharedId = undefined;
     return {
       sharedId,
+      sharedMode,
       externalId: attempt.attempt > 1 && othersDone ? attempt.id : `shards-${run.id}-${mine.id}`,
       othersDone,
       otherStates: others.map((j) => j.state),
@@ -1089,6 +1096,7 @@ function summaryRunning(
 
 type ShardState = {
   sharedId: string | undefined;
+  sharedMode: string | null;
   externalId: string;
   othersDone: boolean;
   otherStates: string[];
