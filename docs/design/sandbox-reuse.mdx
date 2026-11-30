@@ -1,0 +1,58 @@
+---
+title: "Design: fewer sandbox creates per run"
+description: A warm pool of pre-created sandboxes, and opt-in reuse of one sandbox along a needs chain, with the security limits of each.
+---
+
+This answers [#832](https://github.com/turntable-ci/turntable/issues/832): an adopter asked for one sandbox per run, not one per job. Today every job attempt creates a sandbox, so a run of N chained jobs pays N creates. Part (b) is built behind a setting that defaults to off. Part (a) is a design only.
+
+## Decision
+
+- **Build (b), the warm pool, first.** It never lets two attempts share a sandbox, so it adds no new isolation question. It only moves the create earlier.
+- **Design (a), `sandbox_reuse: needs_chain`, and build it later.** It shares a sandbox between jobs and so needs the credential and workspace rules below proven first.
+
+## (b) Warm pool
+
+A pool keeps up to K pre-created sandboxes per key `(snapshot, size class, egress)` while the project has queued jobs.
+
+| Rule | Detail |
+| --- | --- |
+| K | Instance setting `sandbox_warm_pool_size`, 0 to 8, default 0 (off). Read at every refill. |
+| Idle TTL | Instance setting `sandbox_warm_pool_idle_seconds`, default 300. An unused sandbox is destroyed after it. Lowering K destroys the excess at the next reap. |
+| Demand | At most `min(K, queued jobs)` are held or being created for a key. No queued job, no creates. |
+| Match | A job takes a sandbox only for the exact key. A different snapshot, class or egress never matches. |
+| One use | A sandbox leaves the pool once, for one attempt, and is destroyed with that attempt. It is never returned. |
+| Egress | Only `none` and `open` are pooled. `deny-all-except-proxy` needs a per-attempt proxy credential and address at create, so it always creates fresh. |
+| Trust class | A pooled sandbox holds no job data, no credential and no checkout, so it has no class. The attempt that takes it runs the same egress canary and uploads its own checkout as for a fresh sandbox. |
+| Limits | Pooled sandboxes count against `maxLive` and the org cap, so the pool cannot starve real jobs. A full cap means no pre-create. |
+| Cleanup | A pooled sandbox carries the fleet and instance labels but no attempt, and a `turntable.warm` label. The orphan reaper must leave one younger than the idle TTL, and destroy an older one. Drain and shutdown destroy the whole pool. |
+
+### Status
+
+The pool (`packages/core/src/scheduler/warm-pool.ts`), the two settings and the latency recorder (`claim-latency.ts`) are in. **Not yet wired** into the job runner, the scheduler tick and the reaper: that touches sandbox isolation, the scheduler and the reaper, which planning gates. Until it is wired the settings change nothing.
+
+### Metric
+
+Claim-to-act-start latency is recorded per source (`warm` for a pooled sandbox, `cold` for a fresh create) as p50 and p95 over the last hour. The before reading is the `cold` series with K at 0. The after reading compares `warm` and `cold` with K above 0. The hosted before and after numbers need a hosted instance and are taken after merge.
+
+## (a) Reuse along a needs chain
+
+An opt-in project setting `sandbox_reuse: needs_chain` (default `off`). Job B runs in the sandbox job A finished in only when all of these hold:
+
+1. Every job in B's `needs` finished in that one sandbox, so a fan-in over jobs from two sandboxes creates fresh.
+2. Same run. Never across runs, and never across a rerun's new attempt of another run.
+3. Same trust class, same size class, same snapshot and same egress policy. The class is the one stored on the run at ingest, and an unknown class is untrusted and never reuses.
+4. A job of class `untrusted_pr`, `protected` or `release` does not reuse. Start with `trusted_pr` only, where the job holds no vault secret and no write token.
+5. The earlier job's credentials are gone before B starts: its proxy credential is revoked, its short-lived tokens are revoked, and its env, files in the credential directories and exec wrapper state are removed. B is issued its own. If revocation cannot be confirmed, B creates fresh.
+
+Between jobs the workspace is reset to a clean checkout of the run's commit: tracked and untracked files removed, `.git` rebuilt from the tarball. Environment and tool caches in the home directory are kept, since that is the saving. A job that writes outside the workspace can therefore affect the next job in the chain. That is accepted only inside one trusted run, the same author and commit, and is why a different class or run never reuses.
+
+Open work for (a): a sandbox-side reset script that is embedded in the binary, a conformance test that plants a file, an env var and a credential in job A and proves job B sees none of the credentials, and the provider TTL accounting for a longer-lived sandbox.
+
+## Aggregator-only jobs
+
+A job with no `uses:` whose `run` steps read only the `needs` and `github` contexts (a final "all green" gate) looks like it needs no sandbox. It still gets one, for two reasons:
+
+- A `run` step is a shell. The control plane never runs a user shell, so it never has a path where untrusted text is executed beside the vault, the database and the signing keys. That holds even when the script looks harmless: `needs.*.outputs` can carry text a job produced, and expression and quoting rules decide whether it becomes code.
+- Detecting "reads only needs and github" is a static guess about a shell script. A wrong guess would run untrusted shell on the control plane. A sandbox is the safe default.
+
+Reuse (a) removes the cost. An aggregator's `needs` finished in a sandbox, so under `needs_chain` it runs in that sandbox without a create. With the warm pool it takes a pre-created one. Neither changes where a shell runs.

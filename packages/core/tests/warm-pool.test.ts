@@ -1,0 +1,133 @@
+import { describe, expect, test } from "bun:test";
+import type { SandboxHandle, SandboxSpec } from "@turntable/provider-sdk";
+import { ClaimLatency } from "../src/scheduler/claim-latency";
+import { WarmPool, type WarmKey } from "../src/scheduler/warm-pool";
+
+const key: WarmKey = { snapshot: "snap", sizeClass: "m", egress: "none" };
+
+function setup(size = 2, idleMs = 1000) {
+  let t = 0;
+  let n = 0;
+  const created: SandboxSpec[] = [];
+  const destroyed: string[] = [];
+  const cfg = { size, idleMs };
+  const pool = new WarmPool({
+    provider: {
+      create: async (spec: SandboxSpec): Promise<SandboxHandle> => {
+        created.push(spec);
+        return { id: `sb${n++}`, startedAt: t };
+      },
+      destroy: async (id: string) => {
+        destroyed.push(id);
+      },
+    },
+    size: () => cfg.size,
+    idleMs: () => cfg.idleMs,
+    spec: (k, name) => ({
+      name,
+      labels: {},
+      snapshot: k.snapshot,
+      ttlSeconds: 60,
+      network: { egress: k.egress },
+    }),
+    now: () => t,
+  });
+  return { pool, created, destroyed, cfg, tick: (ms: number) => (t += ms) };
+}
+
+describe("warm pool", () => {
+  test("size 0 creates nothing", async () => {
+    const { pool, created } = setup(0);
+    expect(await pool.refill(key, 5)).toBe(0);
+    expect(created).toHaveLength(0);
+  });
+
+  test("keeps min(K, queued) and does not over-create", async () => {
+    const { pool, created } = setup(3);
+    await pool.refill(key, 2);
+    expect(pool.held(key)).toBe(2);
+    expect(await pool.refill(key, 2)).toBe(0);
+    expect(created).toHaveLength(2);
+    expect(await pool.refill(key, 9)).toBe(1);
+  });
+
+  test("nothing queued creates nothing", async () => {
+    const { pool, created } = setup(3);
+    await pool.refill(key, 0);
+    expect(created).toHaveLength(0);
+  });
+
+  test("take hands a sandbox out once and only for the same key", async () => {
+    const { pool } = setup(1);
+    await pool.refill(key, 1);
+    expect(pool.take({ ...key, egress: "open" })).toBeUndefined();
+    expect(pool.take({ ...key, sizeClass: "l" })).toBeUndefined();
+    expect(pool.take({ ...key, snapshot: "other" })).toBeUndefined();
+    expect(pool.take(key)?.id).toBe("sb0");
+    expect(pool.take(key)).toBeUndefined();
+  });
+
+  test("reap destroys idle sandboxes past the ttl only", async () => {
+    const { pool, destroyed, tick } = setup(2, 1000);
+    await pool.refill(key, 1);
+    tick(600);
+    await pool.refill(key, 2);
+    tick(500);
+    expect(await pool.reap()).toBe(1);
+    expect(destroyed).toEqual(["sb0"]);
+    expect(pool.held(key)).toBe(1);
+  });
+
+  test("lowering K reaps the excess", async () => {
+    const { pool, destroyed, cfg } = setup(2);
+    await pool.refill(key, 2);
+    cfg.size = 1;
+    await pool.reap();
+    expect(destroyed).toHaveLength(1);
+    expect(pool.held(key)).toBe(1);
+  });
+
+  test("a failed create is swallowed and not counted as held", async () => {
+    const errs: string[] = [];
+    const pool = new WarmPool({
+      provider: {
+        create: async () => {
+          throw new Error("boom");
+        },
+        destroy: async () => {},
+      },
+      size: () => 1,
+      idleMs: () => 1,
+      spec: (k, name) => ({ name, labels: {}, ttlSeconds: 1, network: { egress: k.egress } }),
+      onError: (w) => errs.push(w),
+    });
+    await pool.refill(key, 1);
+    expect(pool.held(key)).toBe(0);
+    expect(errs).toEqual(["create"]);
+    expect(await pool.refill(key, 1)).toBe(1);
+  });
+
+  test("drain destroys everything", async () => {
+    const { pool, destroyed } = setup(2);
+    await pool.refill(key, 2);
+    await pool.drain();
+    expect(destroyed).toHaveLength(2);
+    expect(pool.held(key)).toBe(0);
+  });
+});
+
+describe("claim latency", () => {
+  test("p50 and p95 per source", () => {
+    const l = new ClaimLatency(() => 0);
+    for (let i = 1; i <= 100; i++) l.record("cold", i * 100);
+    l.record("warm", 50);
+    const s = l.snapshot();
+    expect(s.find((x) => x.source === "cold")).toEqual({
+      source: "cold",
+      n: 100,
+      p50: 5000,
+      p95: 9500,
+    });
+    expect(s.find((x) => x.source === "warm")?.p95).toBe(50);
+  });
+});
