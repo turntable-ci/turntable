@@ -15,6 +15,7 @@ import {
   type SQL,
 } from "drizzle-orm";
 import { SCHEDULE_BASELINE_EVENT } from "../../poll/schedule";
+import { DIALECT } from "../dialect";
 import type { Db } from "..";
 import * as s from "../schema";
 import {
@@ -1100,6 +1101,25 @@ export function getProjectIngest(db: Db, scope: Scope): Promise<string | null> {
       .from(s.projects)
       .where(and(eq(s.projects.id, projectId), eq(s.projects.orgId, scope.orgId)))
       .limit(1);
+    return row?.v ?? null;
+  });
+}
+
+/**
+ * Reads the project's ingest settings and holds the row until the transaction ends (`FOR UPDATE`
+ * on Postgres), so a read-modify-write cannot lose a concurrent edit. SQLite's write transactions
+ * are already exclusive, so there it is a plain read. Call it inside a transaction.
+ */
+export function getProjectIngestForUpdate(db: Db, scope: Scope): Promise<string | null> {
+  if (DIALECT !== "pg") return getProjectIngest(db, scope);
+  return db.run(async (h) => {
+    const { projectId } = requireProject(scope);
+    const q = h.orm
+      .select({ v: s.projects.ingestConfig })
+      .from(s.projects)
+      .where(and(eq(s.projects.id, projectId), eq(s.projects.orgId, scope.orgId)))
+      .limit(1) as unknown as { for(strength: "update"): Promise<{ v: string | null }[]> };
+    const [row] = await q.for("update");
     return row?.v ?? null;
   });
 }

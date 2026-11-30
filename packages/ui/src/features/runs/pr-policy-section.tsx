@@ -1,5 +1,6 @@
 // The project's pull request policy: which PRs get a run. An owner or admin edits it; only an
-// owner may widen it (more authors, or `approval`), and the server enforces that.
+// owner may widen it (more authors, or `approval`), and the server enforces that, with a passkey
+// confirmation for a web session.
 import { useState } from "react";
 import { getBackend } from "@/api";
 import type { PrMode, PrPolicy } from "@/api/client";
@@ -7,9 +8,13 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { meetsRole, type Role } from "@/lib/roles";
 import { useAsync } from "@/lib/use-async";
+import { signWithPasskey } from "@/lib/webauthn";
 
 const MODES: { mode: PrMode; help: string }[] = [
-  { mode: "off", help: "pull requests never run" },
+  {
+    mode: "off",
+    help: "pull requests never run (merge_group runs still happen when mergeQueue is on)",
+  },
   { mode: "allowlist", help: "only same-repo PRs by a listed author run" },
   { mode: "approval", help: "other PRs wait for a maintainer to approve" },
 ];
@@ -115,7 +120,39 @@ export function PrPolicySection({ project, role }: { project: string; role: Role
     setBusy(true);
     setError(null);
     try {
-      setOverride(await api.changeProjectPrPolicy({ project, ...p }));
+      try {
+        setOverride(await api.changeProjectPrPolicy({ project, ...p }));
+      } catch (e) {
+        // A widening from a web session needs a passkey confirmation for exactly this change.
+        if (!(e instanceof Error) || !e.message.includes("step_up_required")) throw e;
+        const c = await api.stepUpChallenge({
+          action: "change_project_pr_policy",
+          input: { project, pr_mode: p.prMode, authors: p.authors },
+        });
+        const key = c.passkeys[0];
+        if (!key) throw new Error("No passkey of yours is enrolled to confirm this.");
+        const sig = await signWithPasskey({
+          challenge: c.challenge,
+          rpId: c.rpId,
+          passkeyId: key.passkeyId,
+        });
+        setOverride(
+          await api.changeProjectPrPolicy({
+            project,
+            ...p,
+            stepUp: {
+              id: c.id,
+              approver: key.approver,
+              signature: {
+                credential_id: sig.credential_id,
+                client_data_json: sig.client_data_json,
+                authenticator_data: sig.authenticator_data,
+                signature: sig.signature,
+              },
+            },
+          }),
+        );
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not change the pull request policy");
     } finally {

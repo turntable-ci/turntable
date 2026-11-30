@@ -256,10 +256,11 @@ export interface TurntableApi {
   getProjectPrPolicy(args: { project: string }): Promise<PrPolicy>;
   /**
    * Sets the project's PR mode and authors (`change_project_pr_policy`, owner or admin). Only an
-   * owner may widen; a refusal rejects with the server's words.
+   * owner may widen, and from a web session widening carries the passkey `stepUp` for exactly
+   * these arguments; a refusal rejects with the server's words.
    */
   changeProjectPrPolicy(
-    args: { project: string } & Omit<PrPolicy, "ingestEnabled">,
+    args: { project: string } & Omit<PrPolicy, "ingestEnabled"> & { stepUp?: StepUpProof },
   ): Promise<PrPolicy>;
   /**
    * Sets one environment's approval policy (`set_approval_policy`). A loosening carries the
@@ -277,6 +278,7 @@ export interface TurntableApi {
     action:
       | "set_setting"
       | "set_approval_policy"
+      | "change_project_pr_policy"
       | LaneAction
       | "instance_rotate_webhook_secret"
       | "instance_replace_app_private_key";
