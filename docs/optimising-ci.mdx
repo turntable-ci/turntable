@@ -1,0 +1,30 @@
+---
+title: Optimising CI
+description: Make a Turntable pipeline cheaper and faster, and read what holds a job back.
+---
+
+This page collects what to look at when a pipeline is slow or costs more than it should on Turntable.
+
+## The ci-economy skill
+
+The public [ci-economy skill](https://github.com/nc9/skills/blob/83c7cce/ci-economy/SKILL.md) (`nc9/skills`, `ci-economy/SKILL.md`) is a field guide for an agent or a person tuning a CI setup: what to cache, what to skip, how to size jobs, and what two adopters learned doing it (the "Field lessons" section). It is written for CI in general, so read it next to the Turntable specifics below.
+
+## What a job is waiting for
+
+`get_run`, `job_steps` and the job page show a `waiting_reason` while a job is held back, and `queued_ms_by_reason` splits the time by reason. See [Operations](/operations) for the queue reasons.
+
+A job that has been claimed but is still creating its sandbox can wait on the provider's own capacity guard (Daytona's vCPU check against the org's limit). It then shows `provider_capacity`, not a started job. The time it waited is kept on the attempt under `provider_capacity` in `queued_ms_by_reason`, and `instance_run_summary` adds it up as `capacity_wait_minutes`. The job log gets one line when the wait starts and one when it ends. If this reason dominates, raise the provider's vCPU limit or lower the sandbox size class of the jobs that wait.
+
+The checkout step also has a slot limit (`TURNTABLE_CHECKOUT_CONCURRENCY`). The server logs one `checkout ...` timing line per checkout with its slot wait, fetch and pack time, and the Daytona provider logs one `create ...` line with the capacity wait, the create call and the setup.
+
+## Tools missing from the snapshot
+
+A job that calls `make`, `jq` or `docker` fails late when its snapshot has none of them. The first job that uses a snapshot runs one `command -v` pass over a fixed list of common tools and records the result per snapshot. `preview_workflows` then lists, for each job, the commands its `run` steps call that the project's snapshot lacks (`missing_tools`). The scan is a rough read of the shell text: it sees the first word of each command, so a tool called through a script, an action or a variable is not listed. A project with no snapshot, or a snapshot not used yet, has no list and the field is absent.
+
+## Time zone
+
+Steps run with `TZ=UTC`, as on GitHub's hosted runners, whatever zone the sandbox image has. A job's own `env: TZ` still wins.
+
+## Check status lag
+
+The check run is completed as soon as the job reaches its terminal state. The server logs `check run for <attempt> completed <n>ms after the job finished` for each one, so the lag is read from the log: the target is under 10 seconds at the 95th percentile.

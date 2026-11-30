@@ -28,7 +28,7 @@ packages/core/tests/result-cache-finish.test.ts
 packages/core/tests/drain-requeue-sandbox-phases.test.ts
 packages/core/tests/log-reader-lag.test.ts
 packages/core/tests/rerun-cap.test.ts
-packages/core/tests/provider-capacity-wait.test.ts
 packages/core/tests/drain-reconcile-label-794.test.ts
 packages/core/tests/placement.test.ts
 packages/core/tests/placement-record.test.ts
+packages/core/tests/snapshot-tools.test.ts

@@ -174,6 +174,23 @@ describe("reporter", () => {
     expect(calls.filter((x) => x.op === "create")).toHaveLength(1);
   });
 
+  test("the check completes within seconds of the job's terminal state and the lag is logged (#830)", async () => {
+    await setProjectChecksMode(db, world.scope, "live");
+    const c = await claim();
+    const { api, runs } = fakeApi();
+    const { auth } = minter();
+    const lines: string[] = [];
+    const clock = 1_000_000;
+    const rep = reporterFor(api, auth, { log: (m) => lines.push(m), now: () => clock });
+    rep.started(c);
+    await rep.idle();
+    rep.finished(c, { state: "success", reason: "" });
+    await rep.idle();
+    expect([...runs.values()][0]).toMatchObject({ status: "completed" });
+    const lag = lines.find((l) => l.includes("after the job finished"));
+    expect(lag).toBe(`check run for ${c.attempt.id} completed 0ms after the job finished`);
+  });
+
   test("the run's run-name is in the check title and summary, and the check name is unchanged", async () => {
     await setProjectChecksMode(db, world.scope, "live");
     const c = await claim();
