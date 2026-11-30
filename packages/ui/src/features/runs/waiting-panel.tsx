@@ -11,6 +11,7 @@ const WHY: Record<string, string> = {
   drain: "the instance is draining",
   approval: "waiting for an approval",
   claimable: "next in line to start",
+  provider_capacity: "the sandbox provider has no room yet; the attempt is running",
 };
 
 /** Says why a queued attempt waits, and where its queued time went once it has started. */
@@ -27,7 +28,8 @@ export function WaitingPanel({ attempt }: { attempt: JobAttempt | null }) {
     <div className="mt-4 rounded-md border border-border px-3.5 py-2 text-[13px]" role="status">
       {attempt.waitingReason ? (
         <p className="text-foreground">
-          Queued: {reasonText(attempt.waitingReason)}
+          {attempt.waitingReason === "provider_capacity" ? "Waiting" : "Queued"}:{" "}
+          {reasonText(attempt.waitingReason)}
           <span className="ml-1 font-mono text-xs text-dim">({attempt.waitingReason})</span>
         </p>
       ) : null}

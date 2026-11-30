@@ -664,6 +664,17 @@ describe("disk and memory quotas, and a quota 400 on create", () => {
     await p.destroy(h.id);
   });
 
+  test("a quota retry loop is one wait span: start and end once, not per poll", async () => {
+    primed();
+    mock.failNext.createReply = { status: 400, message: "Total disk limit exceeded", times: 4 };
+    const events: string[] = [];
+    const p = make({ capacityWaitMs: 30_000 });
+    const h = await p.create(spec(), { onCapacityWait: (e) => events.push(e) });
+    expect(posts()).toBe(5); // four refused, then the one that worked
+    expect(events).toEqual(["start", "end"]);
+    await p.destroy(h.id);
+  });
+
   test("a quota 400 that never clears gives up as an infra fault after the wait", async () => {
     primed();
     mock.failNext.createReply = { status: 400, message: "Total CPU limit exceeded", times: 9999 };

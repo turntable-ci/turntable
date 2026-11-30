@@ -22,6 +22,7 @@ import {
   type ProviderInfo,
   type SandboxHandle,
   type SandboxInfo,
+  type CreateOptions,
   type SandboxSpec,
   type ShellRunner,
   type WrappedExecOptions,
@@ -273,6 +274,39 @@ function snapshotIdentityOf(snap: SnapshotRead): string {
   const digest = parsePinnedImage(snap.imageName ?? "")?.digest;
   const strong = digest ?? (snap.updatedAt ? `updated:${snap.updatedAt}` : "");
   return `daytona-snapshot:${snap.id}${strong ? `@${strong}` : ""}`;
+}
+
+/** Reports the edges of a capacity wait once each: `start` on the first wait, `end` after it. */
+interface CapacityWait {
+  start(): void;
+  end(): void;
+}
+
+const NO_WAIT: CapacityWait = { start() {}, end() {} };
+
+function capacityWait(opts: CreateOptions | undefined): CapacityWait {
+  const cb = opts?.onCapacityWait;
+  if (!cb) return NO_WAIT;
+  let waiting = false;
+  const call = (e: "start" | "end"): void => {
+    try {
+      cb(e);
+    } catch {
+      // A broken hook must not fail a create.
+    }
+  };
+  return {
+    start() {
+      if (waiting) return;
+      waiting = true;
+      call("start");
+    },
+    end() {
+      if (!waiting) return;
+      waiting = false;
+      call("end");
+    },
+  };
 }
 
 export class DaytonaProvider implements Provider {
@@ -959,7 +993,11 @@ export class DaytonaProvider implements Provider {
    * need is reserved under `ticket`: the check and the reservation happen with no await between, so
    * parallel creates cannot all pass on the same reading. The caller releases the reservation.
    */
-  private async waitForCapacity(need: SandboxNeed, ticket: number): Promise<void> {
+  private async waitForCapacity(
+    need: SandboxNeed,
+    ticket: number,
+    wait: CapacityWait = NO_WAIT,
+  ): Promise<void> {
     const deadline = this.now() + this.capacityWaitMs;
     // With no threshold configured the label gate never holds (the count is 0 and never read).
     const foreignAt = this.opts.ownerCiLabelWaitAt ?? Number.POSITIVE_INFINITY;
@@ -1027,6 +1065,8 @@ export class DaytonaProvider implements Provider {
               : `waited ${Math.round(this.capacityWaitMs / 1000)}s: the account's CI has ${foreign} live sandboxes (waiting at ${foreignAt})`,
           );
         }
+        // Not through on the first round: from here it is a wait the scheduler cannot see.
+        wait.start();
         await this.sleep(this.pollMs);
       }
     } finally {
@@ -1365,15 +1405,17 @@ export class DaytonaProvider implements Provider {
     return { ok: true, resources: { ...cls }, ...(snapshot !== undefined ? { snapshot } : {}) };
   }
 
-  async create(spec: SandboxSpec): Promise<SandboxHandle> {
+  async create(spec: SandboxSpec, opts?: CreateOptions): Promise<SandboxHandle> {
     const body = this.buildCreateBody(spec); // refuse a bad spec before queueing anything
     const queuedAt = this.now();
     const ticket = this.nextTicket++;
     // The slot is taken inside, after the capacity wait: a create blocked on capacity holds none.
     const slot: { release?: (() => void) | undefined } = {};
+    const wait = capacityWait(opts);
     try {
-      return await this.createGated(spec, body, ticket, queuedAt, slot);
+      return await this.createGated(spec, body, ticket, queuedAt, slot, wait);
     } finally {
+      wait.end(); // a no-op unless the create threw mid-wait
       this.waitSince.delete(ticket);
       this.baselines.delete(ticket);
       // A sandbox that exists keeps its reservation until the usage shows it (see `settling`).
@@ -1388,6 +1430,7 @@ export class DaytonaProvider implements Provider {
     ticket: number,
     queuedAt: number,
     slot: { release?: (() => void) | undefined },
+    wait: CapacityWait = NO_WAIT,
   ): Promise<SandboxHandle> {
     {
       const need: SandboxNeed = {
@@ -1401,6 +1444,7 @@ export class DaytonaProvider implements Provider {
       // account is full, so wait (the same budget as every other capacity wait) and try again.
       const quotaDeadline = this.now() + this.capacityWaitMs;
       let warned = false;
+      let quotaWaiting = false;
       let startedAt = 0;
       let gateMs = 0;
       let sb: DaytonaSandbox;
@@ -1410,7 +1454,11 @@ export class DaytonaProvider implements Provider {
       const snapName = typeof body.snapshot === "string" ? body.snapshot : undefined;
       const before = await this.readSnapshot(snapName);
       for (;;) {
-        await this.waitForCapacity(need, ticket);
+        await this.waitForCapacity(need, ticket, wait);
+        // Capacity is reserved: the wait is over; the slot queue and the POST are not capacity time.
+        // After a quota refusal the wait stays open until the POST settles, so a retry loop is one
+        // span (two events), not a start/end pair per poll.
+        if (!quotaWaiting) wait.end();
         // Capacity is reserved: now queue for a slot (POST and setup are what the slots bound).
         slot.release = await this.takeSlot();
         startedAt = this.now();
@@ -1420,9 +1468,13 @@ export class DaytonaProvider implements Provider {
             json: body,
             timeoutMs: this.createTimeoutMs,
           });
+          wait.end();
           break;
         } catch (e) {
-          if (!(e instanceof DaytonaQuotaExceededError)) throw e;
+          if (!(e instanceof DaytonaQuotaExceededError)) {
+            wait.end();
+            throw e;
+          }
           // Waiting for room again: give the slot back so fitting creates are not held up.
           slot.release?.();
           slot.release = undefined;
@@ -1435,6 +1487,8 @@ export class DaytonaProvider implements Provider {
               `daytona: ${e.message}; waiting for room (up to ${Math.round(this.capacityWaitMs / 1000)}s)`,
             );
           }
+          wait.start();
+          quotaWaiting = true;
           await this.sleep(this.pollMs);
         }
       }

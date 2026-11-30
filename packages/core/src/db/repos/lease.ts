@@ -901,6 +901,59 @@ export function recordTrustClass(
 }
 
 /**
+ * The provider began (`start`) or finished (`end`) waiting for capacity inside `create` (#806).
+ * Fenced by the lease owner and the running state; a lost lease drops the write. An `end` books
+ * the span to `provider_capacity` and clears the reason.
+ */
+export function recordCapacityWait(
+  db: Db,
+  scope: Scope,
+  attemptId: string,
+  owner: string,
+  event: "start" | "end",
+  at: number,
+): Promise<boolean> {
+  const REASON = "provider_capacity";
+  return db.run(async (h) => {
+    const [cur] = await h.orm
+      .select()
+      .from(s.jobAttempts)
+      .where(
+        scoped(
+          scope,
+          { orgId: s.jobAttempts.orgId, projectId: s.jobAttempts.projectId },
+          eq(s.jobAttempts.id, attemptId),
+        ),
+      )
+      .limit(1);
+    if (!cur) return false;
+    if (event === "end" && cur.waitingReason !== REASON) return false;
+    const set =
+      event === "start"
+        ? { waitingReason: REASON, waitingSince: at }
+        : {
+            waitingReason: null,
+            waitingSince: at,
+            waitedMs: closeWaiting(cur, at, REASON),
+          };
+    const rows = await h.orm
+      .update(s.jobAttempts)
+      .set(set)
+      .where(
+        scoped(
+          scope,
+          { orgId: s.jobAttempts.orgId, projectId: s.jobAttempts.projectId },
+          eq(s.jobAttempts.id, attemptId),
+          eq(s.jobAttempts.state, "running"),
+          eq(s.jobAttempts.leaseOwner, owner),
+        ),
+      )
+      .returning({ id: s.jobAttempts.id });
+    return rows.length > 0;
+  });
+}
+
+/**
  * Stores the attempt's resolved job plan (JSON) when it starts, so a restarted controller can
  * re-attach without fetching the repo. Fenced by the lease owner.
  */

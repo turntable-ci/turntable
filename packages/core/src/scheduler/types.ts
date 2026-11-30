@@ -46,6 +46,8 @@ export interface AttemptStore {
   setLateSandbox?(sandboxId: string, createdAt: number): Promise<void>;
   /** Marks a late sandbox destroyed. */
   setLateSandboxDestroyed?(sandboxId: string, at: number): Promise<void>;
+  /** The provider began or finished waiting for capacity inside create (#806); lease-fenced, at the edges of a wait only. */
+  setCapacityWait?(event: "start" | "end", at: number): Promise<void>;
   /** Stores the resolved job plan (JSON), so a restarted controller can re-attach without the repo. */
   setPlan(planJson: string): Promise<void>;
   /** Records the class the attempt runs as, once, before the sandbox starts (the vault reads it). */

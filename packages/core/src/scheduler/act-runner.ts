@@ -791,6 +791,12 @@ export function workerStore(ctx: AttemptContext): RunStore {
       ctx.store.setLateSandboxDestroyed
         ? ctx.store.setLateSandboxDestroyed(sandboxId, at)
         : ctx.store.setExec({ sandboxDestroyedAt: at }),
+    ...(ctx.store.setCapacityWait
+      ? {
+          setCapacityWait: (_id: string, event: "start" | "end", at: number) =>
+            ctx.store.setCapacityWait!(event, at),
+        }
+      : {}),
     resetOutput: () => ctx.store.reset(),
     ...(ctx.store.truncate
       ? { truncateOutput: (_id: string, logOffset: number) => ctx.store.truncate!(logOffset) }
