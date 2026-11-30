@@ -705,6 +705,9 @@ async function pushBranchCandidates(
   let requests = 0;
   const verdicts = (deps.protectedVerdicts ??= new Map());
   const nowMs = (deps.now ?? Date.now)();
+  for (const [k, expires] of verdicts) if (expires <= nowMs) verdicts.delete(k);
+  // At least one poll interval, or a long interval re-asks about every protected branch each poll.
+  const verdictTtlMs = Math.max(PROTECTED_VERDICT_TTL_MS, cfg.intervalSeconds * 1000);
   for (const b of heads) {
     const name = b.ref.slice("refs/heads/".length);
     const seen = {
@@ -746,10 +749,13 @@ async function pushBranchCandidates(
       result.refused.push({ what, reason: "the forge reports this branch as protected" });
       continue;
     }
-    if (requests + 2 > MAX_PUSH_BRANCH_REQUESTS_PER_POLL) break;
+    if (requests + 2 > MAX_PUSH_BRANCH_REQUESTS_PER_POLL) {
+      result.refused.push({ what, reason: "forge call budget used up; deferred to the next poll" });
+      break;
+    }
     requests += 1;
     if ((await deps.github.branchProtected(repo, name)) === true) {
-      verdicts.set(vkey, nowMs + PROTECTED_VERDICT_TTL_MS);
+      verdicts.set(vkey, nowMs + verdictTtlMs);
       result.refused.push({ what, reason: "the forge reports this branch as protected" });
       continue;
     }
@@ -1136,9 +1142,24 @@ export async function cancelClosedPrRuns(
 }
 
 export async function pollRepo(deps: IngestDeps, cfg: PollRepoConfig): Promise<IngestResult> {
+  const result: IngestResult = { created: [], refused: [], superseded: [] };
+  try {
+    return await pollRepoInner(deps, cfg, result);
+  } catch (err) {
+    // A later step ending the poll (a rate limit) must not drop attempts cancelled earlier in it,
+    // or their sandboxes leak. A normal return hands them over in `result.superseded` instead.
+    if (result.superseded.length > 0) deps.onSuperseded?.(result.superseded.splice(0));
+    throw err;
+  }
+}
+
+async function pollRepoInner(
+  deps: IngestDeps,
+  cfg: PollRepoConfig,
+  result: IngestResult,
+): Promise<IngestResult> {
   const now = (deps.now ?? Date.now)();
   const log = deps.log ?? (() => {});
-  const result: IngestResult = { created: [], refused: [], superseded: [] };
   const scope = await targetScope(deps.db, cfg);
   const repo = cfg.repo;
 
@@ -1328,11 +1349,7 @@ export async function pollRepo(deps: IngestDeps, cfg: PollRepoConfig): Promise<I
     const heads = await pushBranchHeads(deps, cfg);
     await pushBranchCandidates(deps, cfg, scope, candidates, result, heads);
     await cancelDeletedBranchRuns(deps, cfg, scope, heads, result).catch((err) => {
-      if (err instanceof RateLimited) {
-        // The poll ends here, so hand over what was cancelled so far or the sandboxes leak.
-        if (result.superseded.length > 0) deps.onSuperseded?.(result.superseded.splice(0));
-        throw err;
-      }
+      if (err instanceof RateLimited) throw err; // `pollRepo` hands over `result.superseded`
       log(`poll ${repo}: deleted-branch cancel failed: ${String(err)}`);
     });
   }
