@@ -6,7 +6,7 @@ import { type SafeFetch, safeFetch } from "@turntable/net";
 export type CheckRunBody = {
   name?: string;
   head_sha?: string;
-  status: "in_progress" | "completed";
+  status: "queued" | "in_progress" | "completed";
   conclusion?: "success" | "failure" | "neutral" | "cancelled" | "skipped";
   started_at?: string;
   completed_at?: string;

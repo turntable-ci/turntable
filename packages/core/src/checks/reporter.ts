@@ -8,6 +8,11 @@ import type { Db } from "../db";
 import {
   appendAudit,
   listBackfillAttempts,
+  listAttemptsNeedingQueuedCheck,
+  listSettledQueuedChecks,
+  setAttemptCheckQueued,
+  clearAttemptCheckQueued,
+  isAttemptCheckQueued,
   settleBackfill,
   claimSkippedCheck,
   type DismissReason,
@@ -46,6 +51,8 @@ import {
   NO_ATTEMPT_SKIP,
   skipReasonFor,
   RUNNING_TITLE,
+  QUEUED_TITLE,
+  SUPERSEDED_TITLE,
   summaryFor,
   titleFor,
 } from "./mapping";
@@ -143,6 +150,7 @@ export class CheckReporter {
         do {
           this.#resweep = false;
           more = await this.sweepSkipped();
+          await this.sweepQueued();
           await this.sweepBackfill();
         } while (more || this.#resweep);
       } finally {
@@ -248,6 +256,177 @@ export class CheckReporter {
         input: { mode, posted: t.posted, nothing_to_post: t.dismissed },
       }).catch((err) => this.#log(`checks backfill audit not written: ${msg(err)}`));
     }
+  }
+
+  /**
+   * Posts a `queued` check for each attempt still waiting for a sandbox (#733), so a run held by
+   * a cap or by capacity shows pending checks on the PR instead of nothing. The check uses the
+   * same external id as the start event's, so the start moves it to `in_progress` and a restart
+   * never creates a second one. Then completes the queued checks of attempts that settled without
+   * ever starting (see `#closeQueued`).
+   */
+  async sweepQueued(): Promise<void> {
+    const now = (this.#o.now ?? Date.now)();
+    const since = now - SKIP_WINDOW_MS;
+    // Gate results that are not a token (checks off, no binding...) are the same for every job of
+    // a project and repo within one sweep: asked once.
+    const nothing = new Set<string>();
+    const rows = await listAttemptsNeedingQueuedCheck(this.#o.db, { since, limit: SKIP_BATCH });
+    for (const row of rows) {
+      const scope = { orgId: row.attempt.orgId, projectId: row.attempt.projectId };
+      const claim: Claim = { attempt: row.attempt, job: row.job, run: row.run, scope };
+      await this.#enqueue(chainKey(claim), () => this.#postQueued(claim, nothing));
+    }
+    const settled = await listSettledQueuedChecks(this.#o.db, { since, limit: SKIP_BATCH });
+    for (const row of settled) {
+      const scope = { orgId: row.attempt.orgId, projectId: row.attempt.projectId };
+      const claim: Claim = { attempt: row.attempt, job: row.job, run: row.run, scope };
+      await this.#enqueue(chainKey(claim), () => this.#closeQueued(claim, nothing));
+    }
+  }
+
+  /** The latest attempt of every job in this attempt's shard group, or just this attempt. */
+  async #groupAttempts(claim: Claim): Promise<Claim["attempt"][]> {
+    const { db } = this.#o;
+    const { scope, run, job, attempt } = claim;
+    const mine = shardGroup(job.planned);
+    if (!mine) return [attempt];
+    const out: Claim["attempt"][] = [];
+    for (const j of await listJobs(db, scope, run.id)) {
+      if (shardGroup(j.planned)?.id !== mine.id) continue;
+      const a = (await listAttempts(db, scope, j.id)).at(-1);
+      if (a) out.push(a);
+    }
+    return out.some((a) => a.id === attempt.id) ? out : [...out, attempt];
+  }
+
+  async #clearQueued(claim: Claim): Promise<void> {
+    const ids = (await this.#groupAttempts(claim)).map((a) => a.id);
+    await clearAttemptCheckQueued(this.#o.db, claim.scope, ids);
+  }
+
+  /** Posts the `queued` check of one waiting attempt. Nothing is persisted when it cannot. */
+  async #postQueued(claim: Claim, nothing: Set<string>): Promise<void> {
+    const { db } = this.#o;
+    const { scope, run, job, attempt } = claim;
+    if ((await getAttemptCheckRunId(db, scope, attempt.id)) !== null) return;
+    // A newer run owns this sha's check names (#648).
+    if (await isRunSuperseded(db, run)) return;
+    const gateKey = `${scope.projectId}:${run.repo}`;
+    if (nothing.has(gateKey)) return;
+    const target = await this.#gate(claim);
+    if ("reason" in target) {
+      nothing.add(gateKey);
+      return;
+    }
+    const { mode, token, repo, sha } = target;
+    const mine = shardGroup(job.planned);
+    const members = await this.#groupAttempts(claim);
+    const now = (this.#o.now ?? Date.now)();
+    if (mine) {
+      // The shards share one check: a sibling that has it lends it.
+      for (const a of members) {
+        const cid = await getAttemptCheckRunId(db, scope, a.id);
+        if (cid === null) continue;
+        await setAttemptCheckRunId(db, scope, attempt.id, cid);
+        return;
+      }
+    }
+    const externalId = mine ? `shards-${run.id}-${mine.id}` : attempt.id;
+    const name = checkName(mode, job, checkScopeOf(run.plan));
+    const runUrl = await this.#runUrl(claim);
+    const body: CheckRunBody = {
+      name,
+      head_sha: sha,
+      external_id: externalId,
+      status: "queued",
+      ...(runUrl ? { details_url: runUrl } : {}),
+      output: {
+        title: QUEUED_TITLE(mode, run.runName),
+        summary: summaryQueued(mode, runUrl, run.runName),
+      },
+    };
+    const made = await this.#locked(`${repo}@${sha}`, async () => {
+      if (await this.#stale(claim, mode, name)) return undefined;
+      // A check with this external id already exists (a worker died before it stored the id):
+      // reuse it as it is, never move a running or finished check back to queued.
+      const found = await this.#retry("find check run", () =>
+        this.#o.api.findByExternalId(token, repo, sha, name, externalId),
+      );
+      if (found !== undefined) return { id: found, fresh: false };
+      return {
+        id: await this.#retry("create check run", () => this.#o.api.create(token, repo, body)),
+        fresh: true,
+      };
+    });
+    if (made === undefined) return;
+    for (const a of members) {
+      if (made.fresh && a.state === "queued") {
+        await setAttemptCheckQueued(db, scope, a.id, made.id, now);
+      } else if (a.id === attempt.id || (await getAttemptCheckRunId(db, scope, a.id)) === null) {
+        await setAttemptCheckRunId(db, scope, a.id, made.id);
+      }
+    }
+  }
+
+  /**
+   * Completes a check still marked queued whose attempt settled without the event path doing it
+   * (skipped or cancelled before it started, or superseded). The conclusion is the attempt's own,
+   * except for a superseded run: its check completes as neutral, and only once a newer run holds a
+   * check of the same name. Until then it stays queued, which gates a merge: a stale neutral or
+   * skipped check must never be the newest one for a name and open a required check.
+   */
+  async #closeQueued(claim: Claim, nothing: Set<string>): Promise<void> {
+    const { db } = this.#o;
+    const { scope, run, job, attempt } = claim;
+    if (!(await isAttemptCheckQueued(db, scope, attempt.id))) return; // the event path got there
+    const id = await getAttemptCheckRunId(db, scope, attempt.id);
+    if (id === null) return;
+    const gateKey = `${scope.projectId}:${run.repo}`;
+    const target = nothing.has(gateKey)
+      ? { reason: "checks_off" as const }
+      : await this.#gate(claim);
+    if ("reason" in target) {
+      nothing.add(gateKey);
+      // Nothing can be posted (checks turned off, repo unbound): stop looking at it.
+      await this.#clearQueued(claim);
+      return;
+    }
+    const { mode, token, repo } = target;
+    const members = await this.#groupAttempts(claim);
+    const terminal = ["success", "failure", "infra_error", "cancelled", "skipped"];
+    if (!members.every((a) => terminal.includes(a.state))) return; // a shard still waits or runs
+    const name = checkName(mode, job, checkScopeOf(run.plan));
+    const superseded = await isRunSuperseded(db, run);
+    if (superseded) {
+      const newer = await listNewerCheckedJobs(db, run);
+      if (!newer.some((n) => checkName(mode, n.job, checkScopeOf(n.run.plan)) === name)) return;
+    }
+    const result = (
+      members.length > 1
+        ? foldShardStates(members.map((a) => a.state))
+        : (attempt.state as AttemptResult)
+    ) as AttemptResult;
+    const runUrl = await this.#runUrl(claim);
+    const body: CheckRunBody = {
+      status: "completed",
+      conclusion: superseded ? "neutral" : conclusionFor(mode, result),
+      completed_at: new Date((this.#o.now ?? Date.now)()).toISOString(),
+      ...(runUrl ? { details_url: runUrl } : {}),
+      output: {
+        title: superseded
+          ? SUPERSEDED_TITLE(mode, run.runName)
+          : titleFor(mode, result, false, run.runName),
+        summary: superseded
+          ? [
+              "A newer run of this workflow on the same commit replaced this one before it started.",
+              ...(runUrl ? [`[Open the run in Turntable](${runUrl})`] : []),
+            ].join("\n\n")
+          : summaryFor({ mode, result, runUrl, runName: run.runName }),
+      },
+    };
+    await this.#retry("update check run", () => this.#o.api.update(token, repo, id, body));
+    await this.#clearQueued(claim);
   }
 
   /** Resolves when everything queued so far has been attempted (tests, shutdown). */
@@ -483,12 +662,31 @@ export class CheckReporter {
         await this.#retry("update check run", () =>
           this.#o.api.update(token, repo, existing, body),
         );
+        await this.#clearQueued(claim);
         return;
       }
-      // Started, or re-attached after a restart: the id already stored means it exists.
-      if (id !== null) return;
-      if (group?.sharedId !== undefined) {
+      // Started, or re-attached after a restart: the id already stored means it exists. A check
+      // still marked queued (#733) moves to running now.
+      if (id === null && group?.sharedId !== undefined) {
         await setAttemptCheckRunId(db, scope, attempt.id, group.sharedId);
+        id = group.sharedId;
+      }
+      if (id !== null) {
+        if (await isAttemptCheckQueued(db, scope, attempt.id)) {
+          const existing = id;
+          const body: CheckRunBody = {
+            status: "in_progress",
+            started_at: new Date((this.#o.now ?? Date.now)()).toISOString(),
+            output: {
+              title: RUNNING_TITLE(mode, claim.run.runName),
+              summary: summaryRunning(mode, runUrl, retryOf, claim.run.runName),
+            },
+          };
+          await this.#retry("update check run", () =>
+            this.#o.api.update(token, repo, existing, body),
+          );
+          await this.#clearQueued(claim);
+        }
         return;
       }
       const made = await this.#create(
@@ -613,6 +811,7 @@ export class CheckReporter {
           this.#o.api.update(token, repo, existing, { ...body, output }),
         );
       }
+      await this.#clearQueued(claim);
       return;
     }
     // The start was never reported (an outage, a restart before it): create it completed.
@@ -751,6 +950,21 @@ export class CheckReporter {
     if (!org || !project) return undefined;
     return `${base}/${encodeURIComponent(org.slug)}/${encodeURIComponent(project.slug)}/runs/${encodeURIComponent(claim.run.id)}`;
   }
+}
+
+function summaryQueued(
+  mode: Exclude<ChecksMode, "off">,
+  runUrl: string | undefined,
+  runName?: string | null,
+): string {
+  const lines = [
+    mode === "shadow"
+      ? "This job is waiting for a sandbox. Turntable will run it as a shadow check: the result will be neutral."
+      : "This job is waiting for a sandbox. Turntable will run it when capacity is free.",
+  ];
+  if (runName) lines.push(`**Run:** ${plain(runName, 200)}`);
+  if (runUrl) lines.push(`[Open the run in Turntable](${runUrl})`);
+  return lines.join("\n\n");
 }
 
 function summaryRunning(
