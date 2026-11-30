@@ -4,6 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isDocsOnlyPath } from "./ci-classify";
 
 const script = join(import.meta.dir, "ci-docs-only.sh");
 
@@ -16,7 +17,19 @@ describe("docs-only rule", () => {
   const table: Array<[string, string[], string]> = [
     ["readme only", ["README.md"], "true"],
     ["docs tree and mdx", ["docs/a/b.mdx", "docs/img/x.png", "CHANGELOG.md"], "true"],
-    ["nested markdown", ["packages/core/README.md"], "true"],
+    ["hand-written docs page", ["docs/quickstart.mdx"], "true"],
+    ["generated configuration doc", ["docs/configuration.mdx"], "false"],
+    ["generated agent-interface doc", ["README.md", "docs/agent-interface.mdx"], "false"],
+    ["generated openapi", ["docs/openapi.json"], "false"],
+    ["generated mcp tools", ["docs/mcp-tools.json"], "false"],
+    ["generated compatibility doc", ["docs/compatibility.mdx"], "false"],
+    ["doc a test reads", ["docs/log-store.mdx"], "false"],
+    ["docs config file", ["docs/package.json", "docs/bun.lock", "docs/worker.ts"], "false"],
+    ["skill", ["skills/foo/SKILL.md"], "false"],
+    ["workflow markdown", [".github/x.md"], "false"],
+    ["lane config markdown", [".longshore/x.md"], "false"],
+    ["package readme", ["packages/core/README.md"], "false"],
+    ["example markdown", ["examples/a/README.md"], "false"],
     ["empty list", [], "false"],
     ["source file", ["README.md", "packages/core/src/a.ts"], "false"],
     [".github", ["README.md", ".github/workflows/ci.yml"], "false"],
@@ -29,6 +42,12 @@ describe("docs-only rule", () => {
   for (const [name, files, want] of table) {
     test(name, () => expect(rule(files)).toBe(want));
   }
+
+  test("the shell rule and ci-classify.ts agree on every table path", () => {
+    for (const [, files] of table) {
+      for (const f of files) expect([f, rule([f])]).toEqual([f, String(isDocsOnlyPath(f))]);
+    }
+  });
 
   test("a rename of source into docs/ is not docs-only", () => {
     const dir = mkdtempSync(join(tmpdir(), "docs-only-"));

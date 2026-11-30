@@ -75,6 +75,19 @@ const NOT_ON_MERGE_GROUP = new Set<Job>(["postgres-pglite", "dep-age"]);
 
 const isDocFile = (f: string): boolean => f.startsWith("docs/") || /\.mdx?$/.test(f);
 
+/** scripts/ci-docs-excluded.txt: exact paths and "dir/" prefixes that are never docs-only. Shared with ci-docs-only.sh. */
+export function readDocsExcluded(root: string = join(import.meta.dir, "..")): string[] {
+  return readFileSync(join(root, "scripts", "ci-docs-excluded.txt"), "utf8")
+    .split("\n")
+    .filter((l) => l !== "" && !l.startsWith("#"));
+}
+
+/** The TypeScript twin of scripts/ci-docs-only.sh for one path (a test asserts they agree). Throws if the list is unreadable; callers fail open. */
+export function isDocsOnlyPath(f: string, excluded: string[] = readDocsExcluded()): boolean {
+  if (excluded.some((e) => (e.endsWith("/") ? f.startsWith(e) : f === e))) return false;
+  return /\.mdx?$/.test(f) || /^docs\/(?:[^/]+\/)?[^/]+\.(?:png|jpg|svg|gif|webp)$/.test(f);
+}
+
 /** Reads the workspace graph from packages/*\/package.json. Throws on a malformed file. */
 export function readWorkspaceGraph(root: string): WorkspaceGraph {
   const dirs = readdirSync(join(root, "packages"), { withFileTypes: true }).filter(
