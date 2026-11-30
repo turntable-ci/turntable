@@ -1237,6 +1237,8 @@ export const NOT_CONFIGURATION: readonly string[] = [
   "TURNTABLE_BUILD_VERSION", // replaced at compile time by scripts/build.ts
   "TURNTABLE_BUILD_TYPE", // a provenance constant
   "TURNTABLE_STEP_IO", // set by the step shim for the processes it starts
+  "TURNTABLE_CHANGED_FILES", // set in each job: the changed-file list path (see compatibility docs)
+  "TURNTABLE_CHANGED_FILES_STATUS", // set in each job: ok, truncated or unknown
   "TURNTABLE_RELEASE", // the prefix of the release lane variables
   "TURNTABLE_CHECKOUT", // the prefix of the checkout variables
   "TURNTABLE_LANE_CHILD", // set by the supervisor on the release lane child it starts, never by an operator

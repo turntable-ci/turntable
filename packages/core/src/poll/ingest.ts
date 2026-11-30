@@ -8,6 +8,7 @@ import {
   workflowTooLargeMessage,
   type Value,
   type WorkflowEvent,
+  buildChangedFiles,
 } from "@turntable/act-runner";
 import { createHash } from "node:crypto";
 import { parse } from "yaml";
@@ -1531,26 +1532,25 @@ async function pollRepoInner(
     let changedFiles: string[] | undefined;
     let changedSource: string | undefined;
     const shardPaths = (cfg.splits ?? []).some((r) => r.shards.some((sh) => sh.paths));
-    if (hasPathFilter(yaml) || shardPaths) {
-      if (c.event === "pull_request") {
-        changedFiles = c.baseRef
-          ? await deps.github.changedFiles(repo, c.baseRef, c.sha)
-          : undefined;
-      } else if (c.pushBranch !== undefined) {
-        // Against the default branch (the compare is from the merge base), as there is no `before`.
-        changedFiles = await deps.github.changedFiles(repo, cfg.defaultBranch, c.sha);
-      } else if (c.event === "push" && c.tag === undefined) {
-        changedFiles =
-          c.before && c.before !== c.sha && !/^0+$/.test(c.before)
-            ? await deps.github.changedFiles(repo, c.before, c.sha)
-            : undefined;
-      }
-    }
-    // Shard selection also covers a merge group (against the group's base), which the workflow's
-    // own path filters never see: GitHub applies none to it.
-    let shardFiles = changedFiles;
-    if (shardPaths && c.event === "merge_group" && c.baseSha)
-      shardFiles = await deps.github.changedFiles(repo, c.baseSha, c.sha);
+    // One compare per run (never per job), from the base GitHub would use. A merge group
+    // compares against the group's base. A tag, a force push or a new branch has no usable base.
+    let compareBase: string | undefined;
+    if (c.event === "pull_request") compareBase = c.baseRef || undefined;
+    else if (c.event === "merge_group") compareBase = c.baseSha || undefined;
+    else if (c.pushBranch !== undefined) compareBase = cfg.defaultBranch;
+    else if (c.event === "push" && c.tag === undefined)
+      compareBase = c.before && c.before !== c.sha && !/^0+$/.test(c.before) ? c.before : undefined;
+    const allFiles = compareBase
+      ? await deps.github.changedFiles(repo, compareBase, c.sha)
+      : undefined;
+    const reportsChanged =
+      c.event === "push" || c.event === "pull_request" || c.event === "merge_group";
+    const changedForJobs = reportsChanged ? buildChangedFiles(allFiles) : undefined;
+    // Path filters never see a merge group: GitHub applies none to it.
+    if (c.event !== "merge_group" && (hasPathFilter(yaml) || shardPaths)) changedFiles = allFiles;
+    // Shard selection also covers a merge group (against the group's base).
+    const shardFiles =
+      c.event === "merge_group" ? (shardPaths ? allFiles : undefined) : changedFiles;
     if (shardFiles) {
       const from =
         c.event === "push" ? c.before : c.event === "merge_group" ? c.baseSha : c.baseRef;
@@ -1743,6 +1743,8 @@ async function pollRepoInner(
           env: wp.env,
           github: githubContext(event, githubExtra),
           vars: cfg.vars ?? {},
+          // The changed files every job of the run is handed ($TURNTABLE_CHANGED_FILES).
+          ...(changedForJobs ? { changedFiles: changedForJobs } : {}),
           // What the operator's split rules did or could not do for this run.
           ...(wp.splitNotices.length > 0 ? { splitNotices: wp.splitNotices } : {}),
           // What isolation and egress policy read: the decided class, and the sandbox egress.
