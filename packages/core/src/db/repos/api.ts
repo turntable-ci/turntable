@@ -353,6 +353,60 @@ export function queryRuns(db: Db, scope: Scope, f: RunFilter): Promise<RunRow[]>
   });
 }
 
+/** Records the checked-out commit's tree on the run, once (the first checkout wins). */
+export function setRunTree(db: Db, scope: Scope, runId: string, tree: string): Promise<void> {
+  return db.run(async (h) => {
+    await h.orm
+      .update(s.runs)
+      .set({ tree })
+      .where(scoped(scope, RUN_COLS, eq(s.runs.id, runId), isNull(s.runs.tree)));
+  });
+}
+
+/** The tree sha recorded on any run of this commit, or undefined when none checked out. */
+export async function treeOfSha(db: Db, scope: Scope, sha: string): Promise<string | undefined> {
+  return db.run(async (h) => {
+    const [r] = await h.orm
+      .select({ tree: s.runs.tree })
+      .from(s.runs)
+      .where(scoped(scope, RUN_COLS, eq(s.runs.sha, sha), sql`${s.runs.tree} is not null`))
+      .orderBy(desc(s.runs.id))
+      .limit(1);
+    return r?.tree ?? undefined;
+  });
+}
+
+/** Finished green (success) runs whose commit has this tree, newest first, other shas only. */
+export function greenRunsByTree(
+  db: Db,
+  scope: Scope,
+  tree: string,
+  exceptSha: string,
+  cap = 50,
+): Promise<RunRow[]> {
+  return db.run(async (h) => {
+    const rows = await h.orm
+      .select({ run: s.runs, projectSlug: s.projects.slug })
+      .from(s.runs)
+      .innerJoin(
+        s.projects,
+        and(eq(s.projects.id, s.runs.projectId), eq(s.projects.orgId, s.runs.orgId)),
+      )
+      .where(
+        scoped(
+          scope,
+          RUN_COLS,
+          eq(s.runs.tree, tree),
+          eq(s.runs.status, "success"),
+          sql`${s.runs.sha} is not null and ${s.runs.sha} <> ${exceptSha}`,
+        ),
+      )
+      .orderBy(desc(s.runs.id))
+      .limit(cap);
+    return rows.map((r) => ({ ...r.run, projectSlug: r.projectSlug }));
+  });
+}
+
 export async function getRunRow(db: Db, scope: Scope, id: string): Promise<RunRow | undefined> {
   return db.run(async (h) => {
     const [r] = await h.orm

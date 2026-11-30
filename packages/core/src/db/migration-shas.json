@@ -240,6 +240,10 @@
     {
       "tag": "0060_job_result_cache",
       "sha256": "f222466c099d652f492216f3ac3f1b541037779f8a6321fad04d108e332b67f1"
+    },
+    {
+      "tag": "0061_runs_tree",
+      "sha256": "c69b453a63d5ed666ab841fcb55e73c8f76acb3af372c56b60e5fb2c8403eefc"
     }
   ],
   "pg": [
@@ -366,6 +370,10 @@
     {
       "tag": "0031_job_result_cache",
       "sha256": "f6b2121eda12d37f35753ed465324fad9d2ff6cee61419f72fa81f86624c36be"
+    },
+    {
+      "tag": "0032_runs_tree",
+      "sha256": "79277b24f1b49797fb0aacb31fbedefb22f573e4792a3b3d12be0bda841f2649"
     }
   ]
 }

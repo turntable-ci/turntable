@@ -345,6 +345,11 @@ export const runs = pgTable(
      * approved. An approval is bound to the sha and workflow hash, and never raises the class.
      */
     approval: text("approval"),
+    /**
+     * The git tree sha of the commit the run's first checkout read (#899); null until a job
+     * checked out, and for runs from before this column. Read by checks_for_sha's `green_via`.
+     */
+    tree: text("tree"),
     /** Aggregate of its jobs; same vocabulary as job state. */
     status: text("status").notNull().default("queued"),
     createdAt: createdAt(),
@@ -357,6 +362,7 @@ export const runs = pgTable(
     check("runs_status_check", inList("status", JOB_STATES)),
     index("runs_project_created_idx").on(t.orgId, t.projectId, t.createdAt),
     index("runs_sha_idx").on(t.orgId, t.sha),
+    index("runs_tree_idx").on(t.orgId, t.projectId, t.tree),
     index("runs_concurrency_idx").on(t.orgId, t.projectId, t.concurrencyGroup),
   ],
 );
