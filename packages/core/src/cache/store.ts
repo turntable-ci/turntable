@@ -28,6 +28,12 @@ export interface CacheBlobStore {
    * the blob only with that org's key.
    */
   read(id: number, orgId: string, range?: { start: number; end: number }): Promise<Response | null>;
+  /**
+   * A short-lived URL a sandbox can GET the served blob from directly, or null when the store
+   * serves it itself (the local store, or an entry kept local). The caller has already checked
+   * that the entry belongs to a namespace the grant may read.
+   */
+  presignRead?(id: number, orgId: string): Promise<string | null>;
   /** Ids that have a file of any kind in the store, for the orphan sweep. */
   listIds(): Promise<number[]>;
   /** Ids that have a served (promoted) blob, to find complete entries whose blob was lost. */

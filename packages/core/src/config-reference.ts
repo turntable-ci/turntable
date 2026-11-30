@@ -26,6 +26,8 @@ export type ConfigVar = {
   /** What it is when unset. */
   default?: string;
   description: string;
+  /** A credential: its value is never logged, shown or returned, and is redacted if it appears. */
+  secret?: true;
 };
 
 export const AREA_ORDER: readonly ConfigArea[] = [
@@ -240,6 +242,13 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
     default: "2",
     description:
       "Most live Daytona sandboxes of this instance's fleet (1 to 500). The `provider_daytona_max_live` setting (#661): set here it locks the setting; unset, it changes live from the instance settings page.",
+  },
+  {
+    name: "TURNTABLE_DAYTONA_CREATE_CONCURRENCY",
+    area: "Worker and provider",
+    default: "8",
+    description:
+      "Most Daytona sandbox creates in flight at once (1 to 64). A create waiting on capacity holds no slot. The `provider_daytona_create_concurrency` setting (#834): set here it locks the setting; unset, it changes live from the instance settings page.",
   },
   {
     name: "TURNTABLE_DAYTONA_CPU_LIMIT",
@@ -949,6 +958,44 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
     area: "Job cache",
     default: "2",
     description: "GiB of the largest single cache entry.",
+  },
+  {
+    name: "TURNTABLE_BLOB_STORE",
+    area: "Job cache",
+    default: "local",
+    description:
+      "Where large blobs live: `local` (this server's disk, the default, nothing changes) or `s3` (an S3-compatible bucket such as Cloudflare R2, with free egress). With `s3`, cache archives and each run's checkout tarball are stored in the bucket and a job with open egress downloads them from it through a presigned URL for that one object that lives 10 minutes at most, so the bytes do not pass through this server. See [Job cache](/cache#object-storage).",
+  },
+  {
+    name: "TURNTABLE_BLOB_S3_ENDPOINT",
+    area: "Job cache",
+    description:
+      "The bucket's S3 endpoint when `TURNTABLE_BLOB_STORE=s3`, `https://<account>.r2.cloudflarestorage.com` for R2, without the bucket. Path-style URLs are used.",
+  },
+  {
+    name: "TURNTABLE_BLOB_S3_BUCKET",
+    area: "Job cache",
+    description:
+      "The bucket name when `TURNTABLE_BLOB_STORE=s3`. Keys are `checkout/<run id>/<tree sha>-<digest>.tar.gz` and `cache/<org id>/<entry id>`. Give the bucket a lifecycle rule that expires `checkout/` after 1 day and `cache/` after 30 days: the server deletes objects on a best-effort basis only.",
+  },
+  {
+    name: "TURNTABLE_BLOB_S3_REGION",
+    area: "Job cache",
+    default: "auto",
+    description: "The signing region. `auto` is what R2 expects.",
+  },
+  {
+    name: "TURNTABLE_BLOB_S3_ACCESS_KEY_ID",
+    area: "Job cache",
+    description:
+      "Access key id of a bucket token limited to this bucket (object read and write). Required when `TURNTABLE_BLOB_STORE=s3`. It is a public identifier, not a secret: every presigned URL a sandbox receives carries it (`X-Amz-Credential`). The secret access key is the credential.",
+  },
+  {
+    name: "TURNTABLE_BLOB_S3_SECRET_ACCESS_KEY",
+    area: "Job cache",
+    secret: true,
+    description:
+      "Secret access key for the bucket token. Required when `TURNTABLE_BLOB_STORE=s3`. Never in a flag, a setting, a sandbox's environment, argument list or files.",
   },
   {
     name: "TURNTABLE_ARTIFACTS_URL",

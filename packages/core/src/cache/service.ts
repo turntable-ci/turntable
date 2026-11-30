@@ -222,9 +222,16 @@ export function createCacheService(o: CacheOptions): CacheService {
       const hit = await findCacheEntry(o.db, ns, keys, version);
       if (hit) {
         noteLookup(g, "cache: hit");
+        // A bucket-backed store hands the job a short-lived URL for exactly this object, so the
+        // archive goes bucket to sandbox and none of its bytes pass through the server. The
+        // namespace was matched just above, so the entry is one this grant may read.
+        // A job that cannot reach the bucket host (egress none, or only the proxy) keeps the server URL.
+        const direct =
+          g.egress === "open" ? ((await o.store.presignRead?.(hit.id, ns.orgId)) ?? null) : null;
+        if (direct) await touchCacheEntry(o.db, ns, hit.id, now());
         return json(200, {
           result: "hit",
-          archiveLocation: `${base}${CACHE_PREFIX}${token}${API}/artifacts/${hit.id}`,
+          archiveLocation: direct ?? `${base}${CACHE_PREFIX}${token}${API}/artifacts/${hit.id}`,
           cacheKey: hit.key,
         });
       }

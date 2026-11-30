@@ -18634,7 +18634,7 @@
                               "properties": {
                                 "name": {
                                   "type": "string",
-                                  "enum": ["max_live", "cpu_limit"]
+                                  "enum": ["max_live", "cpu_limit", "create_concurrency"]
                                 },
                                 "setting_key": {
                                   "type": "string",

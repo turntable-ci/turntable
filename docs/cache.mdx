@@ -40,6 +40,18 @@ With the shipped image the server drops privileges before it opens the cache dir
 
 The server creates the directory with mode `0700` (an existing one is tightened to `0700`) and refuses to start with a path inside its working directory, a workspace (`/workspace`, `/github`, `/home/runner/work`, act's `~/.cache/act`) or the sandbox mount (`/mnt/sandbox`), checked after resolving symlinks. The blobs hold job-written bytes, so they must be out of any job's reach. With a master key the blobs are also encrypted at rest. The database rows stay in the data directory: if the blob directory is lost, a restore of an entry whose blob is gone fails with `404` until the entry is evicted.
 
+### Object storage
+
+By default the server keeps cache blobs and each run's checkout tarball itself and sends them to every job. Large repositories make that the biggest outbound cost of a hosted server. With `TURNTABLE_BLOB_STORE=s3` (and `TURNTABLE_BLOB_S3_ENDPOINT`, `TURNTABLE_BLOB_S3_BUCKET`, `TURNTABLE_BLOB_S3_ACCESS_KEY_ID`, `TURNTABLE_BLOB_S3_SECRET_ACCESS_KEY`, see the [configuration reference](/configuration)) they move to an S3-compatible bucket with free egress, such as Cloudflare R2:
+
+- **Cache hits.** Saves still go through the server, which validates the archive as before and then writes the stored copy to `cache/<org id>/<entry id>`. A lookup that hits returns a presigned GET URL for that object as `archiveLocation`, so the restore goes from the bucket to the sandbox and the server sends none of the archive.
+- **Checkouts.** The server uploads a run's checkout tarball once to `checkout/<run id>/<tree sha>-<digest>.tar.gz`, and each job's sandbox downloads it with a presigned GET for that one object. The server sends the sandbox no tarball bytes, and the bucket credential never enters the sandbox. If the download fails, the server sends the bytes the usual way.
+- **Presigned URLs** are signed with AWS Signature Version 4, cover one object and one method, and live at most 600 seconds (a longer request is refused, not clamped). Only a job with `egress: open` gets one, since a sandbox with no network could not use it.
+- **Expiry.** Set a bucket lifecycle rule that expires `checkout/` after 1 day and `cache/` after 30 days. The server also deletes a checkout when its run no longer needs it, and a cache entry when it is evicted, but those deletes are best effort. Cache quotas and eviction work as before.
+- **Not encrypted per org.** Cache objects in the bucket are stored as the server validated them, not encrypted with the org key, because the job's cache client has to read them directly. Restrict the bucket to the server's token and keep it private. An entry larger than 1 GiB stays on the server's disk and is streamed as before.
+
+With `local` (the default) nothing changes.
+
 ### Sizing
 
 The quota is per org, so the worst case is `TURNTABLE_CACHE_QUOTA_GIB` times the number of orgs (the default 10 GiB with 5 orgs is up to 50 GiB). Size the cache disk for that, and if the blobs are on the data volume, keep it under the backup limit of your platform (Railway refuses a pre-deploy backup when the data is more than half of the volume). Lowering the quota evicts down to it at the next boot and within 5 minutes (see below), so a quota change does not need an upload to take effect. The instance administrator can read what is stored with `instance_cache_usage` (`GET /api/v1/instance/cache-usage`, REST only): committed and pending bytes and entries per org and trust class, and totals. It reads the database, not the disk.

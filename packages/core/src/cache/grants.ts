@@ -10,6 +10,11 @@ export type CacheGrant = {
   attemptId: string;
   own: CacheNamespace;
   releaseRestore: boolean;
+  /**
+   * The job's effective egress when the grant was minted. Only `open` can reach the bucket, so only
+   * `open` is handed a presigned URL; absent counts as not open.
+   */
+  egress?: "none" | "open";
   /** The job's GITHUB_WORKSPACE (absolute), when known: the base its archives are resolved from. */
   workspace?: string;
   expiresAt: number;

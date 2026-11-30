@@ -11,6 +11,7 @@ import {
   type ActionFetcher,
   type InfraKind,
   type JobPlan,
+  type RemoteTarball,
 } from "@turntable/act-runner";
 import type { Provider, ProxyEndpoint, SandboxResources } from "@turntable/provider-sdk";
 import { Redactor, SecretRegistry, redactString } from "@turntable/redact";
@@ -51,7 +52,7 @@ export interface JobEnv {
   /** This instance's persisted id: labels the sandbox so only this instance's reaper owns it (#863). */
   instanceId?: string;
   /** Not needed to resume. */
-  repoTarball?: Uint8Array;
+  repoTarball?: Uint8Array | RemoteTarball;
   /**
    * The provider snapshot to start the sandbox from: the project's, which beats a size class's
    * and the provider config's. Unset: the provider's own choice.

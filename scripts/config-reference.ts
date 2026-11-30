@@ -26,7 +26,7 @@ export function renderReference(): string {
     );
     for (const v of rows) {
       out.push(
-        `| \`${v.name}\` | ${v.flag ? `\`${v.flag}\`` : ""} | ${v.default ? cell(v.default.startsWith("`") ? v.default : v.default) : ""} | ${cell(v.description)} |`,
+        `| \`${v.name}\` | ${v.flag ? `\`${v.flag}\`` : ""} | ${v.default ? cell(v.default.startsWith("`") ? v.default : v.default) : ""} | ${v.secret ? "**Secret.** " : ""}${cell(v.description)} |`,
       );
     }
     out.push("");
