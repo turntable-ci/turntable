@@ -22,6 +22,8 @@ export type JobCache = {
   secret: string;
   /** The sandbox's `$HOME`: act's workspace is `<home>/.cache/act/<id>/hostexecutor`. */
   setHome(home: string): void;
+  /** The job's workspace when the runner knows it outright (container mode): act's own path. */
+  setBase(base: string): void;
   release(): void;
 };
 
@@ -52,6 +54,7 @@ export function jobCacheProvider(db: Db, service: CacheService): JobCacheProvide
           req.attemptId,
           `${home === "/" ? "" : home}/.cache/act/job/hostexecutor`,
         ),
+      setBase: (base) => service.grants.setWorkspace(req.attemptId, base),
       release: () => service.grants.revoke(req.attemptId),
     };
   };

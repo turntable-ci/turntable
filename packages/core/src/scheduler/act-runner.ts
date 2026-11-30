@@ -880,7 +880,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
   // Attempts whose sandbox has been handed to `executeJob`, which destroys it however it ends.
   const handedOff = new Set<string>();
   // The control-plane cache grant of each running attempt, to tell it the sandbox's HOME.
-  const jobCaches = new Map<string, { setHome(home: string): void }>();
+  const jobCaches = new Map<string, { setHome(home: string): void; setBase(base: string): void }>();
   const startShadow = async (
     ctx: AttemptContext,
     plan: JobPlan,
@@ -1065,6 +1065,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
           ...(o.instanceId ? { instanceId: o.instanceId } : {}),
           ...(o.timeoutSeconds !== undefined ? { timeoutSeconds: o.timeoutSeconds } : {}),
           onHome: (home) => jobCaches.get(ctx.attempt.id)?.setHome(home),
+          onBase: (base) => jobCaches.get(ctx.attempt.id)?.setBase(base),
           ...(o.act ? { act: o.act } : {}),
           ...(o.fetchAction ? { fetchAction: o.fetchAction } : {}),
           ...(o.pollMs !== undefined ? { pollMs: o.pollMs } : {}),

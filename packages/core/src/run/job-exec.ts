@@ -78,6 +78,8 @@ export interface JobEnv {
   timeoutSeconds?: number;
   /** The sandbox's `$HOME`, once known (for the cache's archive base). */
   onHome?: (home: string) => void | Promise<void>;
+  /** Container mode: the job's real workspace, in place of the `$HOME` probe. */
+  onBase?: (base: string) => void | Promise<void>;
   /**
    * Prove the sandbox cannot reach out before the job runs, when egress is `none`: a probe tries a
    * public IP and the metadata IP. A breach is infra_error. If the probe cannot run (no tool in the
@@ -570,6 +572,7 @@ export async function executeJob(
             if (cancelled) throw new Error("cancelled before act started");
             execStarting = true;
           },
+          ...(env.onBase ? { onBase: env.onBase } : {}),
         },
       );
     }

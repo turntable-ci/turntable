@@ -76,7 +76,16 @@ exit 0
   return { w };
 }
 
-async function runIn(w: FakeWorld, egress: "none" | "open", proxy = false) {
+async function runIn(
+  w: FakeWorld,
+  egress: "none" | "open",
+  proxy = false,
+  hooks: {
+    onHome?: (h: string) => void;
+    onBase?: (b: string) => void;
+    cwd?: (c: string) => void;
+  } = {},
+) {
   const p = w.provider();
   const { id } = await p.create({
     name: "act",
@@ -85,6 +94,7 @@ async function runIn(w: FakeWorld, egress: "none" | "open", proxy = false) {
     network: { egress: "open" },
   });
   const plan = mk(true, `${w.sandboxDir(id)}/tt`);
+  hooks.cwd?.(plan.cwd);
   const d = mkdtempSync(join(tmp, "t-"));
   writeFileSync(join(d, "act"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   const bytes = await tarDirectory(d, ["act"]);
@@ -102,7 +112,11 @@ async function runIn(w: FakeWorld, egress: "none" | "open", proxy = false) {
         docker: { egress, waitSeconds: 0 },
         ...(proxy ? { proxy: { url: "http://x", caPem: "pem" } } : {}),
       },
-      { pollMs: 20 },
+      {
+        pollMs: 20,
+        ...(hooks.onHome ? { onHome: hooks.onHome } : {}),
+        ...(hooks.onBase ? { onBase: hooks.onBase } : {}),
+      },
     ),
   );
   return res;
@@ -131,6 +145,22 @@ describe("the sandbox preflight", () => {
     const res = await runIn(w, "none");
     w.dispose();
     expect(res.state).not.toBe("failure");
+  });
+
+  test("container mode reports the plan's cwd as the cache base and skips the HOME probe (#860)", async () => {
+    const { w } = withDocker(true, true);
+    const homes: string[] = [];
+    const bases: string[] = [];
+    let cwd = "";
+    await runIn(w, "open", false, {
+      onHome: (h) => void homes.push(h),
+      onBase: (b) => void bases.push(b),
+      cwd: (c) => void (cwd = c),
+    });
+    w.dispose();
+    expect(homes).toEqual([]);
+    expect(cwd).not.toBe("");
+    expect(bases).toEqual([cwd]);
   });
 
   test("open egress does not check images (act pulls them)", async () => {
