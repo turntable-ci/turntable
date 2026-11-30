@@ -802,6 +802,27 @@ type ShadowSeed = {
 };
 
 /** Builds the runner for the scheduler. Deterministic plan problems are infra_error with a reason. */
+/**
+ * Registers what must never reach a job log when the blob store is a bucket (#911): the bucket
+ * credential from the environment (never given to a sandbox, registered all the same) and a
+ * presigned checkout URL with its signature (a short-lived capability).
+ */
+export function registerBlobSecrets(
+  registry: SecretRegistry,
+  repoTarball: Uint8Array | RemoteTarball | undefined,
+  env: Record<string, string | undefined>,
+): void {
+  for (const n of ["TURNTABLE_BLOB_S3_ACCESS_KEY_ID", "TURNTABLE_BLOB_S3_SECRET_ACCESS_KEY"]) {
+    const v = env[n];
+    if (v) registry.register(v);
+  }
+  if (repoTarball && !(repoTarball instanceof Uint8Array)) {
+    registry.register(repoTarball.url);
+    const sig = new URL(repoTarball.url).searchParams.get("X-Amz-Signature");
+    if (sig) registry.register(sig);
+  }
+}
+
 export function createActRunner(o: ActRunnerOptions): AttemptRunner {
   // Attempts whose sandbox has been handed to `executeJob`, which destroys it however it ends.
   const handedOff = new Set<string>();
@@ -881,16 +902,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
     for (const v of secrets) registry.register(v);
     // The bucket credential (#911) is never given to a sandbox; it is registered all the same, so
     // it is redacted from any log line it somehow reached.
-    for (const n of ["TURNTABLE_BLOB_S3_ACCESS_KEY_ID", "TURNTABLE_BLOB_S3_SECRET_ACCESS_KEY"]) {
-      const v = process.env[n];
-      if (v) registry.register(v);
-    }
-    // A presigned checkout URL is a short-lived capability: keep it, and its signature, out of logs.
-    if (repoTarball && !(repoTarball instanceof Uint8Array)) {
-      registry.register(repoTarball.url);
-      const sig = new URL(repoTarball.url).searchParams.get("X-Amz-Signature");
-      if (sig) registry.register(sig);
-    }
+    registerBlobSecrets(registry, repoTarball, process.env);
     // An adopted attempt behind the proxy (#787): the proxy URL's password is still in the job's
     // environment, and this controller's registry has not seen it (the first one registered it
     // when it created the sandbox).

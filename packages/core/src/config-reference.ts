@@ -980,16 +980,15 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
   {
     name: "TURNTABLE_BLOB_S3_ACCESS_KEY_ID",
     area: "Job cache",
-    secret: true,
     description:
-      "Access key id of a bucket token limited to this bucket (object read and write). Required when `TURNTABLE_BLOB_STORE=s3`. It stays on the control plane; a sandbox only ever sees a presigned URL.",
+      "Access key id of a bucket token limited to this bucket (object read and write). Required when `TURNTABLE_BLOB_STORE=s3`. It is a public identifier, not a secret: every presigned URL a sandbox receives carries it (`X-Amz-Credential`). The secret access key is the credential.",
   },
   {
     name: "TURNTABLE_BLOB_S3_SECRET_ACCESS_KEY",
     area: "Job cache",
     secret: true,
     description:
-      "Secret access key for the bucket token. Required when `TURNTABLE_BLOB_STORE=s3`. Never in a flag, a setting or a sandbox.",
+      "Secret access key for the bucket token. Required when `TURNTABLE_BLOB_STORE=s3`. Never in a flag, a setting, a sandbox's environment, argument list or files.",
   },
   {
     name: "TURNTABLE_ARTIFACTS_URL",

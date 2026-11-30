@@ -266,7 +266,10 @@ describe("checkout tarball on the bucket", () => {
         };
         const argvs: string[] = [];
         const start = p.exec.start.bind(p.exec);
+        const envs: string[] = [];
         p.exec.start = (sid, o) => {
+          // ExecOptions has no env field by design; serialise every option so an env would show.
+          envs.push(JSON.stringify(o));
           argvs.push(o.argv.join(" "));
           return start(sid, o);
         };
@@ -277,8 +280,9 @@ describe("checkout tarball on the bucket", () => {
         );
         expect(result.state).not.toBe("infra_error");
         // The credential never reaches the sandbox (argv, files); neither does the URL in an argv.
-        const all = JSON.stringify([argvs, files]);
+        const all = JSON.stringify([argvs, files, envs]);
         expect(all).not.toContain(FAKE_CREDS.secretAccessKey);
+        expect(envs.length).toBeGreaterThan(0);
         expect(argvs.join("\n")).not.toContain("X-Amz-Signature");
         const logs = events
           .filter((e) => e.kind === "log")
@@ -357,12 +361,24 @@ describe("checkout tarball on the bucket", () => {
 });
 
 describe("credential redaction", () => {
-  test("the bucket credential is registered with the job log redactor (never reaches a sandbox)", async () => {
-    // The runner registers both values from the environment; the registry then masks them.
+  test("the runner registers the bucket credential and a presigned URL; the log redactor masks them", async () => {
     const { SecretRegistry, redactString } = await import("@turntable/redact");
+    const { registerBlobSecrets } = await import("../src/scheduler/act-runner");
     const reg = new SecretRegistry();
-    reg.register(FAKE_CREDS.secretAccessKey);
-    const out = redactString(`leaked ${FAKE_CREDS.secretAccessKey}`, reg);
-    expect(out).not.toContain(FAKE_CREDS.secretAccessKey);
+    const url = `https://b.example/bkt/k?X-Amz-Signature=${"c".repeat(64)}`;
+    registerBlobSecrets(
+      reg,
+      { url, sha256: "x", bytes: 1 },
+      {
+        TURNTABLE_BLOB_S3_ACCESS_KEY_ID: FAKE_CREDS.accessKeyId,
+        TURNTABLE_BLOB_S3_SECRET_ACCESS_KEY: FAKE_CREDS.secretAccessKey,
+      },
+    );
+    const out = redactString(
+      `a ${FAKE_CREDS.secretAccessKey} b ${FAKE_CREDS.accessKeyId} c ${url} d ${"c".repeat(64)}`,
+      reg,
+    );
+    for (const v of [FAKE_CREDS.secretAccessKey, FAKE_CREDS.accessKeyId, url, "c".repeat(64)])
+      expect(out).not.toContain(v);
   });
 });
