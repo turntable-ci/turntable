@@ -106,6 +106,9 @@ export const SESSION_STEP_UP_OPS: ReadonlySet<string> = new Set([
   // Only for widening a project's PR policy (#812); the handler requires it then and no other time.
   "change_project_pr_policy",
   // Approving or revoking a gate for one sha (#816): always, a person with a passkey.
+  // Defining or deleting a gate (#816): the handler requires it for a session.
+  "set_approval_gate",
+  "delete_approval_gate",
   "approve_gate",
   "revoke_gate",
   ...LANE_CONFIG_WRITE_OPS,

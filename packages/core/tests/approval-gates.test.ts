@@ -13,6 +13,7 @@ import {
   openDatabase,
   type Scope,
 } from "../src/db";
+import { approveRun } from "../src/db/repos/approve";
 import { dispatch, type DispatchEnv, registry, type Principal } from "../src/ops";
 import { mintToken } from "./ops-helpers";
 
@@ -195,5 +196,61 @@ describe("who may approve", () => {
     expect(r.ok).toBe(false);
     const p = await as(admin, "set_approval_gate", { name: "production" });
     expect(p.ok).toBe(false);
+  });
+});
+
+describe("review fixes", () => {
+  test("approving a held run does not release a gate-bound job without the gate's approval", async () => {
+    for (const cls of ["untrusted_pr", "untrusted_author"]) {
+      t += 1000;
+      const made = (await createPolledRun(db, scope, {
+        repo: "acme/app",
+        provider: "test",
+        now: t,
+        run: {
+          workflowPath: `.github/workflows/held-${t}.yml`,
+          event: "pull_request",
+          ref: "refs/pull/2/merge",
+          sha: SHA_A,
+          actor: "octo",
+          trust: JSON.stringify({ class: cls, workflowHash: "h".repeat(8) }),
+        },
+        jobs: [
+          { key: "migrate", name: "migrate", needs: [], planned: planned("migration-approval") },
+        ],
+        hold: true,
+      }))!;
+      await approveRun(db, scope, made.run.id, {
+        headSha: SHA_A,
+        workflowHash: "h".repeat(8),
+        by: "label",
+      });
+      const job = await jobOf(made.run.id);
+      expect(job.state).toBe("awaiting_approval");
+      expect(job.approvalKind).toBe("gate");
+    }
+    // The gate's own approval then releases them.
+    const r = await ok(admin, "approve_gate", { gate: "migration-approval", sha: SHA_A });
+    expect(r.released).toBe(2);
+  });
+
+  test("a web session needs a step-up to define or delete a gate", async () => {
+    const owner: Principal = { kind: "session", id: "u", orgId, role: "owner" };
+    for (const [op, input] of [
+      ["set_approval_gate", { name: "x-gate" }],
+      ["delete_approval_gate", { name: "migration-approval" }],
+    ] as const) {
+      const r = await as(owner, op, input);
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.error.message).toContain("step-up");
+    }
+  });
+
+  test("environment names match case-insensitively", async () => {
+    const runId = await makeRun(SHA_A, "Migration-Approval");
+    expect((await jobOf(runId)).state).toBe("awaiting_approval");
+    expect((await as(admin, "set_approval_gate", { name: "Production" })).ok).toBe(false);
+    const r = await ok(admin, "approve_gate", { gate: "MIGRATION-approval", sha: SHA_A });
+    expect(r.released).toBe(1);
   });
 });

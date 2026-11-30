@@ -35,6 +35,16 @@ function project(ctx: OpContext): { orgId: string; projectId: string } {
   return { orgId: ctx.scope.orgId, projectId: ctx.scope.projectId };
 }
 
+/** A web session defining or deleting a gate changes who may release code: a fresh passkey step-up. */
+function requireStepUpForSession(ctx: OpContext, action: string): void {
+  if (ctx.principal.kind === "session" && ctx.stepUp?.action !== action)
+    throw new OpError(
+      "forbidden",
+      `${action} needs a fresh passkey step-up (step_up_required): call session_step_up_challenge`,
+      { reason: "step_up_required" },
+    );
+}
+
 /**
  * Approving is a person's act: a web session with a fresh passkey step-up for exactly this
  * request, or the host's own member principal. A token (an agent's included) never approves.
@@ -146,7 +156,8 @@ export const setApprovalGate = defineOp({
   mcp: false,
   async handler(ctx, i) {
     const scope = project(ctx);
-    if (PROTECTED_ENVIRONMENTS.includes(i.name))
+    requireStepUpForSession(ctx, "set_approval_gate");
+    if (PROTECTED_ENVIRONMENTS.includes(i.name.toLowerCase()))
       throw new OpError(
         "invalid_input",
         `${i.name} is a protected environment with its own approval policy; pick another name`,
@@ -177,6 +188,7 @@ export const deleteApprovalGate = defineOp({
   http: { method: "POST", path: "/approval-gates/delete" },
   mcp: false,
   async handler(ctx, i) {
+    requireStepUpForSession(ctx, "delete_approval_gate");
     return { deleted: await deleteGate(ctx.db, project(ctx), i.name) };
   },
 });

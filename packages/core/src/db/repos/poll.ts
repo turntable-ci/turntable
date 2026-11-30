@@ -135,16 +135,13 @@ async function insertPlannedRun(
     // A named approval gate (#816): held, or failed, until a person approves this exact sha. A
     // protected environment keeps its own signed quorum, so a gate never applies to one.
     const gate =
-      !input.hold &&
-      !gated &&
-      !input.run.local &&
-      environment !== undefined &&
-      input.run.sha !== undefined &&
-      input.run.sha !== null
+      !input.hold && !gated && !input.run.local && environment !== undefined
         ? await getGate(tx, scope, environment)
         : undefined;
+    // An unknown sha cannot be approved, so a gate stays closed (fail closed).
     const gateOpen =
-      gate !== undefined && !(await isGateApproved(tx, scope, gate.name, input.run.sha as string));
+      gate !== undefined &&
+      (!input.run.sha || !(await isGateApproved(tx, scope, gate.name, input.run.sha)));
     const gateHeld = gateOpen && gate?.onUnapproved === "wait";
     const created = await createJob(tx, scope, {
       runId: run.id,

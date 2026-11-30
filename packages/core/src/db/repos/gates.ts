@@ -22,6 +22,9 @@ export const GATE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 
 const pid = (scope: Scope): string => requireProject(scope).projectId;
 
+/** Gate names match like GitHub's environment names: case-insensitively, stored lowercase. */
+const norm = (name: string): string => name.toLowerCase();
+
 const sameSha = (sha: string): string => sha.toLowerCase();
 
 export function listGates(db: Db, scope: ProjectScope): Promise<ApprovalGate[]> {
@@ -39,7 +42,7 @@ export async function getGate(
   scope: ProjectScope,
   name: string,
 ): Promise<ApprovalGate | undefined> {
-  return (await listGates(db, scope)).find((g) => g.name === name);
+  return (await listGates(db, scope)).find((g) => g.name === norm(name));
 }
 
 export function upsertGate(
@@ -53,7 +56,7 @@ export function upsertGate(
       .values({
         orgId: scope.orgId,
         projectId: pid(scope),
-        name: g.name,
+        name: norm(g.name),
         onUnapproved: g.onUnapproved,
         minRole: g.minRole,
         updatedBy: g.by,
@@ -79,7 +82,7 @@ export function deleteGate(db: Db, scope: ProjectScope, name: string): Promise<b
         and(
           eq(s.gateApprovals.orgId, scope.orgId),
           eq(s.gateApprovals.projectId, pid(scope)),
-          eq(s.gateApprovals.gate, name),
+          eq(s.gateApprovals.gate, norm(name)),
         ),
       );
     const rows = await tx.orm
@@ -88,7 +91,7 @@ export function deleteGate(db: Db, scope: ProjectScope, name: string): Promise<b
         and(
           eq(s.approvalGates.orgId, scope.orgId),
           eq(s.approvalGates.projectId, pid(scope)),
-          eq(s.approvalGates.name, name),
+          eq(s.approvalGates.name, norm(name)),
         ),
       )
       .returning({ name: s.approvalGates.name });
@@ -111,7 +114,7 @@ export async function isGateApproved(
         and(
           eq(s.gateApprovals.orgId, scope.orgId),
           eq(s.gateApprovals.projectId, pid(scope)),
-          eq(s.gateApprovals.gate, gate),
+          eq(s.gateApprovals.gate, norm(gate)),
           eq(s.gateApprovals.sha, sameSha(sha)),
           isNull(s.gateApprovals.revokedAt),
         ),
@@ -134,7 +137,7 @@ export function listGateApprovals(
         and(
           eq(s.gateApprovals.orgId, scope.orgId),
           eq(s.gateApprovals.projectId, pid(scope)),
-          filter.gate === undefined ? undefined : eq(s.gateApprovals.gate, filter.gate),
+          filter.gate === undefined ? undefined : eq(s.gateApprovals.gate, norm(filter.gate)),
           filter.sha === undefined ? undefined : eq(s.gateApprovals.sha, sameSha(filter.sha)),
         ),
       )
@@ -159,7 +162,7 @@ export function approveGateSha(
         id: ulid(),
         orgId: scope.orgId,
         projectId: pid(scope),
-        gate: a.gate,
+        gate: norm(a.gate),
         sha: sameSha(a.sha),
         approvedBy: a.by,
       });
@@ -216,7 +219,7 @@ async function releaseGateJobs(
       (j) =>
         j.state === "awaiting_approval" &&
         j.approvalKind === "gate" &&
-        plannedEnvironment(j.planned) === gate,
+        plannedEnvironment(j.planned)?.toLowerCase() === norm(gate),
     );
     for (const job of jobs) {
       await transitionJob(tx, scope, job.id, "queued");

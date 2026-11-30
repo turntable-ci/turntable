@@ -15,6 +15,8 @@ An admin defines a gate in the project's settings page, or with `set_approval_ga
 | `on_unapproved` | `wait` (default) holds the job until approved. `fail` fails it at once. |
 | `min_role` | The lowest org role that may approve or revoke: `member`, `admin` (default) or `owner`. |
 
+A web session needs a fresh passkey step-up to define or delete a gate. Names match case-insensitively and are stored lowercase. Approving a held run (for example with an approval label) never releases a gate-bound job: the gate still needs its own approval.
+
 A gate applies to runs created after it is defined. Deleting a gate (`delete_approval_gate`) removes its approvals.
 
 ## Bind a job

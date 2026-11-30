@@ -2149,7 +2149,7 @@ export const approvalGates = pgTable(
     onUnapproved: text("on_unapproved").notNull().default("wait"),
     minRole: text("min_role").notNull().default("admin"),
     updatedBy: text("updated_by").notNull(),
-    updatedAt: createdAt(),
+    updatedAt: bigint("updated_at", { mode: "number" }).notNull().default(nowMs),
   },
   (t) => [
     primaryKey({ columns: [t.orgId, t.projectId, t.name] }),
