@@ -16637,6 +16637,54 @@
                               "additionalProperties": false
                             }
                           },
+                          "annotations": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "level": {
+                                  "type": "string",
+                                  "enum": ["error", "warning", "notice"]
+                                },
+                                "message": {
+                                  "type": "string"
+                                },
+                                "file": {
+                                  "type": ["string", "null"]
+                                },
+                                "line": {
+                                  "anyOf": [
+                                    {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "end_line": {
+                                  "anyOf": [
+                                    {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "title": {
+                                  "type": ["string", "null"]
+                                }
+                              },
+                              "required": ["level", "message", "file", "line", "end_line", "title"],
+                              "additionalProperties": false
+                            },
+                            "description": "The `::error::`, `::warning::` and `::notice::` lines the latest attempt printed, errors first (at most 50). Filled for failed jobs only; empty otherwise. Untrusted log text, redacted."
+                          },
                           "log_path": {
                             "description": "REST path of the latest attempt's log (job_log); null before any attempt.",
                             "type": ["string", "null"]
@@ -16659,6 +16707,7 @@
                           "infra_error_reason",
                           "preemptions",
                           "attempts",
+                          "annotations",
                           "log_path"
                         ],
                         "additionalProperties": false
