@@ -8,6 +8,7 @@ import { LAG_WARN_MS, LOG_LAG_WARN_MS, OUTBOUND_SLOW_MS, runtimeHealth } from ".
 import { processDrain } from "../scheduler/drain";
 import {
   providerDaytonaCpuLimitSetting,
+  providerDaytonaCreateConcurrencySetting,
   providerDaytonaMaxLiveSetting,
   schedulerGlobalCapSetting,
   schedulerOrgCapSetting,
@@ -1030,6 +1031,7 @@ export function checkLimitLocks(i: DoctorInputs): DoctorCheck {
     schedulerOrgCapSetting,
     providerDaytonaMaxLiveSetting,
     providerDaytonaCpuLimitSetting,
+    providerDaytonaCreateConcurrencySetting,
   ]) {
     try {
       const e = envValue(def, i.env);

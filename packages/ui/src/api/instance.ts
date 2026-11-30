@@ -79,7 +79,7 @@ export type ProviderInfo = {
   configSource: "env" | "toml" | "file";
   locked: boolean;
   limits: {
-    name: "max_live" | "cpu_limit";
+    name: "max_live" | "cpu_limit" | "create_concurrency";
     settingKey: string;
     value: number;
     source: string;
@@ -239,7 +239,7 @@ export function createInstanceApi(options: InstanceApiOptions): InstanceApi {
           config_source: ProviderInfo["configSource"];
           locked: boolean;
           limits: {
-            name: "max_live" | "cpu_limit";
+            name: "max_live" | "cpu_limit" | "create_concurrency";
             setting_key: string;
             value: number;
             source: string;

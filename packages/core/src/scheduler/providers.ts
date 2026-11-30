@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import {
   DaytonaProvider,
   HARD_MAX_LIVE,
+  MAX_CREATE_CONCURRENCY,
   type OwnerCiPreflight,
   parseFleetName,
 } from "@turntable/provider-daytona";
@@ -69,7 +70,11 @@ export function createProvider(
     hosted?: boolean;
     pins?: readonly PluginPin[];
     /** Limits read at each sandbox create (#661); the Daytona provider uses them. */
-    limits?: () => { maxLive?: number | undefined; cpuLimit?: number | undefined };
+    limits?: () => {
+      maxLive?: number | undefined;
+      cpuLimit?: number | undefined;
+      createConcurrency?: number | undefined;
+    };
     /** Server log sink for the provider's own lines (Daytona create timing, retries, quota). */
     log?: (message: string) => void;
   } = {},
@@ -93,7 +98,11 @@ export function createProvider(
 function build(
   name: ProviderName,
   config: Record<string, unknown>,
-  limits?: () => { maxLive?: number | undefined; cpuLimit?: number | undefined },
+  limits?: () => {
+    maxLive?: number | undefined;
+    cpuLimit?: number | undefined;
+    createConcurrency?: number | undefined;
+  },
   log?: (message: string) => void,
 ): Provider {
   switch (name) {
@@ -121,6 +130,7 @@ const DAYTONA_KEYS = new Set([
   "apiKeyFile",
   "apiKeyEnv",
   "maxLive",
+  "createConcurrency",
   "snapshot",
   "target",
   "ttlSeconds",
@@ -238,7 +248,11 @@ function ownerCiPreflightOf(v: unknown): OwnerCiPreflight | false | undefined {
  */
 function createDaytona(
   config: Record<string, unknown>,
-  limits?: () => { maxLive?: number | undefined; cpuLimit?: number | undefined },
+  limits?: () => {
+    maxLive?: number | undefined;
+    cpuLimit?: number | undefined;
+    createConcurrency?: number | undefined;
+  },
   log?: (message: string) => void,
 ): Provider {
   const unknown = Object.keys(config).filter((k) => !DAYTONA_KEYS.has(k));
@@ -271,6 +285,7 @@ function createDaytona(
   const fleet = str(config, "fleet");
   if (fleet !== undefined) parseFleetName(fleet);
   const maxLive = int(config, "maxLive", 1, HARD_MAX_LIVE);
+  const createConcurrency = int(config, "createConcurrency", 1, MAX_CREATE_CONCURRENCY);
   const ttl = int(config, "ttlSeconds", 60, 1800);
   const wait = int(config, "capacityWaitSeconds", 1, 3600);
   const createTimeout = int(config, "createTimeoutSeconds", 10, 1800);
@@ -281,6 +296,7 @@ function createDaytona(
     ...(target ? { target } : {}),
     ...(fleet ? { fleet } : {}),
     ...(maxLive !== undefined ? { maxLive } : {}),
+    ...(createConcurrency !== undefined ? { createConcurrency } : {}),
     ...(wait !== undefined ? { capacityWaitMs: wait * 1000 } : {}),
     ...(createTimeout !== undefined ? { createTimeoutMs: createTimeout * 1000 } : {}),
     // The scheduler asks for job timeout plus slack, usually past 30 minutes: clamp instead of
