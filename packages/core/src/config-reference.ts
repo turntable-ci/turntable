@@ -1228,6 +1228,7 @@ export const NOT_CONFIGURATION: readonly string[] = [
   "TURNTABLE_LANE_CHILD", // set by the supervisor on the release lane child it starts, never by an operator
   "TURNTABLE_LANE_WAIT_FOR_PARENT", // set by the supervisor on an isolated lane child: wait for the parent's `go`
   "TURNTABLE_LANE_SOCKET_GROUP", // set by the supervisor on an isolated lane child: group-writable channel socket
+  "TURNTABLE_LANE_LAUNCHED", // set by the root launcher on the server it starts: the channel to the lane (socket and keys)
   "TURNTABLE_RELEASE_CHANNEL_KEY", // the inline form of the documented _KEY_FILE variable; the supervisor sets it for its child
   "TURNTABLE_RELEASE_CHANNEL_CONFIG_KEY", // the inline form of the documented _CONFIG_KEY_FILE variable
   "TURNTABLE_RELEASE_CHANNEL", // the prefix of the release channel variables

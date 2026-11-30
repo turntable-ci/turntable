@@ -1,7 +1,7 @@
 // `turntable db backup`: the instance operator's backup, on the host, against the data directory
 // (like `token` and `quotas`). Local access to the data dir is the trust root, so there is no
 // token. It writes the same file `db_backup` does and is audited in the system org's chain.
-import { join, resolve } from "node:path";
+import { resolveData } from "../release/lane-layout";
 import { parseArgs } from "node:util";
 import { systemOrgId } from "../audit/failures";
 import { VERSION } from "../version";
@@ -54,8 +54,7 @@ export async function dbCommand(args: string[]): Promise<number> {
     console.error(`turntable db backup: ${PG_BACKUP_MESSAGE}`);
     return 1;
   }
-  const dataDir = resolve(values["data-dir"]);
-  const dbPath = join(dataDir, "turntable.db");
+  const { dataDir, dbPath } = resolveData(values["data-dir"]);
   let result: BackupResult;
   try {
     const keep =

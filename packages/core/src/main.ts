@@ -167,12 +167,15 @@ import { VERSION, assertValidVersion } from "./version";
 import {
   LANE_UID_ENV,
   laneIsolationFor,
+  layoutPaths,
   provisionLaneLayout,
   resolveData,
   verifyLaneLayout,
   waitForParentGo,
+  withLaneUmask,
   type LaneLayout,
 } from "./release/lane-layout";
+import { readLaunched, RemoteLane, superviseServer } from "./release/launcher";
 
 const USAGE = `turntable ${VERSION}
 
@@ -935,8 +938,19 @@ async function serve(args: string[]): Promise<void> {
       `warning: the release lane shares this process's uid (${isolation.reason}); its isolation from the main process is off (set ${LANE_UID_ENV} and start as root to turn it on)`,
     );
   }
+  const launched = readLaunched(process.env);
   let layout: LaneLayout | undefined;
-  if (isolation?.on) {
+  let preparedLane: PreparedLane | undefined;
+  let laneSupervisor: LaneSupervisor | RemoteLane | undefined;
+  let laneClients: Pick<PreparedLane, "channel" | "config"> | undefined;
+  if (isolation?.on && launched) {
+    // The server half: the root launcher above this process holds the lane's variables and started
+    // the lane. This process was started without them, and only talks to the lane's channel.
+    layout = layoutPaths(volumeDir);
+    const remote = new RemoteLane(launched);
+    laneSupervisor = remote;
+    laneClients = remote;
+  } else if (isolation?.on) {
     layout = provisionLaneLayout(volumeDir, isolation.isolation, process.env);
     console.log(`[turntable] release lane: volume layout checked (${layout.root})`);
   }
@@ -964,19 +978,33 @@ async function serve(args: string[]): Promise<void> {
       config: values.config ? resolve(values.config) : undefined,
       ...(isolated ? { isolated } : {}),
     });
-  let preparedLane: PreparedLane | undefined;
-  let laneSupervisor: LaneSupervisor | undefined;
-  if (layout && isolation?.on) {
+  if (layout && isolation?.on && !launched) {
     // Still root: every release variable leaves this process's environment and goes to a child
-    // that starts under the lane's uid (it drops itself first) before this process drops.
+    // that starts under the lane's uid (it drops itself first). This process then becomes the
+    // launcher: it keeps them (root, out of the server's reach) and starts the server as its own
+    // child with none of them, so the server's boot environment block never held one.
     preparedLane = prepareLane({
       socket: layout.socket,
       drop: `${isolation.isolation.laneUid}:${isolation.isolation.gid}`,
       laneDir: layout.lane,
       artifactDir: layout.artifacts,
     });
-    laneSupervisor = makeSupervisor(preparedLane, true);
-    laneSupervisor.start();
+    const supervisor = makeSupervisor(preparedLane, true);
+    supervisor.start();
+    await superviseServer({
+      supervisor,
+      launched: {
+        socket: preparedLane.socket,
+        probeKey: preparedLane.probeKey,
+        configKey: preparedLane.configKey,
+      },
+      env: process.env,
+      argv: process.argv.slice(2),
+      onLost: (fn) => {
+        laneLost = fn;
+        if (earlyLaneLoss !== undefined) fn(earlyLaneLoss);
+      },
+    });
   }
   // Before anything is opened: as root, own the data dir and drop to an unprivileged user. The
   // layout was chowned above, entry by entry, so the drop only changes users.
@@ -992,7 +1020,7 @@ async function serve(args: string[]): Promise<void> {
     console.warn("warning: running as root (TURNTABLE_ALLOW_ROOT=1)");
   // Before anything else is read or loaded: every release variable leaves process.env here and is
   // handed to the child alone (supervisor.ts). Made after the drop so the socket directory is ours.
-  if (laneChild && !preparedLane) {
+  if (laneChild && !layout) {
     preparedLane = prepareLane();
     laneSupervisor = makeSupervisor(preparedLane, false);
   }
@@ -1045,7 +1073,9 @@ async function serve(args: string[]): Promise<void> {
       log: (m) => console.log(`[turntable] ${m}`),
     });
   }
-  const db = openDatabase(dbPath);
+  // With the lane under its own uid the lane writes this database too: its files are group-writable
+  // from the first byte (SQLite gives -wal and -shm the main file's mode), not after a restart.
+  const db = layout ? withLaneUmask(() => openDatabase(dbPath)) : openDatabase(dbPath);
   const dropReport = createDropReporter(db, {
     onError: (err) => console.error("[turntable] could not record a dropped log chunk:", err),
   });
@@ -1124,7 +1154,7 @@ async function serve(args: string[]): Promise<void> {
   // platform restarts the container and this process never keeps the lane's variables or root.
   // The stop path is wired at the end of boot, so a loss before then (a spawn that throws, a child
   // that exits while the server is still booting) is kept and replayed the moment it is wired.
-  if (layout) laneSupervisor?.openGate();
+  if (layout) (laneSupervisor as { openGate(): void } | undefined)?.openGate();
   else laneSupervisor?.start();
   // Test seam: lets a test land the child's exit inside the boot window (see tests/fixtures).
   const bootDelay = Number(process.env.TURNTABLE_TEST_BOOT_DELAY_MS ?? 0);
@@ -1461,7 +1491,8 @@ async function serve(args: string[]): Promise<void> {
   }
   if (sinks.length > 0) auditStops.push(startExporter(db, sinks));
   // The release lane's config channel (#541), when this process is set up for it.
-  const releaseConfig = preparedLane?.config ?? laneConfigClientFromEnv(process.env);
+  const releaseConfig =
+    (laneClients ?? preparedLane)?.config ?? laneConfigClientFromEnv(process.env);
   const webauthn = relyingPartyFromEnv(
     values["public-url"] ?? process.env.TURNTABLE_PUBLIC_URL?.trim(),
   );
@@ -1609,7 +1640,9 @@ async function serve(args: string[]): Promise<void> {
       ...(artifacts ? { artifacts } : {}),
       ...(jobOidc ? { jobOidc } : {}),
       ...(masterKeys ? { seeds: attemptSeeds(masterKeys.key) } : {}),
-      ...(preparedLane ? { laneChannel: preparedLane.channel } : {}),
+      ...((laneClients ?? preparedLane)
+        ? { laneChannel: (laneClients ?? preparedLane)!.channel }
+        : {}),
       dataDir,
     },
   );

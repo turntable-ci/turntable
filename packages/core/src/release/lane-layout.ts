@@ -24,7 +24,7 @@ import {
   readdirSync,
   renameSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { BACKUPS_DIR } from "../db/backup-names";
 import {
   chownData,
@@ -82,7 +82,15 @@ export type IsolationStatus =
  */
 export function laneIsolationFor(env: Env, uid: number | undefined): IsolationStatus {
   const raw = env[LANE_UID_ENV]?.trim();
-  if (uid !== 0) return { on: false, reason: "this process does not start as root" };
+  if (uid !== 0) {
+    // An operator who asked for isolation must not get one uid silently: fail closed.
+    if (raw) {
+      throw new Error(
+        `${LANE_UID_ENV} is set, but this process does not start as root, so the lane cannot run under its own uid. Start as root (on a container image, remove the fixed user) or unset ${LANE_UID_ENV} for the one-uid downgrade`,
+      );
+    }
+    return { on: false, reason: "this process does not start as root" };
+  }
   if (!raw) return { on: false, reason: `${LANE_UID_ENV} is not set` };
   if (!/^\d{1,10}$/.test(raw) || Number(raw) === 0) {
     throw new Error(`${LANE_UID_ENV} must be a whole number above 0, for example 65531`);
@@ -228,6 +236,26 @@ function withDir(path: string, fn: (fd: number, st: ReturnType<typeof fstatSync>
 }
 
 /**
+ * The first boot moves master.key and its audit state into `main/`. A key variable that still
+ * points into the volume root would then miss them, on every boot after, with the files already
+ * moved. Refused before anything moves, so the operator fixes the variable and starts again.
+ */
+function refuseKeyPathsInRoot(L: LaneLayout, env: Env): void {
+  for (const name of [
+    "TURNTABLE_MASTER_KEY_FILE",
+    "TURNTABLE_MASTER_KEY_PREVIOUS_FILE",
+    "TURNTABLE_MASTER_KEY_RETIRE_FILE",
+  ]) {
+    const v = env[name]?.trim();
+    if (v && dirname(resolve(v)) === L.root) {
+      throw new RootRefused(
+        `${name}=${v} is in the volume root, but the lane layout keeps it in ${L.main}: set it to ${join(L.main, basename(v))} and start again (nothing was moved); refusing to start`,
+      );
+    }
+  }
+}
+
+/**
  * Creates and checks the layout. Runs as root, before the drop, before anything is opened. Throws
  * `RootRefused` when the volume cannot be made to fit: a volume root that someone else owns beside
  * an existing layout, a link where a directory belongs, or anything unexpected in the data
@@ -242,6 +270,7 @@ export function provisionLaneLayout(
   const L = layoutPaths(root);
   const fchown = ops.fchown ?? fchownSync;
   const fchmod = ops.fchmod ?? fchmodSync;
+  refuseKeyPathsInRoot(L, env);
   mkdirSync(L.root, { recursive: true, mode: 0o755 });
   withDir(L.root, (fd, st) => {
     const layoutExists = existsSync(L.main) || existsSync(L.lane);
@@ -289,6 +318,19 @@ export function provisionLaneLayout(
     );
   }
   return L;
+}
+
+/**
+ * Runs `fn` with a umask that leaves the group's bits (the shared group), for the database the
+ * lane also writes: its files and their -wal/-shm start group-writable, not after the next boot.
+ */
+export function withLaneUmask<T>(fn: () => T): T {
+  const prior = process.umask(0o007);
+  try {
+    return fn();
+  } finally {
+    process.umask(prior);
+  }
 }
 
 /** An isolated lane's wait: `go` from the parent on standard input, or it ends. */

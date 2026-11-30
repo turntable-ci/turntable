@@ -13,6 +13,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { openDatabase } from "../src/db";
+import { dbCommand } from "../src/db/cli";
 import { FsArtifactStore } from "../src/artifacts/store";
 import {
   laneIsolationFor,
@@ -21,6 +23,7 @@ import {
   resolveData,
   verifyLaneLayout,
   type LaneIsolation,
+  withLaneUmask,
 } from "../src/release/lane-layout";
 import { prepareSupervisedLane } from "../src/release/supervisor";
 import { RootRefused } from "../src/privileges";
@@ -47,11 +50,14 @@ describe("laneIsolationFor", () => {
     expect(laneIsolationFor(env, 0)).toEqual({ on: true, isolation: iso });
   });
   test("the downgrade names its reason: no root, or no lane uid", () => {
-    const a = laneIsolationFor(env, 1000);
+    const a = laneIsolationFor({ TURNTABLE_DROP_PRIVILEGES: env.TURNTABLE_DROP_PRIVILEGES }, 1000);
     expect(a.on).toBe(false);
     expect(a.on === false && a.reason).toMatch(/does not start as root/);
     const b = laneIsolationFor({ TURNTABLE_DROP_PRIVILEGES: env.TURNTABLE_DROP_PRIVILEGES }, 0);
     expect(b.on === false && b.reason).toMatch(/TURNTABLE_LANE_UID is not set/);
+  });
+  test("an explicit lane uid without root refuses to start (fail closed), as on a fixed-user image", () => {
+    expect(() => laneIsolationFor(env, 65532)).toThrow(/does not start as root/);
   });
   test("a lane uid equal to the main uid, or without a drop spec, is refused", () => {
     expect(() => laneIsolationFor({ ...env, TURNTABLE_LANE_UID: String(MAIN) }, 0)).toThrow(
@@ -107,6 +113,87 @@ describe("prepareSupervisedLane on the isolated layout", () => {
         isolated,
       }),
     ).toThrow(/must be/);
+  });
+});
+
+describe("a key file in the volume root (the hosted path)", () => {
+  test("refused before anything moves; the volume is left as it was", () => {
+    writeFileSync(join(tmp, "turntable.db"), "db");
+    writeFileSync(join(tmp, "master.key"), "key");
+    mkdirSync(join(tmp, "master.key.audit-state"));
+    for (const name of ["TURNTABLE_MASTER_KEY_FILE", "TURNTABLE_MASTER_KEY_PREVIOUS_FILE"]) {
+      expect(() => provisionLaneLayout(tmp, iso, { [name]: join(tmp, "master.key") })).toThrow(
+        /set it to .*main\/master\.key/,
+      );
+    }
+    expect(existsSync(join(tmp, "master.key"))).toBe(true);
+    expect(existsSync(join(tmp, "master.key.audit-state"))).toBe(true);
+    expect(existsSync(join(tmp, "turntable.db"))).toBe(true);
+    expect(existsSync(join(tmp, "main"))).toBe(false);
+  });
+});
+
+describe("the database the lane also writes", () => {
+  test("withLaneUmask: a file made inside is group-writable under a 022 umask, and the umask comes back", () => {
+    const prior = process.umask(0o022);
+    try {
+      const f = join(tmp, "made.db");
+      withLaneUmask(() => writeFileSync(f, "x"));
+      expect(mode(f)).toBe("660");
+      expect(process.umask()).toBe(0o022);
+    } finally {
+      process.umask(prior);
+    }
+  });
+});
+
+describe("CLI commands find the volume layout", () => {
+  test("db backup on a laid-out volume uses main/db and main/backups, not the root", async () => {
+    mkdirSync(join(tmp, "main", "db"), { recursive: true });
+    openDatabase(join(tmp, "main", "db", "turntable.db")).close();
+    const log = console.log;
+    console.log = () => {};
+    try {
+      expect(await dbCommand(["backup", "--data-dir", tmp])).toBe(0);
+    } finally {
+      console.log = log;
+    }
+    expect(existsSync(join(tmp, "main", "backups"))).toBe(true);
+    expect(existsSync(join(tmp, "backups"))).toBe(false);
+    expect(existsSync(join(tmp, "turntable.db"))).toBe(false);
+  });
+});
+
+describe("the launcher keeps the release variables; the server never held them", () => {
+  test("the server's boot environment block has no release variable, and it opens the gate", async () => {
+    const secret = `v${crypto.randomUUID()}`;
+    const p = Bun.spawn(
+      [process.execPath, join(import.meta.dir, "fixtures/lane-launcher.ts"), secret],
+      {
+        stdout: "pipe",
+        stderr: "pipe",
+        env: {
+          PATH: process.env.PATH ?? "/usr/bin",
+          TURNTABLE_RELEASE_GITHUB_TOKEN: secret,
+          TURNTABLE_RELEASE_MASTER_KEY: secret,
+        },
+      },
+    );
+    const [out, err] = await Promise.all([
+      new Response(p.stdout).text(),
+      new Response(p.stderr).text(),
+    ]);
+    expect(await p.exited).toBe(0);
+    const lines = out
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    const server = lines.find((l) => l.server)?.server;
+    if (!server) throw new Error(`no server output: ${out} ${err}`);
+    expect(server.releaseNames).toEqual([]);
+    expect(server.leaksValue).toBe(false);
+    expect(server.launched.socket).toBe("/tmp/x.sock");
+    expect(lines.find((l) => l.launcher)?.launcher.gate).toBe(true);
   });
 });
 
@@ -275,7 +362,7 @@ describe.skipIf(!isRoot)("the volume layout (needs root: real chown)", () => {
     }
   });
 
-  test("the parent starts the child under the lane uid, then drops; it keeps no root and no release variable", async () => {
+  test("the boot order: the child starts under the lane uid, then the parent drops", async () => {
     const env: Record<string, string> = {
       PATH: process.env.PATH ?? "/usr/bin",
       TURNTABLE_DROP_PRIVILEGES: `${MAIN}:${GID}`,

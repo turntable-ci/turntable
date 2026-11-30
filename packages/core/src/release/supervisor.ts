@@ -94,6 +94,8 @@ export interface PreparedLane {
   readonly config: LaneConfigClient;
   /** The key the health probe uses (the worker's request key). */
   readonly probeKey: string;
+  /** The key of the lane's config channel (the server half of an isolated lane needs it too). */
+  readonly configKey: string;
   /** Removes the socket directory. */
   cleanup(): void;
 }
@@ -238,6 +240,7 @@ export function prepareSupervisedLane(o: {
     childEnv,
     socket,
     probeKey: requestKey,
+    configKey,
     channel: createChannelClient({ target, key: requestKey }),
     config: createLaneConfigClient({ target, key: configKey }),
     cleanup: () => {

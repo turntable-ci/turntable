@@ -69,7 +69,10 @@ export async function auditCommand(args: string[]): Promise<number> {
     const store = masterKey ? new SecretStore(db, masterKey) : undefined;
     const anchor = masterKey
       ? new AuditAnchor(
-          auditStateDir(keyFile ? { file: keyFile } : undefined, resolve(values["data-dir"])),
+          auditStateDir(
+            keyFile ? { file: keyFile } : undefined,
+            resolveData(values["data-dir"]).dataDir,
+          ),
           masterKey,
         )
       : undefined;
