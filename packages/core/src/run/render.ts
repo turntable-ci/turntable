@@ -40,12 +40,15 @@ const LOG_COMMANDS = new Set(["group", "endgroup", "error", "warning", "notice"]
 
 /**
  * A `::group::`, `::endgroup::`, `::error::`, `::warning::` or `::notice::` line is kept in the log
- * as the step printed it (act's `raw` field when it has one, with its file and line properties).
- * Other commands (set-output, add-mask, ...) are plumbing and stay out.
+ * as the step printed it, taken from act's masked `msg` (act's leading whitespace and emoji are
+ * dropped, the text from the first `::` stays). act's `raw` and `arg` fields are never used: act
+ * masks only `msg`, so those carry `::add-mask::` values in the clear. Other commands (set-output,
+ * add-mask, ...) are plumbing and stay out.
  */
 function renderCommand(e: Extract<ActEvent, { type: "command" }>): string {
   if (!LOG_COMMANDS.has(e.command)) return "";
-  const raw = e.raw?.trim();
-  if (raw?.startsWith("::")) return `${raw}\n`;
-  return e.command === "endgroup" ? "::endgroup::\n" : `::${e.command}::${e.arg ?? ""}\n`;
+  const at = e.msg?.indexOf("::") ?? -1;
+  if (e.msg === undefined || at < 0) return "";
+  const text = e.msg.slice(at).trimEnd();
+  return text.startsWith(`::${e.command}`) ? `${text}\n` : "";
 }

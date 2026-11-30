@@ -11,12 +11,29 @@ test("::group::, lines, ::endgroup:: and ::error:: stay in the rendered (stored)
     line({ command: "group", arg: "A", raw: "::group::A\n", msg: "  ❓  ::group::A\n" }) +
     line({ raw_output: true, msg: "inside\n" }) +
     line({ command: "endgroup", raw: "::endgroup::\n", msg: "  ❓  ::endgroup::\n" }) +
-    line({ command: "error", arg: "boom", raw: "::error::boom\n" }) +
-    line({ command: "warning", arg: "careful" }) +
-    line({ command: "set-output", arg: "x=1", name: "x" }) +
-    line({ command: "add-mask", arg: "hunter2" });
+    line({ command: "error", arg: "boom", raw: "::error::boom\n", msg: "  ❗  ::error::boom\n" }) +
+    line({ command: "warning", arg: "careful", msg: "  ❓  ::warning::careful\n" }) +
+    line({ command: "set-output", arg: "x=1", name: "x", msg: "  ❓  ::set-output::x=1" }) +
+    line({ command: "add-mask", arg: "hunter2", msg: "  ❓  ::add-mask::***" });
   const text = createActParser().push(act).map(renderEvent).join("");
   expect(text).toBe("::group::A\ninside\n::endgroup::\n::error::boom\n::warning::careful\n");
+});
+
+test("an ::add-mask:: value in act's unmasked raw and arg never reaches the stored log or annotations", () => {
+  const secret = ["runtime", "minted", String(42)].join("-");
+  const act =
+    line({ command: "add-mask", arg: secret, msg: "  ❓  ::add-mask::***" }) +
+    line({
+      command: "error",
+      arg: `auth failed for ${secret}`,
+      raw: `::error::auth failed for ${secret}\n`,
+      msg: "  ❗  ::error::auth failed for ***\n",
+    }) +
+    line({ command: "warning", arg: secret, raw: `::warning::${secret}` });
+  const text = createActParser().push(act).map(renderEvent).join("");
+  expect(text).toBe("::error::auth failed for ***\n");
+  expect(text).not.toContain(secret);
+  expect(JSON.stringify(parseAnnotations(text))).not.toContain(secret);
 });
 
 test("annotations parse file, line, title, escapes and levels", () => {

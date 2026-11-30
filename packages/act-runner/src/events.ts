@@ -39,7 +39,8 @@ export type ActEvent =
       stepKey: string;
       command: string;
       arg?: string;
-      raw?: string;
+      /** act's masked message (the only command field act masks). */
+      msg?: string;
       time: string;
     }
   | { type: "error"; jobId: string; message: string; time: string }
@@ -61,7 +62,6 @@ interface Raw {
   raw_output?: boolean;
   command?: string;
   arg?: string;
-  raw?: string;
   time?: string;
 }
 
@@ -132,7 +132,7 @@ export function createActParser(): ActParser {
     if (r.command !== undefined) {
       const ev: ActEvent = { type: "command", jobId, stepKey, command: r.command, time };
       if (r.arg !== undefined) ev.arg = r.arg;
-      if (typeof r.raw === "string") ev.raw = r.raw;
+      if (typeof r.msg === "string") ev.msg = r.msg;
       out.push(ev);
       return out;
     }
