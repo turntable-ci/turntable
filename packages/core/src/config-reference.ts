@@ -940,6 +940,13 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
       "The base URL jobs reach the control-plane cache at, no trailing slash. Setting it turns the cache on. See [Job cache](/cache).",
   },
   {
+    name: "TURNTABLE_CACHE_V2",
+    area: "Job cache",
+    default: "off",
+    description:
+      "Set to `1` to serve the actions/cache v2 (twirp) protocol next to v1 and give jobs `ACTIONS_CACHE_SERVICE_V2`, `ACTIONS_RESULTS_URL` and `ACTIONS_RUNTIME_TOKEN`. Needs `TURNTABLE_CACHE_URL`. See [Job cache](/cache#the-protocol).",
+  },
+  {
     name: "TURNTABLE_CACHE_DIR",
     area: "Job cache",
     default: "`<data-dir>/cache`",

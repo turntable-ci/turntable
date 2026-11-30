@@ -1834,6 +1834,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
             ? rebuildArgv({
                 ...plan,
                 ...(jobCache ? { cacheUrl: jobCache.url } : {}),
+                ...(jobCache?.v2 ? { cacheV2: jobCache.v2 } : {}),
                 ...(jobArtifacts
                   ? {
                       artifacts: { resultsUrl: jobArtifacts.resultsUrl, token: jobArtifacts.token },

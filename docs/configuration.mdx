@@ -361,6 +361,7 @@ Every environment variable Turntable reads, grouped by area. A variable that sta
 | Variable | Flag | Default | Description |
 | --- | --- | --- | --- |
 | `TURNTABLE_CACHE_URL` |  |  | The base URL jobs reach the control-plane cache at, no trailing slash. Setting it turns the cache on. See [Job cache](/cache). |
+| `TURNTABLE_CACHE_V2` |  | off | Set to `1` to serve the actions/cache v2 (twirp) protocol next to v1 and give jobs `ACTIONS_CACHE_SERVICE_V2`, `ACTIONS_RESULTS_URL` and `ACTIONS_RUNTIME_TOKEN`. Needs `TURNTABLE_CACHE_URL`. See [Job cache](/cache#the-protocol). |
 | `TURNTABLE_CACHE_DIR` |  | `<data-dir>/cache` | Absolute directory for cache blobs, created 0700. Put it on a separate volume or ephemeral disk that is not backed up: the cache is disposable and a lost blob is a miss. A path inside the server's working directory, a workspace or the sandbox mount is refused at boot. See [Job cache](/cache#where-blobs-live). |
 | `TURNTABLE_CACHE_QUOTA_GIB` |  | 10 | GiB an org may hold in the cache in total, split between trust classes. Applied at boot and every 5 minutes, so lowering it evicts down to the new limit without waiting for an upload. Size it times the number of orgs against the disk and backup limits. |
 | `TURNTABLE_CACHE_MAX_ENTRY_GIB` |  | 2 | GiB of the largest single cache entry. |

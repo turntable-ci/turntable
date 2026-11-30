@@ -57,6 +57,18 @@ export class CacheGrants {
     return g;
   }
 
+  /** The live grant of an attempt, or undefined: how a v2 request that carries another token finds it. */
+  forAttempt(attemptId: string): CacheGrant | undefined {
+    const h = this.#byAttempt.get(attemptId);
+    const g = h ? this.#byHash.get(h) : undefined;
+    if (!g) return undefined;
+    if (g.expiresAt <= this.#now()) {
+      this.revoke(attemptId);
+      return undefined;
+    }
+    return g;
+  }
+
   /** Records the base the attempt's archives are resolved from. No-op for an unknown attempt. */
   setWorkspace(attemptId: string, workspace: string): void {
     const h = this.#byAttempt.get(attemptId);
