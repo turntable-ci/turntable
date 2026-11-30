@@ -1,7 +1,7 @@
 // MCP OAuth (#795): registered clients, authorization codes and grants. Like the other repo
 // modules this is part of the only code that names tenant tables. Secrets (codes, refresh
 // tokens, access tokens) arrive here as hashes: nothing in this file can read one back.
-import { and, count, eq, gt, isNull, lt } from "drizzle-orm";
+import { and, count, eq, gt, inArray, isNull, lt } from "drizzle-orm";
 import type { Db } from "..";
 import * as s from "../schema";
 import type { AgentRole } from "../schema";
@@ -183,6 +183,7 @@ export function exchangeOauthCode(
       createdAt: input.now,
       expiresAt: input.grantExpiresAt,
     });
+    await h.orm.insert(s.oauthGrantTokens).values({ tokenId, grantId, orgId: code.orgId });
     return { ok: true, grantId };
   });
 }
@@ -200,7 +201,13 @@ async function revokeGrantRows(
       ? eq(s.oauthGrants.codeId, by.codeId)
       : "grantId" in by
         ? eq(s.oauthGrants.id, by.grantId)
-        : eq(s.oauthGrants.tokenId, by.tokenId);
+        : inArray(
+            s.oauthGrants.id,
+            h.orm
+              .select({ id: s.oauthGrantTokens.grantId })
+              .from(s.oauthGrantTokens)
+              .where(eq(s.oauthGrantTokens.tokenId, by.tokenId)),
+          );
   const grants = await h.orm
     .update(s.oauthGrants)
     .set({ revokedAt: now })
@@ -228,8 +235,8 @@ export type RefreshResult =
 /**
  * Rotates a refresh token. The presented hash must be the grant's CURRENT one and the grant live
  * and unexpired, and its access token must not have been revoked (revoking the token in the UI
- * ends the grant). The new access token replaces the old, which is revoked. Presenting the
- * PREVIOUS refresh token again is a replay: the whole grant is revoked.
+ * ends the grant). The new access token replaces the old, which is revoked. Presenting ANY
+ * spent refresh token again is a replay: the whole grant is revoked.
  */
 export function rotateOauthRefresh(
   db: Db,
@@ -246,14 +253,20 @@ export function rotateOauthRefresh(
   },
 ): Promise<RefreshResult> {
   return txRun(db, async (h) => {
-    const [byPrev] = await h.orm
-      .select()
-      .from(s.oauthGrants)
-      .where(eq(s.oauthGrants.prevRefreshHash, input.refreshHash))
+    // Any spent refresh token of any generation is a replay: the whole grant ends.
+    const [spent] = await h.orm
+      .select({ grantId: s.oauthSpentRefresh.grantId })
+      .from(s.oauthSpentRefresh)
+      .where(eq(s.oauthSpentRefresh.hash, input.refreshHash))
       .limit(1);
-    if (byPrev) {
-      if (byPrev.clientId === input.clientId) {
-        await revokeGrantRows(h, { grantId: byPrev.id }, input.now);
+    if (spent) {
+      const [owner] = await h.orm
+        .select({ clientId: s.oauthGrants.clientId })
+        .from(s.oauthGrants)
+        .where(eq(s.oauthGrants.id, spent.grantId))
+        .limit(1);
+      if (owner?.clientId === input.clientId) {
+        await revokeGrantRows(h, { grantId: spent.grantId }, input.now);
       }
       return { ok: false, reason: "invalid_grant" };
     }
@@ -287,11 +300,15 @@ export function rotateOauthRefresh(
     }
     const claimed = await h.orm
       .update(s.oauthGrants)
-      .set({ prevRefreshHash: input.refreshHash, refreshHash: input.newRefreshHash })
+      .set({ refreshHash: input.newRefreshHash })
       .where(and(eq(s.oauthGrants.id, g.id), eq(s.oauthGrants.refreshHash, input.refreshHash)))
       .returning({ id: s.oauthGrants.id });
     if (claimed.length !== 1) return { ok: false, reason: "invalid_grant" };
+    await h.orm
+      .insert(s.oauthSpentRefresh)
+      .values({ hash: input.refreshHash, grantId: g.id, orgId: g.orgId });
     const tokenId = ulid();
+    await h.orm.insert(s.oauthGrantTokens).values({ tokenId, grantId: g.id, orgId: g.orgId });
     await h.orm.insert(s.apiTokens).values({
       id: tokenId,
       orgId: g.orgId,

@@ -579,6 +579,47 @@ describe.each(dialects)("MCP OAuth (%s)", (_name, open) => {
     expect((await h.refresh(g.clientId, t2.refresh_token!)).status).toBe(400);
   });
 
+  test("refresh replay of a token two rotations back ends the grant and the newest token", async () => {
+    const h = await harness();
+    const p = await h.person("admin");
+    const g = await h.getCode(p);
+    const t1 = (await (await h.exchange(g)).json()) as Record<string, string>;
+    const t2 = (await (await h.refresh(g.clientId, t1.refresh_token!)).json()) as Record<
+      string,
+      string
+    >;
+    const t3 = (await (await h.refresh(g.clientId, t2.refresh_token!)).json()) as Record<
+      string,
+      string
+    >;
+    expect(await h.usable(t3.access_token!)).toBe(true);
+    expect((await h.refresh(g.clientId, t1.refresh_token!)).status).toBe(400);
+    expect(await h.usable(t3.access_token!)).toBe(false);
+    expect((await h.refresh(g.clientId, t3.refresh_token!)).status).toBe(400);
+  });
+
+  test("revoking a stale access token in the UI still ends the grant after a refresh", async () => {
+    const h = await harness();
+    const admin = await h.person("admin");
+    const g = await h.getCode(admin);
+    const t1 = (await (await h.exchange(g)).json()) as Record<string, string>;
+    const who1 = await authenticate(h.env, { kind: "bearer", token: t1.access_token! });
+    const t2 = (await (await h.refresh(g.clientId, t1.refresh_token!)).json()) as Record<
+      string,
+      string
+    >;
+    expect(await h.usable(t2.access_token!)).toBe(true);
+    const done = await dispatch(
+      h.env,
+      { kind: "session", cookie: admin.cookie },
+      "revoke_api_token",
+      { token_id: who1.id, reason: "ui revoke" },
+    );
+    expect(done.ok).toBe(true);
+    expect(await h.usable(t2.access_token!)).toBe(false);
+    expect((await h.refresh(g.clientId, t2.refresh_token!)).status).toBe(400);
+  });
+
   test("the grant ends at its absolute limit, and a refresh never extends it", async () => {
     const h = await harness();
     const p = await h.person("admin");

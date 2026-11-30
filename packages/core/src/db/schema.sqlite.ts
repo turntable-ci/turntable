@@ -1922,11 +1922,10 @@ export const oauthGrants = sqliteTable(
     role: text("role").notNull(),
     /** The authorization code this grant came from: replaying the code revokes the grant. */
     codeId: text("code_id").notNull(),
-    /** The live access token's `api_tokens.id`. Revoking that token ends the grant. */
+    /** The live access token's `api_tokens.id`. Every token it ever issued is in `oauth_grant_tokens`. */
     tokenId: text("token_id").notNull(),
-    /** sha256 hex of the current refresh token, and of the one it replaced (replay detection). */
+    /** sha256 hex of the current refresh token. Spent ones live in `oauth_spent_refresh`. */
     refreshHash: text("refresh_hash").notNull(),
-    prevRefreshHash: text("prev_refresh_hash"),
     createdAt: createdAt(),
     /** The absolute end of the grant: a refresh never extends it. */
     expiresAt: integer("expires_at", { mode: "number" }).notNull(),
@@ -1938,6 +1937,36 @@ export const oauthGrants = sqliteTable(
     index("oauth_grants_org_idx").on(t.orgId),
     check("oauth_grants_role_check", inList("role", AGENT_ROLES)),
   ],
+);
+
+/** Every access token a grant has issued, so revoking any of them (even a stale one) ends the grant. */
+export const oauthGrantTokens = sqliteTable(
+  "oauth_grant_tokens",
+  {
+    tokenId: text("token_id").primaryKey(),
+    grantId: text("grant_id")
+      .notNull()
+      .references(() => oauthGrants.id),
+    orgId: text("org_id")
+      .notNull()
+      .references(() => orgs.id),
+  },
+  (t) => [index("oauth_grant_tokens_grant_idx").on(t.grantId)],
+);
+
+/** Every refresh token a grant has spent. Presenting one again is a replay: the grant is revoked. */
+export const oauthSpentRefresh = sqliteTable(
+  "oauth_spent_refresh",
+  {
+    hash: text("hash").primaryKey(),
+    grantId: text("grant_id")
+      .notNull()
+      .references(() => oauthGrants.id),
+    orgId: text("org_id")
+      .notNull()
+      .references(() => orgs.id),
+  },
+  (t) => [index("oauth_spent_refresh_grant_idx").on(t.grantId)],
 );
 
 // ---- job result cache (#870) ----
