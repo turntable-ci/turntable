@@ -230,7 +230,124 @@ test("a live branch with an unsupported name is never cancelled", async () => {
 
 test("the hourly cap is checked before any per-branch forge call", async () => {
   const gh = world();
+  await poll(gh, config({ maxRunsPerHour: 1, pushBranches: [] })); // main takes the one slot
+  gh.state.calls.length = 0;
   const res = await poll(gh, config({ maxRunsPerHour: 1 }));
+  expect(res.created).toHaveLength(0);
   expect(res.refused.some((r) => r.reason === "hourly run cap reached")).toBe(true);
   expect(gh.state.calls.some((c) => /\/branches\/queue/.test(c.path))).toBe(false);
+});
+
+test("cap 1, unchanged main head and a new queue branch: the queue run is created", async () => {
+  const gh = world();
+  const at = (now: number) =>
+    pollRepo(
+      {
+        db,
+        github: new GithubClient({ baseUrl: "https://api.github.test", fetch: gh.fetch }),
+        provider: "docker",
+        now: () => now,
+      },
+      config({ maxRunsPerHour: 1, pushBranches: [] }),
+    );
+  await at(1_800_000_000_000); // main ran, then an hour passes
+  const res = await pollRepo(
+    {
+      db,
+      github: new GithubClient({ baseUrl: "https://api.github.test", fetch: gh.fetch }),
+      provider: "docker",
+      now: () => 1_800_000_000_000 + 2 * 3_600_000,
+    },
+    config({ maxRunsPerHour: 1 }),
+  );
+  expect(res.created).toHaveLength(1);
+  const runs = await listRuns(db, scope);
+  expect(runs.some((r) => r.ref === "refs/heads/queue/7")).toBe(true);
+});
+
+test("20 protected branches sorting first do not starve a later one; forge calls stay bounded", async () => {
+  const gh = world();
+  gh.state.branches.delete("queue/7");
+  for (let i = 0; i < 30; i++) {
+    const n = `queue/a${String(i).padStart(2, "0")}`;
+    gh.state.branches.set(n, SHA("c"));
+    gh.state.protectedBranches.add(n);
+  }
+  gh.state.branches.set("queue/zz-real", SHA("e"));
+  const verdicts = new Map<string, number>(); // kept by the long-lived poller between polls
+  const again = () =>
+    pollRepo(
+      {
+        db,
+        github: new GithubClient({ baseUrl: "https://api.github.test", fetch: gh.fetch }),
+        provider: "docker",
+        now: () => 1_800_000_000_000,
+        protectedVerdicts: verdicts,
+      },
+      config(),
+    );
+  const res = await again();
+  const runs = await listRuns(db, scope);
+  expect(runs.some((r) => r.ref === "refs/heads/queue/zz-real")).toBe(true);
+  expect(res.refused.filter((r) => r.reason.includes("protected")).length).toBe(30);
+  const forge = gh.state.calls.filter((c) => /\/branches\/queue|\/commits\//.test(c.path));
+  expect(forge.length).toBeLessThanOrEqual(40);
+  // The verdicts are kept: a second poll asks the forge about none of the protected branches.
+  gh.state.calls.length = 0;
+  await again();
+  expect(gh.state.calls.some((c) => /\/branches\/queue\/a/.test(c.path))).toBe(false);
+});
+
+test("cancelDeletedBranchRuns never cancels an unsupported-name branch absent from the listing", async () => {
+  const gh = world();
+  const odd = "queue/we ird";
+  const seeded = await createRun(db, scope, {
+    workflowPath: ".github/workflows/ci.yml",
+    event: "push",
+    ref: `refs/heads/${odd}`,
+    sha: SHA("f"),
+    repo: "acme/web",
+    headBranch: odd,
+  });
+  const job = (await createJob(db, scope, { runId: seeded.id, jobKey: "build", name: "build" }))!;
+  await createAttempt(db, scope, { jobId: job.id, provider: "docker" });
+  // Not in the forge listing at all.
+  const res = await poll(gh);
+  expect((await listRuns(db, scope)).find((r) => r.id === seeded.id)!.status).toBe("queued");
+  expect(res.refused.some((r) => r.what === `cancel ${odd}`)).toBe(true);
+  expect(gh.state.calls.some((c) => c.path.includes("/git/ref/heads/queue/we"))).toBe(false);
+});
+
+test("running attempts cancelled before a rate limit still reach onSuperseded", async () => {
+  const gh = world();
+  gh.state.branches.set("queue/8", SHA("e"));
+  await poll(gh);
+  const runs = await listRuns(db, scope);
+  const r7 = runs.find((r) => r.ref === "refs/heads/queue/7")!;
+  const r8 = runs.find((r) => r.ref === "refs/heads/queue/8")!;
+  const attemptId = await startRunning(r7.id);
+  gh.state.branches.delete("queue/7");
+  gh.state.branches.delete("queue/8");
+  const limited: typeof fetch = ((input: unknown, init?: unknown) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (url.includes("/git/ref/heads/queue/8"))
+      return Promise.resolve(new Response("slow down", { status: 429 }));
+    return gh.fetch(input as never, init as never);
+  }) as never;
+  const seen: unknown[] = [];
+  await expect(
+    pollRepo(
+      {
+        db,
+        github: new GithubClient({ baseUrl: "https://api.github.test", fetch: limited as never }),
+        provider: "docker",
+        now: () => 1_800_000_000_000,
+        onSuperseded: (r) => seen.push(...r),
+      },
+      config(),
+    ),
+  ).rejects.toThrow(/rate limit/i);
+  expect(seen).toEqual([{ attemptId, sandboxId: "sbx-1", provider: "docker" }]);
+  expect((await listRuns(db, scope)).find((r) => r.id === r7.id)!.status).toBe("cancelled");
+  expect((await listRuns(db, scope)).find((r) => r.id === r8.id)!.status).toBe("queued");
 });
