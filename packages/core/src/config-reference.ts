@@ -380,6 +380,12 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
       "Set to `1` to run the release lane as this server's supervised child process (`serve --roles release`, started once and never respawned: if it is lost the server exits non-zero and the platform restarts the container): one container, two processes. Every `TURNTABLE_RELEASE_*` variable is removed from the server's own environment and goes to the child alone; the channel between them is a unix socket in a 0700 directory under keys made at boot. Not with `TURNTABLE_PUBLISH_CHANNEL_*` or the lane's `TURNTABLE_RELEASE_CHANNEL_*` (the supervisor makes the channel). On Postgres the child also needs `TURNTABLE_RELEASE_DATABASE_URL`. See the release lane page.",
   },
   {
+    name: "TURNTABLE_LANE_UID",
+    area: "Release lane",
+    description:
+      "With `TURNTABLE_LANE_SUPERVISED`, root at start and `TURNTABLE_DROP_PRIVILEGES=<uid>:<gid>`: the uid the lane child runs as, different from the server's. Boot creates the volume layout (root-owned volume root, sibling `main/`, `lane/` and `run/` directories), starts the child as this uid, then drops itself. The data directory argument is then the volume root. Without root or without this variable the lane shares the server's uid (a documented downgrade) and `turntable doctor` warns. See the release lane page.",
+  },
+  {
     name: "TURNTABLE_LANE_STARTUP_TIMEOUT_SECONDS",
     area: "Release lane",
     default: "60",
@@ -1220,11 +1226,14 @@ export const NOT_CONFIGURATION: readonly string[] = [
   "TURNTABLE_RELEASE", // the prefix of the release lane variables
   "TURNTABLE_CHECKOUT", // the prefix of the checkout variables
   "TURNTABLE_LANE_CHILD", // set by the supervisor on the release lane child it starts, never by an operator
+  "TURNTABLE_LANE_WAIT_FOR_PARENT", // set by the supervisor on an isolated lane child: wait for the parent's `go`
+  "TURNTABLE_LANE_SOCKET_GROUP", // set by the supervisor on an isolated lane child: group-writable channel socket
   "TURNTABLE_RELEASE_CHANNEL_KEY", // the inline form of the documented _KEY_FILE variable; the supervisor sets it for its child
   "TURNTABLE_RELEASE_CHANNEL_CONFIG_KEY", // the inline form of the documented _CONFIG_KEY_FILE variable
   "TURNTABLE_RELEASE_CHANNEL", // the prefix of the release channel variables
   "TURNTABLE_PUBLISH_CHANNEL", // the prefix of the publish channel variables
   "TURNTABLE_CI", // an example project var name in the `policy set --var` help text
+  "TURNTABLE_TEST_BOOT_DELAY_MS", // the test harness: sleep after the lane starts, so a test can land its exit in the boot window
   "TURNTABLE_TEST_DB", // the test harness: run the suites against Postgres
   "TURNTABLE_TEST_PGLITE_ISOLATED", // the test harness
 ];

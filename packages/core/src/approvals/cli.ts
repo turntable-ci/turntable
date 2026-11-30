@@ -2,7 +2,6 @@
 // come from here (nobody is enrolled to approve an enrolment yet), and policy is set here. Key
 // creation and signing run on the approver's own machine and never touch the server.
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { openDatabase } from "../db";
 import {
@@ -28,6 +27,7 @@ import { generateEd25519, signEd25519 } from "./keys";
 import { approveReleaseRemote, releaseSignPreview } from "./release-cli";
 import { parseBaseUrl } from "../channel/api";
 import { readTokenFile } from "../mcp/stdio";
+import { resolveData } from "../release/lane-layout";
 
 export const APPROVALS_USAGE = `Usage:
   turntable approvals keygen --out <private-key-file>
@@ -198,7 +198,7 @@ export async function approvalsCommand(args: string[]): Promise<number> {
 
   if (!values.org || !["bootstrap", "policy", "key-policy", "list", "revoke"].includes(sub ?? ""))
     return usage();
-  const db = openDatabase(join(resolve(values["data-dir"]), "turntable.db"));
+  const db = openDatabase(resolveData(values["data-dir"]).dbPath);
   try {
     const org = await getOrgBySlug(db, values.org);
     if (!org) {

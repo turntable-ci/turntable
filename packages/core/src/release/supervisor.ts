@@ -10,12 +10,13 @@
 //  - The parent reaches the child only over a unix socket in a 0700 directory, under channel keys
 //    it made for this boot: they never touch disk. The parent holds no signer and no master key.
 //
-// What this does not do: the child runs as the parent's user. See the design doc for what that
-// leaves (same-user code can read /proc/<pid>/environ), and docs/release-lane.mdx.
+// With TURNTABLE_LANE_UID the child runs under its own uid (lane-layout.ts): it is started while the
+// parent is still root, drops itself, and waits for `go` on its stdin. Without it the child runs as
+// the parent's user (same-user code can read /proc/<pid>/environ): see docs/release-lane.mdx.
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { controlPost } from "@turntable/net";
 import {
   RELEASE_CHANNEL_CONFIG_KEY_ENV,
@@ -30,6 +31,14 @@ import type { ChannelClient, LaneConfigClient } from "./channel-client";
 
 /** Set to `1` on the main process to run the release lane as its supervised child. Off by default. */
 export const LANE_SUPERVISED_ENV = "TURNTABLE_LANE_SUPERVISED";
+/**
+ * Set by the supervisor in an isolated child's environment (the lane under its own uid): the child
+ * drops to its uid, then opens nothing until the parent writes `go` to its standard input, after
+ * the parent has dropped and migrated the database. End of input without `go` ends the child.
+ */
+export const LANE_WAIT_ENV = "TURNTABLE_LANE_WAIT_FOR_PARENT";
+/** Set by the supervisor for an isolated child: the channel socket is made group-writable. */
+export const LANE_SOCKET_GROUP_ENV = "TURNTABLE_LANE_SOCKET_GROUP";
 /** Set by the supervisor in the child's environment: the child exits when its parent does. */
 export const LANE_CHILD_ENV = "TURNTABLE_LANE_CHILD";
 
@@ -128,6 +137,11 @@ export function prepareSupervisedLane(o: {
   runDir?: string;
   /** The turntable.toml the parent was given (`--config` or TURNTABLE_CONFIG); the child reads it too. */
   config?: string | undefined;
+  /**
+   * The lane under its own uid (lane-layout.ts): the socket is the layout's, in a directory the
+   * lane owns; the child drops to `drop` itself and keeps its files in `laneDir`.
+   */
+  isolated?: { socket: string; drop: string; laneDir: string; artifactDir: string };
 }): PreparedLane {
   const mainSet = MAIN_CHANNEL_VARS.filter((k) => o.env[k]?.trim());
   const passthrough: Record<string, string> = {};
@@ -154,17 +168,38 @@ export function prepareSupervisedLane(o: {
       `${LANE_SUPERVISED_ENV} is set, so the supervisor makes the channel: unset ${derived.join(", ")}`,
     );
   }
+  const iso = o.isolated;
+  if (iso) {
+    for (const [k, want] of [
+      ["TURNTABLE_RELEASE_DATA_DIR", iso.laneDir],
+      ["TURNTABLE_RELEASE_ARTIFACT_DIR", iso.artifactDir],
+    ] as const) {
+      const v = taken[k]?.trim();
+      if (v && resolve(v) !== want) {
+        throw new Error(
+          `${k} is ${v}, but the lane runs under its own uid with the volume layout: it must be ${want} (or unset)`,
+        );
+      }
+    }
+  }
   const requestKey = randomBytes(32).toString("hex");
   const configKey = randomBytes(32).toString("hex");
-  const runDir = o.runDir ?? tmpdir();
-  removeStaleLaneDirs(runDir);
-  const dir = mkdtempSync(join(runDir, "tt-lane-")); // mode 0700
-  try {
-    writeFileSync(join(dir, "owner.pid"), String(process.pid), { mode: 0o600 });
-  } catch {
-    // best effort: without it a later boot just cannot tell this directory is live
+  let dir: string | undefined;
+  let socket: string;
+  if (iso) {
+    // The directory belongs to the lane's uid, which this process is not: it only connects.
+    socket = iso.socket;
+  } else {
+    const runDir = o.runDir ?? tmpdir();
+    removeStaleLaneDirs(runDir);
+    dir = mkdtempSync(join(runDir, "tt-lane-")); // mode 0700
+    try {
+      writeFileSync(join(dir, "owner.pid"), String(process.pid), { mode: 0o600 });
+    } catch {
+      // best effort: without it a later boot just cannot tell this directory is live
+    }
+    socket = join(dir, "channel.sock");
   }
-  const socket = join(dir, "channel.sock");
   const childEnv: Record<string, string> = {
     ...passthrough,
     ...taken,
@@ -175,6 +210,15 @@ export function prepareSupervisedLane(o: {
     [RELEASE_CHANNEL_KEY_ENV]: requestKey,
     [RELEASE_CHANNEL_CONFIG_KEY_ENV]: configKey,
   };
+  if (iso) {
+    // The child drops to the lane's uid itself, as its first act: its own spec, never the parent's.
+    delete childEnv.TURNTABLE_ALLOW_ROOT;
+    childEnv.TURNTABLE_DROP_PRIVILEGES = iso.drop;
+    childEnv.TURNTABLE_RELEASE_DATA_DIR = iso.laneDir;
+    childEnv.TURNTABLE_RELEASE_ARTIFACT_DIR = iso.artifactDir;
+    childEnv[LANE_WAIT_ENV] = "1";
+    childEnv[LANE_SOCKET_GROUP_ENV] = "1";
+  }
   const dbUrl = taken.TURNTABLE_RELEASE_DATABASE_URL?.trim();
   if (dbUrl) childEnv.TURNTABLE_DATABASE_URL = dbUrl;
   try {
@@ -186,7 +230,7 @@ export function prepareSupervisedLane(o: {
     // The same parse the child will do, on a copy: a bad setting stops the boot here.
     releaseConfigFromEnv({ ...childEnv });
   } catch (e) {
-    rmSync(dir, { recursive: true, force: true });
+    if (dir) rmSync(dir, { recursive: true, force: true });
     throw e;
   }
   const target = { unix: socket };
@@ -196,7 +240,9 @@ export function prepareSupervisedLane(o: {
     probeKey: requestKey,
     channel: createChannelClient({ target, key: requestKey }),
     config: createLaneConfigClient({ target, key: configKey }),
-    cleanup: () => rmSync(dir, { recursive: true, force: true }),
+    cleanup: () => {
+      if (dir) rmSync(dir, { recursive: true, force: true });
+    },
   };
 }
 
@@ -218,8 +264,14 @@ export interface LaneProcess {
   pid: number | undefined;
   exited: Promise<{ code: number | null; signal: string | null }>;
   kill(signal: "SIGTERM" | "SIGKILL"): void;
+  /** Writes to the child's standard input (only when it was started gated). */
+  write?(text: string): void;
 }
-export type LaneSpawner = (argv: string[], env: Record<string, string>) => LaneProcess;
+export type LaneSpawner = (
+  argv: string[],
+  env: Record<string, string>,
+  opts?: { stdin?: "pipe" },
+) => LaneProcess;
 
 /** This binary, run again: the compiled binary, or `bun <script>` in development. */
 export function selfCommand(): string[] {
@@ -230,18 +282,25 @@ export function selfCommand(): string[] {
 }
 
 /** Spawns with an explicit environment: Bun.spawn's `env` replaces, never extends, the parent's. */
-export const spawnLane: LaneSpawner = (argv, env) => {
+export const spawnLane: LaneSpawner = (argv, env, opts) => {
   // Its own process group: a group signal (Ctrl-C in a terminal) reaches the server alone, which
   // drains its jobs and then stops the child, instead of killing the lane under running jobs.
   const p = Bun.spawn(argv, {
     env: env,
-    stdin: "ignore",
+    stdin: opts?.stdin ?? "ignore",
     stdout: "inherit",
     stderr: "inherit",
     detached: true,
   });
   return {
     pid: p.pid,
+    write: (text) => {
+      const sink = p.stdin;
+      if (sink && typeof sink !== "number") {
+        sink.write(text);
+        void sink.flush();
+      }
+    },
     exited: p.exited.then((code) => ({ code, signal: (p.signalCode as string | null) ?? null })),
     kill: (s) => void p.kill(s),
   };
@@ -270,6 +329,11 @@ export interface SupervisorOptions {
   healthPollMs?: number;
   healthMisses?: number;
   stopGraceMs?: number;
+  /**
+   * The child was started while this process was still root, and waits for `openGate()` before it
+   * opens anything (the isolated lane). The startup deadline counts from the gate.
+   */
+  gated?: boolean;
 }
 
 /**
@@ -285,6 +349,7 @@ export class LaneSupervisor {
   private proc: LaneProcess | undefined;
   private loop: Promise<void> | undefined;
   private wakeReady: (() => void) | undefined;
+  private gateAt: number | undefined;
   private readonly spawnFn: LaneSpawner;
   private readonly now: () => number;
   private readonly log: (m: string) => void;
@@ -325,6 +390,12 @@ export class LaneSupervisor {
     // A parent that dies without stopping the child must not leave a signer running.
     process.once("exit", () => this.proc?.kill("SIGKILL"));
     this.loop = this.run();
+  }
+
+  /** Tells a gated child the main database is ready and this process has dropped root. */
+  openGate(): void {
+    this.gateAt = this.now();
+    this.proc?.write?.("go\n");
   }
 
   private set(state: LaneState): void {
@@ -369,7 +440,11 @@ export class LaneSupervisor {
     const command = this.o.command ?? selfCommand();
     let proc: LaneProcess;
     try {
-      proc = this.spawnFn([...command, ...this.o.args], { ...this.o.prepared.childEnv });
+      proc = this.spawnFn(
+        [...command, ...this.o.args],
+        { ...this.o.prepared.childEnv },
+        this.o.gated ? { stdin: "pipe" } : undefined,
+      );
     } catch (e) {
       this.set("exited");
       this.lose(`could not be started: ${e instanceof Error ? e.message : String(e)}`);
@@ -409,7 +484,13 @@ export class LaneSupervisor {
             return;
           }
         }
-        if (readyAt === undefined && this.now() - startedAt >= startupMs) {
+        // A gated child has not been told to start: its deadline counts from the gate.
+        const clockStart = this.o.gated ? this.gateAt : startedAt;
+        if (
+          readyAt === undefined &&
+          clockStart !== undefined &&
+          this.now() - clockStart >= startupMs
+        ) {
           // Alive but never healthy: the same path as a lane that exited.
           this.set("exited");
           this.lose(

@@ -1,5 +1,6 @@
 // The real environment for doctor: the filesystem, a read-only database handle, the configured
 // provider and the release channel.
+import { resolveData } from "../release/lane-layout";
 import { sql, type SQL } from "drizzle-orm";
 import {
   closeSync,
@@ -12,7 +13,7 @@ import {
   readFileSync,
   readdirSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { controlPost, type ControlTarget } from "@turntable/net";
 import { DIALECT } from "../db/dialect";
 import { embeddedMigrationTags, openReadOnly } from "../db/read-only";
@@ -290,6 +291,8 @@ export interface RealOptions {
   masterKeys?: MasterKeys | undefined;
   /** See `DoctorInputs.releaseLane`; only the server that supervises the lane sets it. */
   releaseLane?: DoctorInputs["releaseLane"];
+  /** See `DoctorInputs.laneIsolation`; only the server that supervises the lane sets it. */
+  laneIsolation?: DoctorInputs["laneIsolation"];
   /** See `DoctorInputs.humanApprovalGaps`; only the server, which has the settings layers, sets it. */
   humanApprovalGaps?: (() => Promise<number>) | undefined;
   /** See `DoctorInputs.humanAnyKeyPolicy`; only the server sets it. */
@@ -302,7 +305,7 @@ export function realInputs(o: RealOptions): { inputs: DoctorInputs; close(): voi
   let openError: string | undefined;
   let close = (): void => {};
   if (!reader) {
-    const path = join(dir, "turntable.db");
+    const path = resolveData(dir).dbPath;
     if (DIALECT !== "pg" && !existsSync(path)) {
       openError = MISSING_DATABASE;
     } else {
@@ -372,6 +375,7 @@ export function realInputs(o: RealOptions): { inputs: DoctorInputs; close(): voi
       channel: channelProbe(o.env),
       configChannel: configChannelProbe(o.env),
       releaseLane: o.releaseLane,
+      laneIsolation: o.laneIsolation,
       observed: o.observed,
       rssReadable: procRssReadable,
       now: Date.now,

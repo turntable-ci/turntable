@@ -183,10 +183,11 @@ A single hosted service (one container, one volume, no shell) runs the lane as a
 | Variable | Notes |
 | --- | --- |
 | `TURNTABLE_LANE_SUPERVISED` | `1` to run the lane as a child. |
+| `TURNTABLE_LANE_UID` | With root and `TURNTABLE_DROP_PRIVILEGES=<uid>:<gid>`: the uid the lane runs as, different from the server's. Turns on the [volume layout and the separate uid](#the-lane-under-its-own-uid). |
 | `TURNTABLE_RELEASE_MASTER_KEY` | The release master key (base64 or hex, 32 bytes), from the platform's variable store. Generate it yourself (`openssl rand -base64 32`) and keep a copy in your secrets manager. No key is ever in the repository, the image or a backup. It is not the main `TURNTABLE_MASTER_KEY`. |
-| `TURNTABLE_RELEASE_DATA_DIR` | The lane's own directory on the volume, for example `/data/release`. |
+| `TURNTABLE_RELEASE_DATA_DIR` | The lane's own directory on the volume, for example `/data/release`. With `TURNTABLE_LANE_UID` it is `<volume>/lane` (set by the server; another value is refused). |
 | `TURNTABLE_RELEASE_GITHUB_TOKEN`, `TURNTABLE_RELEASE_GITHUB_PUBLISH_TOKEN` | As in [Deployment](#deployment). |
-| `TURNTABLE_RELEASE_ARTIFACT_DIR` | The artifact store's directory, `<data dir>/artifacts`. |
+| `TURNTABLE_RELEASE_ARTIFACT_DIR` | The artifact store's directory, `<data dir>/artifacts`. With `TURNTABLE_LANE_UID` it is `<volume>/main/artifacts` (set by the server). |
 | `TURNTABLE_RELEASE_BUILDER_ID` | The instance's public URL. |
 | `TURNTABLE_RELEASE_DATABASE_URL` | Postgres only: the lane's own database URL. The main URL is never passed to the child. |
 
@@ -195,7 +196,7 @@ Do not set `TURNTABLE_PUBLISH_CHANNEL_*` or the lane's own `TURNTABLE_RELEASE_CH
 **What the server does.**
 
 1. It reads the release variables first and **removes every `TURNTABLE_RELEASE_*` and `LONGSHORE_RELEASE_*` variable from its own environment** (`prepareSupervisedLane`). A bad lane configuration stops the boot with the missing name.
-2. After it has opened and migrated the database, it starts the same binary as `serve --roles release`. The child's environment is an explicit list, not a copy: `PATH`, `TZ`, `TURNTABLE_DROP_PRIVILEGES`, `TURNTABLE_ALLOW_ROOT`, the settings inputs for the approval policy (`TURNTABLE_APPROVAL_POLICY` and the path of `turntable.toml`, so the lane's signing check applies the operator's policy, not a default), the release variables, and the channel's socket and keys. The main master key, the GitHub App credentials, the provider settings and the main database URL are not passed.
+2. After it has opened and migrated the database (with `TURNTABLE_LANE_UID`, it starts the child earlier, as root, and the child waits: see [the lane under its own uid](#the-lane-under-its-own-uid)), it starts the same binary as `serve --roles release`. The child's environment is an explicit list, not a copy: `PATH`, `TZ`, `TURNTABLE_DROP_PRIVILEGES`, `TURNTABLE_ALLOW_ROOT`, the settings inputs for the approval policy (`TURNTABLE_APPROVAL_POLICY` and the path of `turntable.toml`, so the lane's signing check applies the operator's policy, not a default), the release variables, and the channel's socket and keys. The main master key, the GitHub App credentials, the provider settings and the main database URL are not passed.
 3. The channel between the two is a unix socket in a new directory with mode 0700. Its two keys (the request key and the config key, which differ) are made by the server at each boot from a random source, held in memory and handed to the child at spawn. They are never read from the operator's environment or the variable store, and never written to disk, so there is nothing to set, back up or rotate. The keys last as long as this server process: a new boot makes new ones. Nothing in the parent can sign: the keys only authenticate requests to a lane that re-checks everything.
 4. `request_release` takes its request through the database, as ever. The child claims it, asks the forge itself, recomputes the digests from the bytes and signs or refuses.
 
@@ -208,11 +209,33 @@ The child loads the whole `turntable.toml` and applies only `approval_policy` fr
 - The server never holds signing material and has no signer to call. The child never serves the web app, the API, the UI or a webhook. It has exactly two listeners: the unix socket for the channel, and the release proxy on loopback for compat publishing (an unset `TURNTABLE_RELEASE_PROXY_PORT` means any free loopback port).
 - **The loopback proxy authenticates every request.** Other processes in the container, the server included, can reach the port, so loopback is not a credential. A request needs a per-attempt proxy credential that the lane registered after re-checking the approval, the tag and the artifact bytes. A request with none, or a wrong, expired or revoked one, gets `407 Proxy Authentication Required` and nothing is sent upstream (tested in `release-lane-supervisor.test.ts`).
 - `release` still cannot share one process with another role: `serve --roles web,release` is refused. Only the supervised child path starts a release process from `serve`.
-- **The boundary is the process, not the user.** The child runs as the same uid as the server. The separation protects against bugs that do not give code execution in the server process, and against reads of the server's `process.env`, config and logs. It does not stop code that runs in the server process.
-- **Residual risk.** The server drops its own copy of the release values once the child has started, but the kernel's copy of the boot-time environment block (`/proc/<server pid>/environ`) still lists the values the platform gave it, and a process cannot rewrite that. Code execution in the server process can therefore read the release master key and tokens from either place, and as the same uid it can read `/proc/<child pid>/environ` and may ptrace the child if the platform allows it. Removing the variables from `process.env` narrows accidental exposure only.
-- **Full separation** needs either [a separate service](#deployment) (the target before 0.1.0) or a launcher that starts the child as a different uid with a non-dumpable process, so the server never holds the values at all. The launcher is a planned follow-up and is not part of this option.
+- **The boundary is the process, and with `TURNTABLE_LANE_UID` the user too.** Without it the child runs as the same uid as the server: the separation then protects against bugs that do not give code execution in the server process, and against reads of the server's `process.env`, config and logs, and no more. With it, see [the lane under its own uid](#the-lane-under-its-own-uid).
+- **Residual risk.** The platform's variable store still holds the release values, and the parent sees them for a short time at boot, before it removes them from its own environment and drops root. With the lane under its own uid, the kernel's copy of the parent's boot-time environment block can only be read by the parent's own uid, which now holds none of the lane's directory. Without `TURNTABLE_LANE_UID`, code execution in the server process can read the release master key and tokens from `/proc/<server pid>/environ` and `/proc/<child pid>/environ`, and may ptrace the child if the platform allows it.
+- **Full separation of hosts** needs [a separate service](#deployment) (the target before 0.1.0).
 - A compromised server can write the shared artifact directory and request rows. The lane re-verifies against its private attestations; it cannot prevent a denial of service.
 - A container restart restarts both processes. The lane has no independent deploy.
+
+### The lane under its own uid
+
+Set `TURNTABLE_LANE_UID` (with `TURNTABLE_DROP_PRIVILEGES=<uid>:<gid>`, and the container started as root) and the lane runs under its own user, so the server's uid cannot read the lane's keys or attestations on the shared volume. `--data-dir` is then the **volume root**, and boot, as root and before any drop, creates this layout and refuses to start when it is wrong:
+
+| Path | Owner and mode | Holds |
+| --- | --- | --- |
+| `<volume>/` | root, 0755 | Nothing of its own. Neither uid owns it, so neither can rename the other's directory. |
+| `<volume>/main/` | main uid, shared group, 0710 | The main data directory. `master.key`, the audit state (`audit-state/` or `<key file>.audit-state/`) and `backups/` stay 0600 and 0700, private to the main uid. Put `TURNTABLE_MASTER_KEY_FILE` here. |
+| `<volume>/main/db/` | main uid, shared group, 2770 (setgid) | `turntable.db`, `-wal` and `-shm`, group-writable: the lane claims requests and writes audit rows. |
+| `<volume>/main/artifacts/` | main uid, shared group, 2750 | Run directories 2750 and blobs 0640, set by the artifact store, so the lane reads them and cannot write them. Uploads in flight (`.staging`) stay private. |
+| `<volume>/lane/` | lane uid, shared group, 0700 | The lane's keys and attestations. The main uid has no access. |
+| `<volume>/run/` | lane uid, shared group, 2750 | The channel socket (0660). The lane listens; the main uid connects. |
+
+Both users have the shared group (the `<gid>` of the drop spec) as their only group. The sequence is: create and check the layout as root, take the release variables from the server's environment, start the lane child (which drops to the lane uid as its first act), drop the server to the main uid, open and migrate the database, then tell the child to go. The child opens nothing until then. The server never keeps root or any release variable afterwards, and `setuid(0)` fails.
+
+On a volume from before this layout (files directly in the root), the first boot moves them into `main/` and `main/db/`, then gives the root to root. A first boot refuses an unexpected file in the root, and a volume root owned by anyone but root once the layout exists. The server now finds the database at `<volume>/main/db/turntable.db`: CLI commands such as `turntable token` and `turntable doctor` take the same `--data-dir <volume>` and find it. Back up and restore `main/` (the database in `main/db/`, the key, `backups/`) as the data directory, and the lane's `lane/` separately.
+
+**The downgrade.** Without root (a local or dev instance), or without `TURNTABLE_LANE_UID`, none of this is created. Server and lane share one uid and one data directory, as described above, with the boundary of the process only. The server warns at boot, and `turntable doctor` reports `release_lane_isolation` as a warning. A hosted deployment should not run in this mode.
+
+**What is tested.** `release-lane-layout.test.ts` runs as root with real uids: the layout and its modes, the move of an older volume, refusal of a wrong layout, what each uid can and cannot read and write (the lane reads artifacts and writes the database; the main uid cannot list or rename the lane directory), and the boot order with the parent's uid, group and environment afterwards.
+
 - The key stays in the platform's variable store, so the platform operator's access is unchanged.
 
 ## Deployment

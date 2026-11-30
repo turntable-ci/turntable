@@ -2,10 +2,10 @@
 // directory (like `token`, `policy` and `approvals`). Quotas limit tenants, so they are not
 // settable over the API by the tenant's own tokens: only someone who can run this on the server,
 // or hold an instance token (`set_quotas`, REST only), can change them. Reading them is `get_quotas` (REST and MCP, org-level reader token).
-import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { openDatabase } from "../db";
 import { getOrgBySlug, getOrgQuotas, quotaStatuses, quotaUsage, setOrgQuotas } from "../db/repos";
+import { resolveData } from "../release/lane-layout";
 
 export const QUOTAS_USAGE = `Usage: turntable quotas show --org <slug> [--data-dir ./data]
        turntable quotas get --url <https://host> --org <slug> [--token-file <path>]
@@ -62,7 +62,7 @@ export async function quotasCommand(args: string[]): Promise<number> {
     console.error(QUOTAS_USAGE);
     return 2;
   }
-  const db = openDatabase(join(resolve(values["data-dir"]), "turntable.db"));
+  const db = openDatabase(resolveData(values["data-dir"]).dbPath);
   try {
     const org = await getOrgBySlug(db, values.org);
     if (!org) {

@@ -1,7 +1,7 @@
-import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { ensureInstance, getOrgBySlug, getProjectBySlug, openDatabase } from "../db";
 import { getActionPolicy, setActionPolicy } from "../db/repos";
+import { resolveData } from "../release/lane-layout";
 
 /** `turntable policy <show|set> --org <slug> --project <slug> [...]` (local trust root). */
 export async function policyCommand(args: string[]): Promise<void> {
@@ -23,7 +23,7 @@ export async function policyCommand(args: string[]): Promise<void> {
       "usage: turntable policy <show|set> [--org local] [--project local] [--require-sha-pins true|false] [--allow-owners a,b | --clear-allowlist]",
     );
   }
-  const db = openDatabase(join(resolve(values["data-dir"]), "turntable.db"));
+  const db = openDatabase(resolveData(values["data-dir"]).dbPath);
   try {
     await ensureInstance(db);
     const org = await getOrgBySlug(db, values.org);

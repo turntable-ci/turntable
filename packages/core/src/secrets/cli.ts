@@ -2,12 +2,12 @@
 // key is the trust root, so this talks to the vault directly (no network). The value is read
 // from a file or stdin, never from an argument, and is never printed or audited.
 import { readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { ensureInstance, getOrgBySlug, getProjectBySlug, openDatabase } from "../db";
 import { appendAudit } from "../db/repos";
 import { masterKeyForCommand } from "./master-key";
 import { SecretVault, VaultInputError, type SecretView } from "./vault";
+import { resolveData } from "../release/lane-layout";
 
 const USAGE = `usage:
   turntable secret set    --org <slug> [--project <slug>] --name <NAME> (--value-file <path> | --value-stdin)
@@ -84,7 +84,7 @@ export async function secretCommand(args: string[]): Promise<number> {
   }
   const masterKey = masterKeyForCommand(values["master-key-file"]);
   if (!values.org) throw new Error("--org <slug> is required");
-  const db = openDatabase(join(resolve(values["data-dir"]), "turntable.db"));
+  const db = openDatabase(resolveData(values["data-dir"]).dbPath);
   try {
     await ensureInstance(db);
     const org = await getOrgBySlug(db, values.org);

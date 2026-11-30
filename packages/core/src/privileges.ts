@@ -15,6 +15,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import {
   closeSync,
   constants,
+  fchmodSync,
   fchownSync,
   fstatSync,
   lstatSync,
@@ -78,6 +79,28 @@ export function expectedFor(dataDir: string, env: Env): Expected {
 }
 
 export type FchownFn = (fd: number, uid: number, gid: number) => void;
+export type FchmodFn = (fd: number, mode: number) => void;
+
+/**
+ * The group-shared modes of the release lane's volume layout (docs/design/release-lane-hosted.mdx):
+ * the lane's uid reaches the database directory and the artifacts through the shared group and
+ * nothing else of the main data directory. Everything not listed here is made private.
+ */
+export const SHARED_MODES = {
+  top: 0o710,
+  dbDir: 0o2770,
+  dbFile: 0o660,
+  artifactsDir: 0o2750,
+  artifactBlob: 0o640,
+  privateDir: 0o700,
+  privateFile: 0o600,
+} as const;
+
+export interface ChownOptions {
+  /** Apply the shared-group layout modes (the isolated release lane). Without it only owners change. */
+  shared?: boolean;
+  fchmod?: FchmodFn;
+}
 
 /** True where a path relative to an open directory descriptor can be written as /proc/self/fd/N. */
 const HAS_PROC_FD = process.platform === "linux";
@@ -90,7 +113,7 @@ const HAS_PROC_FD = process.platform === "linux";
  * that is not a file or directory, and anything on another device than the data directory.
  * `shown` is the name used in messages (`path` may be a /proc/self/fd route).
  */
-function chownChecked(
+export function chownChecked(
   path: string,
   shown: string,
   want: "file" | "dir",
@@ -174,9 +197,61 @@ export function chownData(
   gid: number,
   env: Env = {},
   fchown: FchownFn = fchownSync,
+  opts: ChownOptions = {},
 ): void {
+  const shared = opts.shared === true;
+  const fchmod = opts.fchmod ?? fchmodSync;
+  const M = SHARED_MODES;
+  // Owner, group and (with the shared layout) mode of one entry, set through its open descriptor.
+  const own = (
+    route: string,
+    shown: string,
+    want: "file" | "dir",
+    dev: number | undefined,
+    mode: number | undefined,
+    inside?: (fd: number, st: Stats) => void,
+  ): void => {
+    chownChecked(route, shown, want, uid, gid, dev, fchown, (fd, st) => {
+      if (shared && mode !== undefined) fchmod(fd, mode);
+      inside?.(fd, st);
+    });
+  };
+  /** The entries of an open directory, each an expected plain file or (with `deep`) a directory. */
+  const walk = (
+    dirFd: number,
+    dirPath: string,
+    dir: Stats,
+    dev: number,
+    accept: (name: string) => boolean,
+    what: string,
+    fileMode: number,
+    deep?: { dirMode: number; depth: number },
+  ): void => {
+    const inRoute = HAS_PROC_FD ? `/proc/self/fd/${dirFd}` : dirPath;
+    for (const inner of readdirSync(inRoute)) {
+      if (!accept(inner)) {
+        throw new RootRefused(
+          `unexpected entry ${join(dirPath, inner)} in the ${what}; refusing to start`,
+        );
+      }
+      if (!HAS_PROC_FD) assertSameDir(dirPath, dir);
+      const route = childRoute(dirFd, dirPath, inner);
+      const shown = join(dirPath, inner);
+      if (deep && deep.depth > 0 && lstatSync(route).isDirectory()) {
+        own(route, shown, "dir", dev, deep.dirMode, (fd, st) =>
+          walk(fd, shown, st, dev, accept, what, fileMode, {
+            dirMode: deep.dirMode,
+            depth: deep.depth - 1,
+          }),
+        );
+      } else {
+        own(route, shown, "file", dev, fileMode);
+      }
+      if (!HAS_PROC_FD) assertSameDir(dirPath, dir);
+    }
+  };
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-  chownChecked(dataDir, dataDir, "dir", uid, gid, undefined, fchown, (topFd, top) => {
+  own(dataDir, dataDir, "dir", undefined, M.top, (topFd, top) => {
     const expected = expectedFor(dataDir, env);
     const topRoute = HAS_PROC_FD ? `/proc/self/fd/${topFd}` : dataDir;
     for (const name of readdirSync(topRoute)) {
@@ -185,50 +260,57 @@ export function chownData(
       const route = childRoute(topFd, dataDir, name);
       if (!HAS_PROC_FD) assertSameDir(dataDir, top);
       if (DB_FILE.test(name) || expected.files.has(name)) {
-        chownChecked(route, shown, "file", uid, gid, top.dev, fchown);
+        // A database file beside the data directory's own: the lane layout keeps these in `db/`.
+        own(route, shown, "file", top.dev, expected.files.has(name) ? M.privateFile : undefined);
       } else if (expected.stateDirs.has(name)) {
-        chownChecked(route, shown, "dir", uid, gid, top.dev, fchown, (dirFd, dir) => {
-          const inRoute = HAS_PROC_FD ? `/proc/self/fd/${dirFd}` : shown;
-          for (const inner of readdirSync(inRoute)) {
-            if (!/^[0-9A-Za-z]+\.state(\.tmp)?$/.test(inner)) {
-              throw new RootRefused(
-                `unexpected entry ${join(shown, inner)} in the audit state directory; refusing to start`,
-              );
-            }
-            if (!HAS_PROC_FD) assertSameDir(shown, dir);
-            chownChecked(
-              childRoute(dirFd, shown, inner),
-              join(shown, inner),
-              "file",
-              uid,
-              gid,
-              top.dev,
-              fchown,
-            );
-            if (!HAS_PROC_FD) assertSameDir(shown, dir);
-          }
-        });
+        own(route, shown, "dir", top.dev, M.privateDir, (dirFd, dir) =>
+          walk(
+            dirFd,
+            shown,
+            dir,
+            top.dev,
+            (n) => /^[0-9A-Za-z]+\.state(\.tmp)?$/.test(n),
+            "audit state directory",
+            M.privateFile,
+          ),
+        );
       } else if (name === BACKUPS_DIR) {
         // `db_backup` writes here: only its exact file names, each a plain single-link file.
-        chownChecked(route, shown, "dir", uid, gid, top.dev, fchown, (dirFd, dir) => {
+        own(route, shown, "dir", top.dev, M.privateDir, (dirFd, dir) =>
+          walk(dirFd, shown, dir, top.dev, isBackupEntryName, "backups directory", M.privateFile),
+        );
+      } else if (shared && name === "db") {
+        // The database directory: the lane's uid writes the database and its `-wal` and `-shm`.
+        own(route, shown, "dir", top.dev, M.dbDir, (dirFd, dir) =>
+          walk(dirFd, shown, dir, top.dev, (n) => DB_FILE.test(n), "database directory", M.dbFile),
+        );
+      } else if (shared && name === "artifacts") {
+        // Run directories and blobs are read by the lane's group; uploads in flight stay private.
+        own(route, shown, "dir", top.dev, M.artifactsDir, (dirFd, dir) => {
           const inRoute = HAS_PROC_FD ? `/proc/self/fd/${dirFd}` : shown;
-          for (const inner of readdirSync(inRoute)) {
-            if (!isBackupEntryName(inner)) {
-              throw new RootRefused(
-                `unexpected entry ${join(shown, inner)} in the backups directory; refusing to start`,
-              );
-            }
+          for (const run of readdirSync(inRoute)) {
+            const rShown = join(shown, run);
+            const rRoute = childRoute(dirFd, shown, run);
             if (!HAS_PROC_FD) assertSameDir(shown, dir);
-            chownChecked(
-              childRoute(dirFd, shown, inner),
-              join(shown, inner),
-              "file",
-              uid,
-              gid,
+            const staging = run === ".staging";
+            own(
+              rRoute,
+              rShown,
+              "dir",
               top.dev,
-              fchown,
+              staging ? M.privateDir : M.artifactsDir,
+              (rFd, rSt) =>
+                walk(
+                  rFd,
+                  rShown,
+                  rSt,
+                  top.dev,
+                  () => true,
+                  "artifact store",
+                  staging ? M.privateFile : M.artifactBlob,
+                  staging ? { dirMode: M.privateDir, depth: 2 } : undefined,
+                ),
             );
-            if (!HAS_PROC_FD) assertSameDir(shown, dir);
           }
         });
       } else {

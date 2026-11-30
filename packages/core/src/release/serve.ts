@@ -12,6 +12,8 @@ import { systemOrgId } from "../audit/failures";
 import { rewrapReleaseKey } from "./rewrap";
 import { AttestationStore } from "./attest";
 import { LaneConfig } from "./config";
+import { resolveData } from "./lane-layout";
+import { LANE_SOCKET_GROUP_ENV } from "./supervisor";
 import { dirArtifacts } from "./artifacts";
 import { type ForgeFacts, githubForge } from "./forge";
 import type { PublishWiring } from "./publish/types";
@@ -81,7 +83,7 @@ export async function serveRelease(
   const masterKey = releaseMasterKey(cfg);
   const log = (m: string) => console.log(`[turntable release] ${m}`);
   // Requests come from the main database; everything the lane itself holds is in its own files.
-  const db = openDatabase(join(resolve(values["data-dir"]), "turntable.db"));
+  const db = openDatabase(resolveData(values["data-dir"]).dbPath);
   await ensureInstance(db);
   // A rotation: all or nothing, before anything reads what the lane's key seals.
   if (cfg.previousMasterKey) {
@@ -200,6 +202,7 @@ export async function serveRelease(
               }
             : { unix: cfg.channel.socket || join(resolve(cfg.dataDir), "channel.sock") },
           log,
+          socketGroup: env[LANE_SOCKET_GROUP_ENV] === "1",
         })
       : undefined;
   if (channel) log("release channel listening");

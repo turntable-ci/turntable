@@ -717,6 +717,29 @@ export function checkReleaseLane(i: DoctorInputs): DoctorCheck {
   );
 }
 
+/** The release lane under its own uid, or the documented downgrade to one uid. */
+export function checkLaneIsolation(i: DoctorInputs): DoctorCheck {
+  const area = "release";
+  const id = "release_lane_isolation";
+  const s = i.laneIsolation;
+  if (!s) return pass(id, area, "the release lane is not supervised by this process");
+  if (!s.on)
+    return warn(
+      id,
+      area,
+      `the release lane runs under the same uid as the server (${s.reason}): a compromise of the server can read the lane's keys and environment`,
+      "Start the container as root with TURNTABLE_DROP_PRIVILEGES=<uid>:<gid> and TURNTABLE_LANE_UID=<another uid>. A local or dev instance without root can ignore this. See the release lane page.",
+    );
+  if (s.problems.length > 0)
+    return fail(
+      id,
+      area,
+      `the volume layout for the isolated release lane is wrong: ${s.problems.join("; ")}`,
+      "Restart the container as root: boot repairs what it can and refuses to start otherwise.",
+    );
+  return pass(id, area, "the release lane runs under its own uid and the volume layout is right");
+}
+
 /**
  * The checkout unpacked budget (shallow and full history) is clamped to the child's memory ceiling
  * minus the pack budget and a fixed overhead. Doctor reads the environment (the instance values
@@ -1142,6 +1165,7 @@ export async function runDoctor(i: DoctorInputs): Promise<DoctorReport> {
     ...(await safe("release_channel", "release", () => checkChannel(i))),
     ...(await safe("release_config_channel", "release", () => checkConfigChannel(i))),
     ...(await safe("release_lane_process", "release", () => checkReleaseLane(i))),
+    ...(await safe("release_lane_isolation", "release", () => checkLaneIsolation(i))),
     ...(await safe("quotas", "limits", () => checkQuotas(i))),
     ...(await safe("checkout_budgets", "limits", () => checkCheckoutBudgets(i))),
     ...(await safe("checkout_tmp", "limits", () => checkCheckoutTmp(i))),

@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { githubResolver } from "@turntable/act-runner";
 import { DockerProvider } from "@turntable/provider-docker";
@@ -9,6 +9,7 @@ import { makeSafeReader } from "./safe-read";
 import { DEFAULT_IMAGE, runLocal } from "./run-local";
 import { runWorkflowLocal } from "./run-workflow";
 import { dbRunStore } from "./store";
+import { resolveData } from "../release/lane-layout";
 
 export const RUN_USAGE = `Usage:
   turntable run <workflow-path> [-j <job>] [--repo <dir>] [--provider docker] [--image <ref>]
@@ -91,7 +92,7 @@ export async function runCommand(args: string[]): Promise<number> {
     console.error("warning: uncommitted changes are not delivered; only HEAD is run");
   }
 
-  const db = openDatabase(join(resolve(values["data-dir"]), "turntable.db"));
+  const db = openDatabase(resolveData(values["data-dir"]).dbPath);
   const ac = new AbortController();
   let interrupts = 0;
   const onSigint = (): void => {
