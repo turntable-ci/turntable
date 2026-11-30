@@ -628,7 +628,8 @@ export async function sweepOldCheckouts(
     try {
       const st = await stat(full);
       // Anything at or after `now` (the boot time for an age-0 sweep) is newer than the sweep.
-      if (st.mtimeMs >= now || now - st.mtimeMs < maxAgeMs) continue;
+      const mtime = Math.floor(st.mtimeMs);
+      if (mtime >= now || now - mtime < maxAgeMs) continue;
       await rm(full, { recursive: true, force: true });
       removed += 1;
     } catch {

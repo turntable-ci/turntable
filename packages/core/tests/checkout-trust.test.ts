@@ -307,7 +307,7 @@ describe("cleanup is not done on the event loop, and a failed checkout leaves no
     utimesSync(old, longAgo, longAgo);
     utimesSync(oldFile, longAgo, longAgo);
     utimesSync(other, longAgo, longAgo);
-    expect(await sweepOldCheckouts(d, 3600_000)).toBe(2);
+    expect(await sweepOldCheckouts(d, 3600_000, Date.now() + 1000)).toBe(2);
     expect(existsSync(old)).toBe(false);
     expect(existsSync(oldFile)).toBe(false);
     expect(existsSync(young)).toBe(true);

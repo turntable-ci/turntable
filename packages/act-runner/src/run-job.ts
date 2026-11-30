@@ -213,7 +213,14 @@ export async function putChunked(
   const cap = provider.info.files.maxBytes;
   const total = repoTarballBytes(tarball);
   // A file on disk is never read whole above this size, even for a provider with no cap.
-  const limit = cap ?? (isTarballFile(tarball) ? FILE_PART_BYTES : undefined);
+  const limit =
+    cap === undefined
+      ? isTarballFile(tarball)
+        ? FILE_PART_BYTES
+        : undefined
+      : isTarballFile(tarball)
+        ? Math.min(cap, FILE_PART_BYTES)
+        : cap;
   if (limit === undefined || total <= limit) {
     const bytes = isTarballFile(tarball) ? await readTarballFile(tarball) : tarball;
     await withRetry(() => provider.files.put(sandboxId, path, bytes), retry.max, retry.pollMs);
