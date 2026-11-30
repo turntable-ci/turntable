@@ -74,6 +74,10 @@ const MCP_OFF: Record<string, string> = {
     "instance administrator ops are REST only: copying logs between stores is the operator's job, never an agent's",
   instance_audit_verify:
     "instance administrator ops are REST only: audit integrity is the operator's check, never an agent's",
+  instance_audit_list:
+    "instance administrator ops are REST only: the cross-org audit read is the operator's view, never an agent's",
+  audit_list:
+    "org owner or admin only, and a token role never reaches admin: the org's audit log is read from the web app or REST by a person",
   release_set_project_signing:
     "web only: the release lane's configuration decides where signed bytes go, and only a signed-in owner of the operator org, in the browser, with a passkey step-up, may change it",
   release_init_key:
