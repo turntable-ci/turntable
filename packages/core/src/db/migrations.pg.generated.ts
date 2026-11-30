@@ -414,5 +414,13 @@ export const migrations: Migration[] = [
       "DROP INDEX \"job_attempts_sandbox_idx\";",
       "CREATE INDEX \"job_attempts_sandbox_idx\" ON \"job_attempts\" USING btree (\"org_id\",\"sandbox_created_at\",\"sandbox_destroyed_at\",\"finished_at\",\"state\",\"sandbox_ttl_seconds\",\"project_id\");"
     ]
+  },
+  {
+    "tag": "0035_check_queued_at",
+    "when": 1796075488435,
+    "statements": [
+      "ALTER TABLE \"job_attempts\" ADD COLUMN \"check_queued_at\" bigint;",
+      "ALTER TABLE \"job_attempts\" ADD COLUMN \"check_queued_mode\" text;"
+    ]
   }
 ];
