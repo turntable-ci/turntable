@@ -955,7 +955,9 @@ export class Scheduler {
           attemptId: attempt.id,
           owner,
           errorClass: cutKind === "requeue" ? `${CONTROLLER_LOST} (drain cancel)` : DRAIN_CUT,
-          ...(cutKind === "requeue_repeat" ? { repeatable: true, sandboxAfterCut: true } : {}),
+          ...(cutKind === "requeue_repeat"
+            ? { repeatable: true, sandboxAfterCut: !outcome.execStarted }
+            : {}),
           now: this.#o.now(),
           requireExpired: false,
           retryableAfterSteps,

@@ -1243,9 +1243,10 @@ export function requeueLostAttemptOnce(
      */
     repeatable?: boolean;
     /**
-     * The cut was chosen while no sandbox was recorded (#784), so a `sandbox_id` seen now was
-     * recorded after the cut, and the runner settles before it uploads or starts act once it sees
-     * the stop: it does not count as a launch. An `exec_id` or a started step still does.
+     * The cut was chosen before act's exec was about to start (#784, #835): the runner settled
+     * before it uploaded or started act once it saw the stop, so a `sandbox_id` does not count as a
+     * launch. An `exec_id` or a started step still does. The scheduler leaves this off when the
+     * runner reports its exec latch closed (`execStarted`), as act may then have started.
      */
     sandboxAfterCut?: boolean;
     /** The trust-class half of the rule: `retryableAfterSteps` from `@turntable/act-runner`. */
@@ -1850,13 +1851,8 @@ export function adoptSpecHoldsCredential(spec: string | null): boolean {
     const v: unknown = JSON.parse(spec);
     if (typeof v !== "object" || v === null || Array.isArray(v)) return true;
     const o = v as Record<string, unknown>;
-    return (
-      o.v !== 1 ||
-      o.proxy !== undefined ||
-      o.token !== undefined ||
-      o.oidc !== undefined ||
-      o.artifact !== undefined
-    );
+    // An allow-list: any key but `v` (a future credential field included) counts as credentialed.
+    return o.v !== 1 || Object.keys(o).some((k) => k !== "v");
   } catch {
     return true;
   }

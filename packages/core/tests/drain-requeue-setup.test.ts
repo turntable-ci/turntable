@@ -59,7 +59,7 @@ async function queue(key: string) {
  * records `sandbox_id`. A stop that lands during the create settles as soon as it returns, with
  * the sandbox destroyed by id and nothing recorded, like job-exec does.
  */
-function setup() {
+function setup(opts: { execStarted?: boolean } = {}) {
   const created: string[] = [];
   const destroyed: string[] = [];
   const gates: (() => void)[] = [];
@@ -90,7 +90,11 @@ function setup() {
     await p.destroy(sb.id);
     destroyed.push(sb.id);
     return ctx.signal.aborted
-      ? { state: "cancelled", reason: "stopped" }
+      ? {
+          state: "cancelled",
+          reason: "stopped",
+          ...(opts.execStarted ? { execStarted: true } : {}),
+        }
       : { state: "success", reason: "ok" };
   };
   const drain = new DrainState();
@@ -214,6 +218,20 @@ describe("drain requeues attempts that have not started act (#827)", () => {
     const out = await s.sched.drainAndWait(30_000, "deploy", { handoff: true, handoffEveryMs: 20 });
     expect(out.remaining).toBe(0);
     expect((await getJob(db, scope, job.id))?.state).toBe("queued");
+  });
+
+  test("a protected attempt cut after act's exec latch closed is not requeued (#835)", async () => {
+    const job = await queue("deploy");
+    const s = setup({ execStarted: true });
+    expect(await s.sched.tick()).toBe(1);
+    await until(async () => s.gates.length === 1);
+    s.gates.shift()!();
+    await until(async () => (await listAttempts(db, scope, job.id))[0]!.sandboxId !== null);
+    const [att] = await listAttempts(db, scope, job.id);
+    expect(await recordTrustClass(db, scope, att!.id, att!.leaseOwner!, "protected")).toBe(true);
+    await s.sched.drainAndWait(30_000, "deploy", { handoff: true, handoffEveryMs: 20 });
+    expect((await getJob(db, scope, job.id))?.state).not.toBe("queued");
+    expect(await listAttempts(db, scope, job.id)).toHaveLength(1);
   });
 
   test("an attempt with a recorded sandbox and a credential in its spec is waited for and counts as blocked (#835)", async () => {

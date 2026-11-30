@@ -28,7 +28,7 @@ async function tarWith(files: Record<string, string>): Promise<Uint8Array> {
   return tarDirectory(d, Object.keys(files));
 }
 
-type Phase = "canary" | "docker wait" | "checkout upload";
+type Phase = "canary" | "docker wait" | "checkout upload" | "act exec start";
 
 /** Stalls the provider at one phase, cuts the job there, then lets the stalled call go. */
 async function cutAt(phase: Phase) {
@@ -69,6 +69,7 @@ async function cutAt(phase: Phase) {
     execs.push(text);
     if (phase === "canary" && text.includes("tool=")) await stall();
     if (phase === "docker wait" && text.includes("docker info")) await stall();
+    if (phase === "act exec start" && text.includes("umask 0022")) await stall();
     return start(id, o);
   };
   const put = prov.files.put.bind(prov.files);
@@ -128,10 +129,20 @@ describe("a drain cut in each pre-act phase with a sandbox (#835)", () => {
       expect(r.recorded).toHaveLength(1);
       expect(r.destroyed).toEqual(r.recorded);
       expect(r.execRecorded).toBe(0);
+      expect(r.out.execStarted).toBeUndefined();
       // act's launcher (the only exec that sets the user-code umask) was never started.
       expect(r.execs.some((e) => e.includes("umask 0022"))).toBe(false);
     });
   }
+});
+
+describe("a drain cut while act's exec.start is in flight (#835)", () => {
+  test("the outcome says the exec latch closed, so the scheduler does not treat it as unlaunched", async () => {
+    const r = await cutAt("act exec start");
+    expect(r.out.state).toBe("cancelled");
+    expect(r.out.execStarted).toBe(true);
+    expect(r.execRecorded).toBe(0);
+  });
 });
 
 describe("which attempts a drain may hand back (#835)", () => {
@@ -150,6 +161,7 @@ describe("which attempts a drain may hand back (#835)", () => {
     expect(isSetupPhase({ ...base, adoptSpec: null })).toBe(false);
     expect(isSetupPhase({ ...base, adoptSpec: "nope" })).toBe(false);
     expect(adoptSpecHoldsCredential('{"v":2}')).toBe(true);
+    expect(adoptSpecHoldsCredential('{"v":1,"cache":{}}')).toBe(true);
   });
   test("an exec or an adopt block: no", () => {
     expect(isSetupPhase({ ...base, execId: "e", adoptSpec: '{"v":1}' })).toBe(false);

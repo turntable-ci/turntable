@@ -21,6 +21,8 @@ export type AttemptOutcome = {
   errorCode?: string | undefined;
   /** For a transient kind that must wait first (a rate limit): ms until the retry may start. */
   retryAfterMs?: number | undefined;
+  /** True when act's exec was about to start: a drain cut after this must not requeue a protected job (#835). */
+  execStarted?: boolean | undefined;
   /** The job's declared outputs, kept for its dependents. */
   outputs?: Record<string, string> | undefined;
 };
