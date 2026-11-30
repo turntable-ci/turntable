@@ -16,8 +16,11 @@ export const resultCacheReportOp = defineOp({
     "days, at most 90): `jobs` seen, how many were `eligible`, `would_hits` (an earlier successful " +
     "result of an allowed trust class had the same key, applying `result_cache_uplift`), " +
     "`uplift_hits` (of those, the ones allowed only by the uplift), `false_hits` (a would-hit whose " +
-    "real conclusion was known and was not success: reuse must never be turned on while this is " +
-    "above zero), `pending_hits` (would-hits not finished yet), `misses` by reason (opt_out, rerun, " +
+    "real conclusion was `failure`: reuse must never be turned on while this is above zero), " +
+    "`cancelled_hits` and `infra_error_hits` (would-hits that ended cancelled or in an infrastructure " +
+    "error: reported apart, they say nothing about the key), `pending_hits` (would-hits not " +
+    "finished yet, started under a day ago), `stale_pending` (rows of any kind with no conclusion " +
+    "after more than a day: a finish that was lost), `misses` by reason (opt_out, rerun, " +
     "dispatch_force, environment, release, secrets, token_write, no_image_digest, no_tree, " +
     "key_error, no_entry, expired, class) and `saved_minutes`, the run time of the would-hit jobs that " +
     "really succeeded. `by_identity` splits would-hits and false hits by `digest` (registered image " +
@@ -40,7 +43,10 @@ export const resultCacheReportOp = defineOp({
     would_hits: z.int(),
     uplift_hits: z.int(),
     false_hits: z.int(),
+    cancelled_hits: z.int(),
+    infra_error_hits: z.int(),
     pending_hits: z.int(),
+    stale_pending: z.int(),
     misses: z.record(z.string(), z.int()),
     saved_minutes: z.number(),
     by_identity: z.object({
@@ -60,7 +66,7 @@ export const resultCacheReportOp = defineOp({
     if (from >= to) throw new OpError("invalid_input", "`from` must be before `to`.");
     if (to - from > MAX_WINDOW_MS)
       throw new OpError("invalid_input", "The window is at most 90 days.");
-    const r = await resultCacheReport(ctx.db, ctx.scope, from, to);
+    const r = await resultCacheReport(ctx.db, ctx.scope, from, to, now);
     return {
       from: iso(from)!,
       to: iso(to)!,
@@ -69,7 +75,10 @@ export const resultCacheReportOp = defineOp({
       would_hits: r.wouldHits,
       uplift_hits: r.upliftHits,
       false_hits: r.falseHits,
+      cancelled_hits: r.cancelledHits,
+      infra_error_hits: r.infraErrorHits,
       pending_hits: r.pendingHits,
+      stale_pending: r.stalePending,
       misses: r.misses,
       saved_minutes: Math.round((r.savedMs / 60_000) * 100) / 100,
       by_identity: {

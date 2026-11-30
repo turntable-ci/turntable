@@ -24,7 +24,6 @@ import {
   referencedContext,
   referencedValues,
   storableInputs,
-  stripVolatile,
 } from "./key";
 
 const DAY_MS = 86_400_000;
@@ -68,6 +67,24 @@ export type ShadowHandle = {
   /** The job ended: record its real conclusion, and store the result if it was an eligible success. */
   finish(o: { state: string; outputs?: Record<string, string> | undefined }): Promise<void>;
 };
+
+/**
+ * Runs a job's work and finishes its shadow row either way: the outcome's state when it returns,
+ * `infra_error` when it throws (and the error goes on), so no row stays pending after a throw.
+ */
+export async function withShadow<
+  T extends { state: string; outputs?: Record<string, string> | undefined },
+>(shadow: ShadowHandle | undefined, work: () => Promise<T>): Promise<T> {
+  let res: T;
+  try {
+    res = await work();
+  } catch (e) {
+    await shadow?.finish({ state: "infra_error" });
+    throw e;
+  }
+  await shadow?.finish({ state: res.state, outputs: res.outputs });
+  return res;
+}
 
 const OPT_OUT = /^[ \t]*TURNTABLE_RESULT_CACHE[ \t]*:[ \t]*["']?off["']?[ \t]*(?:#.*)?$/im;
 
@@ -137,7 +154,7 @@ export async function shadowBegin(db: Db, i: ShadowInput): Promise<ShadowHandle 
         const { vars: _vars, ...plannedRest } = (planned ?? {}) as PlannedJob;
         const keyInputs = {
           plan: {
-            planned: stripVolatile(plannedRest),
+            planned: plannedRest,
             actions: i.plan.actions.map((a) => ({
               uses: a.uses,
               sha: a.sha ?? null,

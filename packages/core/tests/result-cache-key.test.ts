@@ -76,17 +76,31 @@ describe("computeResultKey", () => {
     expect(computeResultKey(base()).canonical).toContain('"v":1');
   });
 
-  test("volatile fields are stripped from the plan, at any depth", () => {
+  test("known volatile plan fields are stripped by path", () => {
     const a = {
       ...base(),
-      plan: { planned: { id: "t", run_id: "r1", nested: { createdAt: 1, x: 1 } } },
+      plan: { planned: { id: "t", run_id: "r1", created_at: 1, nested: { x: 1 } } },
     };
     const b = {
       ...base(),
-      plan: { planned: { id: "t", run_id: "r2", nested: { createdAt: 2, x: 1 } } },
+      plan: { planned: { id: "t", run_id: "r2", created_at: 2, nested: { x: 1 } } },
     };
     expect(key(a)).toBe(key(b));
-    expect(stripVolatile({ attempt: 2, keep: 1 })).toEqual({ keep: 1 });
+    expect(stripVolatile({ planned: { run_id: "r", keep: 1 }, id_token: "t" })).toEqual({
+      planned: { keep: 1 },
+    });
+  });
+
+  test("a matrix key named like a volatile field stays in the key", () => {
+    const leg = (attempt: number, now: string) => ({
+      ...base(),
+      plan: { planned: { id: "t", matrix: { attempt, now, timestamp: attempt, run_id: now } } },
+    });
+    expect(key(leg(1, "x"))).not.toBe(key(leg(2, "x")));
+    expect(key(leg(1, "x"))).not.toBe(key(leg(1, "y")));
+    expect(stripVolatile({ planned: { matrix: { attempt: 2 } } })).toEqual({
+      planned: { matrix: { attempt: 2 } },
+    });
   });
 
   test("a missing image digest or a bad tree cannot be keyed", () => {

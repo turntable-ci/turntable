@@ -24,3 +24,4 @@ packages/core/tests/drain-cut-branches.test.ts
 packages/core/tests/new-run-reserve.test.ts
 packages/core/tests/drain-requeue-setup.test.ts
 packages/core/tests/result-cache-runner.test.ts
+packages/core/tests/result-cache-finish.test.ts

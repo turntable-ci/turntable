@@ -33,11 +33,11 @@ import type { JobCacheProvider } from "../cache/job";
 import { egressForRun } from "./egress";
 import type { Db, Scope } from "../db";
 import { effectiveChecksMode, effectiveResultCache } from "../ops/setting-guard";
-import { type ShadowHandle, shadowBegin } from "../result-cache/shadow";
+import { type ShadowHandle, shadowBegin, withShadow } from "../result-cache/shadow";
 import { ambientSettings } from "../settings/ambient";
 import type { SettingsRuntime } from "../settings/resolve";
 import { getOrgById, logSize } from "../db/repos/api";
-import { listJobs, listRepos, type Run } from "../db/repos";
+import { finishShadow, listJobs, listRepos, type Run } from "../db/repos";
 import { SecretRegistry } from "@turntable/redact";
 import { DEFAULT_IMAGE, executeJob } from "../run/job-exec";
 import { prefixedOut } from "../run/prefixed-out";
@@ -877,58 +877,59 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
       : undefined;
     // Past the last early exit: from here `executeJob` owns the sandbox and destroys it.
     handedOff.add(ctx.attempt.id);
-    const res = await executeJob(
-      {
-        provider: ctx.provider,
-        store: workerStore(ctx),
-        // Not for a docker-class job: the project's snapshot would replace the one with the daemon.
-        ...(sandboxSnapshot && !dockerMode ? { snapshot: sandboxSnapshot } : {}),
-        ...(o.dockerWaitSeconds !== undefined ? { dockerWaitSeconds: o.dockerWaitSeconds } : {}),
-        out: sink ? sink.out : () => {},
-        registry,
-        ...(ctx.proxy ? { proxy: ctx.proxy } : {}),
-        ...(realised.sandbox ? { sandbox: realised.sandbox } : {}),
-        ...(githubToken !== undefined ? { githubToken } : {}),
-        ...(oidc ? { oidc } : {}),
-        // A job holding a minted token, in its environment or behind the proxy, is secret-bearing:
-        // an egress canary that cannot verify isolation refuses it instead of letting it run.
-        ...(githubToken !== undefined || oidc ? { secretBearing: true } : {}),
-        signal: ctx.signal,
-        ...(ctx.detach ? { detach: ctx.detach } : {}),
-        ...(ctx.track ? { track: ctx.track } : {}),
-        ...(ctx.notices ? { notices: ctx.notices } : {}),
-        ...(ctx.resume || !repoTarball ? {} : { image: o.image ?? DEFAULT_IMAGE, repoTarball }),
-        // `none` unless this run's plan (from the project's config) or the runner says `open`.
-        // `allowlist` has no provider support yet and is refused by withEgressPolicy first.
-        egress: egressForRun(ctx.run.plan, o.egress) === "open" ? "open" : "none",
-        ...(o.canary ? { canary: true } : {}),
-        ...(o.instanceId ? { instanceId: o.instanceId } : {}),
-        ...(o.timeoutSeconds !== undefined ? { timeoutSeconds: o.timeoutSeconds } : {}),
-        onHome: (home) => jobCaches.get(ctx.attempt.id)?.setHome(home),
-        ...(o.act ? { act: o.act } : {}),
-        ...(o.fetchAction ? { fetchAction: o.fetchAction } : {}),
-        ...(o.pollMs !== undefined ? { pollMs: o.pollMs } : {}),
-      },
-      { runId: ctx.run.id, jobId: ctx.job.id, attemptId: ctx.attempt.id },
-      plan,
-      // A dead worker's exec: replay it for the real result instead of starting over. The plan
-      // says which events are this job's and which outputs to read. The checkpoint, when the
-      // attempt has one, keeps the stored log and renders only what follows it (#761).
-      ctx.resume
-        ? {
-            ...ctx.resume,
-            ...(ctx.attempt.execLogOffset !== null && ctx.attempt.logCheckpoint !== null
-              ? {
-                  checkpoint: {
-                    execOffset: ctx.attempt.execLogOffset,
-                    logOffset: ctx.attempt.logCheckpoint,
-                  },
-                }
-              : {}),
-          }
-        : undefined,
-    ).finally(() => sink?.flush());
-    await shadow?.finish({ state: res.state, outputs: res.outputs });
+    const res = await withShadow(shadow, () =>
+      executeJob(
+        {
+          provider: ctx.provider,
+          store: workerStore(ctx),
+          // Not for a docker-class job: the project's snapshot would replace the one with the daemon.
+          ...(sandboxSnapshot && !dockerMode ? { snapshot: sandboxSnapshot } : {}),
+          ...(o.dockerWaitSeconds !== undefined ? { dockerWaitSeconds: o.dockerWaitSeconds } : {}),
+          out: sink ? sink.out : () => {},
+          registry,
+          ...(ctx.proxy ? { proxy: ctx.proxy } : {}),
+          ...(realised.sandbox ? { sandbox: realised.sandbox } : {}),
+          ...(githubToken !== undefined ? { githubToken } : {}),
+          ...(oidc ? { oidc } : {}),
+          // A job holding a minted token, in its environment or behind the proxy, is secret-bearing:
+          // an egress canary that cannot verify isolation refuses it instead of letting it run.
+          ...(githubToken !== undefined || oidc ? { secretBearing: true } : {}),
+          signal: ctx.signal,
+          ...(ctx.detach ? { detach: ctx.detach } : {}),
+          ...(ctx.track ? { track: ctx.track } : {}),
+          ...(ctx.notices ? { notices: ctx.notices } : {}),
+          ...(ctx.resume || !repoTarball ? {} : { image: o.image ?? DEFAULT_IMAGE, repoTarball }),
+          // `none` unless this run's plan (from the project's config) or the runner says `open`.
+          // `allowlist` has no provider support yet and is refused by withEgressPolicy first.
+          egress: egressForRun(ctx.run.plan, o.egress) === "open" ? "open" : "none",
+          ...(o.canary ? { canary: true } : {}),
+          ...(o.instanceId ? { instanceId: o.instanceId } : {}),
+          ...(o.timeoutSeconds !== undefined ? { timeoutSeconds: o.timeoutSeconds } : {}),
+          onHome: (home) => jobCaches.get(ctx.attempt.id)?.setHome(home),
+          ...(o.act ? { act: o.act } : {}),
+          ...(o.fetchAction ? { fetchAction: o.fetchAction } : {}),
+          ...(o.pollMs !== undefined ? { pollMs: o.pollMs } : {}),
+        },
+        { runId: ctx.run.id, jobId: ctx.job.id, attemptId: ctx.attempt.id },
+        plan,
+        // A dead worker's exec: replay it for the real result instead of starting over. The plan
+        // says which events are this job's and which outputs to read. The checkpoint, when the
+        // attempt has one, keeps the stored log and renders only what follows it (#761).
+        ctx.resume
+          ? {
+              ...ctx.resume,
+              ...(ctx.attempt.execLogOffset !== null && ctx.attempt.logCheckpoint !== null
+                ? {
+                    checkpoint: {
+                      execOffset: ctx.attempt.execLogOffset,
+                      logOffset: ctx.attempt.logCheckpoint,
+                    },
+                  }
+                : {}),
+            }
+          : undefined,
+      ).finally(() => sink?.flush()),
+    );
     return {
       state: res.state,
       ...(res.actExitCode === undefined ? {} : { exitCode: res.actExitCode }),
@@ -1677,9 +1678,37 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
     }
   };
 
+  // A re-attached or adopted attempt has no shadow handle (its row was written by the controller
+  // that started the job): its row is finished here, whichever way the attempt ends. Never throws:
+  // the cache cannot fail a job.
+  const finishResumedShadow = async (ctx: AttemptContext, state: string): Promise<void> => {
+    if (ctx.run.local) return;
+    try {
+      await finishShadow(o.db, ctx.scope, ctx.job.id, {
+        conclusion: state,
+        now: (o.now ?? Date.now)(),
+      });
+    } catch (e) {
+      console.warn(
+        `result cache: could not finish the shadow row: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+  };
+
   return async (ctx) => {
     // A fresh attempt has no sandbox yet: nothing to release.
     if (!ctx.resume) return attemptRunner(ctx);
+    try {
+      const outcome = await resumedAttempt(ctx);
+      await finishResumedShadow(ctx, outcome.state);
+      return outcome;
+    } catch (err) {
+      await finishResumedShadow(ctx, "infra_error");
+      throw err;
+    }
+  };
+
+  async function resumedAttempt(ctx: AttemptContext): Promise<AttemptOutcome> {
     const id = ctx.attempt.id;
     // The job-log lines an early exit writes. The stored log holds the dead worker's partial
     // output: when the runner exits before re-attaching, nothing can be replayed (the sandbox is
@@ -1736,7 +1765,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
     } finally {
       handedOff.delete(id);
     }
-  };
+  }
 }
 
 /** The rate limit behind an error (it is wrapped in an InfraError on the way up), if any. */

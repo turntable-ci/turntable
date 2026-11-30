@@ -10,6 +10,9 @@ import { ulid } from "../ulid";
 export type JobResultRow = typeof s.jobResults.$inferSelect;
 export type JobResultShadowRow = typeof s.jobResultShadow.$inferSelect;
 
+/** A shadow row with no conclusion after this long counts as a lost finish. */
+const STALE_PENDING_MS = 86_400_000;
+
 /** Shadow rows older than this are deleted by the sweep (the report's window is at most 90 days). */
 export const SHADOW_RETENTION_MS = 90 * 86_400_000;
 
@@ -132,24 +135,26 @@ export function finishShadow(
   db: Db,
   scope: Scope,
   jobId: string,
-  o: { conclusion: string; durationMs: number; now: number },
+  o: { conclusion: string; durationMs?: number | undefined; now: number },
 ): Promise<void> {
   const { projectId } = requireProject(scope);
   return db.run(async (h) => {
+    const t = s.jobResultShadow;
+    const where = and(eq(t.orgId, scope.orgId), eq(t.projectId, projectId), eq(t.jobId, jobId));
+    let durationMs = o.durationMs;
+    if (durationMs === undefined) {
+      // A re-attached or adopted attempt does not know when the job started: use the row's start.
+      const [row] = await h.orm.select({ createdAt: t.createdAt }).from(t).where(where);
+      durationMs = row ? o.now - row.createdAt : 0;
+    }
     await h.orm
-      .update(s.jobResultShadow)
+      .update(t)
       .set({
         conclusion: o.conclusion,
-        durationMs: Math.max(0, Math.round(o.durationMs)),
+        durationMs: Math.max(0, Math.round(durationMs)),
         finishedAt: o.now,
       })
-      .where(
-        and(
-          eq(s.jobResultShadow.orgId, scope.orgId),
-          eq(s.jobResultShadow.projectId, projectId),
-          eq(s.jobResultShadow.jobId, jobId),
-        ),
-      );
+      .where(where);
   });
 }
 
@@ -158,10 +163,16 @@ export type ResultCacheReport = {
   eligible: number;
   wouldHits: number;
   upliftHits: number;
-  /** A would-hit whose real conclusion was known and was not success. */
+  /** A would-hit whose real conclusion was `failure`: the work really failed. */
   falseHits: number;
-  /** A would-hit whose job has not finished yet. */
+  /** A would-hit whose job was cancelled: not evidence against reuse. */
+  cancelledHits: number;
+  /** A would-hit whose job ended in an infrastructure error: not evidence against reuse. */
+  infraErrorHits: number;
+  /** A would-hit whose job has not finished yet and started less than a day ago. */
   pendingHits: number;
+  /** Rows of any kind with no conclusion that started more than a day ago: a lost finish. */
+  stalePending: number;
   /** Ineligible reasons and lookup misses, count by reason. */
   misses: Record<string, number>;
   /** Run time of the would-hit jobs that really succeeded: what reuse would have saved. */
@@ -176,8 +187,10 @@ export function resultCacheReport(
   scope: Scope,
   from: number,
   to: number,
+  now: number = to,
 ): Promise<ResultCacheReport> {
   const { projectId } = requireProject(scope);
+  const staleBefore = now - STALE_PENDING_MS;
   return db.run(async (h) => {
     const t = s.jobResultShadow;
     const where = and(
@@ -192,12 +205,15 @@ export function resultCacheReport(
         eligible: sql<number>`coalesce(sum(${t.eligible}), 0)`,
         hits: sql<number>`coalesce(sum(${t.wouldHit}), 0)`,
         uplift: sql<number>`coalesce(sum(case when ${t.wouldHit} = 1 then ${t.uplift} else 0 end), 0)`,
-        falseHits: sql<number>`coalesce(sum(case when ${t.wouldHit} = 1 and ${t.conclusion} is not null and ${t.conclusion} <> 'success' then 1 else 0 end), 0)`,
+        falseHits: sql<number>`coalesce(sum(case when ${t.wouldHit} = 1 and ${t.conclusion} is not null and ${t.conclusion} not in ('success', 'cancelled', 'infra_error') then 1 else 0 end), 0)`,
         digestHits: sql<number>`coalesce(sum(case when ${t.wouldHit} = 1 and ${t.imageIdentity} = 'digest' then 1 else 0 end), 0)`,
         nameHits: sql<number>`coalesce(sum(case when ${t.wouldHit} = 1 and ${t.imageIdentity} = 'name' then 1 else 0 end), 0)`,
-        digestFalse: sql<number>`coalesce(sum(case when ${t.wouldHit} = 1 and ${t.imageIdentity} = 'digest' and ${t.conclusion} is not null and ${t.conclusion} <> 'success' then 1 else 0 end), 0)`,
-        nameFalse: sql<number>`coalesce(sum(case when ${t.wouldHit} = 1 and ${t.imageIdentity} = 'name' and ${t.conclusion} is not null and ${t.conclusion} <> 'success' then 1 else 0 end), 0)`,
-        pending: sql<number>`coalesce(sum(case when ${t.wouldHit} = 1 and ${t.conclusion} is null then 1 else 0 end), 0)`,
+        digestFalse: sql<number>`coalesce(sum(case when ${t.wouldHit} = 1 and ${t.imageIdentity} = 'digest' and ${t.conclusion} is not null and ${t.conclusion} not in ('success', 'cancelled', 'infra_error') then 1 else 0 end), 0)`,
+        nameFalse: sql<number>`coalesce(sum(case when ${t.wouldHit} = 1 and ${t.imageIdentity} = 'name' and ${t.conclusion} is not null and ${t.conclusion} not in ('success', 'cancelled', 'infra_error') then 1 else 0 end), 0)`,
+        cancelled: sql<number>`coalesce(sum(case when ${t.wouldHit} = 1 and ${t.conclusion} = 'cancelled' then 1 else 0 end), 0)`,
+        infraError: sql<number>`coalesce(sum(case when ${t.wouldHit} = 1 and ${t.conclusion} = 'infra_error' then 1 else 0 end), 0)`,
+        pending: sql<number>`coalesce(sum(case when ${t.wouldHit} = 1 and ${t.conclusion} is null and ${t.createdAt} >= ${staleBefore} then 1 else 0 end), 0)`,
+        stale: sql<number>`coalesce(sum(case when ${t.conclusion} is null and ${t.createdAt} < ${staleBefore} then 1 else 0 end), 0)`,
         savedMs: sql<number>`coalesce(sum(case when ${t.wouldHit} = 1 and ${t.conclusion} = 'success' then ${t.durationMs} else 0 end), 0)`,
       })
       .from(t)
@@ -215,7 +231,10 @@ export function resultCacheReport(
       wouldHits: Number(tot?.hits ?? 0),
       upliftHits: Number(tot?.uplift ?? 0),
       falseHits: Number(tot?.falseHits ?? 0),
+      cancelledHits: Number(tot?.cancelled ?? 0),
+      infraErrorHits: Number(tot?.infraError ?? 0),
       pendingHits: Number(tot?.pending ?? 0),
+      stalePending: Number(tot?.stale ?? 0),
       misses,
       savedMs: Number(tot?.savedMs ?? 0),
       byIdentity: {
