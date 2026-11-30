@@ -103,6 +103,9 @@ Every operation in the registry, as it is wired today. REST is the route under `
 | `create_org` | none | no |  | write | admin | instance | Create an empty org (instance administrator only). |
 | `create_org_token` | none | no |  | write | admin | instance | Mint an org's first token, or a new one after a delay (instance administrator only). |
 | `instance_revoke_org_token` | none | no |  | destructive | admin | instance | Break-glass: revoke an org's token and everything it minted (instance administrator only). |
+| `get_run_instance` | none | no |  | read | admin | instance | One run's jobs and attempts in any org (instance administrator only). |
+| `cancel_attempt_instance` | none | no |  | destructive | admin | instance | Cancel a run in any org, destroying its sandboxes (instance administrator only). |
+| `rerun_job_instance` | none | no |  | write | admin | instance | Rerun one finished job of a run in any org (instance administrator only). |
 | `move_repo_binding` | none | no |  | write | admin | instance | Move a repo's binding to a project in another org (instance administrator only). |
 | `instance_start_installation_claim` | none | no |  | write | admin | instance | Start a GitHub installation claim for an org that cannot (instance administrator only). |
 | `instance_bind_installation` | none | no |  | write | admin | instance | Bind a GitHub App installation to an org when its owner cannot claim it (instance administrator only). |

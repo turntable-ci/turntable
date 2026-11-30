@@ -59,6 +59,11 @@ import {
   instanceRotateWebhookSecretOp,
 } from "./definitions/instance-app-secrets";
 import { instanceRevokeOrgTokenOp } from "./definitions/instance-revoke-org-token";
+import {
+  cancelAttemptInstanceOp,
+  getRunInstanceOp,
+  rerunJobInstanceOp,
+} from "./definitions/instance-run-ops";
 import { githubAppStatus, instanceGithubAppStatus } from "./definitions/github-app-status";
 import { getQuotas } from "./definitions/quotas";
 import {
@@ -239,6 +244,9 @@ export const registry = createRegistry([
   createOrgOp,
   createOrgTokenOp,
   instanceRevokeOrgTokenOp,
+  getRunInstanceOp,
+  cancelAttemptInstanceOp,
+  rerunJobInstanceOp,
   moveRepoBindingOp,
   instanceStartInstallationClaimOp,
   instanceBindInstallationOp,

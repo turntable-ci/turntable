@@ -155,6 +155,12 @@ const MCP_OFF: Record<string, string> = {
     "instance administrator ops are REST only: it reports cross-tenant running counts, which never land in an agent's context",
   instance_revoke_org_token:
     "instance administrator ops are REST only: breaking glass on a tenant's token is the operator's act, never an agent's",
+  get_run_instance:
+    "instance administrator ops are REST only: reading a tenant's run without its token is the operator's act, never an agent's",
+  cancel_attempt_instance:
+    "instance administrator ops are REST only: cancelling a tenant's run is the operator's act, never an agent's",
+  rerun_job_instance:
+    "instance administrator ops are REST only: rerunning a tenant's job is the operator's act, never an agent's",
   instance_org_summary:
     "instance administrator ops are REST only: cross-tenant identity counts are the operator's check, never an agent's",
   instance_run_activity:

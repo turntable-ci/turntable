@@ -11,3 +11,4 @@ packages/core/tests/first-approver-passkey.test.ts
 packages/core/tests/sandbox-minutes-598.test.ts
 packages/core/tests/instance-app-secrets.test.ts
 packages/core/tests/instance-infra-errors.test.ts
+packages/core/tests/instance-run-ops.test.ts
