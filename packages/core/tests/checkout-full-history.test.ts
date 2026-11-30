@@ -1,3 +1,4 @@
+import { repoTarballBytes } from "@turntable/act-runner";
 // `fetch-depth: 0` (#525, part 2): a job that asks for the whole history gets it, with the tags and
 // the default branch, from the same in-process fetch, under the same caps and the same token
 // rules. Real git is the server (git-http-server.ts) and checks what was delivered.
@@ -466,7 +467,7 @@ describe("through the source and the stub", () => {
         { fullHistory: true },
       );
       const shallow = await src.checkout({ sha: f.head } as never, { owner: "acme", repo: "web" });
-      expect(full.tarball.length).toBeGreaterThan(shallow.tarball.length);
+      expect(repoTarballBytes(full.tarball)).toBeGreaterThan(repoTarballBytes(shallow.tarball));
       expect(full.readFile("c1.txt")).toBe("c1\n");
     } finally {
       server.stop();
@@ -558,7 +559,7 @@ describe("an exact fetch-depth N (#855)", () => {
         server.requests.filter((r) => r.path.endsWith("git-upload-pack")).length;
       const shallow = await src.checkout(run, repo, { keep });
       const deep = await src.checkout(run, repo, { depth: 3, keep });
-      expect(deep.tarball.length).toBeGreaterThan(shallow.tarball.length);
+      expect(repoTarballBytes(deep.tarball)).toBeGreaterThan(repoTarballBytes(shallow.tarball));
       const after = fetches();
       shallow.dispose?.();
       deep.dispose?.();
@@ -640,7 +641,7 @@ describe("an exact fetch-depth N (#855)", () => {
       first.dispose?.();
       await settle();
       const full = await src.checkout(run, repo, { fullHistory: true, keep });
-      expect(full.tarball.length).toBeGreaterThan(first.tarball.length);
+      expect(repoTarballBytes(full.tarball)).toBeGreaterThan(repoTarballBytes(first.tarball));
       const after = fetches();
       // a second job on the same options shares it while the first holds it
       const second = await src.checkout(run, repo, { fullHistory: true, keep });

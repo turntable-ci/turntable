@@ -582,7 +582,9 @@ describe("what the writer writes always passes, and system tar extracts exactly 
         if (v.type === "symlink") expect(readlinkSync(join(x, k))).toBe(v.linkTarget!);
       }
       // the listing system tar gives is the same set
-      const listing = execFileSync("tar", ["tzf", out], { encoding: "utf8" })
+      const listing = execFileSync("tar", ["--quoting-style=literal", "-tzf", out], {
+        encoding: "utf8",
+      })
         .split("\n")
         .filter(Boolean)
         .map((l) => l.replace(/^\.\//, "").replace(/\/$/, ""))

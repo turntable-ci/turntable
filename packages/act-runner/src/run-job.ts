@@ -15,6 +15,13 @@ import {
   type ActTarball,
   type ActionFetcher,
 } from "./act-install";
+import {
+  isTarballFile,
+  readTarballFile,
+  repoTarballBytes,
+  streamTarballFile,
+  type RepoTarball,
+} from "./tarball-file";
 import { type InfraKind } from "./infra-kind";
 import { checkoutStubAction } from "./checkout-stub";
 import { createActParser, summarize, type ActEvent } from "./events";
@@ -77,7 +84,7 @@ export interface RemoteTarball {
   sha256: string;
   bytes: number;
   /** Sent the usual way if the sandbox cannot fetch the URL (no curl, the bucket unreachable). */
-  fallback?: Uint8Array;
+  fallback?: RepoTarball;
   /** Called with the minted URL (to register it for redaction) and when the job falls back. */
   onMint?: (url: string) => void;
   onFallback?: (reason: string) => void;
@@ -85,7 +92,7 @@ export interface RemoteTarball {
 
 export interface RunInput {
   /** Tarball of the repository to run, .git included. */
-  repoTarball: Uint8Array | RemoteTarball;
+  repoTarball: RepoTarball | RemoteTarball;
   /** Override the pinned act download (tests and offline use). Must carry its sha256. */
   act?: ActTarball;
   /** Override how remote actions are fetched by sha (tests). */
@@ -231,36 +238,61 @@ export async function putChunked(
   provider: Provider,
   sandboxId: string,
   path: string,
-  bytes: Uint8Array,
+  tarball: RepoTarball,
   retry: { max: number; pollMs: number },
 ): Promise<string | undefined> {
   const cap = provider.info.files.maxBytes;
-  if (cap === undefined || bytes.length <= cap) {
+  const total = repoTarballBytes(tarball);
+  // A file on disk is never read whole above this size, even for a provider with no cap.
+  const limit =
+    cap === undefined
+      ? isTarballFile(tarball)
+        ? FILE_PART_BYTES
+        : undefined
+      : isTarballFile(tarball)
+        ? Math.min(cap, FILE_PART_BYTES)
+        : cap;
+  if (limit === undefined || total <= limit) {
+    const bytes = isTarballFile(tarball) ? await readTarballFile(tarball) : tarball;
     await withRetry(() => provider.files.put(sandboxId, path, bytes), retry.max, retry.pollMs);
     return undefined;
   }
   // Half the cap leaves room for any framing the provider adds.
-  const size = Math.max(1, Math.floor(cap / 2));
-  const parts = Math.ceil(bytes.length / size);
-  for (let i = 0; i < parts; i++) {
-    await withRetry(
-      () =>
-        provider.files.put(sandboxId, `${path}.part${i}`, bytes.subarray(i * size, (i + 1) * size)),
-      retry.max,
-      retry.pollMs,
+  const size = Math.max(1, Math.floor(limit / 2));
+  const parts = Math.ceil(total / size);
+  let sha: string;
+  if (isTarballFile(tarball)) {
+    // Streamed: one part in memory at a time, hashed as read and checked against the scan's hash.
+    await streamTarballFile(tarball, size, (part, i) =>
+      withRetry(
+        () => provider.files.put(sandboxId, `${path}.part${i}`, part),
+        retry.max,
+        retry.pollMs,
+      ),
     );
+    sha = tarball.sha256;
+  } else {
+    for (let i = 0; i < parts; i++) {
+      await withRetry(
+        () =>
+          provider.files.put(
+            sandboxId,
+            `${path}.part${i}`,
+            tarball.subarray(i * size, (i + 1) * size),
+          ),
+        retry.max,
+        retry.pollMs,
+      );
+    }
+    sha = sha256Hex(tarball);
   }
-  const r = await execShort(
-    provider,
-    sandboxId,
-    ASSEMBLE_SH,
-    [path, String(parts), sha256Hex(bytes)],
-    retry,
-  );
+  const r = await execShort(provider, sandboxId, ASSEMBLE_SH, [path, String(parts), sha], retry);
   return r.exitCode === 0
     ? undefined
     : `cannot assemble ${path} from ${parts} parts: ${r.output.trim()}`;
 }
+
+const FILE_PART_BYTES = 64 * 1024 * 1024;
 
 /** Runs a short command to completion and returns its output. Setup only. */
 async function execShort(
@@ -339,7 +371,7 @@ export async function* runJob(
     await withRetry(() => provider.files.put(sandboxId, L.actTarball, act.bytes), maxErr, pollMs);
     let delivered: string | undefined;
     const tar = input.repoTarball;
-    if (tar instanceof Uint8Array) {
+    if (!("url" in tar)) {
       delivered = await putChunked(provider, sandboxId, L.repoTarball, tar, retry);
     } else {
       const cfg = `${L.repoTarball}.curl`;

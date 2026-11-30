@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -243,9 +244,16 @@ describe("reading from the tarball keeps the safe reader's rules", () => {
 
 describe("cleanup is not done on the event loop, and a failed checkout leaves nothing", () => {
   test("the tarball file and the tree are gone shortly after a checkout returns, and after a failed one", async () => {
-    const before = new Set(
-      (await Bun.$`ls ${tmpdir()}`.text()).split("\n").filter((n) => n.startsWith("tt-src-")),
-    );
+    // A private working directory: other test files check out into the shared system temporary
+    // directory at the same time, and a tarball is now kept until its holder disposes of it.
+    const own = mkdtempSync(join(tmp, "own-"));
+    const run = (command: string[]) =>
+      gitRepoSource({
+        cloneUrl: () => "http://127.0.0.1:9/acme/web.git",
+        allowHosts: ["127.0.0.1"],
+        command,
+        tmpDir: own,
+      }).checkout({ sha: SHA } as never, { owner: "acme", repo: "web" }, {});
     const ok = await run(
       stubChild("clean-ok", { tarball: await archive({ a: "b" }), dirFile: ["x.txt", "tree"] }),
     );
@@ -263,14 +271,28 @@ describe("cleanup is not done on the event loop, and a failed checkout leaves no
     // lag well past a short fixed delay. Still fails if it never happens.
     const deadline = Date.now() + 10_000;
     for (;;) {
-      leftover = (await Bun.$`ls ${tmpdir()}`.text())
-        .split("\n")
-        .filter((n) => n.startsWith("tt-src-") && !before.has(n));
+      leftover = readdirSync(own).filter((n) => n.startsWith("tt-src-"));
       if (leftover.length === 0 || Date.now() >= deadline) break;
       await Bun.sleep(50);
     }
     expect(leftover).toEqual([]);
   }, 30_000);
+
+  test("an age-0 boot sweep keeps an entry created at or after boot", async () => {
+    const d = mkdtempSync(join(tmp, "sweep-boot-"));
+    const before = join(d, "tt-src-before");
+    const after = join(d, "tt-src-after");
+    mkdirSync(before);
+    const boot = Date.now();
+    const past = new Date(boot - 5000);
+    utimesSync(before, past, past);
+    mkdirSync(after);
+    const fresh = new Date(boot);
+    utimesSync(after, fresh, fresh);
+    expect(await sweepOldCheckouts(d, 0, boot)).toBe(1);
+    expect(existsSync(before)).toBe(false);
+    expect(existsSync(after)).toBe(true);
+  });
 
   test("old tt-src-* leftovers are swept and nothing else; a young one is kept", async () => {
     const d = mkdtempSync(join(tmp, "sweep-"));
@@ -285,7 +307,7 @@ describe("cleanup is not done on the event loop, and a failed checkout leaves no
     utimesSync(old, longAgo, longAgo);
     utimesSync(oldFile, longAgo, longAgo);
     utimesSync(other, longAgo, longAgo);
-    expect(await sweepOldCheckouts(d, 3600_000)).toBe(2);
+    expect(await sweepOldCheckouts(d, 3600_000, Date.now() + 1000)).toBe(2);
     expect(existsSync(old)).toBe(false);
     expect(existsSync(oldFile)).toBe(false);
     expect(existsSync(young)).toBe(true);

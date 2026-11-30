@@ -1,3 +1,4 @@
+import { repoTarballContents } from "@turntable/act-runner";
 // The in-process git fetch (run/git-fetch.ts): real git is the SERVER here (a test helper puts
 // `git upload-pack` behind HTTP) and the judge of the output; the code under test runs no binary.
 import { afterAll, describe, expect, test } from "bun:test";
@@ -91,7 +92,7 @@ describe("a checkout fetched in process", () => {
     });
     const co = await src.checkout({ sha } as never, { owner: "acme", repo: "web" });
     try {
-      const x = extract(co.tarball);
+      const x = extract(await repoTarballContents(co.tarball));
       // git's own checks: the object store is sound, HEAD is the commit, and a checkout from it is clean
       expect(git(x, "rev-parse", "HEAD").trim()).toBe(sha);
       git(x, "fsck", "--full", "--no-dangling");

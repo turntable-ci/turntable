@@ -1,3 +1,4 @@
+import { repoTarballContents } from "@turntable/act-runner";
 import { afterAll, describe, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -237,7 +238,7 @@ describe("the repo archive and the checkout", () => {
     });
     try {
       const out = join(tmp, "origin.tgz");
-      writeFileSync(out, checkout.tarball);
+      writeFileSync(out, await repoTarballContents(checkout.tarball));
       const x = join(tmp, "origin-x");
       execFileSync("mkdir", ["-p", x]);
       execFileSync("tar", ["xzf", out, "-C", x]);

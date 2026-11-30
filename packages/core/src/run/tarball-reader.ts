@@ -6,7 +6,7 @@
 // that: the bytes planned are the bytes delivered. Same rules as `makeSafeReader`: a path that is
 // not repository-relative, a symlink (the file or any parent), and a file over the limit are refused
 // loudly, never read as missing.
-import { scanTarGz } from "@turntable/act-runner";
+import { scanTarGz, scanTarGzFile, type ScannedEntry } from "@turntable/act-runner";
 import { assertRepoRelative, MAX_REPO_FILE_BYTES, UnsafePathError } from "./safe-read";
 
 export interface TarballReaderOptions {
@@ -23,13 +23,35 @@ export async function tarballReader(
   tgz: Uint8Array,
   o: TarballReaderOptions,
 ): Promise<(path: string) => string | undefined> {
-  const maxFile = o.maxFileBytes ?? MAX_REPO_FILE_BYTES;
-  const entries = await scanTarGz(tgz, {
+  return readerOver(await scanTarGz(tgz, scanOptions(o)), o.maxFileBytes ?? MAX_REPO_FILE_BYTES);
+}
+
+/** The same, scanning a file as a stream. Also returns the file's length and sha-256. */
+export async function tarballFileReader(
+  path: string,
+  o: TarballReaderOptions,
+): Promise<{ readFile: (path: string) => string | undefined; bytes: number; sha256: string }> {
+  const r = await scanTarGzFile(path, scanOptions(o));
+  return {
+    readFile: readerOver(r.entries, o.maxFileBytes ?? MAX_REPO_FILE_BYTES),
+    bytes: r.bytes,
+    sha256: r.sha256,
+  };
+}
+
+function scanOptions(o: TarballReaderOptions) {
+  return {
     maxUnpackedBytes: o.maxUnpackedBytes,
     maxEntries: o.maxEntries ?? 400_000,
-    captureUpTo: maxFile,
+    captureUpTo: o.maxFileBytes ?? MAX_REPO_FILE_BYTES,
     captureTotal: o.captureTotal ?? 64 * 1024 * 1024,
-  });
+  };
+}
+
+function readerOver(
+  entries: Map<string, ScannedEntry>,
+  maxFile: number,
+): (path: string) => string | undefined {
   const dec = new TextDecoder();
   return (path) => {
     assertRepoRelative(path);
