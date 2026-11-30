@@ -200,11 +200,17 @@ jobs:
 
   # The core and ops suites against a real Postgres (the same suites as `bun run test`, with every
   # test given a fresh database). SQLite-only tests are listed in scripts/run-tests-pg.ts.
+  # Split into two parts (TURNTABLE_PG_TEST_PART, scripts/pg-part.ts): one leg ran 15 min on a fast
+  # runner and over 30 on a slow one (#933). ci-ok sees the matrix as one `postgres` result.
   postgres:
     needs: changes
     if: vars.TURNTABLE_CI != 'true' && needs.changes.outputs.skip_heavy != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ["1/2", "2/2"]
     services:
       postgres:
         # postgres 17 alpine multi-arch index digest
@@ -234,6 +240,7 @@ jobs:
           # 4 vCPUs: three chunks at once. The timing-sensitive tests have explicit timeouts (#486),
           # so three no longer times them out; each test schema is named per process id
           TURNTABLE_PG_TEST_CONCURRENCY: "3"
+          TURNTABLE_PG_TEST_PART: ${{ matrix.part }}
         run: bun run pg:test
 
   # Turntable only: no service containers in a sandbox, so the same suites run on in-process
