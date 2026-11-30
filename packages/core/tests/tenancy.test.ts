@@ -44,6 +44,7 @@ const NO_ORG_ID = new Set([
   "login_states", // a sign-in attempt in flight, before anyone is known (#430)
   "web_sessions", // a signed-in user's session; its orgs come from org_members (#430)
   "github_installation_installers", // recorded before any org claims the installation; read only by the ownership check, keyed by installation id
+  "sandbox_providers", // instance-level compute provider rows, managed by the instance administrator and offered to orgs through available_to (#906)
   "notification_cursors", // the single instance-wide fan-out cursor of the notification rule engine (#611); no per-org rows
 ]);
 
