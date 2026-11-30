@@ -355,8 +355,8 @@ describe("a token only when it is needed", () => {
       await sched.tick();
       await sched.idle();
       const [att] = await listAttempts(db, scope, job.id);
-      expect(att?.state).toBe("infra_error");
-      expect(att?.errorClass).toContain(
+      expect(att?.state).toBe("failure");
+      expect(await logOf(job.id)).toContain(
         "(a write permission, or a private repository), and a job with a token cannot run with open egress",
       );
       expect(calls.revoked).toEqual([TOKEN]);
@@ -375,8 +375,8 @@ describe("a token only when it is needed", () => {
     await sched.tick();
     await sched.idle();
     const [att] = await listAttempts(db, scope, job.id);
-    expect(att?.state).toBe("infra_error");
-    expect(att?.errorClass).toContain("another repository (acme/other-private)");
+    expect(att?.state).toBe("failure");
+    expect(await logOf(job.id)).toContain("another repository (acme/other-private)");
     expect(calls.revoked).toEqual([TOKEN]);
   });
 
@@ -388,7 +388,7 @@ describe("a token only when it is needed", () => {
     await sched.tick();
     await sched.idle();
     const [att] = await listAttempts(db, scope, job.id);
-    expect(att?.state).toBe("infra_error");
+    expect(att?.state).toBe("failure");
     expect(calls.revoked).toEqual([TOKEN]);
   });
 
@@ -406,9 +406,10 @@ describe("a token only when it is needed", () => {
     const sched = await schedule(gh, tokens);
     await sched.tick();
     await sched.idle();
-    const [att] = await listAttempts(db, scope, (await listJobs(db, scope, run.id))[0]!.id);
-    expect(att?.state).toBe("infra_error");
-    expect(att?.errorClass).toContain("cannot run with open egress");
+    const jobId = (await listJobs(db, scope, run.id))[0]!.id;
+    const [att] = await listAttempts(db, scope, jobId);
+    expect(att?.state).toBe("failure");
+    expect(await logOf(jobId)).toContain("cannot run with open egress");
     expect(calls.revoked).toEqual([TOKEN]);
   });
 });
@@ -450,5 +451,98 @@ describe("a job holding a token is secret-bearing", () => {
     const [att] = await listAttempts(db, scope, (await listJobs(db, scope, run.id))[0]!.id);
     expect(att?.state).toBe("success");
     expect(calls.minted).toHaveLength(1);
+  });
+});
+
+describe("a job-level permissions block (#837)", () => {
+  const JOB = (perm: string): string =>
+    `name: t\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    permissions:\n      ${perm}\n    steps:\n      - run: echo hi\n`;
+  const GRANT = { ...WRITE_GRANT, pull_requests: "write" };
+  const fresh = async (): Promise<void> => {
+    db = openDatabase(":memory:");
+    scope = await ensureLocalTenant(db);
+    root = join(mkdtempSync(join(tmp, "root-")), "tt");
+  };
+  const openEgress = async (runId: string): Promise<void> => {
+    await db.orm
+      .update(s.runs)
+      .set({ plan: JSON.stringify({ egress: "open" }) })
+      .where(eq(s.runs.id, runId));
+  };
+
+  test("push run: contents read needs no token and runs, even on open egress", async () => {
+    await fresh();
+    const { gh, run, job } = await setupRun(JOB("contents: read"), "protected");
+    await openEgress(run.id);
+    const { calls, tokens } = authority(async () => false, GRANT);
+    const sched = await schedule(gh, tokens);
+    await sched.tick();
+    await sched.idle();
+    expect(calls.minted).toEqual([]);
+    const [att] = await listAttempts(db, scope, job.id);
+    expect(att?.state).toBe("success");
+  });
+
+  test("push run: pull-requests write gets a token scoped to it, nothing wider", async () => {
+    await fresh();
+    const { gh, job } = await setupRun(JOB("pull-requests: write"), "protected");
+    const { calls, tokens } = authority(async () => false, GRANT);
+    const sched = await schedule(gh, tokens);
+    await sched.tick();
+    await sched.idle();
+    expect(calls.minted).toHaveLength(1);
+    expect((calls.minted[0] as { permissions: unknown }).permissions).toEqual({
+      metadata: "read",
+      pull_requests: "write",
+    });
+    const [att] = await listAttempts(db, scope, job.id);
+    expect(att?.state).toBe("success");
+  });
+
+  test("push run on open egress: pull-requests write fails with the reason, not infra_error", async () => {
+    await fresh();
+    const { gh, run, job } = await setupRun(JOB("pull-requests: write"), "protected");
+    await openEgress(run.id);
+    const { calls, tokens } = authority(async () => false, GRANT);
+    const sched = await schedule(gh, tokens);
+    await sched.tick();
+    await sched.idle();
+    const [att] = await listAttempts(db, scope, job.id);
+    expect(att?.state).toBe("failure");
+    expect(await logOf(job.id)).toContain("cannot run with open egress");
+    expect(calls.revoked).toEqual([TOKEN]);
+  });
+
+  test("job-level block replaces the workflow's and only narrows: contents read beats a workflow write-all", async () => {
+    await fresh();
+    const yaml = `name: t\non: push\npermissions: write-all\njobs:\n  build:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n      - run: echo hi\n`;
+    const { gh, job } = await setupRun(yaml, "protected");
+    const { calls, tokens } = authority(async () => false, GRANT);
+    const sched = await schedule(gh, tokens);
+    await sched.tick();
+    await sched.idle();
+    expect(calls.minted).toEqual([]);
+    const [att] = await listAttempts(db, scope, job.id);
+    expect(att?.state).toBe("success");
+  });
+
+  test("trusted_pr: a job-level write is lowered to read, never granted as write", async () => {
+    // The scheduler harness has no proxy, so a trusted_pr job is never handed a token there; call
+    // the issuer the proxy path uses, so a mint really happens and its scopes are asserted.
+    const { calls, tokens } = authority(async () => false, GRANT);
+    const out = await tokens.issue({
+      installationId: "100",
+      owner: "acme",
+      repo: "web",
+      klass: "trusted_pr",
+      workflowYaml: JOB("pull-requests: write"),
+      jobId: "build",
+    });
+    expect("none" in out).toBe(false);
+    expect(calls.minted).toHaveLength(1);
+    expect((calls.minted[0] as { permissions: unknown }).permissions).toEqual({
+      metadata: "read",
+      pull_requests: "read",
+    });
   });
 });
