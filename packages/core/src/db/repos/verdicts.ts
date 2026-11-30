@@ -87,3 +87,25 @@ export function putVerdict(
     );
   });
 }
+
+/** Forgets one verdict (a repo found private or gone must not stay remembered as public). */
+export function deleteVerdict(
+  db: Db,
+  scope: Scope,
+  key: { kind: VerdictKind; repo: string; ref?: string },
+): Promise<void> {
+  return db.run(async (h) => {
+    requireProject(scope);
+    await h.orm
+      .delete(s.actionVerdicts)
+      .where(
+        scoped(
+          scope,
+          COLS,
+          eq(s.actionVerdicts.kind, key.kind),
+          eq(s.actionVerdicts.repo, key.repo.toLowerCase()),
+          eq(s.actionVerdicts.ref, key.ref ?? ""),
+        ),
+      );
+  });
+}

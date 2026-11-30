@@ -35,7 +35,8 @@ import type { Db, Scope } from "../db";
 import { effectiveChecksMode, effectiveResultCache } from "../ops/setting-guard";
 import { type ShadowHandle, shadowBegin, withShadow } from "../result-cache/shadow";
 import { ambientSettings } from "../settings/ambient";
-import type { SettingsRuntime } from "../settings/resolve";
+import { resolveSetting, type SettingsRuntime } from "../settings/resolve";
+import { publicRepoTtlSetting } from "../settings/definitions";
 import { getOrgById, logSize } from "../db/repos/api";
 import { finishShadow, listJobs, listRepos, type Run } from "../db/repos";
 import { SecretRegistry } from "@turntable/redact";
@@ -66,6 +67,7 @@ import {
   actionCredentials,
   credentialedReachability,
   credentialedResolver,
+  DEFAULT_PUBLIC_STALE_MS,
 } from "../pins/action-credentials";
 import { githubReachability } from "../pins/reachability";
 import { cachedReachability, cachedResolver, type VerdictTtl } from "../pins/verdict-cache";
@@ -76,6 +78,7 @@ import { createHash } from "node:crypto";
 import { type IssuedJobToken, type JobTokens, SHADOW_LOWERED_NOTICE } from "../github/job-token";
 import type { JobOidc } from "../oidc/job-delivery";
 import {
+  deleteVerdict,
   getActionPolicy,
   getProjectSandboxSettings,
   getVerdict,
@@ -1345,6 +1348,10 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
         // never for an untrusted run (see pins/action-credentials); every other action is
         // resolved anonymously, so a private repo a workflow names just looks not found.
         const policy = await getActionPolicy(o.db, ctx.scope);
+        const publicTtlHours = Number(
+          (await resolveSetting(o.settings ?? ambientSettings(), o.db, publicRepoTtlSetting.key))
+            .value,
+        );
         const creds = actionCredentials({
           token,
           ownRepo: dbRun.repo,
@@ -1353,17 +1360,25 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
           untrusted: klass === "untrusted_pr" && !dbRun.local,
           local: dbRun.local,
           publicActions: cred?.publicActions === true,
+          publicTtlMs: publicTtlHours * 3_600_000,
+          now: o.now ?? Date.now,
+          onStalePublic: (repo, ageMs, why) =>
+            o.out?.(
+              job.jobKey,
+              `[${job.jobKey}] could not confirm ${repo} is public (${why}); using the answer from ${Math.round(ageMs / 3_600_000)}h ago\n`,
+            ),
           publicCache: {
-            get: async (repo) =>
-              (
-                await getVerdict(
-                  o.db,
-                  ctx.scope,
-                  { kind: "public", repo },
-                  PUBLIC_TTL_MS,
-                  o.now?.() ?? Date.now(),
-                )
-              )?.verdict === true,
+            get: async (repo) => {
+              const hit = await getVerdict(
+                o.db,
+                ctx.scope,
+                { kind: "public", repo },
+                DEFAULT_PUBLIC_STALE_MS,
+                o.now?.() ?? Date.now(),
+              );
+              return hit?.verdict === true ? { checkedAt: hit.checkedAt } : undefined;
+            },
+            drop: (repo) => deleteVerdict(o.db, ctx.scope, { kind: "public", repo }),
             put: (repo) =>
               putVerdict(
                 o.db,
@@ -1779,10 +1794,3 @@ function rateLimitOf(err: unknown): RateLimitedError | undefined {
   }
   return undefined;
 }
-
-/**
- * How long "this action repo is public" is remembered (#621). Short, because the check is what
- * keeps a repo made private from being read with a token: a second run in the window makes no
- * call, and a repo made private is noticed within it.
- */
-const PUBLIC_TTL_MS = 10 * 60_000;

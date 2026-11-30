@@ -7,7 +7,7 @@ import { createBackoff, type SafeFetch } from "@turntable/net";
 import { FakeWorld } from "@turntable/provider-sdk/testing";
 import { InfraError } from "@turntable/provider-sdk";
 import { bindRepo, type Db, getVerdict, listRepos, setActionPolicy } from "../src/db";
-import { actionCredentials } from "../src/pins/action-credentials";
+import { actionCredentials, publicStaleUseCount } from "../src/pins/action-credentials";
 import { createForgeToken } from "../src/pins/forge-token";
 import { cachedReachability, cachedResolver } from "../src/pins/verdict-cache";
 import { createActRunner } from "../src/scheduler";
@@ -704,9 +704,9 @@ jobs:
     // The repo is made private. The same trusted run again: the cache is warm, and it is
     // still refused, because the privacy check sits outside the cache.
     priv.push("trusted-org/tool");
-    // (Past the short window in which "public" is remembered; see PUBLIC_TTL_MS.)
+    // (Past the short window in which "public" is remembered; see the public-answer TTL.)
     const second = await plan(
-      { fetch: gh.impl, ...withToken("poll-token-value"), now: () => Date.now() + 3_600_000 },
+      { fetch: gh.impl, ...withToken("poll-token-value"), now: () => Date.now() + 25 * 3_600_000 },
       { workflow: wf("trusted-org/tool@v1") },
     );
     expect(second).toMatchObject({ state: "failure" });
@@ -791,5 +791,85 @@ describe("the privacy check fails closed", () => {
     await c.creds.assertPublic("acme", "web");
     await c.creds.assertPublic("stranger", "tool");
     expect(c.calls()).toBe(0);
+  });
+});
+
+describe("the public answer is cached for a day and survives a GitHub outage (#889)", () => {
+  const H = 3_600_000;
+  const T0 = 1_000_000_000_000;
+  const setup = (respond: () => Response | Promise<Response>, ageMs: number | undefined) => {
+    let calls = 0;
+    let t = T0;
+    let entry: { checkedAt: number } | undefined =
+      ageMs === undefined ? undefined : { checkedAt: T0 - ageMs };
+    const stale: string[] = [];
+    const before = publicStaleUseCount();
+    const creds = actionCredentials({
+      token: "poll-token-value",
+      ownRepo: "acme/web",
+      allowedOwners: ["trusted-org"],
+      untrusted: false,
+      backoff: createBackoff({ sleep: async () => {} }),
+      now: () => t,
+      onStalePublic: (r) => stale.push(r),
+      publicCache: {
+        get: async () => entry,
+        put: async () => void (entry = { checkedAt: t }),
+        drop: async () => void (entry = undefined),
+      },
+      fetch: async () => (calls++, respond()),
+    });
+    return {
+      ask: () => creds.assertPublic("trusted-org", "tool"),
+      calls: () => calls,
+      entry: () => entry,
+      stale,
+      uses: () => publicStaleUseCount() - before,
+    };
+  };
+  const down = (): Response => {
+    throw new Error("ECONNRESET");
+  };
+
+  test("an answer younger than the TTL makes no GitHub call", async () => {
+    const c = setup(() => Response.json({ private: false }), 23 * H);
+    await c.ask();
+    expect(c.calls()).toBe(0);
+  });
+
+  test("a network error or a 5xx with a stale pass under 7 days proceeds and counts", async () => {
+    const net = setup(down, 3 * 86_400_000);
+    await net.ask();
+    expect(net.uses()).toBe(1);
+    expect(net.stale).toEqual(["trusted-org/tool"]);
+    const five = setup(() => new Response("x", { status: 503 }), 25 * H);
+    await five.ask();
+    expect(five.uses()).toBe(1);
+  });
+
+  test("a pass older than 7 days is not used", async () => {
+    const c = setup(down, 8 * 86_400_000);
+    expect(await c.ask().catch((e) => e)).toBeInstanceOf(InfraError);
+    expect(c.uses()).toBe(0);
+  });
+
+  test("a network error with no entry fails closed with the same infra_error", async () => {
+    const c = setup(down, undefined);
+    const e = await c.ask().catch((x) => x);
+    expect(e).toBeInstanceOf(InfraError);
+    expect(e.message).toBe("checking whether trusted-org/tool is public: cannot reach GitHub");
+    expect(c.uses()).toBe(0);
+  });
+
+  test("a 404 or a private answer refuses and clears the entry; a 4xx does not use it", async () => {
+    const nf = setup(() => new Response("no", { status: 404 }), 25 * H);
+    expect(await nf.ask().catch((e) => e)).toBeInstanceOf(PlanError);
+    expect(nf.entry()).toBeUndefined();
+    const priv = setup(() => Response.json({ private: true }), 25 * H);
+    expect(await priv.ask().catch((e) => e)).toBeInstanceOf(PlanError);
+    expect(priv.entry()).toBeUndefined();
+    const denied = setup(() => new Response("x", { status: 403 }), 25 * H);
+    expect(await denied.ask().catch((e) => e)).toBeInstanceOf(InfraError);
+    expect(denied.uses()).toBe(0);
   });
 });

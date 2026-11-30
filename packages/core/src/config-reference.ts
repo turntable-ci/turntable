@@ -313,6 +313,13 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
     description:
       "A GitHub token used to resolve and verify actions and to poll, when the run's own credential (the poll token, or an App token) is not available.",
   },
+  {
+    name: "TURNTABLE_ACTION_PUBLIC_TTL_HOURS",
+    area: "GitHub",
+    default: "24",
+    description:
+      "Hours an action repo that GitHub reported public is remembered before GitHub is asked again (1 to 168). An answer up to 7 days old is used when GitHub cannot be reached.",
+  },
   // ---- Secrets proxy ----
   {
     name: "TURNTABLE_PROXY_PORT",
