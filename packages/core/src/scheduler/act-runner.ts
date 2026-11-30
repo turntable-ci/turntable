@@ -266,6 +266,17 @@ export function gitRepoSource(
       .then(() => undefined)
       .catch(() => undefined);
   }
+  // Before the working files moved under the data directory they went to the system temporary
+  // directory: an upgrade leaves old `tt-src-*` entries there. Once, at start, older than an hour
+  // (another process on this host may be using the system directory).
+  if (o.tmpDir && !sweptDirs.has(tmpdir())) {
+    sweptDirs.add(tmpdir());
+    const own = sweepDone;
+    const legacy = sweepOldCheckouts(tmpdir(), 60 * 60 * 1000, Date.now())
+      .then(() => undefined)
+      .catch(() => undefined);
+    sweepDone = Promise.all([own, legacy]).then(() => undefined);
+  }
   const doCheckout: RepoSource["checkout"] = async (run, bound, opts) => {
     await sweepDone;
     if (!bound) throw new Error("run has no repo binding");

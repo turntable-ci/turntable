@@ -1,6 +1,7 @@
 // A small S3-compatible client (Cloudflare R2 is the target: region `auto`, path-style URLs).
 // Every request is a presigned one sent through @turntable/net's safeFetch, so the SSRF rules
 // apply to the bucket endpoint like any other outbound call.
+import { streamTarballFile, type TarballFile } from "@turntable/act-runner";
 import { safeFetch, type SafeFetch } from "@turntable/net";
 import { MAX_PRESIGN_TTL_S, presignQuery, uriEncode, type Creds } from "./sigv4";
 
@@ -16,12 +17,23 @@ export type S3Options = {
   now?: () => Date;
   /** Largest object `put` sends (the body is held in memory). Default 1 GiB. */
   maxPutBytes?: number;
+  /** The multipart part size (default `PART_BYTES`; a test seam). */
+  partBytes?: number;
 };
 
 export class S3Error extends Error {}
 
+/** The size of one multipart part. Every part but the last is this big (S3's minimum is 5 MiB). */
+export const PART_BYTES = 64 * 1024 * 1024;
+
 export interface BlobBucket {
   put(key: string, body: Uint8Array): Promise<void>;
+  /**
+   * Uploads a file as an S3 multipart upload, one part (`PART_BYTES`) in memory at a time. The
+   * file's recorded sha-256 is checked across the parts as they are read, and a mismatch (or any
+   * failed part) aborts the upload, so no object is left behind.
+   */
+  putFile(key: string, file: TarballFile): Promise<void>;
   /** The object (or a byte range of it), or null when it is missing. Held in memory. */
   get(key: string, range?: { start: number; end: number }): Promise<Response | null>;
   /** Best effort: a missing object is not an error. */
@@ -37,6 +49,7 @@ export function createBucket(c: S3Config, o: S3Options = {}): BlobBucket {
   const doFetch = o.fetch ?? safeFetch;
   const now = o.now ?? (() => new Date());
   const maxPutBytes = o.maxPutBytes ?? 1024 ** 3;
+  const partBytes = o.partBytes ?? PART_BYTES;
   const objPath = (key: string): string =>
     `${ep.pathname.replace(/\/+$/, "")}/${uriEncode(c.bucket)}/${uriEncode(key, true)}`;
   const url = (method: string, path: string, ttl: number, query?: Record<string, string>) =>
@@ -64,6 +77,49 @@ export function createBucket(c: S3Config, o: S3Options = {}): BlobBucket {
         timeoutMs: 600_000,
       });
       if (!res.ok) throw fail("put", res);
+    },
+    async putFile(key, file) {
+      if (file.bytes > maxPutBytes) throw new S3Error("object is over the upload limit");
+      const obj = objPath(key);
+      const started = await doFetch(url("POST", obj, 300, { uploads: "" }), {
+        method: "POST",
+        timeoutMs: 60_000,
+      });
+      if (!started.ok) throw fail("multipart start", started);
+      const m = /<UploadId>([^<]+)<\/UploadId>/.exec(await started.text());
+      if (!m) throw new S3Error("bucket multipart start returned no upload id");
+      const uploadId = unxml(m[1] as string);
+      const etags: string[] = [];
+      try {
+        // streamTarballFile throws, after the last part, when the file's hash is not the scan's:
+        // the upload is completed only past that point.
+        await streamTarballFile(file, partBytes, async (part, i) => {
+          const res = await doFetch(url("PUT", obj, 600, { partNumber: String(i + 1), uploadId }), {
+            method: "PUT",
+            body: part,
+            timeoutMs: 600_000,
+          });
+          if (!res.ok) throw fail("part put", res);
+          const etag = res.headers.get("etag");
+          if (!etag) throw new S3Error("bucket part put returned no etag");
+          etags.push(etag);
+        });
+        const xml = `<CompleteMultipartUpload>${etags
+          .map((e, i) => `<Part><PartNumber>${i + 1}</PartNumber><ETag>${escXml(e)}</ETag></Part>`)
+          .join("")}</CompleteMultipartUpload>`;
+        const done = await doFetch(url("POST", obj, 300, { uploadId }), {
+          method: "POST",
+          body: xml,
+          timeoutMs: 600_000,
+        });
+        if (!done.ok) throw fail("multipart complete", done);
+        // S3 can answer 200 with an error document.
+        if (/<Error>/.test(await done.text()))
+          throw new S3Error("bucket multipart complete failed");
+      } catch (e) {
+        await doFetch(url("DELETE", obj, 60, { uploadId }), { method: "DELETE" }).catch(() => {});
+        throw e;
+      }
     },
     async get(key, range) {
       const res = await doFetch(url("GET", objPath(key), 60), {
@@ -102,6 +158,13 @@ export function createBucket(c: S3Config, o: S3Options = {}): BlobBucket {
     },
   };
 }
+
+const escXml = (s: string): string =>
+  s
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
 
 const unxml = (s: string): string =>
   s
