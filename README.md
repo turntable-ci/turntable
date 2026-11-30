@@ -7,6 +7,21 @@ Secure MCP-first CI runner for cloud containers.
 
 Turntable is an open source CI system. It runs GitHub Actions workflows outside GitHub, on the sandbox or container provider you choose. It ships as a single compiled Bun binary with a built-in web UI. Security is a design goal from the start, not an add-on.
 
+## Bring your own compute
+
+Jobs run in sandboxes on your own Docker host or in your own account with a sandbox provider. You pay that provider directly. Providers are plugins that pass a shared conformance suite ([`packages/provider-conformance`](packages/provider-conformance)). See [Providers](docs/providers.mdx).
+
+### Supported providers
+
+| Provider                                                                                                                                                                                              | What it is                                                                                   | Status   |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | -------- |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/providers/docker-dark.svg"><img src="docs/assets/providers/docker-light.svg" alt="Docker" height="22"></picture> **Docker** | Containers on a Docker host you run ([`packages/provider-docker`](packages/provider-docker)) | Built in |
+| <img src="docs/assets/providers/daytona.png" alt="Daytona" height="22"> **Daytona**                                                                                                                   | Sandboxes in your Daytona account ([`packages/provider-daytona`](packages/provider-daytona)) | Built in |
+
+**Planned through [berth](https://github.com/nc9/berth)** ([#723](https://github.com/turntable-ci/turntable/issues/723)), not supported yet: Amazon Web Services, Microsoft Azure, Beam, Blaxel, boat.dev, boxd, Cloudflare, E2B, Fly, Google Cloud, Modal, Morph, Northflank, Runloop and Vercel.
+
+Logo sources and trademark notice: [`docs/assets/providers`](docs/assets/providers/README.md).
+
 ## Core features
 
 One rule shapes the design: **a job holds untrusted code or usable credentials, never both.** The full list, with links to how each part works, is in [Core features](docs/features.mdx).
@@ -35,7 +50,6 @@ One rule shapes the design: **a job holds untrusted code or usable credentials, 
 **Built for agents, runs anywhere**
 
 - **MCP, REST, CLI and web UI** from one operations registry, with events over SSE, signed webhooks and WebSocket.
-- **Your compute.** Docker and Daytona are built in, and providers are plugins with a conformance suite.
 - **Your workflows.** GitHub Actions YAML runs through [act](https://github.com/nektos/act). See [Compatibility](docs/compatibility.mdx).
 - **Adopt beside your current CI.** Shadow checks never block, and `turntable parity` compares results job by job.
 - **One binary** with a built-in web UI, on SQLite or Postgres. Settings work in the UI, `turntable.toml` or the environment.
