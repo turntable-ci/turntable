@@ -30,10 +30,11 @@ export const MAX_RERUNS_PER_JOB_PER_SHA = 2;
 export const MAX_INFRA_RERUNS_PER_JOB_PER_SHA = 5;
 
 /**
- * Hard backstop on attempts of one job (one run's job row), whatever ended them, automatic infra
- * retries and drain requeues included. Those spend neither budget above, so this is what bounds
- * them. The value is the first attempt plus both budgets (1 + 2 + 5 = 8): a lower one would cut
- * the infra budget short once a user rerun had been spent.
+ * Hard backstop on one job's attempts: its first attempt plus its manual reruns (attempts with a
+ * rerun reason). Automatic infra retries, drain requeues and preempted attempts carry no rerun
+ * reason and are not counted, so they can never use up a customer's reruns. The value is the first
+ * attempt plus both budgets (1 + 2 + 5 = 8): a lower one would cut the infra budget short once a
+ * user rerun had been spent.
  */
 export const MAX_ATTEMPTS_PER_JOB_PER_SHA =
   1 + MAX_RERUNS_PER_JOB_PER_SHA + MAX_INFRA_RERUNS_PER_JOB_PER_SHA;
@@ -128,12 +129,13 @@ async function rerunsUsed(
     );
   const prev = new Map<string, (typeof rows)[number]>();
   for (const r of rows) prev.set(`${r.jobId}:${r.attempt}`, r);
-  // The hard limit counts this job's own attempts (automatic retries and requeues included), not
-  // other runs' jobs with the same key: their first attempts spend neither budget.
+  // The hard limit counts this job's own first attempt and manual reruns only: automatic retries,
+  // requeues and preempted attempts (no rerun reason) and other runs' jobs spend neither budget.
   const counts: RerunCounts = {
     user: 0,
     infra: 0,
-    attempts: rows.filter((r) => r.jobId === job.id).length,
+    attempts: rows.filter((r) => r.jobId === job.id && (r.attempt === 1 || r.rerunReason !== null))
+      .length,
   };
   for (const r of rows) {
     if (r.rerunReason === null) continue;
@@ -237,7 +239,7 @@ export function rerunJobs(
       if (n.attempts >= MAX_ATTEMPTS_PER_JOB_PER_SHA) {
         throw new RerunError(
           "limit",
-          `job ${job.jobKey} already has ${n.attempts} attempts on this commit (limit ${MAX_ATTEMPTS_PER_JOB_PER_SHA}, whatever ended them)`,
+          `job ${job.jobKey} already has ${n.attempts} attempts on this commit (limit ${MAX_ATTEMPTS_PER_JOB_PER_SHA}, counting the first attempt and manual reruns)`,
         );
       }
       used.set(job.id, infra ? n.user : n.user + 1);

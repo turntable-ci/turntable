@@ -138,15 +138,21 @@ test("a cancel with the stored superseded reason does not use the rerun cap", as
   expect((await listAttempts(db, scope, jobId)).length).toBe(6);
 });
 
-test("the hard limit refuses past the attempt limit, automatic retries included", async () => {
-  // Automatic retries carry no rerun reason, so they spend neither budget.
-  for (let i = 1; i < MAX_ATTEMPTS_PER_JOB_PER_SHA; i++) {
-    await end("infra_error");
+test("automatic retries and preempted attempts do not count toward the hard limit", async () => {
+  // Attempts without a rerun reason: infra retries and a preempted (superseded) one.
+  for (let i = 1; i < MAX_ATTEMPTS_PER_JOB_PER_SHA + 2; i++) {
+    if (i === 3)
+      await end("cancelled", supersededReason("all", { id: "run_x", concurrencyGroup: "g" }));
+    else await end("infra_error");
     await createAttempt(db, scope, { jobId, provider: "fake" });
   }
-  expect((await listAttempts(db, scope, jobId)).length).toBe(MAX_ATTEMPTS_PER_JOB_PER_SHA);
+  expect((await listAttempts(db, scope, jobId)).length).toBe(MAX_ATTEMPTS_PER_JOB_PER_SHA + 2);
   await end("failure");
-  await expect(rerun()).rejects.toThrow(/already has 8 attempts.*whatever ended them/);
+  await rerun(); // both budgets are unspent, so the rerun is allowed
+  await end("failure");
+  await rerun();
+  await end("failure");
+  await expect(rerun()).rejects.toThrow(/already rerun 2 times/);
 });
 
 test("other runs on the same commit do not use this job's attempt limit", async () => {
