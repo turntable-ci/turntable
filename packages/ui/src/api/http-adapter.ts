@@ -240,6 +240,7 @@ function mapAttempt(a: WireAttempt, job: WireJob, run: WireRun, org: string): Jo
     sandboxId: null,
     exitCode: a.exit_code,
     errorClass: a.error_class,
+    cancelReason: a.cancel_reason ?? null,
     createdAt: ms(a.started_at) ?? ms(run.created_at) ?? 0,
     startedAt: ms(a.started_at),
     finishedAt: ms(a.finished_at),

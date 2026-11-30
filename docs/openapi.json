@@ -754,7 +754,7 @@
                                   "type": ["string", "null"]
                                 },
                                 "cancel_reason": {
-                                  "description": "`cancelled by deploy drain` when a deploy drain cut or requeued this attempt (#784), distinct from a user or API cancel; else null.",
+                                  "description": "Why this attempt was cancelled (#888): superseded by a newer run (names the run id and concurrency group), replaced as the pending run, branch deleted, pull request closed, cancelled by a named operator or token, incident freeze, `cancelled by deploy drain` (#784), or preempted. Null when it was not cancelled.",
                                   "type": ["string", "null"]
                                 },
                                 "started_at": {
@@ -1317,7 +1317,7 @@
                       "description": "Queued time in ms by reason: closed when the attempt starts, and still counting while it is queued. Empty for an attempt that never queued under a recording scheduler."
                     },
                     "cancel_reason": {
-                      "description": "`cancelled by deploy drain` when a deploy drain cut or requeued this attempt (#784), distinct from a user or API cancel; else null.",
+                      "description": "Why this attempt was cancelled (#888): superseded by a newer run (names the run id and concurrency group), replaced as the pending run, branch deleted, pull request closed, cancelled by a named operator or token, incident freeze, `cancelled by deploy drain` (#784), or preempted. Null when it was not cancelled.",
                       "type": ["string", "null"]
                     },
                     "log_incomplete": {

@@ -19,6 +19,10 @@ import type { Db } from "..";
 import * as s from "../schema";
 import {
   cancelRunJobs,
+  REPLACED_BY_PENDING_RUN,
+  REPLACED_BY_PR_PUSH,
+  SUPERSEDED_BY_RUN,
+  supersededReason,
   createAttempt,
   createJob,
   createRun,
@@ -239,7 +243,7 @@ export function createPolledRun(
     if (run.prNumber !== null) {
       for (const stale of await olderWaitingForPr(tx, run)) {
         const res = await cancelRunJobs(tx, scope, stale.id, {
-          errorClass: "replaced by a newer push to the pull request",
+          errorClass: `${REPLACED_BY_PR_PUSH} (run ${run.id})`,
         });
         if (res) superseded.runIds.push(stale.id);
       }
@@ -701,8 +705,8 @@ export function isRunSuperseded(db: Db, run: Run): Promise<boolean> {
           eq(s.jobs.runId, run.id),
           eq(s.jobAttempts.state, "cancelled"),
           or(
-            eq(s.jobAttempts.errorClass, "superseded by a newer run"),
-            eq(s.jobAttempts.errorClass, "replaced by a newer pending run"),
+            like(s.jobAttempts.errorClass, `${SUPERSEDED_BY_RUN}%`),
+            like(s.jobAttempts.errorClass, `${REPLACED_BY_PENDING_RUN}%`),
           ),
         ),
       )
@@ -880,7 +884,7 @@ export async function supersedeOlderRuns(
   for (const old of older) {
     if (mode === "pending" && (old.status !== "queued" || !anyStarted)) continue;
     const res = await cancelRunJobs(db, scope, old.id, {
-      errorClass: mode === "all" ? "superseded by a newer run" : "replaced by a newer pending run",
+      errorClass: supersededReason(mode, run),
     });
     if (!res) continue;
     out.runIds.push(old.id);

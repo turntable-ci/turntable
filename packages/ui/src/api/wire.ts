@@ -50,6 +50,7 @@ export type WireAttempt = {
   provider: string;
   exit_code: number | null;
   error_class: string | null;
+  cancel_reason?: string | null;
   started_at: string | null;
   finished_at: string | null;
   duration_ms: number | null;

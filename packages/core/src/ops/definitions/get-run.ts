@@ -1,7 +1,7 @@
 import { z } from "zod";
 import {
   attemptsWithCuts,
-  drainCutLabel,
+  cancelReason,
   getRunRow,
   listJobs,
   listRunAttempts,
@@ -24,7 +24,7 @@ const attemptSchema = z.object({
     .string()
     .nullable()
     .describe(
-      "`cancelled by deploy drain` when a deploy drain cut or requeued this attempt (#784), distinct from a user or API cancel; else null.",
+      "Why this attempt was cancelled (#888): superseded by a newer run (names the run id and concurrency group), replaced as the pending run, branch deleted, pull request closed, cancelled by a named operator or token, incident freeze, `cancelled by deploy drain` (#784), or preempted. Null when it was not cancelled.",
     ),
   started_at: z.string().nullable(),
   finished_at: z.string().nullable(),
@@ -234,7 +234,7 @@ export const getRun = defineOp({
             provider: a.provider,
             exit_code: a.exitCode,
             error_class: a.errorClass,
-            cancel_reason: drainCutLabel(a.errorClass),
+            cancel_reason: cancelReason(a.state, a.errorClass),
             started_at: iso(a.startedAt),
             finished_at: iso(a.finishedAt),
             duration_ms: durationMs(a.startedAt, a.finishedAt),

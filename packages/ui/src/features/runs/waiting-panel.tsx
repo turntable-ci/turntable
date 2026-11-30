@@ -1,3 +1,4 @@
+import { Link } from "@tanstack/react-router";
 import { formatDuration } from "@/lib/format";
 import type { JobAttempt } from "@/api/types";
 
@@ -39,6 +40,42 @@ export function WaitingPanel({ attempt }: { attempt: JobAttempt | null }) {
             .join(", ")}
         </p>
       ) : null}
+    </div>
+  );
+}
+
+/** Run ids are ULIDs. */
+const RUN_ID = /\b[0-9A-HJKMNP-TV-Z]{26}\b/;
+
+/** Says why a cancelled attempt was cancelled, and links the run that superseded it (#888). */
+export function CancelPanel({
+  attempt,
+  orgSlug,
+  projectSlug,
+}: {
+  attempt: JobAttempt | null;
+  orgSlug: string;
+  projectSlug: string;
+}) {
+  const reason = attempt?.cancelReason;
+  if (!attempt || !reason) return null;
+  const id = RUN_ID.exec(reason)?.[0];
+  const [before, after] = id ? reason.split(id, 2) : [reason, ""];
+  return (
+    <div className="mt-4 rounded-md border border-border px-3.5 py-2 text-[13px]" role="status">
+      <p className="text-foreground">
+        Cancelled: {before}
+        {id ? (
+          <Link
+            to="/$org/$project/runs/$runId"
+            params={{ org: orgSlug, project: projectSlug, runId: id }}
+            className="font-mono text-xs underline"
+          >
+            {id}
+          </Link>
+        ) : null}
+        {after}
+      </p>
     </div>
   );
 }

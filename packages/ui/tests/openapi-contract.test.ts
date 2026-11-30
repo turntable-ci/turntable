@@ -143,6 +143,7 @@ test("get_run: run, job and attempt fields", () => {
       provider: true,
       exit_code: true,
       error_class: true,
+      cancel_reason: true,
       started_at: true,
       finished_at: true,
       duration_ms: true,

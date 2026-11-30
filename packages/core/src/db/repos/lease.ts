@@ -1096,6 +1096,40 @@ export function drainCutLabel(errorClass: string | null | undefined): string | n
     : null;
 }
 
+/** `error_class` prefixes of an attempt a concurrency group cancelled (#888). */
+export const SUPERSEDED_BY_RUN = "superseded by a newer run";
+export const REPLACED_BY_PENDING_RUN = "replaced by a newer pending run";
+export const REPLACED_BY_PR_PUSH = "replaced by a newer push to the pull request";
+
+/**
+ * The `error_class` of an attempt a concurrency group cancelled. It names the newer run and the
+ * group: no schema change, the existing detail column carries it (#888).
+ */
+export function supersededReason(
+  mode: "all" | "pending",
+  run: { id: string; concurrencyGroup: string | null },
+): string {
+  const head = mode === "all" ? SUPERSEDED_BY_RUN : REPLACED_BY_PENDING_RUN;
+  return `${head} ${run.id} (concurrency group ${JSON.stringify(run.concurrencyGroup ?? "")})`;
+}
+
+/**
+ * Why an attempt was cancelled, for get_run and job_steps (#888). A drain cut keeps its label
+ * (#784). Any other cancelled attempt reports the cause its canceller wrote into `error_class`;
+ * an attempt cancelled before causes were recorded says so rather than showing nothing. Null for
+ * an attempt that was not cancelled.
+ */
+export function cancelReason(
+  state: string | null | undefined,
+  errorClass: string | null | undefined,
+): string | null {
+  const drain = drainCutLabel(errorClass);
+  if (drain) return drain;
+  if (state !== "cancelled") return null;
+  if (errorClass === PREEMPTED) return "preempted by a higher-priority job";
+  return errorClass ? errorClass : "cancelled (no cause recorded)";
+}
+
 /**
  * Whether a run is a push to the project's default branch (#784), from the ingest settings'
  * `defaultBranch`. A project with no known default branch counts a push run as one: it is requeued

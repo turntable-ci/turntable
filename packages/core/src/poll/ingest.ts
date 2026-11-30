@@ -806,7 +806,9 @@ async function cancelDeletedBranchRuns(
     }
     if ((await deps.github.refObject(cfg.repo, "heads", name)) !== undefined) continue;
     for (const runId of runIds) {
-      const res = await cancelRunJobs(deps.db, scope, runId);
+      const res = await cancelRunJobs(deps.db, scope, runId, {
+        errorClass: "branch deleted",
+      });
       if (!res) continue;
       result.superseded.push(...res.running);
       await appendAudit(deps.db, scope, {
@@ -1119,7 +1121,9 @@ export async function cancelClosedPrRuns(
     }
     if (state !== "closed") continue;
     for (const runId of pr.runIds) {
-      const res = await cancelRunJobs(deps.db, scope, runId);
+      const res = await cancelRunJobs(deps.db, scope, runId, {
+        errorClass: "pull request closed",
+      });
       if (!res) continue;
       cancelledRuns.push(runId);
       running.push(...res.running);
