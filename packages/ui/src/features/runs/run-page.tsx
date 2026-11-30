@@ -23,6 +23,7 @@ import { SandboxTimes } from "./sandbox-time";
 import { RerunButton } from "./rerun-dialog";
 import { ApprovalNote, EgressBadge, TrustBadge } from "./trust";
 import { JobGraph } from "./job-graph";
+import { RunCancelReasons } from "./waiting-panel";
 import { ShardGroupRow } from "./shard-group";
 import { RefChip, ShaChip, useRunAttempts, useRunJobs, useRunRow } from "./common";
 
@@ -170,6 +171,8 @@ export function RunPage() {
       </div>
 
       <ApprovalNotice run={run} jobs={jobs} />
+
+      <RunCancelReasons attempts={attempts} orgSlug={orgSlug} projectSlug={projectSlug} />
 
       {infraAttempts.length > 0 ? (
         <div

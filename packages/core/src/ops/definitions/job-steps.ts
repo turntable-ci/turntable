@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { attemptsWithCuts, drainCutLabel, listSteps } from "../../db/repos";
+import { attemptsWithCuts, cancelReason, listSteps } from "../../db/repos";
 import { STEP_RESULTS, STEP_STAGES } from "../../db/schema";
 import { toWaiting, waitingFields } from "../waiting";
 import { attemptInput, resolveAttempt } from "../attempt";
@@ -24,7 +24,7 @@ export const jobSteps = defineOp({
       .string()
       .nullable()
       .describe(
-        "`cancelled by deploy drain` when a deploy drain cut or requeued this attempt (#784), distinct from a user or API cancel; else null.",
+        "Why this attempt was cancelled (#888): superseded by a newer run (names the run id and concurrency group), replaced as the pending run, branch deleted, pull request closed, cancelled by a named operator or token, incident freeze, `cancelled by deploy drain` (#784), or preempted. Null when it was not cancelled.",
       ),
     log_incomplete: z
       .boolean()
@@ -69,7 +69,7 @@ export const jobSteps = defineOp({
       job_id: job.id,
       attempt: attempt.attempt,
       ...toWaiting(attempt, Date.now()),
-      cancel_reason: drainCutLabel(attempt.errorClass),
+      cancel_reason: cancelReason(attempt.state, attempt.errorClass),
       log_incomplete: incomplete,
       steps: steps.map((s) => ({
         key: s.stepKey,

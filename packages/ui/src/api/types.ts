@@ -133,6 +133,8 @@ export type JobAttempt = {
   sandboxSeconds: number | null;
   /** While queued: why it is not running (`needs`, `project_cap`, `quota:<metric>`, ...). Null otherwise. */
   waitingReason?: string | null;
+  /** Why a cancelled attempt was cancelled (#888); names the superseding run and group. Null otherwise. */
+  cancelReason?: string | null;
   /** Queued time in ms by reason, closed when the attempt started. */
   queuedMsByReason?: Record<string, number>;
 };

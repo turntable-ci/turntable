@@ -1,3 +1,4 @@
+import { Link } from "@tanstack/react-router";
 import { formatDuration } from "@/lib/format";
 import type { JobAttempt } from "@/api/types";
 
@@ -39,6 +40,98 @@ export function WaitingPanel({ attempt }: { attempt: JobAttempt | null }) {
             .join(", ")}
         </p>
       ) : null}
+    </div>
+  );
+}
+
+/** Run ids are ULIDs. */
+const RUN_ID = /\b[0-9A-HJKMNP-TV-Z]{26}\b/;
+
+/** Only these causes name a run; any other ULID in a reason (a token id, say) is not one. */
+const NAMES_RUN =
+  /^(superseded by a newer run|replaced by a newer pending run|replaced by a newer push to the pull request \(run) /;
+
+/** Capitalises the reason, so "cancelled by token" does not read "Cancelled: cancelled by token". */
+function reasonLabel(before: string): string {
+  return /^cancelled\b/i.test(before)
+    ? before.charAt(0).toUpperCase() + before.slice(1)
+    : `Cancelled: ${before}`;
+}
+
+/** Says why a cancelled attempt was cancelled, and links the run that superseded it (#888). */
+export function CancelPanel({
+  attempt,
+  orgSlug,
+  projectSlug,
+}: {
+  attempt: JobAttempt | null;
+  orgSlug: string;
+  projectSlug: string;
+}) {
+  return (
+    <CancelReason reason={attempt?.cancelReason} orgSlug={orgSlug} projectSlug={projectSlug} />
+  );
+}
+
+/** The distinct cancel reasons of each job's latest attempt, when that attempt is cancelled. Earlier attempts a retry or rerun replaced say nothing about the run now. */
+export function RunCancelReasons({
+  attempts,
+  orgSlug,
+  projectSlug,
+}: {
+  attempts: JobAttempt[];
+  orgSlug: string;
+  projectSlug: string;
+}) {
+  const latest = new Map<string, JobAttempt>();
+  for (const a of attempts) {
+    const cur = latest.get(a.jobId);
+    if (!cur || a.attempt > cur.attempt) latest.set(a.jobId, a);
+  }
+  const reasons = [
+    ...new Set(
+      [...latest.values()]
+        .filter((a) => a.state === "cancelled")
+        .map((a) => a.cancelReason)
+        .filter((r): r is string => !!r),
+    ),
+  ];
+  return (
+    <>
+      {reasons.map((r) => (
+        <CancelReason key={r} reason={r} orgSlug={orgSlug} projectSlug={projectSlug} />
+      ))}
+    </>
+  );
+}
+
+function CancelReason({
+  reason,
+  orgSlug,
+  projectSlug,
+}: {
+  reason: string | null | undefined;
+  orgSlug: string;
+  projectSlug: string;
+}) {
+  if (!reason) return null;
+  const id = NAMES_RUN.test(reason) ? RUN_ID.exec(reason)?.[0] : undefined;
+  const [before = reason, after = ""] = id ? reason.split(id, 2) : [reason];
+  return (
+    <div className="mt-4 rounded-md border border-border px-3.5 py-2 text-[13px]" role="status">
+      <p className="text-foreground">
+        {reasonLabel(before)}
+        {id ? (
+          <Link
+            to="/$org/$project/runs/$runId"
+            params={{ org: orgSlug, project: projectSlug, runId: id }}
+            className="font-mono text-xs underline"
+          >
+            {id}
+          </Link>
+        ) : null}
+        {after}
+      </p>
     </div>
   );
 }

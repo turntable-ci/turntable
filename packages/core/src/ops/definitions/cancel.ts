@@ -2,6 +2,7 @@ import { z } from "zod";
 import { cancelRunJobs } from "../../db/repos";
 import { JOB_STATES } from "../../db/schema";
 import { defineOp } from "../define";
+import { principalLabel } from "../principal";
 import { OpError } from "../errors";
 
 export const cancel = defineOp({
@@ -39,7 +40,9 @@ export const cancel = defineOp({
     // One implementation (shared with supersession and Ctrl-C of a local run). Running attempts
     // are announced after commit, so a worker in this process aborts and destroys the sandbox at
     // once; another process's worker stops at its next heartbeat.
-    const res = await cancelRunJobs(ctx.db, ctx.scope, input.run_id);
+    const res = await cancelRunJobs(ctx.db, ctx.scope, input.run_id, {
+      errorClass: `cancelled by ${principalLabel(ctx.principal)}`,
+    });
     if (!res) throw new OpError("not_found", "run not found");
     return {
       run_id: input.run_id,

@@ -842,7 +842,9 @@ jobs:
     expect((await getRun(db, scope, older!.id))?.status).toBe("cancelled");
     expect((await listAttempts(db, scope, running.id))[0]).toMatchObject({
       state: "cancelled",
-      errorClass: "superseded by a newer run",
+      errorClass: expect.stringContaining(
+        `superseded by a newer run ${newer.id} (concurrency group`,
+      ),
     });
 
     // R3: the new run's rows exist before anything of the old one is cancelled
@@ -1120,7 +1122,7 @@ jobs:
     const bAttempt = (
       await listAttempts(db, scope, (await listJobs(db, scope, bySha[SHA("b")]!.id))[0]!.id)
     )[0];
-    expect(bAttempt?.errorClass).toBe("replaced by a newer pending run");
+    expect(bAttempt?.errorClass).toStartWith("replaced by a newer pending run ");
 
     // nothing of C starts while A is unfinished, even with free slots
     expect(await sched.tick()).toBe(0);

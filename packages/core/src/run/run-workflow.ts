@@ -29,6 +29,8 @@ import type { AttemptRunner } from "../scheduler/types";
 import { EXIT, type ExitCode, type Verdict } from "./job-exec";
 import { workflowNameOf } from "./run-local";
 
+const LOCAL_CANCEL = "cancelled locally (interrupted)";
+
 export interface RunWorkflowOptions {
   provider: Provider;
   providerName: string;
@@ -273,11 +275,11 @@ export async function runWorkflowLocal(o: RunWorkflowOptions): Promise<RunWorkfl
     pollMs: 50,
   });
   const cancel = (): void => {
-    void cancelRunJobs(o.db, o.scope, runId);
+    void cancelRunJobs(o.db, o.scope, runId, { errorClass: LOCAL_CANCEL });
   };
   o.signal?.addEventListener("abort", cancel, { once: true });
   try {
-    if (o.signal?.aborted) await cancelRunJobs(o.db, o.scope, runId);
+    if (o.signal?.aborted) await cancelRunJobs(o.db, o.scope, runId, { errorClass: LOCAL_CANCEL });
     sched.start();
     for (;;) {
       const current = await getRun(o.db, o.scope, runId);

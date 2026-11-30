@@ -57,7 +57,9 @@ export const incidentFreeze = defineOp({
     let cancelledRuns = 0;
     let killedJobs = 0;
     for (const runId of await runsWithRunningJobs(ctx.db, ctx.scope)) {
-      const res = await cancelRunJobs(ctx.db, ctx.scope, runId, { errorClass: "incident_freeze" });
+      const res = await cancelRunJobs(ctx.db, ctx.scope, runId, {
+        errorClass: "cancelled by incident freeze",
+      });
       if (res) {
         cancelledRuns++;
         killedJobs += res.running.length;
