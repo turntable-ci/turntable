@@ -14,6 +14,8 @@ export interface RepoReader {
   listWorkflows(sha: string): Promise<WorkflowFileEntry[]>;
   /** Raw file content at a commit, undefined when it does not exist there. */
   fileAt(path: string, sha: string): Promise<string | undefined>;
+  /** The git tree sha of a commit, undefined when the commit does not exist (#899). */
+  treeOf?(sha: string): Promise<string | undefined>;
 }
 
 /** A reader for one repo of an installation. Rejects when the server has no GitHub App. */

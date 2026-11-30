@@ -391,5 +391,13 @@ export const migrations: Migration[] = [
       "CREATE INDEX \"job_result_shadow_window_idx\" ON \"job_result_shadow\" USING btree (\"project_id\",\"created_at\");",
       "CREATE INDEX \"job_results_expires_idx\" ON \"job_results\" USING btree (\"expires_at\");"
     ]
+  },
+  {
+    "tag": "0032_runs_tree",
+    "when": 1796045338534,
+    "statements": [
+      "ALTER TABLE \"runs\" ADD COLUMN \"tree\" text;",
+      "CREATE INDEX \"runs_tree_idx\" ON \"runs\" USING btree (\"org_id\",\"project_id\",\"tree\");"
+    ]
   }
 ];

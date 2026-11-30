@@ -646,5 +646,13 @@ export const migrations: Migration[] = [
       "CREATE INDEX `job_results_expires_idx` ON `job_results` (`expires_at`);",
       "CREATE UNIQUE INDEX `job_results_key_class_unique` ON `job_results` (`project_id`,`key`,`klass`);"
     ]
+  },
+  {
+    "tag": "0061_runs_tree",
+    "when": 1796045337888,
+    "statements": [
+      "ALTER TABLE `runs` ADD `tree` text;",
+      "CREATE INDEX `runs_tree_idx` ON `runs` (`org_id`,`project_id`,`tree`);"
+    ]
   }
 ];

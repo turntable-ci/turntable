@@ -45,7 +45,7 @@ import { ambientSettings } from "../settings/ambient";
 import { resolveSetting, type SettingsRuntime } from "../settings/resolve";
 import { publicRepoTtlSetting } from "../settings/definitions";
 import { getOrgById, logSize } from "../db/repos/api";
-import { finishShadow, listJobs, listRepos, type Run } from "../db/repos";
+import { finishShadow, listJobs, listRepos, setRunTree, type Run } from "../db/repos";
 import { SecretRegistry } from "@turntable/redact";
 import { DEFAULT_IMAGE, executeJob } from "../run/job-exec";
 import { prefixedOut } from "../run/prefixed-out";
@@ -1374,6 +1374,9 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
           }
         }
       }
+      // The commit's tree, for `green_via` (#899). Best effort: a failed write never fails the job.
+      if (checkout.treeSha && !dbRun.local)
+        await setRunTree(o.db, ctx.scope, dbRun.id, checkout.treeSha).catch(() => {});
       // An untrusted run starts only with an approval bound to this exact sha and workflow. The
       // approval op checks the same thing; this is the backstop for a run that got here some
       // other way (a bug, a hand-edited database), and for a workflow that is not the one read.

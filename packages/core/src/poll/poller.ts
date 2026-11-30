@@ -517,6 +517,7 @@ export class Poller {
           .filter((e) => e.isFile)
           .map((e) => ({ path: e.path, size: e.size })),
       fileAt: (path, sha) => client.fileAt(repo, path, sha),
+      treeOf: (sha) => client.commitTree(repo, sha),
     };
   }
 
