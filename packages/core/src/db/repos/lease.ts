@@ -128,6 +128,8 @@ export const DEFAULT_PREEMPT_LIMIT = { max: 0, windowMs: 60 * 60_000 } as const;
 // Keyed by the root handle `claimNextAttempt` was given. A transaction handle is new for every
 // claim, so keying on it (as this once did) never hit, and every claim re-ran the sandbox-span
 // query for every waiting org (#815).
+/** Counters for how often the claim path served the figure from the cache (#891). */
+export const usageCacheStats = { hit: 0, miss: 0 };
 const usageCache = new WeakMap<Db, Map<string, { at: number; usage: QuotaUsage }>>();
 export async function cachedUsage(
   db: Db,
@@ -142,7 +144,11 @@ export async function cachedUsage(
   const hit = m.get(orgId);
   // A limit set since the entry was cached needs the measured figure, not the skipped one.
   const measured = limits.maxLogBytes === null || hit?.usage.logBytes != null;
-  if (ttl > 0 && hit && measured && Math.abs(now - hit.at) < ttl) return hit.usage;
+  if (ttl > 0 && hit && measured && Math.abs(now - hit.at) < ttl) {
+    usageCacheStats.hit += 1;
+    return hit.usage;
+  }
+  usageCacheStats.miss += 1;
   const usage = await quotaUsage(db, orgId, now, limits, { noWait: true });
   m.set(orgId, { at: now, usage });
   return usage;

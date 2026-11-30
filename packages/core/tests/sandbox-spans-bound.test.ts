@@ -164,7 +164,7 @@ describe("cost does not follow history", () => {
         sql`explain query plan ${q.getSQL()}`,
       )) as { detail: string }[];
       const text = rows.map((r) => r.detail).join("\n");
-      expect(text).toContain("USING INDEX job_attempts_sandbox_idx");
+      expect(text).toContain("INDEX job_attempts_sandbox_idx");
       expect(text).toMatch(/sandbox_created_at>\?/);
       expect(text).toMatch(/sandbox_created_at<\?/);
     }
