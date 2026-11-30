@@ -657,7 +657,11 @@ export async function startProxy(o: ProxyOptions): Promise<RunningProxy> {
         } catch {
           return refuse(502, "secret_unavailable", { ruleId: rule.id });
         }
-        if (!resolved.ok) return refuse(502, "secret_unavailable", { ruleId: rule.id });
+        if (!resolved.ok) {
+          // A lapsed lease is its own audited reason (#813): it is not a missing secret.
+          const reason = resolved.reason === "lease_lapsed" ? "lease_lapsed" : "secret_unavailable";
+          return refuse(502, reason, { ruleId: rule.id });
+        }
         if (resolved.value.length < MIN_INJECTABLE)
           return refuse(502, "secret_too_short", { ruleId: rule.id });
         const wire = wireValue(rule.inject, resolved.value);

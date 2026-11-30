@@ -236,6 +236,18 @@ test("needs: a job waits for its dependencies, and never runs behind a failed on
   expect((await getJob(db, s, q.deploy.jobId))?.state).toBe("skipped"); // and leaves the queue
 });
 
+test("out-of-order heartbeats never move the lease earlier", async () => {
+  const s = await seedOrg("a");
+  const q = await queueRun(s);
+  await claim("w1");
+  expect(await heartbeatAttempt(db, s, q.build.attemptId, "w1", T0 + 900, 1000)).toBe(true);
+  // A delayed beat taken earlier lands second.
+  expect(await heartbeatAttempt(db, s, q.build.attemptId, "w1", T0 + 100, 1000)).toBe(true);
+  expect((await listAttempts(db, s, q.build.jobId))[0]).toMatchObject({
+    leaseExpiresAt: T0 + 1900,
+  });
+});
+
 test("heartbeat extends the lease, and reports false once the attempt is gone", async () => {
   const s = await seedOrg("a");
   const q = await queueRun(s);

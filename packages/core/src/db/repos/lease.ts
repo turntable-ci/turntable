@@ -19,6 +19,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { retryableAfterSteps } from "@turntable/act-runner";
+import { DIALECT } from "../dialect";
 import type { Db } from "..";
 import { sanitizeInfraError } from "../../infra-error-text";
 import { announceCancelled } from "../abort-bus";
@@ -725,7 +726,15 @@ export function heartbeatAttempt(
   return db.run(async (h) => {
     const rows = await h.orm
       .update(s.jobAttempts)
-      .set({ heartbeatAt: now, leaseExpiresAt: now + leaseMs })
+      .set({
+        heartbeatAt: now,
+        // Never earlier than the lease already held: a delayed beat must not shorten it (#813).
+        // SQLite's two-argument max() and Postgres' greatest().
+        leaseExpiresAt:
+          DIALECT === "pg"
+            ? sql`greatest(${s.jobAttempts.leaseExpiresAt}, ${now + leaseMs})`
+            : sql`max(${s.jobAttempts.leaseExpiresAt}, ${now + leaseMs})`,
+      })
       .where(
         scoped(
           scope,
