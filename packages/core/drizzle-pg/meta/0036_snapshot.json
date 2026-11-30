@@ -1,5 +1,5 @@
 {
-  "id": "4f827921-f041-4f8f-90ed-313c59c14340",
+  "id": "0a0c3628-1c3b-4381-b366-92eb7cf40d23",
   "prevId": "af9dd8bc-457e-43a2-9a67-a844cf005756",
   "version": "7",
   "dialect": "postgresql",
@@ -3533,25 +3533,7 @@
           "with": {}
         }
       },
-      "foreignKeys": {
-        "job_usage_attempt_id_org_id_project_id_job_attempts_id_org_id_project_id_fk": {
-          "name": "job_usage_attempt_id_org_id_project_id_job_attempts_id_org_id_project_id_fk",
-          "tableFrom": "job_usage",
-          "tableTo": "job_attempts",
-          "columnsFrom": [
-            "attempt_id",
-            "org_id",
-            "project_id"
-          ],
-          "columnsTo": [
-            "id",
-            "org_id",
-            "project_id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
+      "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},

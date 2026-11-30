@@ -14,8 +14,7 @@ CREATE TABLE `job_usage` (
 	`create_to_ready_ms` integer,
 	`wall_ms` integer NOT NULL,
 	`est_cost_micro_usd` integer,
-	`created_at` integer DEFAULT (unixepoch() * 1000) NOT NULL,
-	FOREIGN KEY (`attempt_id`,`org_id`,`project_id`) REFERENCES `job_attempts`(`id`,`org_id`,`project_id`) ON UPDATE no action ON DELETE no action
+	`created_at` integer DEFAULT (unixepoch() * 1000) NOT NULL
 );
 --> statement-breakpoint
 CREATE INDEX `job_usage_org_day_idx` ON `job_usage` (`org_id`,`day`,`provider`);--> statement-breakpoint

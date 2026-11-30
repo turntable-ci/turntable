@@ -120,6 +120,9 @@ export function countProjectRows(
   });
 }
 
+/** Tables a project delete keeps: the audit chain and the billing usage history (#743). */
+const KEPT_TABLES: ReadonlySet<string> = new Set(["audit_log", "job_usage"]);
+
 /**
  * Deletes a project and every row of it: runs, jobs, logs, artifacts, tokens and secrets scoped to
  * it, settings, bindings. One transaction. Returns false when the org has no such project.
@@ -134,9 +137,9 @@ export function deleteProjectCascade(db: Db, scope: Scope, projectId: string): P
       .where(condition("projects", scope.orgId, projectId, deps));
     if (exists.length === 0) return false;
     // Rows that name the project with no foreign key (approval records and the like), except the
-    // audit chains, which stay.
+    // audit chains and the usage rows, which stay (usage feeds billing, #743).
     for (const t of tables().values()) {
-      if (t.name === "projects" || t.name === "audit_log" || deps.has(t.name)) continue;
+      if (t.name === "projects" || KEPT_TABLES.has(t.name) || deps.has(t.name)) continue;
       if (t.columns.has("project_id") && t.columns.has("org_id")) {
         await tx.orm
           .delete(t.table)

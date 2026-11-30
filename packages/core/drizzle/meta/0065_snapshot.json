@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "11cd41a1-262d-43a5-b0a2-cc0323b62d24",
+  "id": "833634a5-96c8-4f1b-8f54-a2b6e1be0c18",
   "prevId": "752fc645-d4de-4b07-86b4-fe003c309329",
   "tables": {
     "action_pins": {
@@ -3423,25 +3423,7 @@
           "isUnique": false
         }
       },
-      "foreignKeys": {
-        "job_usage_attempt_id_org_id_project_id_job_attempts_id_org_id_project_id_fk": {
-          "name": "job_usage_attempt_id_org_id_project_id_job_attempts_id_org_id_project_id_fk",
-          "tableFrom": "job_usage",
-          "tableTo": "job_attempts",
-          "columnsFrom": [
-            "attempt_id",
-            "org_id",
-            "project_id"
-          ],
-          "columnsTo": [
-            "id",
-            "org_id",
-            "project_id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
+      "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "checkConstraints": {}

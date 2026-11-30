@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import {
   createAttempt,
+  deleteProjectCascade,
   type Db,
   getAttempt,
   recordJobUsage,
@@ -153,5 +154,13 @@ describe("usage_report", () => {
     expect(out.rows[0]).toMatchObject({ day: "2026-11-22", provider: "daytona", jobs: 1 });
     expect(registry.get("usage_report")).toMatchObject({ effect: "read", mcp: true });
     expect(registry.get("instance_usage_report")).toMatchObject({ effect: "read", mcp: false });
+  });
+
+  test("usage rows outlive the project that earned them", async () => {
+    const id = await job(a, "daytona", 2, 10, 2000);
+    expect(await deleteProjectCascade(db, a.scope, a.projectId)).toBe(true);
+    const left = await db.orm.select().from(s.jobUsage).where(eq(s.jobUsage.attemptId, id));
+    expect(left).toHaveLength(1);
+    expect(left[0]).toMatchObject({ orgId: a.scope.orgId, projectId: a.projectId });
   });
 });

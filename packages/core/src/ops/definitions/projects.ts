@@ -318,7 +318,7 @@ export const removeProject = defineOp({
     "longer touches it. The project, its runs, logs, artifacts and settings STAY, and it can be " +
     "added again later (`add_project`, which re-attaches it). With `delete_history: true` the " +
     "project and ALL its history (runs, jobs, logs, artifacts, project-scoped tokens, secrets and " +
-    "settings) are deleted for good; the audit chain keeps the entry. Deleting needs the org " +
+    "settings) are deleted for good; the audit chain and the usage rows (`usage_report`) stay, since usage feeds billing. Deleting needs the org " +
     "owner and, from the web, a fresh passkey step-up (`session_step_up_challenge` for " +
     "`remove_project`); a token can never delete history. The project is the `project` field. " +
     "Needs owner or admin and an org-wide credential. Audited. The project settings page calls this.",

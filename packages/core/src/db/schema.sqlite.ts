@@ -536,6 +536,10 @@ export const jobAttempts = sqliteTable(
  * usage report sums these rows per org per day, and the berth stats read the same rows (grouped by
  * `provider`, the berth id, and `container_type`), so the two cannot disagree. `est_cost_micro_usd`
  * is an estimate from the embedded berth catalog's price, null for a provider with no price.
+ *
+ * There is deliberately no foreign key to `job_attempts`: usage feeds billing, so a row outlives its
+ * attempt and its project (`remove_project --delete_history` and the unconfigured-project prune do
+ * not delete it). `org_id` and `project_id` are plain columns, and every read is tenant-scoped on them.
  */
 export const jobUsage = sqliteTable(
   "job_usage",
@@ -565,10 +569,6 @@ export const jobUsage = sqliteTable(
     createdAt: createdAt(),
   },
   (t) => [
-    foreignKey({
-      columns: [t.attemptId, t.orgId, t.projectId],
-      foreignColumns: [jobAttempts.id, jobAttempts.orgId, jobAttempts.projectId],
-    }),
     index("job_usage_org_day_idx").on(t.orgId, t.day, t.provider),
     index("job_usage_provider_day_idx").on(t.provider, t.day),
   ],

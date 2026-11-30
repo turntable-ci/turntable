@@ -22,6 +22,5 @@ ALTER TABLE "job_attempts" ADD COLUMN "sandbox_cpus" bigint;--> statement-breakp
 ALTER TABLE "job_attempts" ADD COLUMN "sandbox_memory_mb" bigint;--> statement-breakpoint
 ALTER TABLE "job_attempts" ADD COLUMN "sandbox_disk_gb" bigint;--> statement-breakpoint
 ALTER TABLE "job_attempts" ADD COLUMN "sandbox_ready_at" bigint;--> statement-breakpoint
-ALTER TABLE "job_usage" ADD CONSTRAINT "job_usage_attempt_id_org_id_project_id_job_attempts_id_org_id_project_id_fk" FOREIGN KEY ("attempt_id","org_id","project_id") REFERENCES "public"."job_attempts"("id","org_id","project_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "job_usage_org_day_idx" ON "job_usage" USING btree ("org_id","day","provider");--> statement-breakpoint
 CREATE INDEX "job_usage_provider_day_idx" ON "job_usage" USING btree ("provider","day");

@@ -425,7 +425,7 @@ export const migrations: Migration[] = [
   },
   {
     "tag": "0036_job_usage",
-    "when": 1796078497816,
+    "when": 1796081308593,
     "statements": [
       "CREATE TABLE \"job_usage\" (\n\t\"attempt_id\" text PRIMARY KEY NOT NULL,\n\t\"org_id\" text NOT NULL,\n\t\"project_id\" text NOT NULL,\n\t\"job_id\" text NOT NULL,\n\t\"provider\" text NOT NULL,\n\t\"container_type\" text,\n\t\"size_class\" text,\n\t\"cpus\" bigint,\n\t\"memory_mb\" bigint,\n\t\"disk_gb\" bigint,\n\t\"region\" text,\n\t\"day\" text NOT NULL,\n\t\"create_to_ready_ms\" bigint,\n\t\"wall_ms\" bigint NOT NULL,\n\t\"est_cost_micro_usd\" bigint,\n\t\"created_at\" bigint DEFAULT ((extract(epoch from now()) * 1000)::bigint) NOT NULL\n);",
       "ALTER TABLE \"job_attempts\" ADD COLUMN \"sandbox_class\" text;",
@@ -433,7 +433,6 @@ export const migrations: Migration[] = [
       "ALTER TABLE \"job_attempts\" ADD COLUMN \"sandbox_memory_mb\" bigint;",
       "ALTER TABLE \"job_attempts\" ADD COLUMN \"sandbox_disk_gb\" bigint;",
       "ALTER TABLE \"job_attempts\" ADD COLUMN \"sandbox_ready_at\" bigint;",
-      "ALTER TABLE \"job_usage\" ADD CONSTRAINT \"job_usage_attempt_id_org_id_project_id_job_attempts_id_org_id_project_id_fk\" FOREIGN KEY (\"attempt_id\",\"org_id\",\"project_id\") REFERENCES \"job_attempts\"(\"id\",\"org_id\",\"project_id\") ON DELETE no action ON UPDATE no action;",
       "CREATE INDEX \"job_usage_org_day_idx\" ON \"job_usage\" USING btree (\"org_id\",\"day\",\"provider\");",
       "CREATE INDEX \"job_usage_provider_day_idx\" ON \"job_usage\" USING btree (\"provider\",\"day\");"
     ]
