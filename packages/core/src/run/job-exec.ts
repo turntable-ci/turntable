@@ -366,28 +366,42 @@ export async function executeJob(
       }
       const ttlSeconds = (env.timeoutSeconds ?? 3600) + 900;
       creating = true;
-      const createCall = env.provider.create({
-        name: `tt-run-${ids.attemptId.toLowerCase()}`,
-        labels: {
-          "turntable.run": ids.runId,
-          "turntable.job": ids.jobId,
-          // The reaper (#863) finds the owning attempt by this label.
-          "turntable.attempt": ids.attemptId,
-          ...(env.instanceId ? { [INSTANCE_LABEL]: env.instanceId } : {}),
+      // A wait for capacity inside the provider is recorded on the attempt, in order, at its edges.
+      let capChain: Promise<void> = Promise.resolve();
+      const setWait = env.store.setCapacityWait?.bind(env.store);
+      const onCapacityWait = setWait
+        ? (event: "start" | "end"): void => {
+            const at = Date.now();
+            capChain = capChain
+              .then(() => setWait(ids.attemptId, event, at))
+              .catch((e) => env.out(`warning: could not record capacity wait: ${String(e)}\n`));
+          }
+        : undefined;
+      const createCall = env.provider.create(
+        {
+          name: `tt-run-${ids.attemptId.toLowerCase()}`,
+          labels: {
+            "turntable.run": ids.runId,
+            "turntable.job": ids.jobId,
+            // The reaper (#863) finds the owning attempt by this label.
+            "turntable.attempt": ids.attemptId,
+            ...(env.instanceId ? { [INSTANCE_LABEL]: env.instanceId } : {}),
+          },
+          // A realised class's image (the operator's, per provider) beats the runner's default image.
+          image: env.sandbox?.image ?? env.image,
+          ...(env.sandbox?.resources ? { resources: env.sandbox.resources } : {}),
+          // The project's snapshot (set by the instance operator) beats a size class's, which beats the provider's.
+          ...((env.snapshot ?? env.sandbox?.snapshot)
+            ? { snapshot: (env.snapshot ?? env.sandbox?.snapshot) as string }
+            : {}),
+          ttlSeconds,
+          network:
+            proxied && pick
+              ? { egress: pick, proxy: proxied.listen }
+              : { egress: env.egress ?? "none" },
         },
-        // A realised class's image (the operator's, per provider) beats the runner's default image.
-        image: env.sandbox?.image ?? env.image,
-        ...(env.sandbox?.resources ? { resources: env.sandbox.resources } : {}),
-        // The project's snapshot (set by the instance operator) beats a size class's, which beats the provider's.
-        ...((env.snapshot ?? env.sandbox?.snapshot)
-          ? { snapshot: (env.snapshot ?? env.sandbox?.snapshot) as string }
-          : {}),
-        ttlSeconds,
-        network:
-          proxied && pick
-            ? { egress: pick, proxy: proxied.listen }
-            : { egress: env.egress ?? "none" },
-      });
+        onCapacityWait ? { onCapacityWait } : undefined,
+      );
       // `provider.create` takes no signal and can run for minutes, so race it against the stop (a
       // drain cut, a cancel): the attempt settles at once and a sandbox that is created late is
       // destroyed by id, so it is not leaked and a drain does not wait for the create (#827).

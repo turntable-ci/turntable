@@ -7,7 +7,7 @@ export const waitingFields = {
     .string()
     .nullable()
     .describe(
-      "While queued: why it is not running (needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, approval, claimable). Null once it started, or before a claim pass has looked at it.",
+      "While queued: why it is not running (needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, approval, claimable; provider_capacity while a running attempt waits inside the provider for room). Null once it started, or before a claim pass has looked at it.",
     ),
   queued_ms_by_reason: z
     .record(z.string(), z.int())
@@ -23,8 +23,13 @@ export function toWaiting(
 ): { waiting_reason: string | null; queued_ms_by_reason: Record<string, number> } {
   const by = parseWaited(a.waitedMs);
   // A held attempt waits for its approval, whether or not it was stamped (older rows are not).
+  // A running attempt shows `provider_capacity` while the provider holds its create for room (#806).
   const reason =
-    a.state === "awaiting_approval" ? "approval" : a.state === "queued" ? a.waitingReason : null;
+    a.state === "awaiting_approval"
+      ? "approval"
+      : a.state === "queued" || (a.state === "running" && a.waitingReason === "provider_capacity")
+        ? a.waitingReason
+        : null;
   if (reason) {
     const open = Math.max(0, now - (a.waitingSince ?? a.createdAt));
     by[reason] = (by[reason] ?? 0) + open;

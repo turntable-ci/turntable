@@ -147,6 +147,16 @@ export interface SandboxSpec {
   network: SandboxNetworkSpec;
 }
 
+/** Optional hooks for one `create` call. A provider that has no use for one ignores it. */
+export interface CreateOptions {
+  /**
+   * Called with `start` when a create begins waiting for capacity inside the provider (after the
+   * caller's claim, so the scheduler cannot see it) and `end` when that wait is over. Only at the
+   * edges of a wait, never per poll; a throw is ignored.
+   */
+  onCapacityWait?: (event: "start" | "end") => void;
+}
+
 export interface SandboxHandle {
   id: string;
   startedAt: number;
@@ -332,7 +342,7 @@ export interface Provider {
    * change or delete anything, and must not put a credential in its output.
    */
   diagnose?(): Promise<ProviderCheck[]>;
-  create(spec: SandboxSpec): Promise<SandboxHandle>;
+  create(spec: SandboxSpec, opts?: CreateOptions): Promise<SandboxHandle>;
   /** Idempotent: a missing sandbox is success. */
   destroy(sandboxId: string): Promise<void>;
   /** Destroys every sandbox whose labels include all of `labels`. Returns how many. */

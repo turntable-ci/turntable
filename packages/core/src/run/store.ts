@@ -6,8 +6,10 @@ import {
   appendLog,
   type StepInput,
   createAttempt,
+  closeWaiting,
   createJob,
   createRun,
+  getAttempt,
   recordLateSandbox,
   recordLateSandboxDestroyed,
   setRunStatus,
@@ -52,6 +54,8 @@ export interface RunMeta {
   headBranch?: string;
 }
 
+const CAPACITY_REASON = "provider_capacity";
+
 /** What the orchestration needs from persistence. `dbRunStore` is the real one. */
 export interface RunStore {
   beginRun(meta: RunMeta): Promise<{ runId: string }>;
@@ -86,6 +90,12 @@ export interface RunStore {
   setLateSandbox?(attemptId: string, sandboxId: string, createdAt: number): Promise<void>;
   /** Marks a late sandbox destroyed. */
   setLateSandboxDestroyed?(attemptId: string, sandboxId: string, at: number): Promise<void>;
+  /**
+   * The provider began (`start`) or finished (`end`) waiting for capacity inside `create` (#806):
+   * a running attempt carries the reason `provider_capacity` for the span, and its time is booked.
+   * Called at the edges of a wait only.
+   */
+  setCapacityWait?(attemptId: string, event: "start" | "end", at: number): Promise<void>;
   /** Records act's exec id as soon as it starts, so a controller restarted mid-run can re-attach. */
   setExec?(attemptId: string, execId: string): Promise<void>;
   /** Clears stored log, steps and cuts before a re-attached run replays the whole exec log. */
@@ -178,6 +188,22 @@ export function dbRunStore(db: Db, scope: Required<Scope>): RunStore {
     },
     async setSandboxDestroyed(attemptId, at) {
       await updateAttempt(db, scope, attemptId, { sandboxDestroyedAt: at });
+    },
+    async setCapacityWait(attemptId, event, at) {
+      const cur = await getAttempt(db, scope, attemptId);
+      if (!cur || cur.state !== "running") return;
+      if (event === "start") {
+        await updateAttempt(db, scope, attemptId, {
+          waitingReason: CAPACITY_REASON,
+          waitingSince: at,
+        });
+      } else if (cur.waitingReason === CAPACITY_REASON) {
+        await updateAttempt(db, scope, attemptId, {
+          waitingReason: null,
+          waitingSince: at,
+          waitedMs: closeWaiting(cur, at, CAPACITY_REASON),
+        });
+      }
     },
     async setExec(attemptId, execId) {
       await updateAttempt(db, scope, attemptId, { execId });
