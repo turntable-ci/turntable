@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -243,9 +244,16 @@ describe("reading from the tarball keeps the safe reader's rules", () => {
 
 describe("cleanup is not done on the event loop, and a failed checkout leaves nothing", () => {
   test("the tarball file and the tree are gone shortly after a checkout returns, and after a failed one", async () => {
-    const before = new Set(
-      (await Bun.$`ls ${tmpdir()}`.text()).split("\n").filter((n) => n.startsWith("tt-src-")),
-    );
+    // A private working directory: other test files check out into the shared system temporary
+    // directory at the same time, and a tarball is now kept until its holder disposes of it.
+    const own = mkdtempSync(join(tmp, "own-"));
+    const run = (command: string[]) =>
+      gitRepoSource({
+        cloneUrl: () => "http://127.0.0.1:9/acme/web.git",
+        allowHosts: ["127.0.0.1"],
+        command,
+        tmpDir: own,
+      }).checkout({ sha: SHA } as never, { owner: "acme", repo: "web" }, {});
     const ok = await run(
       stubChild("clean-ok", { tarball: await archive({ a: "b" }), dirFile: ["x.txt", "tree"] }),
     );
@@ -263,9 +271,7 @@ describe("cleanup is not done on the event loop, and a failed checkout leaves no
     // lag well past a short fixed delay. Still fails if it never happens.
     const deadline = Date.now() + 10_000;
     for (;;) {
-      leftover = (await Bun.$`ls ${tmpdir()}`.text())
-        .split("\n")
-        .filter((n) => n.startsWith("tt-src-") && !before.has(n));
+      leftover = readdirSync(own).filter((n) => n.startsWith("tt-src-"));
       if (leftover.length === 0 || Date.now() >= deadline) break;
       await Bun.sleep(50);
     }
