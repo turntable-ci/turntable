@@ -8,7 +8,7 @@ This page will compare Turntable on hosted with the [RunnersBench](https://githu
 ## Method
 
 - The planned workflow checks out RunnersBench at a pinned commit (`90fc354e8afb23fff680cbf66a49dd7371e1803a`, benchmark version 5) and runs `bench/run.py`, the same script RunnersBench runs on every provider.
-- It runs on the `schedule` trigger, every Monday, once for each hosted size class (Daytona medium and large, mapped through `runs-on` labels, see [Sandbox size per job](/providers#sandbox-size-per-job)).
+- It will run on the `schedule` trigger, every Monday, once for each hosted size class (Daytona medium and large, mapped through `runs-on` labels, see [Sandbox size per job](/providers#sandbox-size-per-job)).
 - Each class runs 3 repetitions. The table shows medians.
 - To move to a newer RunnersBench version, change the pinned commit in the workflow and the commit and date on this page together.
 
@@ -32,7 +32,7 @@ Turntable columns: measured on `TBD` (date), run `TBD` (link to the first green 
 | Redis build (s) | TBD | TBD | 66.7 | 22.9 |
 | Cost per Redis build | not run | not run | $0.0240 | $0.0015 |
 
-The two RunnersBench columns are examples of the published range (the baseline and the fastest listed for most metrics), not a ranking. See the full report for all providers.
+The two RunnersBench columns are examples of the published range (the GitHub baseline and a fast example), not a ranking. See the full report for all providers.
 
 ## Metrics we do not run
 
@@ -44,4 +44,4 @@ The two RunnersBench columns are examples of the published range (the baseline a
 
 ## Related work
 
-The numbers are the baseline for warm images (#874), checkout prefetch (#857), the [job cache](/cache) and cost routing (#901).
+The numbers are the baseline for warm images ([#874](https://github.com/turntable-ci/turntable/issues/874)), checkout prefetch ([#857](https://github.com/turntable-ci/turntable/issues/857)), the [job cache](/cache) and cost routing ([#901](https://github.com/turntable-ci/turntable/issues/901)).
