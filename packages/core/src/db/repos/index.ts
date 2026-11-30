@@ -420,7 +420,40 @@ export function listRuns(db: Db, scope: Scope, opts: { limit?: number } = {}): P
   );
 }
 
-export function setRunStatus(
+type RunFinishedHook = (runId: string) => void;
+const runFinishedHooks = new Set<RunFinishedHook>();
+
+/**
+ * Calls `fn` with the id of a run each time it moves to a terminal state, whichever path or
+ * controller made the change (#859). Runs right after the status write, so a rolled back outer
+ * transaction may still call it: use it only for work that is safe to do early, such as dropping
+ * a cache. Returns the function that removes it.
+ */
+export function onRunTerminal(fn: RunFinishedHook): () => void {
+  runFinishedHooks.add(fn);
+  return () => void runFinishedHooks.delete(fn);
+}
+
+export async function setRunStatus(
+  db: Db,
+  scope: Scope,
+  id: string,
+  status: JobState,
+): Promise<Run | undefined> {
+  const out = await setRunStatusTx(db, scope, id, status);
+  if (out && FINISHED_STATES.includes(status)) {
+    for (const fn of runFinishedHooks) {
+      try {
+        fn(id);
+      } catch {
+        // a hook never changes the run's outcome
+      }
+    }
+  }
+  return out;
+}
+
+function setRunStatusTx(
   db: Db,
   scope: Scope,
   id: string,
