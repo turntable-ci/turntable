@@ -1,0 +1,47 @@
+---
+title: Benchmarks
+description: Turntable on Daytona measured with RunnersBench, next to the published medians of other runners.
+---
+
+This page will compare Turntable on hosted with the [RunnersBench](https://github.com/lockyer-labs/runnersbench) published medians. The plan is to run the RunnersBench workload weekly on hosted, once per size class. The weekly workflow has not run yet, so every Turntable cell below is `TBD`. Issue [#904](https://github.com/turntable-ci/turntable/issues/904).
+
+## Method
+
+- The planned workflow checks out RunnersBench at a pinned commit (`90fc354e8afb23fff680cbf66a49dd7371e1803a`, benchmark version 5) and runs `bench/run.py`, the same script RunnersBench runs on every provider.
+- It will run on the `schedule` trigger, every Monday, once for each hosted size class (Daytona medium and large, mapped through `runs-on` labels, see [Sandbox size per job](/providers#sandbox-size-per-job)).
+- Each class runs 3 repetitions. The table shows medians.
+- To move to a newer RunnersBench version, change the pinned commit in the workflow and the commit and date on this page together.
+
+## Results
+
+Turntable columns: measured on `TBD` (date), run `TBD` (link to the first green run). RunnersBench columns: the medians published at [runnersbench.com/report.md](https://runnersbench.com/report.md), fetched 2026-11-30 (benchmark version 5, 102 samples from 12 workflow runs; the report prints no date of its own). Each Turntable class's vCPU and memory will be listed here from the first run, because the medium and large classes differ and the RunnersBench runners are 4 vCPU x64 Linux.
+
+| Metric | Turntable, Daytona medium | Turntable, Daytona large | RunnersBench `ubuntu-24.04` (GitHub) | RunnersBench `checklane-4vcpu-ubuntu-2404` |
+| --- | --- | --- | --- | --- |
+| Queue (s) | not run | not run | 3.0 | 6.0 |
+| Package install (s) | TBD | TBD | 12.6 | 2.7 |
+| CPU, 1 thread (events/s) | TBD | TBD | 3,311 | 6,993 |
+| CPU, all threads (events/s) | TBD | TBD | 6,950 | 27,337 |
+| Memory (MiB/s) | TBD | TBD | 27,300 | 43,650 |
+| Sequential read / write (MB/s) | TBD | TBD | 414 / 414 | 31,345 / 18,159 |
+| 4k random read / write (IOPS) | TBD | TBD | 19,592 / 19,573 | 1,083,108 / 749,163 |
+| fsync writes (/s) | TBD | TBD | 3,951 | 139,828 |
+| Download (MB/s) | TBD | TBD | 554 | 108 |
+| `actions/cache` save / restore, 1 GiB (s) | TBD | TBD | 4.5 / 6.2 | 2.2 / 1.9 |
+| Docker build, no cache / cached (s) | not run | not run | 24.4 / 13.9 | 8.8 / 5.3 |
+| Redis build (s) | TBD | TBD | 66.7 | 22.9 |
+| Cost per Redis build | not run | not run | $0.0240 | $0.0015 |
+
+The two RunnersBench columns are examples of the published range (the GitHub baseline and a fast example), not a ranking. See the full report for all providers.
+
+## Metrics we do not run
+
+| Metric | Reason |
+| --- | --- |
+| Docker build, cold and cached | The hosted Daytona sandboxes are not docker-class, so there is no Docker daemon to build with. The cells say "not run" rather than a faked number. A docker-class size class would add them. |
+| Queue time | RunnersBench's `analyze.py` reads queue time from the GitHub API for a job on GitHub. Turntable runs are not GitHub jobs and `bench/run.py` does not measure it, so there is no comparable number. |
+| Cost per Redis build | RunnersBench prices builds from its `providers.json`. There is no agreed Daytona pricing basis yet, so no cost is computed. |
+
+## Related work
+
+The numbers are the baseline for warm images ([#874](https://github.com/turntable-ci/turntable/issues/874)), checkout prefetch ([#857](https://github.com/turntable-ci/turntable/issues/857)), the [job cache](/cache) and cost routing ([#901](https://github.com/turntable-ci/turntable/issues/901)).
