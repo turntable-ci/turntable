@@ -48,7 +48,8 @@ export function WaitingPanel({ attempt }: { attempt: JobAttempt | null }) {
 const RUN_ID = /\b[0-9A-HJKMNP-TV-Z]{26}\b/;
 
 /** Only these causes name a run; any other ULID in a reason (a token id, say) is not one. */
-const NAMES_RUN = /^(superseded by a newer run|replaced by a newer pending run) /;
+const NAMES_RUN =
+  /^(superseded by a newer run|replaced by a newer pending run|replaced by a newer push to the pull request \(run) /;
 
 /** Capitalises the reason, so "cancelled by token" does not read "Cancelled: cancelled by token". */
 function reasonLabel(before: string): string {
@@ -72,7 +73,7 @@ export function CancelPanel({
   );
 }
 
-/** The distinct cancel reasons across a run's attempts, for the run page. */
+/** The distinct cancel reasons of each job's latest attempt, when that attempt is cancelled. Earlier attempts a retry or rerun replaced say nothing about the run now. */
 export function RunCancelReasons({
   attempts,
   orgSlug,
@@ -82,7 +83,19 @@ export function RunCancelReasons({
   orgSlug: string;
   projectSlug: string;
 }) {
-  const reasons = [...new Set(attempts.map((a) => a.cancelReason).filter((r): r is string => !!r))];
+  const latest = new Map<string, JobAttempt>();
+  for (const a of attempts) {
+    const cur = latest.get(a.jobId);
+    if (!cur || a.attempt > cur.attempt) latest.set(a.jobId, a);
+  }
+  const reasons = [
+    ...new Set(
+      [...latest.values()]
+        .filter((a) => a.state === "cancelled")
+        .map((a) => a.cancelReason)
+        .filter((r): r is string => !!r),
+    ),
+  ];
   return (
     <>
       {reasons.map((r) => (
