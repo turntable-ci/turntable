@@ -740,3 +740,27 @@ export type LaneKey = { keyid: string; publicKeyPem: string; createdAt: string }
 
 /** Whether a lane secret was set, when and by whom. Never the value. */
 export type LaneSecretStatus = { set: boolean; setAt: string | null; setBy: string | null };
+
+/**
+ * A compute provider the org inherits from the instance (`get_org_providers`, #902). It carries no
+ * credential and no operator detail: only whether its key is set or missing.
+ */
+export type OrgProvider = {
+  kind: string;
+  name: string;
+  website: string | null;
+  docsUrl: string | null;
+  pricingUrl: string | null;
+  description: string | null;
+  isolation: string;
+  classes: { class: string; snapshot: string | null; image: string | null }[];
+  limits: { name: "max_live" | "cpu_limit"; value: number }[];
+  authRequired: boolean;
+  authState: "set" | "missing";
+  health:
+    | { state: "ok"; at: number | null }
+    | { state: "error"; at: number | null; errorClass: string }
+    | { state: "unknown" };
+  /** Always true until org overrides exist (#662): the instance's default. */
+  inherited: true;
+};

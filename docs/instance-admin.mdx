@@ -125,6 +125,18 @@ The web UI has an instance-administrator area at `/-/instance`. It is a separate
 - **Backups.** Runs `db_backup` and shows the path, size and sha256 it returns. The file stays on the host: the page never offers a download.
 - **Token.** Rotation runs `rotate_instance_token` after a confirmation. The new secret is shown once, with a copy button, and the page warns that the old token is revoked, so this session must sign in with the new one. The secret is held in memory only, never stored, and is gone when the screen is left.
 
+## Instance administrators by GitHub login
+
+The setting `instance_admin_logins` (GitHub logins, at most 50, compared without regard to case; `TURNTABLE_INSTANCE_ADMIN_LOGINS` as a comma-separated list, or `auth.instance_admin_logins` in `turntable.toml`, which lock it) names the people who may open the instance area from their web sign-in, with no pasted token. It is empty by default, so until the `tti_` token holder sets it, only the token administers. This reuses the existing web session (#462) and passkey step-up (#468); it adds no session type.
+
+- **Reads need the session.** A session on the list may call `instance_whoami`, `instance_list_providers`, `instance_list_settings`, `instance_get_setting`, `instance_sandbox_limits` and `instance_list_orgs`.
+- **Writes need a step-up.** `instance_set_setting` from a session is refused (`step_up_required`) unless it carries a fresh passkey assertion bound to that exact input, from `instance_step_up_challenge`. The passkey is the person's own, enrolled in an org they belong to (`passkey_org`): the instance has none of its own. The step-up is single use, bound to the session, and lasts 5 minutes.
+- **Everything else stays on the token.** Rotating the token, backups, quotas, projects and the App secrets answer `instance_token_required` to a session.
+- **Anyone else gets a 403.** A signed-in session whose login is not listed is refused `forbidden` (`not_instance_admin`, audited in the system chain), and the page shows a 403, not the token prompt. Only a signed-out visitor sees the token prompt.
+- **A login can be renamed and reused on GitHub.** Remove a login from the list when its person leaves.
+
+The main shell shows an "Instance settings" link to a listed login (`instance_admin` in `GET /auth/session`).
+
 ## What stops an org reaching it
 
 An instance operation takes the instance administrator and no one else: an org token of any role, a project-scoped token and a person (a member of any role) all get `forbidden`, whatever org they name. The reverse holds too: the instance token gets `forbidden` on every org operation. The [tenant isolation](/tenant-isolation) suite checks both for every principal it builds.

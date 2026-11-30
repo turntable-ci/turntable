@@ -136,6 +136,7 @@ test("MCP tool list equals the registry minus signature ops", () => {
     "get_artifact",
     "get_artifact_file",
     "get_installation_claim",
+    "get_org_providers",
     "get_release_approval",
     "incident_unfreeze",
     "invite_member",

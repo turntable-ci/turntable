@@ -2,7 +2,9 @@
 // (`/api/v1/instance/*`). It holds the `tti_` token and nothing else; the org client never sees it
 // and this one never sees an org token. Every refusal is thrown with the server's own message.
 import { getInstanceToken, disconnectInstance } from "@/lib/instance-auth";
+import { getSession, sessionEnded } from "@/lib/session";
 import { versionAwareFetch } from "@/lib/build-version";
+import { signWithPasskey } from "@/lib/webauthn";
 import { ApiError, mapSetting } from "./http-adapter";
 import type { OrgQuotas, Setting } from "./types";
 import type { WireError, WireQuotas, WireSetting } from "./wire";
@@ -120,7 +122,16 @@ export type InstanceApiOptions = {
   baseUrl?: string;
   /** The `tti_` token, read per request so it is never captured. */
   token: () => string | null;
-  /** Called on a 401: the token is not accepted. */
+  /**
+   * True when the page holds a GitHub web session whose login is on `instance_admin_logins`
+   * (#902): with no token, calls then carry the session cookie. Writes need a passkey step-up.
+   */
+  session?: () => boolean;
+  /** Slugs of the orgs the session belongs to: where a passkey for a step-up may be enrolled. */
+  passkeyOrgs?: () => string[];
+  /** The passkey ceremony; the browser's by default (a test injects one). */
+  sign?: typeof signWithPasskey;
+  /** Called on a 401: the token or session is not accepted. */
   onUnauthenticated?: () => void;
   fetch?: typeof fetch;
 };
@@ -137,18 +148,19 @@ export function createInstanceApi(options: InstanceApiOptions): InstanceApi {
 
   async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
     const token = options.token();
-    if (!token)
+    const viaSession = !token && options.session?.() === true;
+    if (!token && !viaSession)
       throw new ApiError(401, "unauthenticated", "Not signed in as instance administrator");
     const res = await doFetch(`${base}${path}`, {
       method,
       headers: {
-        authorization: `Bearer ${token}`,
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
         accept: "application/json",
         ...(body !== undefined ? { "content-type": "application/json" } : {}),
       },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       cache: "no-store",
-      credentials: "omit",
+      credentials: viaSession ? "same-origin" : "omit",
       referrerPolicy: "no-referrer",
     });
     if (!res.ok) {
@@ -165,6 +177,50 @@ export function createInstanceApi(options: InstanceApiOptions): InstanceApi {
       throw new ApiError(res.status, code, message);
     }
     return (await res.json()) as T;
+  }
+
+  /** A passkey confirmation for one instance write, from the first org of the session holding a passkey. */
+  async function confirmWrite(
+    action: string,
+    input: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    for (const passkeyOrg of options.passkeyOrgs?.() ?? []) {
+      let c: {
+        step_up_id: string;
+        challenge: string;
+        rp_id: string;
+        passkeys: { approver: string; passkey_id: string }[];
+      };
+      try {
+        c = await call("POST", "/step-up", { action, input, passkey_org: passkeyOrg });
+      } catch (e) {
+        // No passkey in this org: try the next one.
+        if (e instanceof ApiError && e.status === 409) continue;
+        throw e;
+      }
+      const key = c.passkeys[0];
+      if (!key) continue;
+      const sig = await (options.sign ?? signWithPasskey)({
+        challenge: c.challenge,
+        rpId: c.rp_id,
+        passkeyId: key.passkey_id,
+      });
+      return {
+        id: c.step_up_id,
+        approver: key.approver,
+        signature: {
+          credential_id: sig.credential_id,
+          client_data_json: sig.client_data_json,
+          authenticator_data: sig.authenticator_data,
+          signature: sig.signature,
+        },
+      };
+    }
+    throw new ApiError(
+      409,
+      "conflict",
+      "No passkey of yours is enrolled in any of your orgs to confirm this change.",
+    );
   }
 
   const quotasOf = (w: WireQuotas): OrgQuotas => ({
@@ -319,10 +375,13 @@ export function createInstanceApi(options: InstanceApiOptions): InstanceApi {
       };
     },
     async setSetting({ key, value, unset }) {
+      const body = { key, ...(unset ? { unset: true } : { value }) };
+      // A session (no token) confirms each write with a passkey for exactly this request (#902).
+      const stepUp = options.token() ? undefined : await confirmWrite("instance_set_setting", body);
       return mapSetting(
         await call<WireSetting>("POST", "/settings", {
-          key,
-          ...(unset ? { unset: true } : { value }),
+          ...body,
+          ...(stepUp ? { step_up: stepUp } : {}),
         }),
       );
     },
@@ -396,8 +455,16 @@ let shared: InstanceApi | null = null;
 export function getInstanceApi(): InstanceApi {
   shared ??= createInstanceApi({
     token: getInstanceToken,
-    onUnauthenticated: () =>
-      disconnectInstance("The server did not accept the instance token. Sign in again."),
+    session: () => {
+      const s = getSession();
+      return s.status === "signed-in" && s.instanceAdmin;
+    },
+    passkeyOrgs: () => getSession().orgs.map((o) => o.slug),
+    onUnauthenticated: () => {
+      if (getInstanceToken())
+        disconnectInstance("The server did not accept the instance token. Sign in again.");
+      else sessionEnded();
+    },
   });
   return shared;
 }

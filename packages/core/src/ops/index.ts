@@ -112,7 +112,7 @@ import {
 } from "./definitions/notifications";
 import { myPendingApprovalsOp } from "./definitions/my-pending-approvals";
 import { instanceBindGithubLoginOp, inviteMemberOp } from "./definitions/members";
-import { sessionStepUpChallenge } from "./definitions/session-step-up";
+import { instanceStepUpChallenge, sessionStepUpChallenge } from "./definitions/session-step-up";
 import {
   releaseKeyShow,
   releaseSecretStatus,
@@ -148,7 +148,7 @@ import { addProject, removeProject } from "./definitions/projects";
 import { resyncInstallation } from "./definitions/resync-installation";
 import { ingestStatusOp } from "./definitions/ingest-status";
 import { auditListOp, instanceAuditListOp } from "./definitions/audit-list";
-import { instanceListProvidersOp } from "./definitions/instance-list-providers";
+import { instanceListProvidersOp, getOrgProvidersOp } from "./definitions/instance-list-providers";
 import { instanceNetworkStatusOp, networkStatusOp } from "./definitions/network-status";
 import { instanceIngestStatusOp } from "./definitions/instance-ingest-status";
 import { instanceCacheUsageOp } from "./definitions/instance-cache-usage";
@@ -258,6 +258,8 @@ export const registry = createRegistry([
   instanceListProvidersOp,
   instanceAuditListOp,
   auditListOp,
+  getOrgProvidersOp,
+  instanceStepUpChallenge,
   instanceAuditVerifyOp,
   setQuotas,
   bootstrapApprover,

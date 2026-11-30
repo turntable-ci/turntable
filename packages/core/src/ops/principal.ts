@@ -43,7 +43,18 @@ export type Principal =
    * system org only so its audit entries land in that chain. It can call `instance` ops and
    * nothing else, and no org principal can call those.
    */
-  | { kind: "instance"; id: string; orgId: string; role: "instance_admin" }
+  | {
+      kind: "instance";
+      id: string;
+      orgId: string;
+      role: "instance_admin";
+      /**
+       * Set when the administrator is a signed-in GitHub web session whose login is on
+       * `instance_admin_logins` (not a `tti_` token). `id` is then `github:<numeric id>` and a
+       * step-up binds to this session. Only the session-eligible instance ops accept it.
+       */
+      web?: { sessionHash: string; userId: string; login: string } | undefined;
+    }
   /**
    * A signed-in GitHub user who has not picked an org (onboarding): built ONLY from a valid web
    * session cookie when the call names no org, never from a token and never over MCP. It holds no

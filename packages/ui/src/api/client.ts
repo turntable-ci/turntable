@@ -44,6 +44,7 @@ import type {
   LaneSecretStatus,
   ApprovalPolicy,
   StepUpChallenge,
+  OrgProvider,
   StepUpProof,
   Whoami,
 } from "./types";
@@ -240,6 +241,8 @@ export interface TurntableApi {
     /** Loosening a trust setting from a web session: a passkey confirmation for these exact args. */
     stepUp?: StepUpProof;
   }): Promise<Setting>;
+  /** The compute providers this org inherits from the instance, no credentials (`get_org_providers`). */
+  listProviders(): Promise<OrgProvider[]>;
   /** The org owner's view of the approval policy, defaults filled in (`get_approval_policy`). */
   getApprovalPolicy(): Promise<ApprovalPolicy>;
   /** The project's default sandbox egress (`get_project_settings`). */

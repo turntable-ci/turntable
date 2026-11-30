@@ -875,6 +875,13 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
       "Comma-separated GitHub logins (at most 200, compared without regard to case) that may create an org when `self_serve_orgs` is `allowlist`. The environment name of the `self_serve_org_logins` setting, which `turntable.toml` also sets. See [the account principal](/security#the-account-principal-and-self-serve-orgs).",
   },
   {
+    name: "TURNTABLE_INSTANCE_ADMIN_LOGINS",
+    area: "Server",
+    default: "",
+    description:
+      "Comma-separated GitHub logins (at most 50, compared without regard to case) whose signed-in web session may open the instance area: reads need the session, writes a passkey step-up. Empty means only the `tti_` token administers. The environment name of the `instance_admin_logins` setting, which `turntable.toml` also sets. See [Instance administrators by GitHub login](/instance-admin#instance-administrators-by-github-login).",
+  },
+  {
     name: "TURNTABLE_APPROVAL_POLICY",
     area: "Server",
     description:

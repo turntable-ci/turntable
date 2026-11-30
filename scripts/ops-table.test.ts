@@ -137,6 +137,10 @@ const MCP_OFF: Record<string, string> = {
     "instance administrator ops are REST only: minting an org's first token must never land in an agent's context",
   move_repo_binding:
     "instance administrator ops are REST only: moving a repo between tenants is the operator's act, never an agent's",
+  instance_step_up_challenge:
+    "instance administrator ops are REST only: a passkey challenge for an operator write is a person's act, never an agent's",
+  get_org_providers:
+    "provider health and size classes are operator detail the web page shows; no agent needs them to run a job",
   instance_start_installation_claim:
     "instance administrator ops are REST only: starting a tenant's GitHub claim is the operator's act, never an agent's",
   instance_bind_installation:

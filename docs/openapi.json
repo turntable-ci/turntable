@@ -6512,6 +6512,226 @@
         "x-turntable-untrusted-output": false
       }
     },
+    "/providers": {
+      "get": {
+        "operationId": "get_org_providers",
+        "summary": "The compute providers this org's jobs may run on, inherited from the instance.",
+        "description": "Lists the instance's sandbox providers the calling org may use (#902), each marked `inherited` (the instance default): name, links, isolation class, the size classes it serves and their snapshot or image, limits, whether its key is `set` or `missing` (never a value) and its health (an error shows its class only). It leaves out what is the operator's: config source and lock, setting keys, auth input names and the instance-wide live sandbox count, which would show other orgs' activity. Empty on a process with no provider (web-only). Read-only. Not an MCP tool.\n\nRequired role: reader. Read-only.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "query",
+            "required": false,
+            "description": "Org slug. Defaults to the caller's org; a token can only name its own.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": false,
+            "description": "Project slug to narrow to. A project-scoped token is always narrowed to its project.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "headers": {
+              "Turntable-Version": {
+                "$ref": "#/components/headers/TurntableVersion"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "providers": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "description": "The provider kind, which is its berth id: docker or daytona."
+                          },
+                          "name": {
+                            "type": "string",
+                            "description": "The provider's name from the berth catalog."
+                          },
+                          "website": {
+                            "type": ["string", "null"]
+                          },
+                          "docs_url": {
+                            "type": ["string", "null"]
+                          },
+                          "pricing_url": {
+                            "type": ["string", "null"]
+                          },
+                          "description": {
+                            "type": ["string", "null"]
+                          },
+                          "isolation": {
+                            "type": "string",
+                            "description": "The isolation class its sandboxes declare."
+                          },
+                          "classes": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "class": {
+                                  "type": "string",
+                                  "description": "A size class it serves, or `default`."
+                                },
+                                "snapshot": {
+                                  "type": ["string", "null"]
+                                },
+                                "image": {
+                                  "type": ["string", "null"]
+                                }
+                              },
+                              "required": ["class", "snapshot", "image"],
+                              "additionalProperties": false
+                            },
+                            "description": "The size classes this provider serves and what each starts from."
+                          },
+                          "auth_required": {
+                            "type": "boolean"
+                          },
+                          "auth_state": {
+                            "type": "string",
+                            "enum": ["set", "missing"],
+                            "description": "Whether the provider's key is present. The value, a prefix, a length or a hash is never returned."
+                          },
+                          "health": {
+                            "oneOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "state": {
+                                    "type": "string",
+                                    "const": "ok"
+                                  },
+                                  "at": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": ["state", "at"],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "state": {
+                                    "type": "string",
+                                    "const": "error"
+                                  },
+                                  "at": {
+                                    "type": "string"
+                                  },
+                                  "error_class": {
+                                    "type": "string",
+                                    "description": "The error's class name only, never its message."
+                                  }
+                                },
+                                "required": ["state", "at", "error_class"],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "state": {
+                                    "type": "string",
+                                    "const": "unknown"
+                                  }
+                                },
+                                "required": ["state"],
+                                "additionalProperties": false
+                              }
+                            ]
+                          },
+                          "limits": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "name": {
+                                  "type": "string",
+                                  "enum": ["max_live", "cpu_limit"]
+                                },
+                                "value": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": ["name", "value"],
+                              "additionalProperties": false
+                            }
+                          },
+                          "inherited": {
+                            "type": "boolean",
+                            "const": true,
+                            "description": "Always true until org overrides exist: the instance's default."
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "name",
+                          "website",
+                          "docs_url",
+                          "pricing_url",
+                          "description",
+                          "isolation",
+                          "classes",
+                          "auth_required",
+                          "auth_state",
+                          "health",
+                          "limits",
+                          "inherited"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": ["providers"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-turntable-effect": "read",
+        "x-turntable-min-role": "reader",
+        "x-turntable-untrusted-output": false
+      }
+    },
     "/action-pins/accept-move": {
       "post": {
         "operationId": "accept_action_move",
@@ -19030,6 +19250,118 @@
         "x-turntable-effect": "read",
         "x-turntable-instance-only": true,
         "x-turntable-untrusted-output": true
+      }
+    },
+    "/instance/step-up": {
+      "post": {
+        "operationId": "instance_step_up_challenge",
+        "summary": "Start a passkey step-up for an instance write from an administrator's web session.",
+        "description": "Instance administrator web sessions only (a GitHub login on `instance_admin_logins`). Names `instance_set_setting` and the exact `input` it will be called with, plus `passkey_org`, an org the person belongs to and holds a passkey in, and returns a single-use WebAuthn challenge to sign with that passkey. The write then carries `step_up: {id, approver, signature}`. Bound to the action, the input and the session; used once; lasts 5 minutes. Not an MCP tool.\n\nInstance administrator only: a `tti_` token minted on the host with `turntable token create --instance`. No org token of any role can call it. Not an MCP tool. Side effects: write; audited.",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "description": "instance_set_setting."
+                  },
+                  "input": {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {},
+                    "description": "The exact input the action will be called with."
+                  },
+                  "passkey_org": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "description": "Slug of an org you belong to, where your passkey is enrolled."
+                  }
+                },
+                "required": ["action", "input", "passkey_org"],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "headers": {
+              "Turntable-Version": {
+                "$ref": "#/components/headers/TurntableVersion"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "step_up_id": {
+                      "type": "string"
+                    },
+                    "challenge": {
+                      "type": "string",
+                      "description": "base64url: the WebAuthn challenge to sign."
+                    },
+                    "rp_id": {
+                      "type": "string"
+                    },
+                    "passkeys": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "approver": {
+                            "type": "string"
+                          },
+                          "passkey_id": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["approver", "passkey_id"],
+                        "additionalProperties": false
+                      }
+                    },
+                    "expires_at": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["step_up_id", "challenge", "rp_id", "passkeys", "expires_at"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-turntable-effect": "write",
+        "x-turntable-instance-only": true,
+        "x-turntable-untrusted-output": false
       }
     },
     "/instance/audit-verify": {

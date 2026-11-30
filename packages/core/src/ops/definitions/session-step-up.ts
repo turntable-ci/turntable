@@ -7,14 +7,17 @@ import {
   getOrgBySlug,
   getProjectBySlug,
   insertChallenge,
+  listMembershipsOfUser,
   purgeExpiredChallenges,
 } from "../../db/repos";
 import { iso } from "../common";
 import { defineOp } from "../define";
 import { OpError } from "../errors";
 import {
+  INSTANCE_SESSION_STEP_UP_OPS,
   inputTarget,
   SESSION_STEP_UP_OPS,
+  stepUpHolder,
   STEP_UP_KIND,
   STEP_UP_TTL_MS,
   stepUpChallengeOf,
@@ -29,7 +32,7 @@ import { createApiToken } from "./create-api-token";
 import { inviteMemberOp } from "./members";
 import { removeProject } from "./projects";
 import { setApprovalPolicyOp } from "./approval-policy";
-import { setSettingOp } from "./settings";
+import { instanceSetSettingOp, setSettingOp } from "./settings";
 import {
   releaseCosignKeyRemove,
   releaseCosignKeySet,
@@ -215,6 +218,115 @@ export const sessionStepUpChallenge = defineOp({
       kind: STEP_UP_KIND,
       statementHash: hash,
       principal,
+      expiresAt,
+    });
+    return {
+      step_up_id: nonce,
+      challenge: stepUpChallengeOf(hash),
+      rp_id: ctx.webauthn.rpId,
+      passkeys: keys.map((k) => ({ approver: k.id, passkey_id: k.credentialId })),
+      expires_at: iso(expiresAt)!,
+    };
+  },
+});
+
+/**
+ * The challenge for an instance administrator on a web session (#902). The passkey is the person's
+ * own, enrolled in an org they belong to (`passkey_org`); the instance has no passkeys of its own.
+ * The challenge row lives in that org's chain and binds the session, the person, the action and
+ * the exact input, so it authorizes one `instance_set_setting` call and nothing else.
+ */
+export const instanceStepUpChallenge = defineOp({
+  name: "instance_step_up_challenge",
+  summary: "Start a passkey step-up for an instance write from an administrator's web session.",
+  description:
+    "Instance administrator web sessions only (a GitHub login on `instance_admin_logins`). Names " +
+    "`instance_set_setting` and the exact `input` it will be called with, plus `passkey_org`, an " +
+    "org the person belongs to and holds a passkey in, and returns a single-use WebAuthn " +
+    "challenge to sign with that passkey. The write then carries `step_up: {id, approver, " +
+    "signature}`. Bound to the action, the input and the session; used once; lasts 5 minutes. " +
+    "Not an MCP tool.",
+  input: z.object({
+    action: z.string().min(1).max(64).describe("instance_set_setting."),
+    input: z
+      .record(z.string(), z.unknown())
+      .describe("The exact input the action will be called with."),
+    passkey_org: z
+      .string()
+      .min(1)
+      .max(64)
+      .describe("Slug of an org you belong to, where your passkey is enrolled."),
+  }),
+  output: z.object({
+    step_up_id: z.string(),
+    challenge: z.string().describe("base64url: the WebAuthn challenge to sign."),
+    rp_id: z.string(),
+    passkeys: z.array(z.object({ approver: z.string(), passkey_id: z.string() })),
+    expires_at: z.string(),
+  }),
+  effect: "write",
+  auth: { type: "instance", minRole: "admin" },
+  untrustedOutput: false,
+  scope: "org",
+  http: { method: "POST", path: "/instance/step-up" },
+  mcp: false,
+  logOmitFields: ["input"],
+  async handler(ctx, i) {
+    const p = ctx.principal;
+    if (p.kind !== "instance" || !p.web) {
+      throw new OpError("forbidden", "step-up is for web sessions");
+    }
+    if (!ctx.webauthn) {
+      throw new OpError("unavailable", "WebAuthn is not configured on this server");
+    }
+    if (i.action !== "instance_set_setting" || !INSTANCE_SESSION_STEP_UP_OPS.has(i.action)) {
+      throw new OpError("invalid_input", `${i.action} does not take a step-up`);
+    }
+    const parsed = instanceSetSettingOp.input.safeParse(i.input);
+    if (!parsed.success) {
+      throw new OpError("invalid_input", "input does not match that action's schema");
+    }
+    const member = (await listMembershipsOfUser(ctx.db, p.web.userId)).find(
+      (m) => m.slug === i.passkey_org,
+    );
+    if (!member) throw new OpError("not_found", "org not found");
+    const { keys, legacy } = await stepUpKeys(ctx.db, member.orgId, p.web.userId);
+    if (keys.length === 0 && legacy > 0) {
+      throw new OpError(
+        "forbidden",
+        "no passkey of yours has a recorded GitHub account id: re-enrol this passkey (step_up_reenrol)",
+        { reason: "step_up_reenrol" },
+      );
+    }
+    if (keys.length === 0) {
+      throw new OpError(
+        "conflict",
+        "no passkey is enrolled for you in that org (or none satisfies its key policy)",
+      );
+    }
+    const now = ctx.now();
+    const holder = stepUpHolder(p.web.userId);
+    await purgeExpiredChallenges(ctx.db, member.orgId, now);
+    if ((await countOpenChallenges(ctx.db, member.orgId, holder, now)) >= MAX_OPEN_STEP_UPS) {
+      throw new OpError("conflict", "too many open step-ups: use or wait out the others");
+    }
+    const nonce = randomBytes(24).toString("base64url");
+    const expiresAt = now + STEP_UP_TTL_MS;
+    const hash = stepUpHash({
+      orgId: member.orgId,
+      sessionHash: p.web.sessionHash,
+      userId: p.web.userId,
+      action: i.action,
+      // The dispatcher binds the validated input with no project, as for any instance call.
+      target: inputTarget(parsed.data as Record<string, unknown>, undefined),
+      nonce,
+      expiresAt,
+    });
+    await insertChallenge(ctx.db, member.orgId, {
+      id: nonce,
+      kind: STEP_UP_KIND,
+      statementHash: hash,
+      principal: holder,
       expiresAt,
     });
     return {
