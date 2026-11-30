@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { type AuditRow, getOrgBySlug, queryAudit } from "../../db/repos";
+import { type AuditRow, getOrgBySlug, getRun, queryAudit } from "../../db/repos";
 import { decodeCursor, encodeCursor, nextCursor, pageInput } from "../common";
 import { defineOp } from "../define";
 
@@ -15,7 +15,9 @@ const filters = {
     .min(1)
     .max(64)
     .optional()
-    .describe("Entries whose recorded input names this run (cancel, dispatch, rerun, ...)."),
+    .describe(
+      "Entries whose recorded input names this run (cancel, dispatch, rerun, ...). A run outside the org gives an empty page.",
+    ),
   outcome: z.string().min(1).max(100).optional().describe("`ok` or `error:<code>`."),
   ...pageInput,
 };
@@ -117,7 +119,15 @@ export const auditListOp = defineOp({
   scope: "org",
   http: { method: "GET", path: "/audit" },
   mcp: false,
-  handler: (ctx, i) => page(ctx.db, ctx.scope.orgId, i),
+  async handler(ctx, i) {
+    // A run id is resolved inside the caller's own org first. One that is not there (another
+    // org's, or no run at all) gives the same empty page, so the filter cannot tell them apart
+    // even when the caller's own log recorded an attempt that named the id.
+    if (i.run_id !== undefined && !(await getRun(ctx.db, ctx.scope, i.run_id))) {
+      return { entries: [], next_cursor: null };
+    }
+    return page(ctx.db, ctx.scope.orgId, i);
+  },
 });
 
 export const instanceAuditListOp = defineOp({

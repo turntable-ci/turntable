@@ -18863,7 +18863,7 @@
             "name": "run_id",
             "in": "query",
             "required": false,
-            "description": "Entries whose recorded input names this run (cancel, dispatch, rerun, ...).",
+            "description": "Entries whose recorded input names this run (cancel, dispatch, rerun, ...). A run outside the org gives an empty page.",
             "schema": {
               "type": "string",
               "minLength": 1,

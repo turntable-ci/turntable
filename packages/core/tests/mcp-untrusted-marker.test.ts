@@ -41,6 +41,9 @@ const REST_ONLY_UNTRUSTED = [
   "get_artifact",
   // streams bytes; `get_artifact_files` lists files over MCP
   "get_artifact_file",
+  // owner or admin only; MCP tools reach agent roles (reader, operator, release_operator) and an
+  // agent token never holds admin, so the org audit log is read over REST by a person
+  "audit_list",
   "webhook_deliveries",
 ];
 

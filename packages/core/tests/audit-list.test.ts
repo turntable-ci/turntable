@@ -32,10 +32,10 @@ const put = (t: Tenant, op: string, runId: string, outcome = "ok") =>
 beforeEach(async () => {
   ({ db, a, b } = await seedWorld());
   env = { registry, db, allowInstance: true };
-  await put(a, "cancel", "RUN_A1");
+  await put(a, "cancel", a.runId);
   await put(a, "cancel", "RUN_A2");
-  await put(a, "rerun", "RUN_A1");
-  await put(b, "cancel", "RUN_A1");
+  await put(a, "rerun", a.runId);
+  await put(b, "cancel", a.runId);
 });
 
 const list = async (t: Tenant, input: Record<string, unknown>): Promise<Out> => {
@@ -51,13 +51,21 @@ const list = async (t: Tenant, input: Record<string, unknown>): Promise<Out> => 
 
 describe("audit_list", () => {
   test("filters by op and run id, own org only (tenant isolation)", async () => {
-    const out = await list(a, { op: "cancel", run_id: "RUN_A1" });
+    const out = await list(a, { op: "cancel", run_id: a.runId });
     expect(out.entries.length).toBe(1);
     expect(out.entries[0]!.org_id).toBe(a.orgId);
-    expect(out.entries[0]!.input.run_id).toBe("RUN_A1");
+    expect(out.entries[0]!.input.run_id).toBe(a.runId);
     const all = await list(b, {});
     expect(all.entries.every((e) => e.org_id === b.orgId)).toBe(true);
     expect(all.entries.length).toBe(1);
+  });
+
+  test("a run id outside the org gives the same page as one that does not exist", async () => {
+    // b's own log holds an entry naming a's run id, so a bare text match would differ.
+    const ofA = await list(b, { run_id: a.runId });
+    const missing = await list(b, { run_id: "01HZZZZZZZZZZZZZZZZZZZZZZZ" });
+    expect(ofA).toEqual(missing);
+    expect(ofA).toEqual({ entries: [], next_cursor: null });
   });
 
   test("pages newest first by cursor", async () => {
