@@ -32,7 +32,15 @@ function tarOf(name: string, data: string): Buffer {
   return Buffer.concat([h, d, Buffer.alloc((512 - (d.length % 512)) % 512), Buffer.alloc(1024)]);
 }
 
-async function world(o: { v2?: boolean; runtime?: Map<string, string>; now?: () => number } = {}) {
+async function world(
+  o: {
+    v2?: boolean;
+    runtime?: Map<string, string>;
+    now?: () => number;
+    quota?: number;
+    maxEntry?: number;
+  } = {},
+) {
   const db = openDatabase(":memory:");
   const org = await createOrg(db, { slug: "acme", name: "Acme" });
   const project = await createProject(db, { orgId: org.id }, { slug: "app", name: "App" });
@@ -40,8 +48,8 @@ async function world(o: { v2?: boolean; runtime?: Map<string, string>; now?: () 
     db,
     store: new FsCacheStore(join(tmp, `blobs-${Math.random().toString(36).slice(2)}`)),
     grants: new CacheGrants(),
-    orgQuotaBytes: 10 * 1024 ** 2,
-    maxEntryBytes: 4 * 1024 ** 2,
+    orgQuotaBytes: o.quota ?? 10 * 1024 ** 2,
+    maxEntryBytes: o.maxEntry ?? 4 * 1024 ** 2,
     baseUrl: "http://cache.test",
     v2: o.v2 ?? true,
     ...(o.now ? { now: o.now } : {}),
@@ -463,5 +471,25 @@ describe("job wiring", () => {
         expect(((await r.json()) as { ok: boolean }).ok).toBe(true);
       }
     }
+  });
+  test("a block upload reserves what it stages: a small one evicts nothing, a large one is not capped at half the class", async () => {
+    const mb = 1024 ** 2;
+    // The protected share is 40% of 10 MiB. Three 1 MiB entries leave 0.19 MiB free, which is
+    // enough for a few staged blocks but not for the old half-class (2 MiB) reservation.
+    const w = await world({ quota: 10 * mb, maxEntry: 4 * mb });
+    const t = w.grant("a1");
+    for (const k of ["e1", "e2", "e3"]) {
+      expect(
+        (await save(w.svc, t, k, tarOf(`node_modules/${k}.js`, "x".repeat(mb - 2048)))).status,
+      ).toBe(200);
+    }
+    const small = tarOf("node_modules/s.js", "s".repeat(4000));
+    expect((await save(w.svc, t, "small", small, 2)).status).toBe(200);
+    for (const k of ["e1", "e2", "e3", "small"])
+      expect((await restore(w.svc, t, k))?.status).toBe(200);
+    // An archive over half the class still saves in blocks: the class holds it once the others go.
+    const big = tarOf("node_modules/b.js", "b".repeat(3 * mb));
+    expect((await save(w.svc, t, "big", big, 3)).status).toBe(200);
+    expect((await restore(w.svc, t, "big"))?.body.length).toBe(big.length);
   });
 });

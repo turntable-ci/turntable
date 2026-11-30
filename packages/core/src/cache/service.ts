@@ -20,6 +20,7 @@ import {
   PENDING_TTL_MS,
   findCacheEntry,
   getCacheEntryIn,
+  growCacheEntry,
   reserveCacheEntry,
   touchCacheEntry,
 } from "../db/repos";
@@ -556,6 +557,10 @@ export function createCacheService(o: CacheOptions): CacheService {
     /** Block ids being written now, and the next spool file number (never reused). */
     pending: Set<string>;
     nextBlock: number;
+    /** Bytes reserved for the entry so far: blocks grow it, evicting only the growth. */
+    reserved: number;
+    /** Serializes growth so blocks that arrive together reserve one after another. */
+    growing: Promise<unknown>;
     /** The one reservation, shared by blocks that arrive together. */
     reserving?: Promise<{ status: number; text: string } | undefined>;
     /** Bytes now in the staging blob; set when the upload is complete (Put Blob or block list). */
@@ -564,8 +569,43 @@ export function createCacheService(o: CacheOptions): CacheService {
     inflight: number;
     exclusive: boolean;
   };
+  /**
+   * Grows the entry's reservation to cover `needed` bytes (rounded up a step), evicting only the
+   * growth from the class, as v1 does chunk by chunk. A refusal is the Response to send.
+   */
+  function growV2(
+    g: CacheGrant,
+    u: V2Upload,
+    id: number,
+    needed: number,
+  ): Promise<{ status: number; text: string } | undefined> {
+    const run = async () => {
+      if (needed <= u.reserved) return undefined;
+      if (needed > o.maxEntryBytes) return { status: 413, text: "cache entry is too large" };
+      const target = Math.min(o.maxEntryBytes, Math.ceil(needed / V2_GROW_STEP) * V2_GROW_STEP);
+      const room = await evictCacheClass(o.db, {
+        orgId: g.own.orgId,
+        klass: g.own.klass,
+        limit: classLimit(g.own.klass),
+        needed: target - u.reserved,
+        keep: id,
+        staleBefore: now() - PENDING_TTL_MS,
+        protect: inUse,
+      });
+      await dropBlobs(room.removed);
+      if (!room.fits) return { status: 413, text: "cache quota for this trust class is full" };
+      if (!(await growCacheEntry(o.db, g.own, id, target)))
+        return { status: 409, text: "the reservation is gone" };
+      u.reserved = target;
+      return undefined;
+    };
+    const p = u.growing.then(run, run);
+    u.growing = p.catch(() => {});
+    return p;
+  }
   const v2Uploads = new Map<string, V2Upload>();
   const v2Downloads = new Map<string, { attemptId: string; entryId: number; createdAt: number }>();
+  const V2_GROW_STEP = 64 * 1024;
   const capability = () => randomBytes(24).toString("base64url");
   const v2Fresh = (t: number) => now() - t < V2_TTL_MS;
 
@@ -658,6 +698,8 @@ export function createCacheService(o: CacheOptions): CacheService {
           lastAt: now(),
           blocks: new Map(),
           spooled: 0,
+          reserved: 0,
+          growing: Promise.resolve(),
           pending: new Set(),
           nextBlock: 0,
           inflight: 0,
@@ -811,12 +853,17 @@ export function createCacheService(o: CacheOptions): CacheService {
           const reserveBytes =
             comp === null && declared > 0
               ? declared
-              : Math.min(o.maxEntryBytes, Math.floor(classLimit(g.own.klass) / 2));
+              : comp === null
+                ? // A Put Blob that does not name its size: reserve the most this share could hold.
+                  Math.min(o.maxEntryBytes, Math.floor(classLimit(g.own.klass) / 2))
+                : // A block starts small: later blocks grow the reservation by what they add.
+                  Math.min(o.maxEntryBytes, Math.max(declared, 1));
           if (reserveBytes <= 0)
             return { status: 413, text: "cache quota for this trust class is full" };
           const r = await reserveEntry(g, u.key, u.version, reserveBytes);
           if ("res" in r) return { status: r.res.status, text: await r.res.text() };
           u.id = r.id;
+          u.reserved = reserveBytes;
           return undefined;
         })();
         const refused = await u.reserving;
@@ -850,7 +897,10 @@ export function createCacheService(o: CacheOptions): CacheService {
             for await (const chunk of req.body as unknown as AsyncIterable<Uint8Array>) {
               n += chunk.length;
               u.spooled += chunk.length;
-              if (u.spooled > e.size) return new Response("too large", { status: 413 });
+              if (u.spooled > u.reserved) {
+                const grown = await growV2(g, u, id, u.spooled);
+                if (grown) return new Response(grown.text, { status: grown.status });
+              }
               w.write(chunk);
             }
             await w.end();

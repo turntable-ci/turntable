@@ -136,6 +136,30 @@ export function completeCacheEntry(
   });
 }
 
+/** Raises the size reserved for an uncommitted entry, never lowers it. False if it is gone. */
+export function growCacheEntry(
+  db: Db,
+  ns: CacheNamespace,
+  id: number,
+  size: number,
+): Promise<boolean> {
+  return db.run(async (h) => {
+    const rows = await h.orm
+      .update(s.cacheEntries)
+      .set({ size })
+      .where(
+        and(
+          inNs(ns),
+          eq(s.cacheEntries.id, id),
+          eq(s.cacheEntries.complete, 0),
+          lt(s.cacheEntries.size, size),
+        ),
+      )
+      .returning({ id: s.cacheEntries.id });
+    return rows.length > 0;
+  });
+}
+
 export function deleteCacheEntry(db: Db, ns: CacheNamespace, id: number): Promise<boolean> {
   return db.run(async (h) => {
     const rows = await h.orm
