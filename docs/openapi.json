@@ -11072,7 +11072,7 @@
                           },
                           "wall_minutes": {
                             "type": "number",
-                            "description": "Sandbox create to confirmed destroy, summed."
+                            "description": "Sandbox create to confirmed destroy, summed. Where no destroy was confirmed, the attempt finish ends it."
                           },
                           "est_cost_usd": {
                             "type": "number",
@@ -22334,7 +22334,7 @@
                           },
                           "wall_minutes": {
                             "type": "number",
-                            "description": "Sandbox create to confirmed destroy, summed."
+                            "description": "Sandbox create to confirmed destroy, summed. Where no destroy was confirmed, the attempt finish ends it."
                           },
                           "est_cost_usd": {
                             "type": "number",
