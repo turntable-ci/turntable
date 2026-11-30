@@ -8,5 +8,6 @@ packages/core/tests/checkout-submodules.test.ts
 packages/core/tests/checkout-timing.test.ts
 packages/core/tests/checkout-share.test.ts
 packages/core/tests/checkout-keep-run.test.ts
+packages/core/tests/checkout-prefetch.test.ts
 packages/core/tests/checkout-tarball-stream.test.ts
 packages/core/tests/blob-checkout-file.test.ts

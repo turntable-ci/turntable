@@ -129,6 +129,19 @@ export interface RepoSource {
   close?(): void;
   /** Drops the checkouts kept for a run that has finished (see `sharedCheckout`). */
   forgetRun?(runId: string): void;
+  /**
+   * Starts the run's first fetch in the background (#857), under the key its first job will join.
+   * `opts` are exactly the first job's (limits, keep). A no-op when nothing can be kept, or when
+   * enough prefetches are in flight already. Never throws; cancelled by `forgetRun`.
+   */
+  prefetch?(
+    run: Run,
+    repo: { owner: string; repo: string; installationId?: string | null | undefined },
+    opts: {
+      limits?: Partial<FetchLimits> | undefined;
+      keep: () => Promise<boolean>;
+    },
+  ): void;
   /** `repo` is undefined for a local run (`turntable run`), which has no bound repo. */
   checkout(
     run: Run,
@@ -442,11 +455,14 @@ export function gitRepoSource(
   const shared = sharedCheckout(o.blobs ? withBlobCheckout(doCheckout, o.blobs) : doCheckout, {
     keepMax: cfg.keepMax,
     keepMaxBytes: cfg.keepMaxBytes,
+    // Prefetches leave the other slots to jobs that are already claimed.
+    maxPrefetch: Math.max(1, Math.floor(cfg.concurrency / 2)),
   });
   return {
     checkout: shared,
     close: () => shared.close(),
     forgetRun: (runId) => shared.forgetRun(runId),
+    prefetch: (run, repo, opts) => shared.prefetch(run, repo, opts),
   };
 }
 
@@ -470,8 +486,14 @@ export function sharedCheckout(
     keepTtlMs?: number;
     now?: () => number;
     sweepMs?: number;
+    /** Prefetches in flight at once (see `prefetch`). Default 1. */
+    maxPrefetch?: number;
   } = {},
-): RepoSource["checkout"] & { close(): void; forgetRun(runId: string): void } {
+): RepoSource["checkout"] & {
+  close(): void;
+  forgetRun(runId: string): void;
+  prefetch: NonNullable<RepoSource["prefetch"]>;
+} {
   interface Entry {
     runId: string;
     refs: number;
@@ -480,6 +502,8 @@ export function sharedCheckout(
     settled: boolean;
     /** The tarball's size once fetched. */
     bytes: number;
+    /** Started by `prefetch`, which holds one of the refs until the fetch settles. */
+    prefetch?: boolean;
     /** When it was last released into the kept set; undefined while held. */
     keptAt?: number | undefined;
     /** The caller's answer to "do later jobs of the run still need this?", re-asked on the sweep. */
@@ -560,65 +584,104 @@ export function sharedCheckout(
     sweeper = setInterval(tick, sweepMs);
     sweeper.unref?.();
   };
-  const fn: RepoSource["checkout"] = async (run, bound, opts) => {
-    if (!bound || run.sha === null) return inner(run, bound, opts);
-    trim();
-    const key = JSON.stringify([
+  const keyOf = (
+    run: Run,
+    bound: { owner: string; repo: string; installationId?: string | null | undefined },
+    opts: Parameters<RepoSource["checkout"]>[2],
+  ): string =>
+    JSON.stringify([
       run.id,
       bound.owner,
       bound.repo,
       bound.installationId ?? null,
-      run.sha.toLowerCase(),
+      (run.sha as string).toLowerCase(),
       opts?.fullHistory === true,
       opts?.fullHistory === true ? null : (opts?.depth ?? null),
       opts?.submodules ?? null,
       opts?.submoduleCredentials === true,
       opts?.limits ?? null,
     ]);
-    let e = entries.get(key);
-    if (!e) {
-      const ctl = new AbortController();
-      const fresh: Entry = {
-        runId: run.id,
-        refs: 0,
-        ctl,
-        settled: false,
-        bytes: 0,
-        done: inner(run, bound, { ...opts, signal: ctl.signal }),
-      };
-      fresh.done.then(
-        (c) => {
-          fresh.settled = true;
-          fresh.bytes = repoTarballBytes(c.tarball);
-        },
-        () => {
-          fresh.settled = true;
-          if (entries.get(key) === fresh) entries.delete(key);
-        },
-      );
-      entries.set(key, fresh);
-      e = fresh;
-    }
-    const entry = e;
-    entry.refs++;
-    entry.keptAt = undefined;
+  const entryFor = (
+    key: string,
+    run: Run,
+    bound: { owner: string; repo: string; installationId?: string | null | undefined },
+    opts: Parameters<RepoSource["checkout"]>[2],
+  ): Entry => {
+    const existing = entries.get(key);
+    if (existing) return existing;
+    const ctl = new AbortController();
+    const fresh: Entry = {
+      runId: run.id,
+      refs: 0,
+      ctl,
+      settled: false,
+      bytes: 0,
+      done: inner(run, bound, { ...opts, signal: ctl.signal }),
+    };
+    fresh.done.then(
+      (c) => {
+        fresh.settled = true;
+        fresh.bytes = repoTarballBytes(c.tarball);
+      },
+      () => {
+        fresh.settled = true;
+        if (entries.get(key) === fresh) entries.delete(key);
+      },
+    );
+    entries.set(key, fresh);
+    return fresh;
+  };
+  const releaser = (
+    key: string,
+    entry: Entry,
+    keepAsk: (() => Promise<boolean>) | undefined,
+  ): (() => void) => {
     let released = false;
-    const release = (): void => {
+    return () => {
       if (released) return;
       released = true;
       if (--entry.refs > 0) return;
-      if (!entry.settled || keepMax <= 0 || entry.bytes > keepMaxBytes || !opts?.keep)
+      if (!entry.settled || keepMax <= 0 || entry.bytes > keepMaxBytes || !keepAsk)
         return drop(key, entry);
       void (async () => {
-        const keep = await opts.keep?.().catch(() => false);
+        const keep = await keepAsk().catch(() => false);
         // Someone took it while the answer was awaited: they own it now.
         if (entry.refs > 0 || entries.get(key) !== entry) return;
         if (!keep) return drop(key, entry);
-        entry.keep = opts.keep;
+        entry.keep = keepAsk;
         entry.keptAt = now();
         trimAndWatch();
       })();
     };
+  };
+  const maxPrefetch = Math.max(1, o.maxPrefetch ?? 1);
+  const prefetch: NonNullable<RepoSource["prefetch"]> = (run, bound, opts) => {
+    try {
+      if (run.sha === null || keepMax <= 0) return;
+      trim();
+      const key = keyOf(run, bound, { limits: opts.limits, keep: opts.keep });
+      if (entries.has(key)) return;
+      const inFlight = [...entries.values()].filter((e) => e.prefetch && !e.settled).length;
+      if (inFlight >= maxPrefetch) return;
+      const entry = entryFor(key, run, bound, { limits: opts.limits, keep: opts.keep });
+      entry.prefetch = true;
+      entry.refs++;
+      // Held until the fetch settles, then handed to the keep rule like a job's release.
+      const release = releaser(key, entry, opts.keep);
+      entry.done.then(release, release);
+    } catch {
+      // a prefetch is an optimisation: it never fails anything
+    }
+  };
+  const fn: RepoSource["checkout"] = async (run, bound, opts) => {
+    if (!bound || run.sha === null) return inner(run, bound, opts);
+    trim();
+    const key = keyOf(run, bound, opts);
+    const e = entryFor(key, run, bound, opts);
+    const entry = e;
+    entry.refs++;
+    entry.keptAt = undefined;
+    const release = releaser(key, entry, opts?.keep);
     const signal = opts?.signal;
     try {
       const got = await new Promise<Checkout>((resolve, reject) => {
@@ -636,11 +699,16 @@ export function sharedCheckout(
     }
   };
   return Object.assign(fn, {
+    prefetch,
     // The run is over: nothing will ask for its kept checkouts again. A held one goes when its
     // holder lets go (its `keep` then finds no job left to start).
     forgetRun: (runId: string): void => {
-      for (const [k, e] of [...entries])
-        if (e.runId === runId && e.refs === 0 && e.keptAt !== undefined) drop(k, e);
+      for (const [k, e] of [...entries]) {
+        if (e.runId !== runId) continue;
+        // A prefetch nobody joined is cancelled with the run; one a job holds is the job's.
+        if (e.prefetch && !e.settled && e.refs === 1) drop(k, e);
+        else if (e.refs === 0 && e.keptAt !== undefined) drop(k, e);
+      }
       if (!hasKept()) stopSweeper();
     },
     close: (): void => {
@@ -663,6 +731,49 @@ export async function laterJobsPending(
   return (await listJobs(db, scope, runId)).some(
     (j) => j.id !== jobId && (j.state === "queued" || j.state === "awaiting_approval"),
   );
+}
+
+/** Whether the run has a job yet to start. The keep rule for a prefetch, which no job owns. */
+export async function runHasPendingJobs(db: Db, scope: Scope, runId: string): Promise<boolean> {
+  return (await listJobs(db, scope, runId)).some(
+    (j) => j.state === "queued" || j.state === "awaiting_approval",
+  );
+}
+
+/**
+ * Starts a new run's first checkout in the background (#857), so the fetch overlaps the queue wait
+ * and the sandbox's creation instead of following them. The key is the one the run's first job
+ * uses (shallow, no submodules, the project's limits); a job that wants more fetches again. Skips
+ * local runs, runs without a sha, and a run that waits for an approval (an untrusted pull request
+ * fetches nothing before a human says so). Never throws.
+ */
+export async function prefetchRunCheckout(o: {
+  db: Db;
+  source: RepoSource;
+  settings?: SettingsRuntime;
+  scope: Scope;
+  run: Run;
+}): Promise<void> {
+  try {
+    const { run } = o;
+    if (!o.source.prefetch || run.local || run.sha === null) return;
+    if (parseTrust(run)?.class === "untrusted_pr") return;
+    const repo = (await listRepos(o.db, o.scope))[0];
+    if (!repo) return;
+    const limits = await effectiveCheckoutLimits(
+      o.settings ?? ambientSettings(),
+      o.db,
+      o.scope.orgId,
+      run.projectId,
+    );
+    o.source.prefetch(
+      run,
+      { owner: repo.owner, repo: repo.repo, installationId: repo.installationId },
+      { ...(limits ? { limits } : {}), keep: () => runHasPendingJobs(o.db, o.scope, run.id) },
+    );
+  } catch {
+    // an optimisation: never fails the run
+  }
 }
 
 const sweptDirs = new Set<string>();
