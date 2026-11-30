@@ -28,11 +28,12 @@ const audit: AuditSink = {
 };
 const scopes: SecretScope[] = [];
 let secretValue: string | undefined = SECRET;
+let secretReason = "missing";
 const source: SecretSource = {
   async resolve(scope) {
     scopes.push(scope);
     return secretValue === undefined
-      ? { ok: false, reason: "missing" }
+      ? { ok: false, reason: secretReason }
       : { ok: true, value: secretValue };
   },
 };
@@ -206,6 +207,7 @@ beforeEach(() => {
   scopes.length = 0;
   auditFails = false;
   secretValue = SECRET;
+  secretReason = "missing";
   handler = () => new Response("ok", { headers: { "content-type": "text/plain" } });
 });
 
@@ -566,6 +568,17 @@ describe("secrets and audit", () => {
     expect((await t2.request(get("/v1/a"))).status).toBe(502);
     expect(seen).toHaveLength(0);
     expect(reasons()).toEqual(expect.arrayContaining(["secret_unavailable", "secret_too_short"]));
+  });
+
+  test("a lapsed lease is refused and audited as lease_lapsed", async () => {
+    const { cred } = newAttempt();
+    secretValue = undefined;
+    secretReason = "lease_lapsed";
+    const t = await tunnel({ auth: basic(cred.username, cred.password), ca: cred.caPem });
+    expect((await t.request(get("/v1/a"))).status).toBe(502);
+    expect(seen).toHaveLength(0);
+    expect(reasons()).toContain("lease_lapsed");
+    expect(reasons()).not.toContain("secret_unavailable");
   });
 
   test("if the audit write fails, nothing is injected", async () => {
