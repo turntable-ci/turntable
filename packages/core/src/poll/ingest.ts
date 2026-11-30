@@ -698,10 +698,9 @@ async function pushBranchCandidates(
       event: `branch:${name}`,
       sha: b.sha,
     };
-    if (await pollSeen(deps.db, scope, seen)) continue;
-    if (unseen >= MAX_UNSEEN_PUSH_BRANCHES_PER_POLL) break;
-    unseen += 1;
     const what = `push ${b.sha.slice(0, 7)} ${name}`;
+    // Before the cap: a name this poller never looks up is never marked seen, so counting it would
+    // let a few such branches use the whole cap on every poll and starve real ones.
     if (!REF_NAME_RE.test(name)) {
       result.refused.push({
         what,
@@ -709,6 +708,9 @@ async function pushBranchCandidates(
       });
       continue;
     }
+    if (await pollSeen(deps.db, scope, seen)) continue;
+    if (unseen >= MAX_UNSEEN_PUSH_BRANCHES_PER_POLL) break;
+    unseen += 1;
     // The hourly cap first, so a capped poll makes no forge calls for the heads it cannot run.
     const used = await countPolledSince(
       deps.db,

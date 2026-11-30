@@ -174,6 +174,18 @@ test("more than 20 unseen heads: 20 are ingested, the rest on the next polls", a
   expect(second.created.length).toBeGreaterThan(0);
 });
 
+test("branches with unsupported names never use the unseen cap", async () => {
+  const gh = world();
+  gh.state.branches.delete("queue/7");
+  for (let i = 0; i < 25; i++)
+    gh.state.branches.set(`queue/a${String(i).padStart(2, "0")} x`, SHA("c"));
+  gh.state.branches.set("queue/zz-real", SHA("e"));
+  const res = await poll(gh);
+  const runs = await listRuns(db, scope);
+  expect(runs.some((r) => r.ref === "refs/heads/queue/zz-real" && r.sha === SHA("e"))).toBe(true);
+  expect(res.refused.filter((r) => r.reason.includes("does not look up")).length).toBe(25);
+});
+
 /** Marks the run's one job as running with a sandbox, as a worker would. */
 async function startRunning(runId: string): Promise<string> {
   const [job] = await listJobs(db, scope, runId);
