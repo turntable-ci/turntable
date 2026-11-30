@@ -16,8 +16,9 @@
 //  - `state` is required and echoed untouched. The sign-in the consent sits behind has its own
 //    single-use nonce (github-login.ts).
 //  - The consent form carries the session's CSRF token, and the Origin must be this server's.
-//  - The role is chosen by the person and capped by their role in the org they pick; an agent
-//    token tops out at operator. The role is re-checked at every refresh.
+//  - OAuth grants are reader only until the consent page gets a passkey step-up for operator.
+//    The role is still capped by the person's role in the org they pick and re-checked at every
+//    refresh.
 //  - The access token is an ordinary `tt_` agent token (1 hour), so every existing check, the
 //    tenant isolation and the revoke path apply to it unchanged. The refresh token (30 days
 //    absolute) rotates on use; presenting a used one revokes the grant.
@@ -54,8 +55,8 @@ const MAX_REDIRECT_URIS = 5;
 const MAX_FORM_BYTES = 16 * 1024;
 /** Registrations per minute the whole instance accepts: the endpoint is unauthenticated. */
 const REGISTER_PER_MINUTE = 30;
-/** The roles an agent token may be given through OAuth. Never above operator. */
-export const OAUTH_ROLES = ["reader", "operator"] as const satisfies readonly AgentRole[];
+/** The roles an agent token may be given through OAuth. Reader only: a write role needs a passkey step-up the consent page does not have yet. */
+export const OAUTH_ROLES = ["reader"] as const satisfies readonly AgentRole[];
 
 const sha256hex = (v: string): string => createHash("sha256").update(v).digest("hex");
 const safeEqual = (a: string, b: string): boolean => {
@@ -370,12 +371,11 @@ export function createMcpOAuth(o: McpOAuthOptions): McpOAuthHandler {
     const body =
       `<p><strong>${esc(read.clientName)}</strong> wants to connect to Turntable as <strong>${esc(identity?.login ?? "you")}</strong>.` +
       ` It will redirect to <code>${esc(new URL(read.p.redirectUri).origin)}</code>.</p>` +
-      `<p class="tt-muted">Only continue if you started this from a tool you trust. The token it receives acts with the role you pick below, never above your own, and you can revoke it from the API tokens page.</p>` +
+      `<p class="tt-muted">Only continue if you started this from a tool you trust. The token it receives is read only, never above your own role, and you can revoke it from the API tokens page.</p>` +
       `<form method="post" action="${OAUTH_AUTHORIZE_PATH}">${hidden}` +
       `<input type="hidden" name="csrf" value="${esc(csrfToken(me.cookie))}">` +
       `<p><label>Org or project<br><select name="scope">${scopes.join("")}</select></label></p>` +
-      `<p><label>Role<br><select name="role"><option value="reader" selected>reader: read only</option>` +
-      `<option value="operator">operator: also cancel and rerun</option></select></label></p>` +
+      `<p><label>Role<br><select name="role"><option value="reader" selected>reader: read only</option></select></label></p>` +
       `<p><button class="tt-button" type="submit" name="decision" value="allow">Allow</button> ` +
       `<button class="tt-button" type="submit" name="decision" value="deny">Deny</button></p></form>`;
     // The redirect after the form is a navigation the form-action directive covers.
@@ -415,7 +415,7 @@ export function createMcpOAuth(o: McpOAuthOptions): McpOAuthHandler {
       });
     }
     const role = field("role");
-    if (role !== "reader" && role !== "operator") return errorPage("Pick reader or operator.");
+    if (role !== "reader") return errorPage("Only the reader role can be granted here.");
     const scope = /^(org|project):([A-Za-z0-9]{1,40})(?::([A-Za-z0-9]{1,40}))?$/.exec(
       field("scope") ?? "",
     );

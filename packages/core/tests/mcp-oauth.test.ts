@@ -166,7 +166,7 @@ describe.each(dialects)("MCP OAuth (%s)", (_name, open) => {
       p: { cookie: string },
       form: Record<string, string> = {
         decision: "allow",
-        role: "operator",
+        role: "reader",
         scope: `org:${org.id}`,
       },
     ) {
@@ -349,7 +349,7 @@ describe.each(dialects)("MCP OAuth (%s)", (_name, open) => {
     );
     const res = await h.allow(p.cookie, q, {
       decision: "allow",
-      role: "operator",
+      role: "reader",
       scope: `org:${h.org.id}`,
     });
     expect(res.status).toBe(303);
@@ -384,12 +384,14 @@ describe.each(dialects)("MCP OAuth (%s)", (_name, open) => {
     expect(who).toMatchObject({
       kind: "token",
       orgId: h.org.id,
-      role: "operator",
+      role: "reader",
       tokenKind: "agent",
     });
+    // The consent page offers reader only.
+    expect(html).not.toContain('value="operator"');
   });
 
-  test("the token cannot exceed the consenting user's role, nor an agent's operator ceiling", async () => {
+  test("an owner cannot grant operator either: OAuth grants are reader only until step-up", async () => {
     const h = await harness();
     const viewer = await h.person("viewer");
     const reg = await h.register();
@@ -407,7 +409,7 @@ describe.each(dialects)("MCP OAuth (%s)", (_name, open) => {
       scope: `org:${h.org.id}`,
     });
     expect(reader.status).toBe(303);
-    for (const role of ["release_operator", "admin", "owner"]) {
+    for (const role of ["operator", "release_operator", "admin", "owner"]) {
       const owner = await h.person("owner");
       const r = await h.allow(owner.cookie, q, {
         decision: "allow",
@@ -432,7 +434,7 @@ describe.each(dialects)("MCP OAuth (%s)", (_name, open) => {
     expect(cross.status).toBe(400);
   });
 
-  test("a demotion shows at the next refresh", async () => {
+  test("a removed member cannot refresh", async () => {
     const h = await harness();
     const p = await h.person("admin");
     const g = await h.getCode(p);
@@ -440,8 +442,7 @@ describe.each(dialects)("MCP OAuth (%s)", (_name, open) => {
     await h.db.run(async (h2) => {
       const { and, eq } = await import("drizzle-orm");
       await h2.orm
-        .update(schema.orgMembers)
-        .set({ role: "viewer" })
+        .delete(schema.orgMembers)
         .where(and(eq(schema.orgMembers.orgId, h.org.id), eq(schema.orgMembers.userId, p.user.id)));
     });
     const r = await h.refresh(g.clientId, t.refresh_token!);
