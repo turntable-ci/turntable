@@ -66,9 +66,22 @@ export type RunEvent =
    */
   | { kind: "mark"; offset: number };
 
+/**
+ * A repository tarball the sandbox downloads itself from a short-lived presigned URL (one object,
+ * 10 minutes at most) instead of receiving the bytes from the server. The URL is the only thing
+ * delivered: no bucket credential ever enters the sandbox.
+ */
+export interface RemoteTarball {
+  url: string;
+  sha256: string;
+  bytes: number;
+  /** Sent the usual way if the sandbox cannot fetch the URL (no curl, the bucket unreachable). */
+  fallback?: Uint8Array;
+}
+
 export interface RunInput {
   /** Tarball of the repository to run, .git included. */
-  repoTarball: Uint8Array;
+  repoTarball: Uint8Array | RemoteTarball;
   /** Override the pinned act download (tests and offline use). Must carry its sha256. */
   act?: ActTarball;
   /** Override how remote actions are fetched by sha (tests). */
@@ -171,6 +184,20 @@ done
 
 /** Whether an image is already in the sandbox's Docker. Args: image. */
 export const DOCKER_IMAGE_SH = 'docker image inspect "$1" >/dev/null 2>&1';
+
+/**
+ * Downloads the tarball from a URL kept in a curl config file (so it is in no argv), checks its
+ * digest and removes the config. Args: path, config path, sha256.
+ */
+export const FETCH_SH = `set -eu
+p=$1; cfg=$2; want=$3
+trap 'rm -f "$cfg"' EXIT
+command -v curl >/dev/null 2>&1 || { echo "curl is not installed" >&2; exit 4; }
+curl -fsS --retry 2 --max-time 900 -K "$cfg" -o "$p" || { rm -f "$p"; echo "download failed" >&2; exit 5; }
+if command -v sha256sum >/dev/null 2>&1; then got=$(sha256sum "$p" | cut -d' ' -f1)
+else got=$(shasum -a 256 "$p" | cut -d' ' -f1); fi
+[ "$got" = "$want" ] || { rm -f "$p"; echo "downloaded file checksum mismatch" >&2; exit 3; }
+`;
 
 /** Assembles uploaded parts into one file and checks it. Args: path, part count, sha256. */
 export const ASSEMBLE_SH = `set -eu
@@ -302,13 +329,29 @@ export async function* runJob(
       act = await fetchAct(arch);
     }
     await withRetry(() => provider.files.put(sandboxId, L.actTarball, act.bytes), maxErr, pollMs);
-    const delivered = await putChunked(
-      provider,
-      sandboxId,
-      L.repoTarball,
-      input.repoTarball,
-      retry,
-    );
+    let delivered: string | undefined;
+    const tar = input.repoTarball;
+    if (tar instanceof Uint8Array) {
+      delivered = await putChunked(provider, sandboxId, L.repoTarball, tar, retry);
+    } else {
+      const cfg = `${L.repoTarball}.curl`;
+      await withRetry(
+        () => provider.files.put(sandboxId, cfg, enc.encode(`url = "${tar.url}"\n`)),
+        maxErr,
+        pollMs,
+      );
+      const got = await execShort(
+        provider,
+        sandboxId,
+        FETCH_SH,
+        [L.repoTarball, cfg, tar.sha256],
+        retry,
+      );
+      if (got.exitCode !== 0) {
+        if (!tar.fallback) return fail(`cannot download the checkout: ${got.output.trim()}`);
+        delivered = await putChunked(provider, sandboxId, L.repoTarball, tar.fallback, retry);
+      }
+    }
     if (delivered !== undefined) return fail(delivered);
     for (const dir of plan.stubDirs) {
       const bytes = enc.encode(checkoutStubAction(L.repo));
