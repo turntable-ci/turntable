@@ -1208,7 +1208,8 @@ describe("manual cancel stops the worker at once", () => {
     }
     expect((await provider.list({})).length).toBe(1);
 
-    const token = (await mintToken(db, { orgId: scope.orgId }, "operator")).secret;
+    const token = (await mintToken(db, { orgId: scope.orgId }, "operator", { kind: "person" }))
+      .secret;
     const t0 = Date.now();
     const res = await dispatch({ registry, db }, { kind: "bearer", token }, "cancel", {
       run_id: run!.id,

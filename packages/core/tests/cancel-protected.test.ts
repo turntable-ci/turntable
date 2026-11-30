@@ -146,8 +146,6 @@ describe("the recorded cause", () => {
     const id = await runOf("protected");
     expect((await cancel("person", id, "alice-laptop")).ok).toBe(true);
     const run = await reader(id);
-    expect(JSON.stringify(run.ok && run.output)).toContain(
-      `cancelled by token:${lastTokenId}`,
-    );
+    expect(JSON.stringify(run.ok && run.output)).toContain(`cancelled by token:${lastTokenId}`);
   });
 });
