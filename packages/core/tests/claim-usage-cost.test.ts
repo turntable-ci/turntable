@@ -29,8 +29,8 @@ beforeEach(async () => {
 });
 
 describe("sandbox-span query at hosted size", () => {
-  // 60k attempts over 30 days (2k a day); 24 h window.
-  const TOTAL = 60_000;
+  // 200k attempts over 30 days (6.7k a day); 24 h window.
+  const TOTAL = 200_000;
   const W = { from: NOW - DAY, to: NOW, now: NOW };
 
   async function fill(): Promise<void> {
@@ -90,9 +90,9 @@ describe("sandbox-span query at hosted size", () => {
     const t0 = performance.now();
     const out = await sandboxSeconds(db, { orgId: a.orgId }, W);
     const ms = performance.now() - t0;
-    // 2000 attempts a day, 5 minutes each, created inside the last 24 h or ending inside it.
-    expect(out.seconds / 60).toBeGreaterThan(9_000);
-    expect(out.seconds / 60).toBeLessThan(10_100);
+    // 6667 attempts a day, 5 minutes each, created inside the last 24 h or ending inside it.
+    expect(out.seconds / 60).toBeGreaterThan(30_000);
+    expect(out.seconds / 60).toBeLessThan(35_000);
     expect(ms).toBeLessThan(50);
   }, 120_000);
 });
