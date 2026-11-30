@@ -54,7 +54,7 @@ function tarOf(name: string, data: string): Buffer {
 }
 
 describe("cache archives on the bucket", () => {
-  async function setup(s3: ReturnType<typeof startFakeS3>) {
+  async function setup(s3: ReturnType<typeof startFakeS3>, egress?: "none" | "open") {
     const db = openDatabase(":memory:");
     const org = await createOrg(db, { slug: "acme", name: "Acme" });
     const project = await createProject(db, { orgId: org.id }, { slug: "app", name: "App" });
@@ -71,6 +71,7 @@ describe("cache archives on the bucket", () => {
       attemptId: "a1",
       own: { orgId: org.id, projectId: project.id, klass: "protected", refScope: "-" },
       releaseRestore: false,
+      ...(egress ? { egress } : {}),
     });
     const api = `http://control.invalid/_cache/${token}/_apis/artifactcache`;
     const calls: string[] = [];
@@ -101,7 +102,7 @@ describe("cache archives on the bucket", () => {
   test("a hit returns a presigned bucket URL and the server sends no archive bytes", async () => {
     const s3 = startFakeS3();
     try {
-      const { call, calls } = await setup(s3);
+      const { call, calls } = await setup(s3, "open");
       const archive = tarOf("a.txt", "x".repeat(2000));
       const id = await save(call, archive);
       // The served blob is in the bucket, under cache/<org>/<id>, and not on the server.
@@ -125,10 +126,33 @@ describe("cache archives on the bucket", () => {
     }
   });
 
+  test("a grant whose egress is not open, or unrecorded, gets the server URL, never the bucket's", async () => {
+    // `none` is a sandbox with no network; a proxied job (deny all but the proxy) is recorded as
+    // `none` too. Neither reaches the bucket host, so a bucket URL would fail and read as a miss.
+    for (const egress of ["none", undefined] as const) {
+      const s3 = startFakeS3();
+      try {
+        const { call } = await setup(s3, egress);
+        const id = await save(call, tarOf("a.txt", "hello"));
+        const hit = (await (await call("/cache?keys=npm-1&version=v1")).json()) as {
+          archiveLocation: string;
+        };
+        expect(hit.archiveLocation.startsWith(s3.endpoint)).toBe(false);
+        expect(hit.archiveLocation).toContain(`/_apis/artifactcache/artifacts/${id}`);
+        expect(hit.archiveLocation.startsWith("http://control.invalid/_cache/")).toBe(true);
+        // The server URL serves the bytes.
+        const got = await call(`/artifacts/${id}`);
+        expect(got.status).toBe(200);
+      } finally {
+        s3.stop();
+      }
+    }
+  });
+
   test("the URL is for one object: a tampered path, signature or an expired URL is refused", async () => {
     const s3 = startFakeS3();
     try {
-      const { call } = await setup(s3);
+      const { call } = await setup(s3, "open");
       await save(call, tarOf("a.txt", "hello"));
       const hit = (await (await call("/cache?keys=npm-1&version=v1")).json()) as {
         archiveLocation: string;
