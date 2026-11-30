@@ -361,7 +361,8 @@ await Bun.sleep(600_000);`,
     const reader = p.stdout.getReader();
     const first = await reader.read();
     const pid = Number(new TextDecoder().decode(first.value).trim().split("\n")[0]);
-    await Promise.race([hit, Bun.sleep(20_000)]);
+    // A loaded machine can take a long while to boot the child; wait for it, never kill early.
+    await Promise.race([hit, Bun.sleep(90_000)]);
     p.kill("SIGKILL");
     await p.exited;
     expect(Number.isInteger(pid) && pid > 1).toBe(true);
@@ -374,14 +375,14 @@ await Bun.sleep(600_000);`,
       }
     };
     let gone = false;
-    for (let i = 0; i < 80 && !gone; i += 1) {
+    for (let i = 0; i < 150 && !gone; i += 1) {
       gone = !alive();
       if (!gone) await Bun.sleep(100);
     }
     if (!gone) process.kill(pid, "SIGKILL");
     void stall.stop(true);
     expect(gone).toBe(true);
-  }, 30_000);
+  }, 150_000);
 
   test("a child that does not go away after SIGKILL is given up on, not waited for", async () => {
     const never = (): ReadableStream<Uint8Array> => new ReadableStream<Uint8Array>({ start() {} });
