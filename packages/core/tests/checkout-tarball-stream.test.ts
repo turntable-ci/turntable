@@ -2,7 +2,7 @@
 // (hash recorded at scan, checked at upload), and server memory does not grow with its size.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, appendFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, appendFileSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -121,6 +121,10 @@ describe("checkout tarball on disk", () => {
     const tmp = join(data, "tmp");
     mkdirSync(tmp, { recursive: true });
     writeFileSync(join(tmp, "tt-src-a.tgz"), "x".repeat(2048));
+    // Pin the mtime well before now: the sweep keeps anything at or after its clock read, so a
+    // file written in the same millisecond as the sweep would otherwise survive it.
+    const past = new Date(Date.now() - 60_000);
+    utimesSync(join(tmp, "tt-src-a.tgz"), past, past);
     const i = {
       dataDir: data,
       fs: {
