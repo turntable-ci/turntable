@@ -244,6 +244,10 @@
     {
       "tag": "0061_runs_tree",
       "sha256": "c69b453a63d5ed666ab841fcb55e73c8f76acb3af372c56b60e5fb2c8403eefc"
+    },
+    {
+      "tag": "0062_attempt_image_identity",
+      "sha256": "709ff884eecfe3abd77e3be3e2a0ac2d52967bb69f344638302f34c463ecf0e3"
     }
   ],
   "pg": [
@@ -374,6 +378,10 @@
     {
       "tag": "0032_runs_tree",
       "sha256": "79277b24f1b49797fb0aacb31fbedefb22f573e4792a3b3d12be0bda841f2649"
+    },
+    {
+      "tag": "0033_attempt_image_identity",
+      "sha256": "ab98e0e34871e42473cc8c44ccc4c9a964fb72f025603ea02149e810bf588756"
     }
   ]
 }

@@ -708,6 +708,7 @@ export function updateAttempt(
     sandboxCreatedAt?: number | null;
     sandboxDestroyedAt?: number | null;
     sandboxTtlSeconds?: number | null;
+    sandboxImageIdentity?: string | null;
     /** Cleared and closed when the attempt starts (#775). */
     waitingReason?: string | null;
     waitingSince?: number | null;

@@ -439,6 +439,7 @@ export async function executeJob(
         sb.id,
         Date.now(),
         cap === undefined ? undefined : Math.min(ttlSeconds, cap),
+        sb.imageIdentity,
       );
       // `provider.create` takes no signal, so a stop (a drain cut, a cancel) that landed while it
       // ran is seen only now: settle before anything is uploaded or act starts, so a cut attempt

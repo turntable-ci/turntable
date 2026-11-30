@@ -654,5 +654,12 @@ export const migrations: Migration[] = [
       "ALTER TABLE `runs` ADD `tree` text;",
       "CREATE INDEX `runs_tree_idx` ON `runs` (`org_id`,`project_id`,`tree`);"
     ]
+  },
+  {
+    "tag": "0062_attempt_image_identity",
+    "when": 1796064061344,
+    "statements": [
+      "ALTER TABLE `job_attempts` ADD `sandbox_image_identity` text;"
+    ]
   }
 ];

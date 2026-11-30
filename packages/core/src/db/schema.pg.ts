@@ -504,6 +504,8 @@ export const jobAttempts = pgTable(
     sandboxDestroyedAt: bigint("sandbox_destroyed_at", { mode: "number" }),
     /** The provider's effective TTL for this sandbox, in seconds. Null: none reported (a legacy row, Docker). */
     sandboxTtlSeconds: bigint("sandbox_ttl_seconds", { mode: "number" }),
+    /** The immutable identity of the image the sandbox started from (#873). Null: the provider could not read one. */
+    sandboxImageIdentity: text("sandbox_image_identity"),
   },
   (t) => [
     foreignKey({

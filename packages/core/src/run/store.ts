@@ -74,6 +74,8 @@ export interface RunStore {
     createdAt?: number,
     /** The provider's effective TTL for the sandbox, in seconds (absent when it reports none). */
     ttlSeconds?: number,
+    /** The immutable identity of the image it started from, when the provider read one (#873). */
+    imageIdentity?: string,
   ): Promise<void>;
   /** The provider confirmed the sandbox is destroyed, at `at` (epoch ms). */
   setSandboxDestroyed?(attemptId: string, at: number): Promise<void>;
@@ -166,11 +168,12 @@ export function dbRunStore(db: Db, scope: Required<Scope>): RunStore {
       await setRunStatus(db, scope, runId, "running");
       return ids;
     },
-    async setSandbox(attemptId, sandboxId, createdAt, ttlSeconds) {
+    async setSandbox(attemptId, sandboxId, createdAt, ttlSeconds, imageIdentity) {
       await updateAttempt(db, scope, attemptId, {
         sandboxId,
         ...(createdAt === undefined ? {} : { sandboxCreatedAt: createdAt }),
         ...(ttlSeconds === undefined ? {} : { sandboxTtlSeconds: ttlSeconds }),
+        ...(imageIdentity === undefined ? {} : { sandboxImageIdentity: imageIdentity }),
       });
     },
     async setSandboxDestroyed(attemptId, at) {

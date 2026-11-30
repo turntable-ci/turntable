@@ -774,11 +774,12 @@ export function workerStore(ctx: AttemptContext): RunStore {
     recordLaunch: async () => {},
     finishRun: async () => {},
     finishJob: async () => {},
-    setSandbox: (_id, sandboxId, createdAt, ttlSeconds) =>
+    setSandbox: (_id, sandboxId, createdAt, ttlSeconds, imageIdentity) =>
       ctx.store.setExec({
         sandboxId,
         ...(createdAt === undefined ? {} : { sandboxCreatedAt: createdAt }),
         ...(ttlSeconds === undefined ? {} : { sandboxTtlSeconds: ttlSeconds }),
+        ...(imageIdentity === undefined ? {} : { sandboxImageIdentity: imageIdentity }),
       }),
     setSandboxDestroyed: (_id, at) => ctx.store.setExec({ sandboxDestroyedAt: at }),
     setExec: (_id, execId) => ctx.store.setExec({ execId }),
