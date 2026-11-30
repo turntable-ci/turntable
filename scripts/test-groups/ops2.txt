@@ -44,3 +44,4 @@ packages/core/tests/approval-default-backfill.test.ts
 packages/core/tests/dynamic-matrix-797.test.ts
 packages/core/tests/project-vars-ops.test.ts
 packages/core/tests/cancel-reason-888.test.ts
+packages/core/tests/cancel-protected.test.ts
