@@ -392,6 +392,34 @@ jobs:
     expect(newest(runs).map((r) => r.status)).toEqual(["queued"]);
   });
 
+  test("a poll that aborts after holding a fork PR still revokes the skip on a later poll", async () => {
+    await setProjectChecksMode(db, world.scope, "live");
+    await optIn(true);
+    const { api, runs } = fakeApi();
+    const rep = new CheckReporter({ db, auth, api, sleep: async () => {} });
+    const cfg = cfgOf({ prMode: "approval" });
+    await run(docsPush(), rep, cfg);
+    expect(newest(runs).map((r) => r.conclusion)).toEqual(["skipped"]);
+    const gh = docsPush();
+    gh.state.pulls = [
+      { number: 9, user: "mallory", headSha: SHA("a"), baseRef: "release", headRepo: "evil/web" },
+      { number: 10, user: "mallory", headSha: SHA("c"), baseRef: "release", headRepo: "evil/web" },
+    ];
+    gh.state.compare.set(`release...${SHA("a")}`, ["src/a.ts"]);
+    const real = gh.fetch;
+    const broken = {
+      ...gh,
+      fetch: ((input: string, init?: RequestInit) =>
+        String(input).includes(`/compare/release...${SHA("c")}`)
+          ? Promise.resolve(new Response("bad gateway", { status: 502 }))
+          : real(input, init)) as typeof real,
+    };
+    await run(broken, rep, cfg).catch(() => {});
+    gh.state.compare.set(`release...${SHA("c")}`, ["src/c.ts"]);
+    await run(gh, rep, cfg);
+    expect(newest(runs).map((r) => r.status)).toEqual(["queued"]);
+  });
+
   test("a skip posted by a post that failed half way is still revoked", async () => {
     await setProjectChecksMode(db, world.scope, "live");
     await optIn(true);

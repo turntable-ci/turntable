@@ -1524,6 +1524,13 @@ async function pollRepoInner(
   // Candidates whose event, branch or activity type does not match this workflow: it needs no
   // check for them, and a skip judged for the same PR stays valid (a draft turned ready, a label).
   const inert = new Set<Candidate>();
+  // The revoke of an earlier path-filter skip on this candidate's sha, recorded as due now.
+  const revokeDueFirst = async (c: Candidate): Promise<void> => {
+    if (!deps.onPathFilterRevoke) return;
+    const at = { repo, workflowPath: cfg.workflow, sha: c.sha };
+    if (await pollSeen(deps.db, scope, { ...at, event: SKIP_POSTED }))
+      await markPollSkipped(deps.db, scope, { ...at, event: REVOKE_DUE, now });
+  };
   for (const c of candidates) {
     const what = `${c.event} ${c.sha.slice(0, 7)}`;
     // A tag run is its own thing even at the default branch's head: it is keyed by the tag.
@@ -1561,6 +1568,7 @@ async function pollRepoInner(
       continue;
     }
     if (yaml.length > MAX_WORKFLOW_BYTES) {
+      await revokeDueFirst(c);
       await markPollSkipped(deps.db, scope, { ...key, now });
       result.refused.push({ what, reason: `plan rejected: ${workflowTooLargeMessage(yaml)}` });
       continue;
@@ -1670,6 +1678,7 @@ async function pollRepoInner(
       }
     } catch (err) {
       const reason = `plan rejected: ${err instanceof Error ? err.message : String(err)}`;
+      await revokeDueFirst(c);
       await markPollSkipped(deps.db, scope, { ...key, now });
       result.refused.push({ what, reason });
       continue;
@@ -1805,6 +1814,9 @@ async function pollRepoInner(
     const headCheckoutJobs = Object.entries(workflowHeadCheckouts(yaml))
       .filter(([, v]) => v.length > 0)
       .map(([k]) => k);
+    // A held run makes this sha's candidate seen: record the revoke before that, so a later
+    // error in this poll cannot leave the skip standing with nothing to retry it.
+    if (hold) await revokeDueFirst(c);
     const created = await createPolledRun(deps.db, scope, {
       repo,
       provider: deps.provider,
