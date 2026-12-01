@@ -434,7 +434,12 @@ describe("routing", () => {
       }) as never;
     const no = await mk(["none"]).route(scopeOf(a), run("allowlist"));
     expect(no.ok ? "" : no.reason).toContain("egress");
-    expect((await mk(["none", "allowlist"]).route(scopeOf(a), run("allowlist"))).ok).toBe(true);
+    // #704: a provider's own allowlist claim is not used; allowlist needs confinement to the proxy.
+    const native = await mk(["none", "allowlist"]).route(scopeOf(a), run("allowlist"));
+    expect(native.ok ? "" : native.reason).toContain("egress");
+    expect(
+      (await mk(["none", "deny-all-except-proxy"]).route(scopeOf(a), run("allowlist"))).ok,
+    ).toBe(true);
     const none = await mk(["open"]).route(scopeOf(a), run("none"));
     expect(none.ok ? "" : none.reason).toContain("egress");
   });
