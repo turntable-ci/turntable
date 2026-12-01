@@ -32,8 +32,12 @@ import { resolveSetting, type SettingsRuntime } from "../settings/resolve";
 import {
   defaultProviderSetting,
   orgProviderSetting,
+  placementEnabledSetting,
+  placementPolicySetting,
   projectProviderSetting,
 } from "../settings/definitions";
+import { PLACEMENT_POLICIES, placeJob, type PlacementCandidate } from "./placement";
+import { recordPlacement } from "./placement-record";
 import { createProvider } from "./providers";
 
 /** Kinds a runtime row may have: those with an adapter in this build. No code is loaded at runtime. */
@@ -405,6 +409,67 @@ export class ProviderRegistry {
   }
 
   /**
+   * Placement (#744), when the org turned it on: every active row the org can use is a candidate,
+   * the hard filters (OS, isolation floor, egress enforcement) drop the unfit, and the org's
+   * policy ranks the rest. Returns undefined when placement is off. The choice and every
+   * candidate's score or rejection go to the audit chain. No fit means a refusal, never a fallback.
+   */
+  async #place(
+    org: { id: string; slug: string },
+    scope: { orgId: string; projectId: string },
+    job: { job: Job; run: Run },
+  ): Promise<{ ok: true; row: SandboxProviderRow } | { ok: false; reason: string } | undefined> {
+    const settings = this.#o.settings!;
+    const subject = { orgId: org.id, orgSlug: org.slug };
+    const on = await resolveSetting(settings, this.#o.db, placementEnabledSetting.key, subject);
+    if (on.value !== true) return undefined;
+    const pol = await resolveSetting(settings, this.#o.db, placementPolicySetting.key, subject);
+    const policy = PLACEMENT_POLICIES.find((p) => p === pol.value) ?? "balanced";
+    const rows = new Map<string, SandboxProviderRow>();
+    const candidates: PlacementCandidate[] = [];
+    for (const r of await listSandboxProviders(this.#o.db)) {
+      if (r.optOut || r.state !== "active") continue;
+      if (r.orgId !== null && r.orgId !== org.id) continue;
+      if (r.orgId === null && !availableToOrg(r.availableTo, org.slug)) continue;
+      // An org's opt-out of an instance row holds here too.
+      if (r.orgId === null && (await getSandboxProvider(this.#o.db, r.name, org.id))?.optOut) {
+        continue;
+      }
+      const key = providerKey(r);
+      if (key !== DEFAULT_PROVIDER_NAME) await this.#ensure(r);
+      const info = this.#entries.get(key)?.provider.info;
+      if (!info) continue;
+      rows.set(key, r);
+      // The key is the name in the record: unique across the org's own and the instance's rows.
+      candidates.push({ info: { ...info, name: key } });
+    }
+    // The strict floor: an isolation override lowers only the old per-route check, never placement.
+    const decision = placeJob(
+      candidates,
+      {
+        os: "linux",
+        minIsolation: requiredIsolation(trustOf(job.job, job.run), this.#o.hosted === true),
+        egress: egressForRun(job.run.plan, undefined),
+        secretBearing: false,
+      },
+      policy,
+    );
+    try {
+      await recordPlacement(
+        this.#o.db,
+        { orgId: scope.orgId, projectId: scope.projectId },
+        { runId: job.run.id, jobId: job.job.id },
+        decision,
+      );
+    } catch {
+      return { ok: false, reason: "placement: the choice could not be recorded" };
+    }
+    const row = decision.chosen === null ? undefined : rows.get(decision.chosen);
+    if (!row) return { ok: false, reason: `placement: ${decision.reason}` };
+    return { ok: true, row };
+  }
+
+  /**
    * Picks the row a NEW sandbox is created on, from the database at this moment, so a drain takes
    * effect at once: the project's choice, else the org's default, else the instance default
    * (`default_provider`, else `default`). A project or org choice is one of the org's own rows or an
@@ -454,7 +519,17 @@ export class ProviderRegistry {
       }
     }
     let row: SandboxProviderRow | undefined;
-    if (chosenByOrg) {
+    if (!chosenByOrg && job && org && scope && this.#o.settings) {
+      const placed = await this.#place(org, scope, job);
+      if (placed) {
+        if (!placed.ok) return placed;
+        row = placed.row;
+        name = row.name;
+      }
+    }
+    if (row) {
+      // Placed: the floor checks below still run on the chosen row.
+    } else if (chosenByOrg) {
       if (!org) return { ok: false, reason: `provider ${name} does not exist` };
       const use = await providerForOrg(this.#o.db, org, name);
       if (!use.ok) return use;

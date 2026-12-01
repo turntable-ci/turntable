@@ -778,6 +778,21 @@ export const placementPolicySetting = defineSetting({
   toml: "placement_policy",
 });
 
+/** Turns placement on for the org (#744). Off by default: routing stays as `org_provider` and the instance default say. */
+export const placementEnabledSetting = defineSetting({
+  key: "placement_enabled",
+  scope: "org",
+  type: z.boolean(),
+  default: false,
+  role: "owner",
+  mcpEditable: false,
+  mcpReason:
+    "it decides which provider runs a tenant's jobs and so what they cost, so only a person changes it",
+  description:
+    "When on, a job whose project and org name no provider (`project_provider` and `org_provider` empty) is placed over every active provider the org can use, by `placement_policy`, after the hard filters. A provider below the run's isolation floor or unable to enforce its egress policy is never chosen; with none left the job fails closed with a reason. Off by default: jobs go to the named provider, else the instance default.",
+  toml: "placement_enabled",
+});
+
 /** The cap a newly added project starts with (#659). Existing projects keep what they have. */
 export const DEFAULT_PROJECT_MAX_CONCURRENT = 2;
 
@@ -1167,5 +1182,6 @@ export const settingsRegistry = createSettingsRegistry([
   orgRunnerLabelsSetting,
   projectRunnerLabelsSetting,
   placementPolicySetting,
+  placementEnabledSetting,
   ...checkoutBudgetSettingList,
 ]);
