@@ -413,6 +413,23 @@ export const prCodeScanningUploadSetting = defineSetting({
   toml: "pr_code_scanning_upload",
 });
 
+/** One summary comment per pull request, edited in place (#735). Off unless a project opts in. */
+export const prSummaryCommentSetting = defineSetting({
+  key: "pr_summary_comment",
+  scope: "project",
+  type: z.boolean(),
+  default: false,
+  role: "admin",
+  // It makes the App write to pull requests: a person decides, not an agent.
+  mcpEditable: false,
+  mcpReason: "it makes the GitHub App write comments on pull requests, so only a person opts in",
+  description:
+    "When on, Turntable keeps one comment on each pull request with a table of the run's jobs and their states and a link to the run, edited in place as the run progresses (never a second comment). It holds job names, states and one link, never log text. Needs the GitHub App's `issues: write` permission. Off by default.",
+  warning:
+    "The GitHub App writes a comment on every pull request of the project's bound repos. Job names come from the workflow and are shown in the comment.",
+  toml: "pr_summary_comment",
+});
+
 /** Runs a step again once after a transient failure (#741). Off unless a project opts in. */
 export const stepRetrySetting = defineSetting({
   key: "step_retry",
@@ -1040,6 +1057,7 @@ export const settingsRegistry = createSettingsRegistry([
   resultCacheUpliftSetting,
   resultCacheTtlDaysSetting,
   prCodeScanningUploadSetting,
+  prSummaryCommentSetting,
   stepRetrySetting,
   runDispatchAgentsSetting,
   cancelProtectedSetting,

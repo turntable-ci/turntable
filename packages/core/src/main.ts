@@ -17,6 +17,7 @@ import {
 import { adoptPolledBindings } from "./github/installations";
 import { CheckReporter } from "./checks/reporter";
 import { githubCheckRunsApi } from "./checks/client";
+import { githubPrCommentsApi } from "./checks/pr-summary";
 import { AppAuth } from "./github/app-auth";
 import { registerCredentialRevoker } from "./incident";
 import { createForgeToken } from "./pins/forge-token";
@@ -1406,6 +1407,7 @@ async function serve(args: string[]): Promise<void> {
       db,
       auth,
       api: githubCheckRunsApi(),
+      comments: githubPrCommentsApi(),
       publicUrl: values["public-url"] ?? process.env.TURNTABLE_PUBLIC_URL?.trim(),
       settings,
       log: (m) => console.log(`[turntable] checks: ${m}`),

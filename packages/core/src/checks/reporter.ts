@@ -39,11 +39,12 @@ import {
 import { capExcerpt } from "../ops/failure-digest";
 import { attemptAnnotations, toCheckAnnotation } from "../ops/annotations";
 import { digestJob } from "../ops/definitions/failure-digest";
-import { effectiveChecksMode } from "../ops/setting-guard";
+import { effectiveChecksMode, effectivePrSummaryComment } from "../ops/setting-guard";
 import type { SettingsRuntime } from "../settings/resolve";
 import type { Claim } from "../db/repos";
 import type { AttemptOutcome } from "../scheduler/types";
 import { type CheckRunBody, type CheckRunsApi, CheckRunsError } from "./client";
+import { type PrCommentsApi, PrCommentsError, renderPrSummary } from "./pr-summary";
 import { PermissionNotAcceptedError } from "../github/app-auth";
 import {
   type AttemptResult,
@@ -78,6 +79,11 @@ export type CheckReporterOptions = {
   db: Db;
   auth: TokenMinter;
   api: CheckRunsApi;
+  /**
+   * The pull request comments API for the optional summary comment (`pr_summary_comment`, #735).
+   * Without it no comment is ever written.
+   */
+  comments?: PrCommentsApi | undefined;
   /** Public base URL of this server, for `details_url`. Without it the link is omitted. */
   publicUrl?: string | undefined;
   /**
@@ -152,6 +158,7 @@ export class CheckReporter {
     // flight always wins: it untracks, and no progress update can follow the completion.
     this.#track(claim);
     this.#enqueue(chainKey(claim), () => this.#post(claim, undefined));
+    this.#summarise(claim);
   }
 
   /** Called when an attempt has a result. */
@@ -161,6 +168,59 @@ export class CheckReporter {
     // The time the job became terminal, so the log shows how long the check took to follow (#830).
     const terminalAt = (this.#o.now ?? Date.now)();
     this.#enqueue(chainKey(claim), () => this.#post(claim, outcome, terminalAt));
+    this.#summarise(claim);
+  }
+
+  /**
+   * Queues the update of the pull request's summary comment (#735). One chain per pull request,
+   * so two jobs finishing together never both create it. Nothing happens unless the project
+   * turned `pr_summary_comment` on and the run belongs to a pull request.
+   */
+  #summarise(claim: Claim): void {
+    if (!this.#o.comments || !claim.run.prNumber || !claim.run.repo) return;
+    const key = `summary:${claim.scope.projectId}:${claim.run.repo}#${claim.run.prNumber}`;
+    this.#enqueue(key, () => this.#postSummary(claim));
+  }
+
+  async #postSummary(claim: Claim): Promise<void> {
+    const { db, comments } = this.#o;
+    const { scope, run } = claim;
+    if (!comments || !run.prNumber || !run.repo) return;
+    if (!(await effectivePrSummaryComment(this.#o.settings, db, scope.orgId, scope.projectId)))
+      return;
+    // A newer run owns the pull request's comment (#648): it will write it.
+    if (await isRunSuperseded(db, run)) return;
+    const [owner, name] = run.repo.split("/") as [string, string];
+    const bound = (await listRepos(db, scope)).find(
+      (r) => r.forge === "github" && r.owner === owner && r.repo === name,
+    );
+    if (!bound?.installationId) return;
+    const installationId = bound.installationId;
+    const jobs = (await listJobs(db, scope, run.id)).map((j) => ({
+      name: checkName("live", j, checkScopeOf(run.plan)).replace(/^turntable \/ /, ""),
+      state: j.state,
+    }));
+    const body = renderPrSummary({ jobs, runUrl: await this.#runUrl(claim) });
+    const pr = run.prNumber;
+    const { token } = await this.#retry("mint token", () =>
+      this.#o.auth.mint(installationId, {
+        // One repository, and only the permission the comment needs.
+        repositories: [name],
+        permissions: { issues: "write" },
+      }),
+    );
+    const found = await this.#retry("find summary comment", () =>
+      comments.find(token, run.repo as string, pr),
+    );
+    if (found !== undefined) {
+      await this.#retry("update summary comment", () =>
+        comments.update(token, run.repo as string, found, body),
+      );
+    } else {
+      await this.#retry("create summary comment", () =>
+        comments.create(token, run.repo as string, pr, body),
+      );
+    }
   }
 
   /** Starts progress updates for a running attempt. Shards share one check and are left alone. */
@@ -699,7 +759,7 @@ export class CheckReporter {
         const retryable =
           err instanceof PermissionNotAcceptedError
             ? false
-            : err instanceof CheckRunsError
+            : err instanceof CheckRunsError || err instanceof PrCommentsError
               ? err.retryable
               : true;
         if (!retryable || attempt >= max) throw err;
