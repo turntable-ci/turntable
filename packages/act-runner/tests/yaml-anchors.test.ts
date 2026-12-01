@@ -2,7 +2,7 @@
 // planner and trigger routing read a workflow, and `case()` works in `if:` and `with:`.
 import { describe, expect, test } from "bun:test";
 import { parse } from "yaml";
-import { planJob } from "../src/plan";
+import { PlanError, planJob } from "../src/plan";
 import { matchTrigger } from "../src/triggers";
 import { evaluateCondition, interpolate } from "../src/expr";
 
@@ -45,7 +45,7 @@ describe("YAML anchors and aliases", () => {
       expect(p.argv[p.argv.indexOf("-j") + 1]).toBe(id);
     }
   });
-  test("trigger routing sees the expanded `on:` and branch aliases", () => {
+  test("matchTrigger sees the expanded `on:` and branch aliases (parsed with ingest's merge: true; ingest itself is covered in core yaml-compat.test.ts)", () => {
     const on = (parse(WF, { merge: true }) as { on: unknown }).on;
     expect(
       matchTrigger(on, { name: "pull_request", ref: "refs/heads/main", baseRef: "main" } as never)
@@ -63,6 +63,24 @@ describe("YAML anchors and aliases", () => {
     expect(doc.jobs.other?.steps).toHaveLength(3);
     expect(doc.jobs.other?.["runs-on"]).toBe("ubuntu-22.04");
     expect(doc.jobs.base?.steps[1]).toEqual(doc.jobs.base?.steps[0]);
+  });
+});
+
+describe("case() in plans", () => {
+  const wf = (body: string): string => `on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n${body}`;
+  test("rejected in a job if:, a step if: and step text", () => {
+    for (const body of [
+      "    if: ${{ case(true, true, false) }}\n    steps:\n      - run: echo\n",
+      "    steps:\n      - if: case(true, true, false)\n        run: echo\n",
+      "    steps:\n      - run: echo ${{ case(true, 'a', 'b') }}\n",
+      "    steps:\n      - uses: actions/checkout@v4\n        with:\n          ref: ${{ case(true, 'a', 'b') }}\n",
+    ]) {
+      expect(() => planJob(wf(body), "a", opts)).toThrow(PlanError);
+    }
+  });
+  test("a shell case statement in run is not a case() call", () => {
+    const body = "    steps:\n      - run: |\n          case $X in a) echo;; esac\n";
+    expect(() => planJob(wf(body), "a", opts)).not.toThrow();
   });
 });
 

@@ -450,8 +450,12 @@ function call(name: string, args: Value[], ctx: ExprContext): Value {
           "function",
           "case() takes pairs of predicate and value, then a default",
         );
-      for (let i = 0; i + 1 < args.length; i += 2)
-        if (truthy(args[i] as Value)) return args[i + 1] as Value;
+      for (let i = 0; i + 1 < args.length; i += 2) {
+        const pred = args[i] as Value;
+        if (typeof pred !== "boolean")
+          throw new ExprError("function", "case predicate must evaluate to a boolean value");
+        if (pred) return args[i + 1] as Value;
+      }
       return args[args.length - 1] as Value;
     }
     default:
