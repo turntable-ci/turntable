@@ -33,6 +33,7 @@
     "openapi:check": "bun run --cwd packages/core scripts/gen-openapi.ts --check",
     "page-css:check": "bun run scripts/page-css.ts --check",
     "ops-table:check": "bun run scripts/ops-table.ts --check",
+    "compat-matrix:check": "bun run scripts/compat-matrix.ts --check",
     "config-reference:check": "bun run scripts/config-reference.ts --check",
     "typecheck:act-runner": "bun run --cwd packages/act-runner typecheck",
     "test:act": "bun scripts/run-test-group.ts act",
