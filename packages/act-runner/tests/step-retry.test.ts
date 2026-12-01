@@ -155,7 +155,21 @@ describe("tt-retry wrapper", () => {
 
   test("a signature far above the end of a long output is not seen", () => {
     const filler = Array.from({ length: 60 }, () => "line").join("\\n");
-    expect(runWrapper(`ECONNRESET\\n${filler}`, 1).runs).toBe(1);
+    expect(runWrapper(`npm ERR! code ECONNRESET\\n${filler}`, 1).runs).toBe(1);
+  });
+
+  test("a signature must start its line: quoted or indented mentions are not seen", () => {
+    expect(runWrapper("  assert(out).toContain('curl: (56) Recv failure')", 1).runs).toBe(1);
+  });
+
+  test("curl 28 and git failures are not retried", () => {
+    for (const t of [
+      "curl: (28) Operation timed out after 30000 milliseconds",
+      "fatal: unable to access 'https://x/y.git/': Connection timed out",
+      "error: RPC failed; HTTP 503 curl 22 The requested URL returned error: 503",
+    ]) {
+      expect(runWrapper(t, 1, 128).runs).toBe(1);
+    }
   });
 });
 
@@ -187,8 +201,8 @@ jobs:
   test("wraps run steps with a known shell and leaves the rest", () => {
     const { text, wrapped } = wrapStepsForRetry(wf, SHIMS);
     expect(wrapped).toBe(2);
-    expect(text).toContain(`shell: ${SHIMS}/tt-retry sh -e {0}`);
-    expect(text).toContain(`shell: ${SHIMS}/tt-retry bash --noprofile --norc -e -o pipefail {0}`);
+    expect(text).toContain(`shell: "${SHIMS}/tt-retry sh -e {0}"`);
+    expect(text).toContain(`shell: "${SHIMS}/tt-retry bash --noprofile --norc -e -o pipefail {0}"`);
     expect(text).toContain("shell: python");
     expect(text).toContain("uses: actions/checkout@v4");
     expect(text).not.toContain("tt-retry pwsh");
@@ -200,7 +214,7 @@ jobs:
       SHIMS,
     );
     expect(DEFAULT_SHELL).toBe("bash -e {0}");
-    expect(text).toContain(`shell: ${SHIMS}/tt-retry ${DEFAULT_SHELL}`);
+    expect(text).toContain(`shell: "${SHIMS}/tt-retry ${DEFAULT_SHELL}"`);
   });
 
   test("a job with an environment is never wrapped", () => {
@@ -209,6 +223,47 @@ jobs:
     const r = wrapStepsForRetry(wf2, SHIMS);
     expect(r.wrapped).toBe(1);
     expect(r.text.match(/tt-retry/g)?.length).toBe(1);
+  });
+
+  test("everything but the wrapped steps is byte-identical (no re-serialising)", () => {
+    const src = [
+      "# keep me",
+      "name:   ci",
+      "on: push",
+      "jobs:",
+      "  a:",
+      "    runs-on:   ubuntu-latest",
+      "    env: { A: yes, B: 0123, C: 1e3, D: on, E: 'q' }   # trailing",
+      "    steps:",
+      "      - name: one",
+      "        run: echo   one",
+      "        with: { x: yes }",
+      "      - { run: echo flow }",
+      "      - run: |",
+      "          echo a",
+      "          echo b",
+      "        shell: 'bash'",
+      "        env:",
+      "          V: 0123",
+      "          W: 1e3",
+      "          X: yes",
+      "          Y: on",
+      "",
+      "",
+    ].join("\n");
+    const { text, wrapped } = wrapStepsForRetry(src, SHIMS);
+    expect(wrapped).toBe(2);
+    const lines = text.split("\n");
+    const orig = src.split("\n");
+    // Removing the three changed spots restores the original exactly.
+    const restored = text
+      .replace(`shell: "${SHIMS}/tt-retry ${DEFAULT_SHELL}"\n        `, "")
+      .replace(`"${SHIMS}/tt-retry bash --noprofile --norc -e -o pipefail {0}"`, "'bash'");
+    expect(restored).toBe(src);
+    expect(lines.length).toBe(orig.length + 1);
+    for (const keep of ["yes", "0123", "1e3", "on", "# trailing", "echo   one"]) {
+      expect(text).toContain(keep);
+    }
   });
 
   test("long lines are not re-folded", () => {

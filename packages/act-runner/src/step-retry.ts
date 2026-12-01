@@ -2,7 +2,8 @@
 // more, at most once, and the retry is recorded on the step.
 //
 // act runs a whole job in one process, so a step cannot be re-run from outside it. Instead the
-// workflow file is rewritten as it is uploaded: each `run:` step that uses the default shell, bash
+// workflow file is edited as it is uploaded (text insertions only, the rest of the file is kept
+// byte for byte): each `run:` step that uses the default shell, bash
 // or sh gets a `shell:` template that starts `tt-retry` in front of the interpreter. `tt-retry`
 // lives in the step shim directory (first on PATH, host mode only), runs the interpreter on the
 // step's script, keeps the tail of its output, and runs it again once when the step failed and
@@ -20,27 +21,30 @@ export const RETRY_MARKER = "[turntable] step retry:";
 
 /**
  * Transient failures worth one more run, in the forms real tools print: npm and node network
- * errors, a curl transfer error, a git transport failure, a registry pull timeout or gateway error.
- * An extended regex, matched case-insensitively against the last lines of the step's output. A bare
+ * errors, a curl transfer error, a registry pull timeout or a 503 or 504. An extended regex per
+ * entry, anchored to the start of a line and matched case-insensitively against the last lines of
+ * the step's output. curl 28 (a timeout) and git's own failures are left out: git exits 128, which
+ * the wrapper never retries, and a 502 is how the proxy answers a policy refusal. A bare
  * "ECONNRESET" or "status 503" is not enough: a test that asserts on such text is not a flaky
  * network. Name-resolution, refused-connection and 401 or 403 failures are left out on purpose:
  * under \`egress: none\` or a policy refusal they are what a blocked job shows.
  */
 export const TRANSIENT_SIGNATURES: readonly string[] = [
-  "npm (ERR!|error) .*(ECONNRESET|ETIMEDOUT|socket hang up)",
+  "^npm (ERR!|error) .*(ECONNRESET|ETIMEDOUT|socket hang up)",
   "^(npm ERR! )?(Error|FetchError): (read |connect |write )?(ECONNRESET|ETIMEDOUT)",
-  "request to https?://[^ ]+ failed, reason: .*(ECONNRESET|ETIMEDOUT|socket hang up)",
-  "curl: \\((28|35|52|55)\\)",
-  "curl: \\(56\\) (Recv failure|OpenSSL|Failure when receiving)",
-  "The requested URL returned error: 50[34]",
-  "fatal: unable to access .*(timed out|Connection reset|error: 50[34])",
-  "RPC failed; .*(curl (28|55|56)|HTTP 50[34])",
-  "(error pulling image|received unexpected HTTP status|Error response from daemon).*(50[34]|TLS handshake timeout)",
-  "net/http: TLS handshake timeout",
+  "^(npm (ERR!|error) (network )?)?request to https?://[^ ]+ failed, reason: .*(ECONNRESET|ETIMEDOUT|socket hang up)",
+  "^curl: \\((35|52|55)\\)",
+  "^curl: \\(56\\) (Recv failure|OpenSSL|Failure when receiving)",
+  "^(curl: \\(22\\) |error: )The requested URL returned error: 50[34]",
+  "^(error pulling image|received unexpected HTTP status|Error response from daemon).*(50[34]|TLS handshake timeout)",
+  "net/http: TLS handshake timeout$",
 ];
 
-/** How many lines at the end of the step's output are searched for a signature. */
-export const RETRY_TAIL_LINES = 40;
+/**
+ * How many lines at the very end of the step's output are searched for a signature: the final
+ * error report, not the whole log. Each signature is also anchored to the start of a line.
+ */
+export const RETRY_TAIL_LINES = 8;
 
 /** Where `tt-retry` is installed: beside the step shims. */
 export const retryPath = (shimDir: string): string => `${shimDir}/tt-retry`;
@@ -124,8 +128,11 @@ function defaultShell(doc: Document, path: (string | number)[]): string | undefi
 }
 
 /**
- * The workflow text with a retrying `shell:` on every step that can have one. Text it cannot parse,
- * or a workflow with no such step, comes back unchanged: a retry is never a reason to fail a job.
+ * The workflow text with a retrying `shell:` on every step that can have one. The YAML is parsed
+ * only to find positions: the edits are inserted into the original text, so every other byte
+ * (comments, quoting, `on`, `yes`, `0123`, `1e3`, line width) stays as written. Text it cannot
+ * parse, or a workflow with no such step, comes back unchanged: a retry is never a reason to fail
+ * a job. A step written in flow style (`- { run: x }`) is left alone.
  */
 export function wrapStepsForRetry(
   text: string,
@@ -140,7 +147,9 @@ export function wrapStepsForRetry(
   if (doc.errors.length > 0) return { text, wrapped: 0 };
   const jobs = doc.get("jobs", true);
   if (!isMap(jobs)) return { text, wrapped: 0 };
-  let wrapped = 0;
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  // [start, end, replacement]: an insertion has start === end.
+  const edits: [number, number, string][] = [];
   const workflowShell = defaultShell(doc, []);
   for (const jobPair of jobs.items) {
     const jobId = str(jobPair.key);
@@ -151,14 +160,30 @@ export function wrapStepsForRetry(
     if (!isSeq(steps)) continue;
     const jobShell = defaultShell(doc, ["jobs", jobId]) ?? workflowShell;
     for (const step of steps.items) {
-      if (!isMap(step) || typeof str(step.get("run", true)) !== "string") continue;
+      if (!isMap(step) || step.flow || typeof str(step.get("run", true)) !== "string") continue;
       const own = step.get("shell", true);
       const shell = own === undefined ? jobShell : (str(own) ?? "?");
       const template = shell === undefined ? DEFAULT_SHELL : SHELLS[shell];
       if (template === undefined) continue;
-      step.set("shell", `${retryPath(shimDir)} ${template}`);
-      wrapped++;
+      const value = JSON.stringify(`${retryPath(shimDir)} ${template}`);
+      if (own !== undefined) {
+        const r = isScalar(own) ? own.range : null;
+        if (!r) continue;
+        edits.push([r[0], r[1], value]);
+        continue;
+      }
+      const first = step.items[0]?.key;
+      if (!isScalar(first) || !first.range || first.anchor || first.tag) continue;
+      const r = first.range;
+      const lineStart = text.lastIndexOf("\n", r[0] - 1) + 1;
+      const indent = " ".repeat(r[0] - lineStart);
+      edits.push([r[0], r[0], `shell: ${value}${eol}${indent}`]);
     }
   }
-  return wrapped === 0 ? { text, wrapped } : { text: doc.toString({ lineWidth: 0 }), wrapped };
+  if (edits.length === 0) return { text, wrapped: 0 };
+  let out = text;
+  for (const [start, end, rep] of edits.sort((x, y) => y[0] - x[0])) {
+    out = out.slice(0, start) + rep + out.slice(end);
+  }
+  return { text: out, wrapped: edits.length };
 }
