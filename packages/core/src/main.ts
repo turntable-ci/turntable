@@ -1347,12 +1347,21 @@ async function serve(args: string[]): Promise<void> {
     log: (m) => console.log(`[turntable] ${m}`),
   });
   let statusIncidents: ReturnType<typeof setInterval> | undefined;
+  if (!statusOn) {
+    // Time the page is off is not downtime: drop the last sample time so a later enable starts clean.
+    statusStore.clearLast();
+    statusStore.flush();
+  }
   if (statusOn) {
     statusCollector.start();
-    statusIncidents = setInterval(
-      () => void recordGithubIncidents(statusStore, safeFetch).catch(() => {}),
-      5 * 60_000,
-    );
+    const pollIncidents = (): void =>
+      void recordGithubIncidents(statusStore, safeFetch).catch((e: unknown) =>
+        console.warn(
+          `[turntable] status incident feed failed: ${e instanceof Error ? e.message : "error"}`,
+        ),
+      );
+    pollIncidents();
+    statusIncidents = setInterval(pollIncidents, 5 * 60_000);
     (statusIncidents as { unref?: () => void }).unref?.();
   }
   // GitHub webhooks (/api/v1/webhooks/github) need the secret store, so they need a master key.

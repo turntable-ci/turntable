@@ -1128,6 +1128,7 @@ export const statusPageSetting = defineSetting({
   default: false,
   role: "instance_admin",
   instanceAdminOnly: true,
+  bootOnly: true,
   mcpEditable: false,
   mcpReason:
     "it publishes unauthenticated pages and starts outbound traffic, so only a person decides",

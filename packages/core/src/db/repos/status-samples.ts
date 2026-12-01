@@ -1,6 +1,6 @@
 // Instance-wide aggregates for the public status record (#725). Not tenant data: no scope, and
 // nothing returned names an org, a project, a run or a job. Timestamps and durations only.
-import { and, eq, gte, inArray, isNotNull, isNull, lt, or } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, or } from "drizzle-orm";
 import type { Db } from "..";
 import * as s from "../schema";
 import { parseWaited } from "./waiting";
@@ -26,7 +26,29 @@ export function instanceWaitMs(
   return ms;
 }
 
-/** Attempts that started in `[from, to)`, with the queued time the instance is responsible for. */
+const B32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/** The 10-character time prefix of a ULID for `ms`, the smallest id created at or after it. */
+export function ulidFloor(ms: number): string {
+  let t = Math.max(0, Math.floor(ms));
+  let out = "";
+  for (let i = 0; i < 10; i++) {
+    out = B32[t % 32]! + out;
+    t = Math.floor(t / 32);
+  }
+  return out;
+}
+
+/** An attempt that waited longer than this before it started is left out of the sample. */
+export const SAMPLE_LOOKBACK_MS = 24 * 3_600_000;
+/** The most rows one sample reads. */
+export const SAMPLE_ROW_LIMIT = 5_000;
+
+/**
+ * Attempts that started in `[from, to)`, with the queued time the instance is responsible for.
+ * Bounded with no index of its own: the id is a time-ordered ULID, so the primary key serves a
+ * range over the attempts created in the lookback window, and a limit caps the rows read.
+ */
 export function startedWaits(
   db: Db,
   from: number,
@@ -42,11 +64,14 @@ export function startedWaits(
       .from(s.jobAttempts)
       .where(
         and(
+          gte(s.jobAttempts.id, ulidFloor(from - SAMPLE_LOOKBACK_MS)),
           isNotNull(s.jobAttempts.startedAt),
           gte(s.jobAttempts.startedAt, from),
           lt(s.jobAttempts.startedAt, to),
         ),
-      );
+      )
+      .orderBy(desc(s.jobAttempts.id))
+      .limit(SAMPLE_ROW_LIMIT);
     return rows.map((r) => ({
       startedAt: r.started!,
       waitMs: instanceWaitMs(r.waited, r.created, r.started!),

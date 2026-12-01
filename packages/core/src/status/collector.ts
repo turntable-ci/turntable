@@ -43,6 +43,8 @@ export class StatusCollector {
       store.observe("scheduling", oldest === undefined || now - oldest < STUCK_QUEUE_MS, now);
     } catch (e) {
       store.observe("api", false, now);
+      // This minute is recorded as down; a restart must not count it again.
+      store.sampled(now);
       this.o.log?.(`status sample failed: ${e instanceof Error ? e.message : "error"}`);
     }
     const readers = runtimeHealth.snapshot().logReaders;
@@ -105,7 +107,13 @@ export function observeIngest<
     handle: async (req: Request, peer?: string) => {
       try {
         const res = await h.handle(req, peer);
-        if (res && (res.status >= 500 || (res.status >= 200 && res.status < 300)))
+        // A 503 is the route's answer before it checks a signature ("no GitHub App is
+        // configured"), which anyone can ask for. It says nothing about ingest.
+        if (
+          res &&
+          res.status !== 503 &&
+          (res.status >= 500 || (res.status >= 200 && res.status < 300))
+        )
           store.observe("ingest", res.status < 500);
         return res;
       } catch (e) {

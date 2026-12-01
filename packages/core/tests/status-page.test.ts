@@ -11,16 +11,18 @@ import {
   createRun,
   ensureInstance,
   openDatabase,
+  type Db,
 } from "../src/db";
 import { jobAttempts } from "../src/db/schema";
 import { CheckRunsError } from "../src/checks/client";
 import { observeCheckRuns, observeIngest, StatusCollector } from "../src/status/collector";
-import { instanceWaitMs } from "../src/db/repos/status-samples";
+import { instanceWaitMs, startedWaits, ulidFloor } from "../src/db/repos/status-samples";
 import { parseGithubIncidents, recordGithubIncidents } from "../src/status/github-incidents";
 import { createStatusHandler } from "../src/status/http";
 import { BUCKET_MS, p95Ms, StatusStore } from "../src/status/record";
 import { buildStatus } from "../src/status/view";
 import { settingsRegistry, statusPageSetting } from "../src/settings/definitions";
+import { guardSettingChange } from "../src/ops/setting-guard";
 import { createSettingsRuntime, resolveSettingBeforeDb } from "../src/settings/resolve";
 
 const T0 = Date.UTC(2026, 10, 20, 12, 0, 0);
@@ -215,7 +217,7 @@ describe("check posting observation", () => {
 });
 
 describe("collector sample", () => {
-  test("a healthy database counts api and scheduling as up; a closed one counts api as down", async () => {
+  test("a healthy database counts api and scheduling as up; a failing one counts api as down", async () => {
     const dir = mkdtempSync(join(tmpdir(), "status-db-"));
     try {
       const db = openDatabase(join(dir, "t.db"));
@@ -226,12 +228,55 @@ describe("collector sample", () => {
       const up = s.window(0, Date.now() + BUCKET_MS * 2);
       expect(up.c.api).toEqual([1, 1]);
       expect(up.c.scheduling).toEqual([1, 1]);
-      db.close();
-      await c.sample();
+      // A stub whose run() rejects fails the same way on every dialect (a closed PGlite is a no-op).
+      const broken = { run: () => Promise.reject(new Error("down")) } as unknown as Db;
+      const c2 = new StatusCollector({ db: broken, store: s, now: () => Date.now() + 60_000 });
+      await c2.sample();
       expect(s.window(0, Date.now() + BUCKET_MS * 2).c.api).toEqual([1, 2]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test("a failed sample still moves the last sample time", async () => {
+    const s = new StatusStore();
+    const broken = { run: () => Promise.reject(new Error("down")) } as unknown as Db;
+    await new StatusCollector({ db: broken, store: s, now: () => T0 }).sample();
+    expect(s.lastSampleAt()).toBe(T0);
+  });
+
+  test("the sample query is bounded to the id range of the lookback window", async () => {
+    const db = openDatabase(":memory:");
+    const org = await createOrg(db, { slug: "org-r", name: "r" });
+    const project = await createProject(db, { orgId: org.id }, { slug: "app", name: "app" });
+    const scope = { orgId: org.id, projectId: project.id };
+    const run = await createRun(db, scope, {
+      workflowPath: "w.yml",
+      event: "push",
+      ref: "main",
+      sha: "a".repeat(40),
+    });
+    const now = Date.now();
+    const mk = async (key: string, id?: string) => {
+      const job = (await createJob(db, scope, {
+        runId: run.id,
+        jobKey: key,
+        name: key,
+        needs: [],
+      }))!;
+      const a = (await createAttempt(db, scope, { jobId: job.id, provider: "fake" }))!;
+      await db.orm
+        .update(jobAttempts)
+        .set({ startedAt: now - 1_000, ...(id ? { id } : {}) })
+        .where(eq(jobAttempts.id, a.id));
+    };
+    await mk("recent");
+    // An attempt created two days ago that only started now is outside the lookback.
+    await mk("ancient", `${ulidFloor(now - 2 * 86_400_000)}0000000000000000`);
+    const rows = await startedWaits(db, now - 60_000, now);
+    expect(rows.length).toBe(1);
+    expect(ulidFloor(0)).toBe("0000000000");
+    expect(ulidFloor(T0) < ulidFloor(T0 + 1)).toBe(true);
   });
 });
 
@@ -292,6 +337,26 @@ describe("review fixes", () => {
       const t = b.window(T0, T0 + 11 * 60_000).c.api!;
       expect(t).toEqual([1, 10]);
       expect(new StatusStore().markDowntime(T0, 60_000)).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("time the page was off is not downtime", () => {
+    const dir = mkdtempSync(join(tmpdir(), "status-off-"));
+    try {
+      const file = join(dir, "record.json");
+      const a = new StatusStore({ file, now: () => T0 });
+      a.observe("api", true, T0);
+      a.sampled(T0);
+      a.flush();
+      // Booted with the page off: forget the last sample, and write it down.
+      const off = new StatusStore({ file, now: () => T0 + 7 * 86_400_000 });
+      off.clearLast();
+      off.flush();
+      const on = new StatusStore({ file, now: () => T0 + 7 * 86_400_000 });
+      expect(on.lastSampleAt()).toBeUndefined();
+      expect(on.markDowntime(T0 + 7 * 86_400_000, 60_000)).toBe(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -372,11 +437,19 @@ describe("review fixes", () => {
     const s = new StatusStore({ now: () => T0 });
     let status = 202;
     const h = observeIngest({ handle: async (_req: Request) => new Response("", { status }) }, s);
-    for (const st of [202, 401, 405, 400, 413, 500]) {
+    for (const st of [202, 401, 405, 400, 413, 503, 500]) {
       status = st;
       await h.handle(new Request("http://x/"));
     }
     expect(s.window(0, Date.now() + BUCKET_MS * 2).c.ingest).toEqual([1, 2]);
+  });
+
+  test("the status_page setting is boot-only: a database write is refused", async () => {
+    const db = openDatabase(":memory:");
+    const rt = createSettingsRuntime(settingsRegistry, {});
+    await expect(
+      guardSettingChange(rt, db, statusPageSetting, {}, {}, { value: true }),
+    ).rejects.toThrow("read once at boot");
   });
 
   test("a tenant-caused check refusal is not counted, an outage is", async () => {

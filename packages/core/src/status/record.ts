@@ -163,6 +163,16 @@ export class StatusStore {
     return n;
   }
 
+  /**
+   * Forgets the last sample time. Called at boot when the page is off: the time the page was off
+   * is not downtime, so re-enabling it must not count the gap as missed samples.
+   */
+  clearLast(): void {
+    if (this.#last === undefined) return;
+    this.#last = undefined;
+    this.#dirty = true;
+  }
+
   /** Notes that a sample was taken at `at`. */
   sampled(at: number): void {
     this.#last = at;
