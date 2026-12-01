@@ -384,3 +384,100 @@ export async function recentCreateDurations(
     .limit(limit);
   return rows.map((r) => r.created! - r.started!).filter((ms) => ms >= 0);
 }
+
+/**
+ * The token and every token it minted, directly or not, revoked ones included (#739). A token's
+ * budget covers its whole subtree: a child inherits the cap but counts on its own actor, so
+ * minting, using and revoking children must not shed the usage.
+ */
+export async function tokenSubtreeIds(db: Db, orgId: string, tokenId: string): Promise<string[]> {
+  const rows = await db.run((h) =>
+    h.orm
+      .select({ id: s.apiTokens.id, createdBy: s.apiTokens.createdBy })
+      .from(s.apiTokens)
+      .where(eq(s.apiTokens.orgId, orgId)),
+  );
+  const kids = new Map<string, string[]>();
+  for (const r of rows) {
+    if (!r.createdBy.startsWith("token:")) continue;
+    const parent = r.createdBy.slice("token:".length);
+    kids.set(parent, [...(kids.get(parent) ?? []), r.id]);
+  }
+  const out = [tokenId];
+  for (let i = 0; i < out.length; i++) out.push(...(kids.get(out[i]!) ?? []));
+  return [...new Set(out)];
+}
+
+/**
+ * Sandbox use of the runs one token and its descendants started (#739), over the 24 hours before
+ * `now`: the attempts of runs whose `actor` is `token:<id>` (what `run_dispatch` stores), for the
+ * token and every token below it. `resetAt(capMinutes)` is
+ * the first moment the rolling-day usage is under the cap again if nothing new starts: usage
+ * falls as old sandbox time leaves the window, at one second per second for each sandbox that
+ * entered it then (swept piecewise between span starts and ends).
+ */
+export async function tokenSandboxUsage(
+  db: Db,
+  scope: Scope,
+  tokenId: string,
+  now: number,
+): Promise<{ minutes: number; resetAt: (capMinutes: number) => number }> {
+  const w = { from: now - DAY_MS, to: now, now };
+  const actors = (await tokenSubtreeIds(db, scope.orgId, tokenId)).map((id) => `token:${id}`);
+  const rows = await db.run((h) =>
+    h.orm
+      .select({
+        created: s.jobAttempts.sandboxCreatedAt,
+        destroyed: s.jobAttempts.sandboxDestroyedAt,
+        finished: s.jobAttempts.finishedAt,
+        state: s.jobAttempts.state,
+        ttl: s.jobAttempts.sandboxTtlSeconds,
+        orgId: s.jobAttempts.orgId,
+        projectId: s.jobAttempts.projectId,
+        jobId: s.jobAttempts.jobId,
+        errorClass: s.jobAttempts.errorClass,
+      })
+      .from(s.jobAttempts)
+      .innerJoin(s.jobs, eq(s.jobs.id, s.jobAttempts.jobId))
+      .innerJoin(s.runs, eq(s.runs.id, s.jobs.runId))
+      .where(and(spanWhere({ orgId: scope.orgId }, w), inArray(s.runs.actor, actors))),
+  );
+  const spans: Span[] = rows.map((r) => {
+    const begin = r.created as number;
+    const { end, live } = sandboxEnd(r, now);
+    return {
+      orgId: r.orgId,
+      projectId: r.projectId,
+      jobId: r.jobId,
+      preempted: r.errorClass === PREEMPTED,
+      start: begin,
+      end: Math.max(begin, end),
+      confirmed: !live,
+    };
+  });
+  return {
+    minutes: spanMs(spans, w.from, w.to) / 60_000,
+    resetAt(capMinutes) {
+      const cap = capMinutes * 60_000;
+      // Usage at a later time T (no new sandboxes; running ones are held at their end `now`).
+      const at = (T: number): number => spanMs(spans, T - DAY_MS, now);
+      if (at(now) < cap) return now;
+      const marks = [
+        ...new Set(
+          spans.flatMap((sp) => [sp.start + DAY_MS, sp.end + DAY_MS]).filter((m) => m > now),
+        ),
+      ].sort((a, b) => a - b);
+      let prevT = now;
+      for (const m of marks) {
+        if (at(m) < cap) {
+          // Linear between prevT and m: find where it crosses the cap.
+          const hi = at(prevT);
+          const lo = at(m);
+          return Math.ceil(prevT + ((hi - cap) / (hi - lo || 1)) * (m - prevT)) + 1;
+        }
+        prevT = m;
+      }
+      return prevT;
+    },
+  };
+}

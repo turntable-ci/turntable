@@ -2,7 +2,13 @@ import { z } from "zod";
 import { DispatchError } from "../../poll/dispatch";
 import { GithubError, RateLimited } from "../../poll/github";
 import { MAX_DISPATCH_INPUT_BYTES, MAX_DISPATCH_INPUTS } from "../../poll/dispatch-inputs";
-import { getRun } from "../../db/repos";
+import {
+  chargeTokenRuns,
+  getRun,
+  refundTokenRuns,
+  tokenChainBudgets,
+  tokenSandboxUsage,
+} from "../../db/repos";
 import { defineOp } from "../define";
 import { OpError } from "../errors";
 import { principalLabel } from "../principal";
@@ -108,6 +114,36 @@ export const runDispatch = defineOp({
     if (ctx.principal.kind === "account") {
       throw new OpError("forbidden", "not available to this principal");
     }
+    // A token's own budgets (#739): sandbox minutes are measured, then one run is charged in a
+    // single conditional update, so two starts at the cap cannot both pass.
+    const budgetTokenId = ctx.principal.kind === "token" ? ctx.principal.id : undefined;
+    let charges: { id: string; windowStart: number }[] = [];
+    if (budgetTokenId !== undefined) {
+      const now = ctx.now();
+      // The token and every token above it (a child counts against its creators' budgets too).
+      const chain = await tokenChainBudgets(ctx.db, ctx.scope.orgId, budgetTokenId);
+      for (const tok of chain) {
+        if (tok.maxSandboxMinutesPerDay === null) continue;
+        const used = await tokenSandboxUsage(ctx.db, ctx.scope, tok.id, now);
+        if (used.minutes >= tok.maxSandboxMinutesPerDay) {
+          throw new OpError(
+            "rate_limited",
+            `token budget reached: ${Math.floor(used.minutes)} of ${tok.maxSandboxMinutesPerDay} sandbox minutes used in the last 24 hours; resets at ${new Date(used.resetAt(tok.maxSandboxMinutesPerDay)).toISOString()}`,
+          );
+        }
+      }
+      // Org-scoped lookup: an org-wide token has no project, and the principal is already
+      // authenticated, so a project filter would skip the charge for it.
+      const charge = await chargeTokenRuns(ctx.db, { orgId: ctx.scope.orgId }, budgetTokenId, now);
+      if (!charge.ok) {
+        const secs = Math.max(1, Math.ceil((charge.resetAt - now) / 1000));
+        throw new OpError(
+          "rate_limited",
+          `token budget reached: ${charge.max} runs per hour; resets at ${new Date(charge.resetAt).toISOString()} (in ${secs}s)`,
+        );
+      }
+      charges = charge.charges;
+    }
     try {
       const out = await ctx.runDispatcher(scope, input.repo, {
         workflow: input.workflow,
@@ -131,6 +167,8 @@ export const runDispatch = defineOp({
         input_names: out.inputNames,
       };
     } catch (err) {
+      // The run never started: give the charge back.
+      if (charges.length > 0) await refundTokenRuns(ctx.db, { orgId: ctx.scope.orgId }, charges);
       if (err instanceof DispatchError) throw new OpError(err.code, err.message);
       if (err instanceof RateLimited)
         throw new OpError("rate_limited", "GitHub rate limit: try again shortly");

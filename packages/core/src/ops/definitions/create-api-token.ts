@@ -53,7 +53,7 @@ export const createApiToken = defineOp({
     "tokens as run approvers, so mint a person token only for a human. Writes and is audited " +
     "(the audit entry names the minting token), and emits an `org.token_minted` event. Not an " +
     "MCP tool: credential minting is a REST act. Grant the least role and the narrowest scope " +
-    "that works.",
+    "that works. Optional budgets (`max_runs_per_hour`, `max_sandbox_minutes_per_day`) cap what the token may start: `run_dispatch` refuses past them with the reset time (sandbox minutes are a soft cap, measured at dispatch; `rerun` is not budgeted). A child token inherits its parent's budgets and cannot raise them. Fixed at mint time.",
   input: z.object({
     name: z.string().min(1).max(80).describe("A label, e.g. the agent or pipeline that uses it."),
     role: z.enum(AGENT_ROLES).describe("reader: read-only. operator: also cancel and rerun."),
@@ -73,6 +73,20 @@ export const createApiToken = defineOp({
       .max(1440)
       .optional()
       .describe("Lifetime in minutes, 5 to 1440. Not with expires_in_days."),
+    max_runs_per_hour: z
+      .int()
+      .min(1)
+      .max(10_000)
+      .optional()
+      .describe("Budget: runs the token may start per hour. Omit for none."),
+    max_sandbox_minutes_per_day: z
+      .int()
+      .min(1)
+      .max(1_000_000)
+      .optional()
+      .describe(
+        "Budget: sandbox minutes, over 24 hours, of runs the token started. Omit for none.",
+      ),
   }),
   output: z.object({
     id: z.string(),
@@ -82,6 +96,8 @@ export const createApiToken = defineOp({
     org: z.string().describe("Org slug."),
     project_id: z.string().nullable().describe("Set when the token is scoped to one project."),
     expires_at: z.string(),
+    max_runs_per_hour: z.int().nullable(),
+    max_sandbox_minutes_per_day: z.int().nullable(),
     token: z.string().describe("The secret. Shown once, store it now."),
   }),
   oneTimeSecretFields: ["token"],
@@ -178,6 +194,26 @@ export const createApiToken = defineOp({
         );
       }
     }
+    // A child cannot escape its parent's budget (#739): its runs count against its own actor, so
+    // an unset budget inherits the parent's and a larger one is refused.
+    let maxRunsPerHour = input.max_runs_per_hour;
+    let maxSandboxMinutesPerDay = input.max_sandbox_minutes_per_day;
+    if (p.kind === "token") {
+      const parent = await findApiTokenById(ctx.db, p.id);
+      const capped = (name: string, want: number | undefined, cap: number | null | undefined) => {
+        if (cap === null || cap === undefined) return want;
+        if (want !== undefined && want > cap) {
+          throw new OpError("forbidden", `${name} cannot exceed the calling token's (${cap})`);
+        }
+        return want ?? cap;
+      };
+      maxRunsPerHour = capped("max_runs_per_hour", maxRunsPerHour, parent?.maxRunsPerHour);
+      maxSandboxMinutesPerDay = capped(
+        "max_sandbox_minutes_per_day",
+        maxSandboxMinutesPerDay,
+        parent?.maxSandboxMinutesPerDay,
+      );
+    }
     const org = await getOrgById(ctx.db, ctx.scope.orgId);
     if (!org) throw new OpError("not_found", "org not found");
     const secret = generateToken();
@@ -188,6 +224,8 @@ export const createApiToken = defineOp({
       tokenHash: hashToken(secret),
       createdBy: principalLabel(ctx.principal),
       expiresAt,
+      maxRunsPerHour,
+      maxSandboxMinutesPerDay,
     });
     await appendEvent(
       ctx.db,
@@ -213,6 +251,8 @@ export const createApiToken = defineOp({
       org: org.slug,
       project_id: row.projectId,
       expires_at: new Date(expiresAt).toISOString(),
+      max_runs_per_hour: row.maxRunsPerHour,
+      max_sandbox_minutes_per_day: row.maxSandboxMinutesPerDay,
       token: secret,
     };
   },

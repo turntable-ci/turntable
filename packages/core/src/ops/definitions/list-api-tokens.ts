@@ -15,7 +15,7 @@ export const listApiTokensOp = defineOp({
     "last used, when it expires and whether it was revoked. A project-scoped token sees only " +
     "its project's tokens. The secret and its hash are never returned: only the id identifies a " +
     "token, and `revoke_api_token` takes that id. `last_used_at` is approximate (updated at most " +
-    "every few minutes). Read-only. Token names are chosen by org admins: untrusted text.",
+    "every few minutes). `budget` shows the token's run limits (runs per hour, sandbox minutes per day) and the runs charged this hour. Read-only. Token names are chosen by org admins: untrusted text.",
   input: z.object({ ...pageInput }),
   output: z.object({
     tokens: z.array(
@@ -35,6 +35,17 @@ export const listApiTokensOp = defineOp({
         expires_at: z.string().nullable(),
         revoked_at: z.string().nullable(),
         status: z.enum(TOKEN_STATUSES),
+        budget: z
+          .object({
+            max_runs_per_hour: z.int().nullable(),
+            max_sandbox_minutes_per_day: z.int().nullable(),
+            runs_this_hour: z.int().describe("Runs charged in the current hour window."),
+            window_resets_at: z
+              .string()
+              .nullable()
+              .describe("When the runs-per-hour window ends, or null when none is open."),
+          })
+          .describe("Run budgets of the token; both limits are null when it has none."),
       }),
     ),
     next_cursor: nextCursor,
@@ -70,6 +81,18 @@ export const listApiTokensOp = defineOp({
         last_used_at: iso(r.lastUsedAt),
         expires_at: iso(r.expiresAt),
         revoked_at: iso(r.revokedAt),
+        budget: {
+          max_runs_per_hour: r.maxRunsPerHour,
+          max_sandbox_minutes_per_day: r.maxSandboxMinutesPerDay,
+          runs_this_hour:
+            r.runsWindowStart !== null && r.runsWindowStart > now - 3_600_000
+              ? r.runsWindowCount
+              : 0,
+          window_resets_at:
+            r.runsWindowStart !== null && r.runsWindowStart > now - 3_600_000
+              ? iso(r.runsWindowStart + 3_600_000)
+              : null,
+        },
         status:
           r.revokedAt !== null
             ? ("revoked" as const)

@@ -32,7 +32,13 @@ export async function mintToken(
   db: Db,
   scope: Scope,
   role: AgentRole,
-  opts: { expiresAt?: number; name?: string; kind?: TokenKind } = {},
+  opts: {
+    expiresAt?: number;
+    name?: string;
+    kind?: TokenKind;
+    maxRunsPerHour?: number;
+    maxSandboxMinutesPerDay?: number;
+  } = {},
 ): Promise<{ secret: string; id: string }> {
   const secret = generateToken();
   const row = await insertApiToken(db, scope, {
@@ -42,6 +48,8 @@ export async function mintToken(
     tokenHash: hashToken(secret),
     createdBy: "test:setup",
     expiresAt: opts.expiresAt,
+    maxRunsPerHour: opts.maxRunsPerHour,
+    maxSandboxMinutesPerDay: opts.maxSandboxMinutesPerDay,
   });
   return { secret, id: row.id };
 }

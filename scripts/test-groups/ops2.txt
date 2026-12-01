@@ -49,3 +49,4 @@ packages/core/tests/cancel-protected.test.ts
 packages/core/tests/workflow-commands.test.ts
 packages/core/tests/step-retry-741.test.ts
 packages/core/tests/mcp-oauth.test.ts
+packages/core/tests/token-budgets.test.ts
