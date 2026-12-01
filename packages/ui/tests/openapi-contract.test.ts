@@ -123,6 +123,7 @@ test("get_run: run, job and attempt fields", () => {
       needs: true,
       matrix: true,
       shard: true,
+      skip_reason: true,
       approval_kind: true,
       exit_code: true,
       started_at: true,

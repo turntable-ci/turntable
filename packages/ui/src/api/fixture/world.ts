@@ -313,6 +313,7 @@ export function createWorld(options: { now?: () => number; seed?: string } = {})
       matrix: t.matrix ?? null,
       matrixGroup: t.matrixGroup ?? null,
       shard: t.shard ?? null,
+      skipReason: null,
       approval: null,
       exitCode: null,
       createdAt: run.createdAt,

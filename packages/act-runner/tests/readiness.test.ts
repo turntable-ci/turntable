@@ -126,6 +126,85 @@ describe("jobReadiness", () => {
     ).toBe("ready");
   });
 
+  test("a skip the needs caused names success(), not the user's if: (#669)", () => {
+    const implicit = {
+      decision: "skip",
+      reason: "if: success() is false",
+      cause: "needs",
+    } as const;
+    expect(jobReadiness(job("docs"), { a: st("skipped") })).toEqual(implicit);
+    expect(jobReadiness(job("literal"), { a: st("skipped") })).toEqual(implicit);
+    expect(jobReadiness(job("plain"), { a: st("skipped") })).toEqual(implicit);
+    // the needs passed, so the user's own expression is the cause
+    expect(jobReadiness(job("docs"), { a: ok({ docs_only: "true" }) })).toEqual({
+      decision: "skip",
+      reason: "if: \${{ needs.a.outputs.docs_only != 'true' }} is false",
+      cause: "if",
+    });
+    // false even with a forced to success (no github.ref here): the expression is the cause
+    expect(jobReadiness(job("mixed"), { a: st("failure") })).toEqual({
+      decision: "skip",
+      reason: "if: \${{ contains(github.ref, 'main') && !cancelled() }} is false",
+      cause: "if",
+    });
+    // a plan-time false if: is the job's own
+    expect(jobReadiness(job("never"), {})).toMatchObject({ decision: "skip", cause: "if" });
+  });
+
+  describe("a false if: is re-evaluated with every need forced to success (#669)", () => {
+    // [b's if:, a's state, expected]: `needs` when the counterfactual is true, `if` when it is
+    // false, `ready` when b runs. github.ref is refs/heads/main.
+    const rows: [string, NeedStatus["state"], "needs" | "if" | "ready"][] = [
+      ["${{ success() && github.ref == 'refs/heads/main' }}", "skipped", "needs"],
+      ["${{ success() && github.ref == 'refs/heads/main' }}", "failure", "needs"],
+      ["${{ success() && github.ref == 'refs/heads/never' }}", "skipped", "if"],
+      ["${{ success() && github.ref == 'refs/heads/never' }}", "failure", "if"],
+      ["${{ success() && true }}", "skipped", "needs"],
+      ["${{ success() || failure() }}", "skipped", "needs"],
+      ["${{ success() || failure() }}", "cancelled", "needs"],
+      ["${{ success() || failure() }}", "failure", "ready"],
+      ["${{ success () }}", "skipped", "needs"],
+      ["${{ success() }}", "infra_error", "needs"],
+      ["success()", "skipped", "needs"],
+      ["${{ always() }}", "failure", "ready"],
+      ["${{ always() && github.ref == 'refs/heads/never' }}", "failure", "if"],
+      ["${{ always() && needs.a.outputs.go == 'yes' }}", "failure", "if"],
+      ["${{ !cancelled() && github.ref == 'refs/heads/main' }}", "cancelled", "ready"],
+      ["${{ failure() }}", "cancelled", "if"],
+      ["${{ failure() }}", "success", "if"],
+      ["${{ needs.a.result == 'success' }}", "skipped", "needs"],
+      ["github.ref == 'refs/heads/main'", "skipped", "needs"],
+      ["${{ needs.a.outputs.go == 'yes' }}", "failure", "if"],
+    ];
+    const ctx = { contexts: { github: { ref: "refs/heads/main" } } };
+    for (const [cond, state, expected] of rows) {
+      test(`${cond} with a ${state} need: ${expected}`, () => {
+        const yaml = `on: push
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps: []
+  b:
+    needs: a
+    if: ${JSON.stringify(cond)}
+    runs-on: ubuntu-latest
+    steps: []
+`;
+        const p = planWorkflow(
+          yaml,
+          { name: "push", ref: "refs/heads/main" },
+          {
+            readFile: () => undefined,
+          },
+        );
+        const b = p.jobs.find((j) => j.id === "b")!;
+        const verdict = jobReadiness(b, { a: st(state) }, ctx);
+        if (expected === "ready") expect(verdict).toEqual({ decision: "ready" });
+        else expect(verdict).toMatchObject({ decision: "skip", cause: expected });
+      });
+    }
+  });
+
   test("a status function anywhere in the if: disables the implicit success()", () => {
     expect(jobReadiness(job("mixed"), { a: st("failure") }).decision).toBe("skip");
     expect(

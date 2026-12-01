@@ -55,3 +55,4 @@ packages/core/tests/pr-summary-comment-735.test.ts
 packages/core/tests/org-members-ratchet-guard.test.ts
 packages/core/tests/approval-gates.test.ts
 packages/core/tests/path-filtered-checks.test.ts
+packages/core/tests/skip-reason.test.ts

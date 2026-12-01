@@ -51,7 +51,12 @@ export type Decision =
   | { decision: "ready" }
   | { decision: "expand"; expansion: Expansion }
   | { decision: "wait" }
-  | { decision: "skip"; reason: string }
+  | {
+      decision: "skip";
+      reason: string;
+      /** For a skip by `if:`: `needs` when the needs' results made it false, `if` when it is false on its own. */
+      cause?: "needs" | "if";
+    }
   | { decision: "cancel"; reason: string };
 
 /** `run` is the job's run, for run-level facts (the contexts `if:` sees, whether it was cancelled). */
@@ -82,6 +87,20 @@ export function adaptNeedsReadiness<P>(
 
 /** The attempt error class recorded on a job skipped for a dependency, so a rerun can undo it. */
 export const DEPENDENCY_SKIP_PREFIX = "dependency:";
+
+/**
+ * Appended to `dependency:<state>` when a need did not succeed but the job's own `if:` is false
+ * even with every need succeeded (#669). The class keeps its prefix, so a rerun still undoes the
+ * skip (a rerun need can change the outputs the `if:` reads), and only the reported cause changes.
+ */
+export const OWN_IF_FALSE_SUFFIX = ";if_false";
+
+/** `dependency:<state>` of a dependency-skip error class, without the own-`if:` marker. */
+export function dependencyRoot(errorClass: string): string {
+  return errorClass.endsWith(OWN_IF_FALSE_SUFFIX)
+    ? errorClass.slice(0, -OWN_IF_FALSE_SUFFIX.length)
+    : errorClass;
+}
 
 /**
  * Default: ready when every need succeeded or was skipped by a filter (nothing to do, so it is
@@ -198,9 +217,10 @@ export async function resolveDependents(
           state: to,
           errorClass: culprit
             ? // A dependency-skipped culprit passes its own root cause down the chain.
-              culprit.state === "skipped" && culprit.reason
-              ? culprit.reason
-              : `${DEPENDENCY_SKIP_PREFIX}${culprit.state}`
+              (culprit.state === "skipped" && culprit.reason
+                ? dependencyRoot(culprit.reason)
+                : `${DEPENDENCY_SKIP_PREFIX}${culprit.state}`) +
+              (verdict.decision === "skip" && verdict.cause === "if" ? OWN_IF_FALSE_SUFFIX : "")
             : `skipped: ${verdict.reason}`.slice(0, 200),
         });
         await appendLog(

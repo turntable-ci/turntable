@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import type { Job, JobAttempt, JobState } from "@/api/types";
 import { Duration } from "@/components/live-clock";
 import { StateIcon } from "@/components/state-badge";
+import { skipReasonLabel } from "@/lib/skip-reason";
 import { foldShardStates, shardGroupId } from "@/lib/shards";
 import { cn } from "@/lib/utils";
 
@@ -218,6 +219,9 @@ export function JobGraph({
                       <span className="block truncate text-sm font-medium">{job.name}</span>
                       <span className="flex items-center gap-2 text-xs text-dim">
                         <Duration startedAt={job.startedAt} finishedAt={job.finishedAt} />
+                        {skipReasonLabel(job) ? (
+                          <span data-testid="skip-reason">Skipped: {skipReasonLabel(job)}</span>
+                        ) : null}
                         {attemptsN > 1 ? (
                           <span className="inline-flex items-center gap-1 text-st-infra">
                             <RotateCw className="size-3" aria-hidden="true" />
@@ -260,6 +264,11 @@ export function JobGraph({
                         <span className="min-w-0 flex-1 truncate" title={legLabel(job)}>
                           {legLabel(job)}
                         </span>
+                        {skipReasonLabel(job) ? (
+                          <span className="text-xs" data-testid="skip-reason">
+                            {skipReasonLabel(job)}
+                          </span>
+                        ) : null}
                         <Duration
                           startedAt={job.startedAt}
                           finishedAt={job.finishedAt}

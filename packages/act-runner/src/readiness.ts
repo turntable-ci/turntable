@@ -25,8 +25,19 @@ export interface NeedStatus {
 export type Readiness =
   | { decision: "ready" }
   | { decision: "wait" }
-  | { decision: "skip"; reason: string }
+  | {
+      decision: "skip";
+      reason: string;
+      /**
+       * Set for a skip by `if:`. `needs`: the same `if:` is true once every need succeeded, so
+       * the needs' results made it false. `if`: it is false even then, so it is the job's own.
+       */
+      cause?: SkipCause;
+    }
   | { decision: "cancel"; reason: string };
+
+/** What made an `if:` false: the needs' results, or the expression on its own. */
+export type SkipCause = "needs" | "if";
 
 export interface ReadinessContext {
   /** github, vars, inputs and env contexts for `if:`. needs, matrix and status are filled in. */
@@ -99,7 +110,13 @@ export function jobReadiness(
   const status = (k: string): NeedStatus => needs[k] ?? { state: "queued" };
   if (!job.needs.every((k) => TERMINAL.includes(status(k).state))) return { decision: "wait" };
   if (ctx.cancelled) return { decision: "cancel", reason: "run cancelled" };
-  if (job.staticSkip) return { decision: "skip", reason: job.staticSkip.reason };
+  if (job.staticSkip) {
+    const { reason } = job.staticSkip;
+    // A plan-time false if: reads no needs, so it is the job's own whatever the needs did.
+    return reason.startsWith("if: ")
+      ? { decision: "skip", reason, cause: "if" }
+      : { decision: "skip", reason };
+  }
 
   const byId = Object.fromEntries(
     job.needsIds.map((id) => {
@@ -122,9 +139,12 @@ export function jobReadiness(
   };
   try {
     if (!evaluateJobCondition(job.ifExpr, exprCtx)) {
+      if (ifTrueOnceNeedsSucceed(job.ifExpr, exprCtx))
+        return { decision: "skip", reason: "if: success() is false", cause: "needs" };
       return {
         decision: "skip",
         reason: `if: ${String(job.ifExpr ?? "success()").trim()} is false`,
+        cause: "if",
       };
     }
   } catch (e) {
@@ -133,4 +153,33 @@ export function jobReadiness(
     throw e;
   }
   return { decision: "ready" };
+}
+
+/**
+ * The counterfactual for a false `if:` (#669): the same expression, evaluated by the same
+ * evaluator, with every need's result set to success and every other context (outputs included)
+ * unchanged. True means the needs' results alone made the `if:` false. False when every need
+ * already succeeded, or when the counterfactual cannot be evaluated: the expression is then the
+ * cause.
+ */
+function ifTrueOnceNeedsSucceed(cond: PlannedJob["ifExpr"], ctx: ExprContext): boolean {
+  const results = ctx.status.needs;
+  if (results.every((r) => r === "success")) return false;
+  const needs = (ctx.contexts.needs ?? {}) as Record<string, Record<string, Value>>;
+  const succeeded: ExprContext = {
+    ...ctx,
+    contexts: {
+      ...ctx.contexts,
+      needs: Object.fromEntries(
+        Object.entries(needs).map(([id, n]) => [id, { ...n, result: "success" }]),
+      ),
+    },
+    status: { ...ctx.status, needs: results.map(() => "success") },
+  };
+  try {
+    return evaluateJobCondition(cond, succeeded);
+  } catch (e) {
+    if (e instanceof ExprError) return false;
+    throw e;
+  }
 }

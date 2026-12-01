@@ -13,6 +13,7 @@ import { toWaiting, waitingFields } from "../waiting";
 import { durationMs, iso, jobStateSchema, runSummarySchema, toRunSummary } from "../common";
 import { annotationSchema } from "../annotation-schema";
 import { attemptAnnotations, type LogAnnotation } from "../annotations";
+import { SKIP_REASONS, skipReasonOf } from "../../checks/skip-reason";
 import { defineOp } from "../define";
 import { OpError } from "../errors";
 
@@ -80,6 +81,12 @@ const jobSchema = z.object({
     .nullable()
     .describe(
       "Set when this row is one shard of a job the operator splits across sandboxes: `job` is the workflow job id the shards share (their name and forge check are the job's), `index` counts from 0, `steps` are the steps only this shard runs. The job's result is the fold of its shards: failure if any failed, else infra_error, cancelled, skipped only if all were, else success. Null for a job that is not split.",
+    ),
+  skip_reason: z
+    .enum(SKIP_REASONS)
+    .nullable()
+    .describe(
+      "Why the job did not run, null when it ran. `if_false` and `path_filter` are the job's own skip and count as satisfied; `needs_failed` (a need failed, hit an infra_error or does not exist), `needs_skipped` (a need skipped), `needs_cancelled`, `cancelled`, `superseded`, `if_error` (the `if:` could not be evaluated) and `unknown` mean it never ran and is not green.",
     ),
   approval_kind: z
     .enum(APPROVAL_KINDS)
@@ -245,6 +252,7 @@ export async function loadRunDetail(db: Db, scope: Scope, runId: string) {
         needs: JSON.parse(job.needs) as string[],
         matrix: job.matrix === null ? null : (JSON.parse(job.matrix) as Record<string, unknown>),
         shard: shardOf(job.planned),
+        skip_reason: skipReasonOf(job.state, latest?.errorClass ?? null),
         approval_kind: job.approvalKind as (typeof APPROVAL_KINDS)[number] | null,
         exit_code: job.exitCode,
         started_at: iso(job.startedAt),

@@ -78,6 +78,17 @@ export type Run = {
   finishedAt: number | null;
 };
 
+export type SkipReason =
+  | "if_false"
+  | "if_error"
+  | "path_filter"
+  | "needs_failed"
+  | "needs_skipped"
+  | "needs_cancelled"
+  | "cancelled"
+  | "superseded"
+  | "unknown";
+
 export type JobShard = { job: string; index: number; total: number; steps: string[] };
 
 export type Job = {
@@ -99,6 +110,8 @@ export type Job = {
    * from 0, `steps` are the steps only this shard runs. Null for a job that is not split.
    */
   shard: JobShard | null;
+  /** Why the job did not run (skipped or cancelled), as the API reports it; null when it ran. */
+  skipReason: SkipReason | null;
   /**
    * Why the job is waiting when `state` is awaiting_approval: an untrusted-author gate
    * (an operator approves) or a release/environment gate (a human approves with a security key).

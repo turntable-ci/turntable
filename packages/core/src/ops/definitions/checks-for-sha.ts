@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { checkName, checkScopeOf } from "../../checks/mapping";
+import { SKIP_REASONS, skipReasonOf } from "../../checks/skip-reason";
 import {
   greenRunsByTree,
   hasGreenTreeRun,
@@ -197,6 +198,12 @@ export const checksForSha = defineOp({
             check_name: z.string().describe("The check name as the reporter posts it."),
             conclusion: z.enum(JOB_STATES).describe("The job's state."),
             attempt: z.int().describe("Newest attempt number; 0 when none started."),
+            skip_reason: z
+              .enum(SKIP_REASONS)
+              .nullable()
+              .describe(
+                "Why the job did not run, null when it ran. `if_false` and `path_filter` are the job's own skip and count as satisfied; `needs_failed` (a need failed, hit an infra_error or does not exist), `needs_skipped` (a need skipped), `needs_cancelled`, `cancelled`, `superseded`, `if_error` (the `if:` could not be evaluated) and `unknown` mean it never ran and is not green.",
+              ),
           }),
         ),
         jobs_truncated: z.boolean().describe("True when the run has more than 256 jobs."),
@@ -265,6 +272,7 @@ export const checksForSha = defineOp({
           check_name: checkName(mode, j, checkScopeOf(r.plan)),
           conclusion: j.state,
           attempt: j.attempt,
+          skip_reason: skipReasonOf(j.state, j.errorClass),
         })),
         jobs_truncated: all.length > MAX_JOBS_PER_RUN,
       });

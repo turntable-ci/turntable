@@ -474,6 +474,8 @@ export type RunJobRow = {
   state: JobState;
   /** Newest attempt number; 0 when the job never started an attempt. */
   attempt: number;
+  /** The newest attempt's error class; null when none or none recorded. */
+  errorClass: string | null;
 };
 
 /** Jobs of the given runs (oldest first), each with its newest attempt number. */
@@ -501,6 +503,24 @@ export function jobsForRuns(db: Db, scope: Scope, runIds: readonly string[]): Pr
         ),
       )
       .orderBy(asc(s.jobs.id));
+    // Newest attempt's error class per job: a separate read, since a correlated subquery here
+    // loses its table qualifiers (drizzle drops them in a single-table select).
+    const latest = new Map<string, string | null>();
+    const ids = rows.map((r) => r.id);
+    for (let i = 0; i < ids.length; i += 500) {
+      const atts = await h.orm
+        .select({ jobId: s.jobAttempts.jobId, errorClass: s.jobAttempts.errorClass })
+        .from(s.jobAttempts)
+        .where(
+          scoped(
+            scope,
+            { orgId: s.jobAttempts.orgId, projectId: s.jobAttempts.projectId },
+            inArray(s.jobAttempts.jobId, ids.slice(i, i + 500)),
+          ),
+        )
+        .orderBy(asc(s.jobAttempts.attempt));
+      for (const a of atts) latest.set(a.jobId, a.errorClass);
+    }
     return rows.map((r) => ({
       id: r.id,
       runId: r.runId,
@@ -509,6 +529,7 @@ export function jobsForRuns(db: Db, scope: Scope, runIds: readonly string[]): Pr
       matrix: r.matrix,
       state: r.state as JobState,
       attempt: Number(r.attempt ?? 0),
+      errorClass: latest.get(r.id) ?? null,
     }));
   });
 }
