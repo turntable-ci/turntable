@@ -232,7 +232,14 @@ sqliteOnly("the operation", () => {
     await new Promise((r) => setTimeout(r, 50));
     const started = performance.now();
     // The copy of this small file is instant, so the hook holds the backup in progress instead.
-    const hold = (): Promise<void> => new Promise((done) => setTimeout(done, 1500));
+    // Writers are sampled at both ends of the hold: if they were blocked for it, the count would not move.
+    let heldFrom = -1;
+    let heldTo = -1;
+    const hold = async (): Promise<void> => {
+      heldFrom = inProcess;
+      await new Promise((done) => setTimeout(done, 1500));
+      heldTo = inProcess;
+    };
     const r = await call(
       {},
       env({ backup: { dialect: "sqlite", dataDir: dir, dbPath, keep: 10, afterCopy: hold } }),
@@ -251,6 +258,7 @@ sqliteOnly("the operation", () => {
     expect(counts.failed).toBe(0);
     expect(counts.ok).toBeGreaterThan(0);
     // No writer waited out the copy: the old write-transaction wrapper held them for all of it.
+    expect(heldTo).toBeGreaterThan(heldFrom + 1);
     within(counts.maxMs, took / 2);
     if (!r.ok) return;
     const out = r.output as { path: string };

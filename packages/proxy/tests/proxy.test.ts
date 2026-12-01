@@ -1181,24 +1181,53 @@ describe("a public TLS listener and its limits", () => {
     expect(times[0]!).toBeGreaterThanOrEqual(100);
     expect(times[1]!).toBeGreaterThan(times[0]!);
     expect(times[2]!).toBeGreaterThan(times[1]!);
-    // Another username from the same source starts again from the base delay.
-    const other = await connectOnce(p, bad("bob"));
-    within(other.ms, times[2]!);
+  });
+
+  /** Sends a CONNECT without waiting for the answer; the socket is returned so the test can close it. */
+  const connectNoWait = async (p: RunningProxy, auth: string): Promise<net.Socket> => {
+    const s = await dial(p);
+    s.on("error", () => {});
+    s.write(
+      `CONNECT ${HOST}:443 HTTP/1.1\r\nHost: ${HOST}:443\r\nProxy-Authorization: ${auth}\r\n\r\n`,
+    );
+    return s;
+  };
+  /** The audit write comes before the escalating delay, so this does not wait out any delay. */
+  const authFailuresRecorded = async (n: number): Promise<void> => {
+    while (events.filter((e) => e.kind === "auth_failure").length < n) await Bun.sleep(5);
+  };
+
+  test("the backoff is kept for the source and username, not the source alone", async () => {
+    // Deterministic: alice's 12th delay is 100 ms * 2^11 (205 s), far past the test timeout. If
+    // the key dropped the username, bob's first failure would be the 13th (410 s) and this test
+    // would time out; keyed by username it answers after the 100 ms base delay.
+    const p = await start({
+      limits: { authFailureBaseDelayMs: 100, authFailureMaxDelayMs: 1_000_000 },
+    });
+    const alice = await Promise.all(
+      Array.from({ length: 12 }, () => connectNoWait(p, basic("alice", "wrong"))),
+    );
+    await authFailuresRecorded(12);
+    const bob = await connectOnce(p, basic("bob", "wrong"));
+    expect(bob.head.startsWith("HTTP/1.1 407")).toBe(true);
+    for (const s of alice) s.destroy();
   });
 
   test("a valid credential is never delayed or refused because its source has failed many times", async () => {
+    // Every failure delay here is 60 s or more, so any delay on the valid credential would run into
+    // the test timeout instead of being measured against a wall-clock bound.
     const p = await start({
-      limits: { authFailureBaseDelayMs: 200, authFailureMaxDelayMs: 2000 },
+      limits: { authFailureBaseDelayMs: 60_000, authFailureMaxDelayMs: 120_000 },
     });
     const { cred } = newAttempt();
     // The same address (a shared egress address) fails a lot, as another tenant's job would.
-    await Promise.all(
-      Array.from({ length: 6 }, () => connectOnce(p, basic("someone-else", "guess"))),
+    const bad = await Promise.all(
+      Array.from({ length: 6 }, () => connectNoWait(p, basic("someone-else", "guess"))),
     );
-    const t0 = Date.now();
+    await authFailuresRecorded(6);
     const ok = await connectOnce(p, basic(cred.username, cred.password));
     expect(ok.head.startsWith("HTTP/1.1 200")).toBe(true);
-    within(Date.now() - t0, 150);
+    for (const s of bad) s.destroy();
   });
 
   test("the CONNECT head has an absolute deadline: a client that drips one byte at a time runs out", async () => {
