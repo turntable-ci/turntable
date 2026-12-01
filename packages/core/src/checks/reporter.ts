@@ -40,7 +40,12 @@ import {
 import { capExcerpt } from "../ops/failure-digest";
 import { attemptAnnotations, toCheckAnnotation } from "../ops/annotations";
 import { digestJob } from "../ops/definitions/failure-digest";
-import { effectiveChecksMode, effectivePrSummaryComment } from "../ops/setting-guard";
+import {
+  effectiveChecksMode,
+  effectiveChecksSkipPathFiltered,
+  effectivePrSummaryComment,
+} from "../ops/setting-guard";
+import type { PathFilteredWorkflow } from "../poll/ingest";
 import type { SettingsRuntime } from "../settings/resolve";
 import type { Claim } from "../db/repos";
 import type { AttemptOutcome } from "../scheduler/types";
@@ -540,6 +545,76 @@ export class CheckReporter {
       const claim: Claim = { attempt: row.attempt, job: row.job, run: row.run, scope };
       await this.#enqueue(chainKey(claim), () => this.#closeQueued(claim, nothing));
     }
+  }
+
+  /**
+   * Posts one `skipped` check per job of a workflow whose event matched but whose path filter
+   * excluded the change (#729), so a required check resolves instead of waiting for a run that
+   * will never exist. Only for a project that opted in (`checks_skip_path_filtered`) with checks
+   * on, a repo bound through an installation, and the shared `skipped` words; shadow stays
+   * neutral. Idempotent: the check is found by its external id, so a re-ingest never doubles it.
+   * Returns how many checks were posted.
+   */
+  async postPathFiltered(info: PathFilteredWorkflow): Promise<number> {
+    const { db } = this.#o;
+    const { scope, repo, sha } = info;
+    const mode: ChecksMode = await effectiveChecksMode(
+      this.#o.settings,
+      db,
+      scope.orgId,
+      scope.projectId,
+    );
+    if (mode === "off") return 0;
+    if (
+      !(await effectiveChecksSkipPathFiltered(this.#o.settings, db, scope.orgId, scope.projectId))
+    )
+      return 0;
+    const [owner, name] = repo.split("/") as [string, string];
+    const bound = (await listRepos(db, scope)).find(
+      (r) => r.forge === "github" && r.owner === owner && r.repo === name,
+    );
+    if (!bound?.installationId || info.jobs.length === 0) return 0;
+    const installationId = bound.installationId;
+    const { token } = await this.#retry("mint token", () =>
+      this.#o.auth.mint(installationId, {
+        repositories: [name],
+        permissions: { checks: "write" },
+      }),
+    );
+    const at = new Date((this.#o.now ?? Date.now)()).toISOString();
+    const reason = `the workflow's path filter excluded this change (${plain(info.reason, 200)})`;
+    let posted = 0;
+    for (const job of info.jobs) {
+      const checkName_ = checkName(mode, job, info.checkScope);
+      const externalId = `pathskip-${sha}-${checkName_}`;
+      const body: CheckRunBody = {
+        name: checkName_,
+        head_sha: sha,
+        external_id: externalId,
+        status: "completed",
+        conclusion: conclusionFor(mode, NO_ATTEMPT_SKIP),
+        started_at: at,
+        completed_at: at,
+        output: {
+          title: titleFor(mode, NO_ATTEMPT_SKIP),
+          summary: summaryFor({
+            mode,
+            result: NO_ATTEMPT_SKIP,
+            runUrl: undefined,
+            skipReason: reason,
+          }),
+        },
+      };
+      await this.#locked(`${repo}@${sha}`, async () => {
+        const found = await this.#retry("find check run", () =>
+          this.#o.api.findByExternalId(token, repo, sha, checkName_, externalId),
+        );
+        if (found !== undefined) return;
+        await this.#retry("create check run", () => this.#o.api.create(token, repo, body));
+        posted++;
+      });
+    }
+    return posted;
   }
 
   /** The latest attempt of every job in this attempt's shard group, or just this attempt. */

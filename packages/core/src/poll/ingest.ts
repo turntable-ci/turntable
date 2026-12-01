@@ -435,6 +435,23 @@ export type IngestDeps = {
    * only when a label turns out stale; unset means no removal or comment (the run still waits).
    */
   notices?: () => Promise<PrNoticeWriter | undefined>;
+  /**
+   * Called when a bound workflow's event matched but its `paths`/`paths-ignore` filter excluded
+   * the change (#729), so the reporter can post `skipped` checks. An error is logged, never
+   * thrown into ingest.
+   */
+  onPathFiltered?: (info: PathFilteredWorkflow) => Promise<void>;
+};
+
+export type PathFilteredWorkflow = {
+  scope: Required<Scope>;
+  repo: string;
+  sha: string;
+  /** The workflow's check scope (non-primary workflows), as for its runs. */
+  checkScope: string | undefined;
+  /** The filter that excluded the change, for the check summary. */
+  reason: string;
+  jobs: { name: string; matrix: string | null }[];
 };
 
 export async function targetScope(db: Db, cfg: PollRepoConfig): Promise<Required<Scope>> {
@@ -1629,6 +1646,23 @@ async function pollRepoInner(
       continue;
     }
     if (!wp.trigger.matched) {
+      if (wp.trigger.pathFiltered && deps.onPathFiltered) {
+        try {
+          await deps.onPathFiltered({
+            scope,
+            repo,
+            sha: c.sha,
+            checkScope: scopeName,
+            reason: wp.trigger.reason,
+            jobs: wp.jobs.map((n) => ({
+              name: n.name,
+              matrix: n.matrix ? JSON.stringify(n.matrix) : null,
+            })),
+          });
+        } catch (err) {
+          log(`poll ${repo}: path-filter checks not posted: ${String(err)}`);
+        }
+      }
       // Deterministic for this sha: remember it so the compare call is not repeated.
       await markPollSkipped(deps.db, scope, { ...key, now });
       if (c.pr) {

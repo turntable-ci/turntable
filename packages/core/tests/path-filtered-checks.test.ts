@@ -1,0 +1,194 @@
+// A bound workflow whose event matches but whose `paths` filter excludes the change gets
+// `skipped` checks (#729), so a required check resolves. Opt-in per project.
+import { beforeEach, describe, expect, test } from "bun:test";
+import { type Db, setProjectChecksMode } from "../src/db";
+import { putStoredSetting } from "../src/db/repos/settings";
+import { CheckReporter, type TokenMinter } from "../src/checks/reporter";
+import type { CheckRunBody, CheckRunsApi } from "../src/checks/client";
+import { GithubClient, pollConfigSchema, pollRepo } from "../src/poll";
+import { listRuns } from "../src/db";
+import { SHA, makeGithub } from "./github-stub";
+import { setupChecksWorld } from "./checks-helpers";
+
+const WORKFLOW = `name: CI
+on:
+  pull_request:
+    paths: ['src/**']
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo build
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo lint
+`;
+
+function fakeApi() {
+  const runs = new Map<string, CheckRunBody>();
+  let next = 1;
+  const api: CheckRunsApi = {
+    async create(_t, _repo, body) {
+      const id = String(next++);
+      runs.set(id, { ...body });
+      return id;
+    },
+    async update(_t, _repo, id, body) {
+      runs.set(id, { ...runs.get(id), ...body });
+    },
+    async findByExternalId(_t, _repo, _sha, name, externalId) {
+      for (const [id, b] of runs) if (b.external_id === externalId && b.name === name) return id;
+      return undefined;
+    },
+  };
+  return { api, runs };
+}
+const auth: TokenMinter = { mint: async () => ({ token: "t" }) };
+
+let db: Db;
+let world: Awaited<ReturnType<typeof setupChecksWorld>>;
+beforeEach(async () => {
+  world = await setupChecksWorld();
+  db = world.db;
+});
+
+const optIn = (on: boolean) =>
+  putStoredSetting(
+    db,
+    { kind: "project", id: world.scope.projectId, orgId: world.scope.orgId },
+    "checks_skip_path_filtered",
+    on,
+    "t",
+    1,
+  );
+
+const poll = async (
+  reporter: CheckReporter,
+  workflow: string,
+  files: string[],
+  repo = "acme/web",
+) => {
+  const gh = makeGithub(repo);
+  gh.state.files.set("*", workflow);
+  gh.state.pulls = [{ number: 5, user: "octocat", headSha: SHA("d"), baseRef: "main" }];
+  gh.state.compare.set(`main...${SHA("d")}`, files);
+  const cfg = pollConfigSchema.parse({
+    allowUnauthenticated: true,
+    repos: [
+      {
+        repo,
+        org: "acme",
+        project: "app",
+        workflow: ".github/workflows/ci.yml",
+        defaultBranch: "main",
+        prMode: "allowlist",
+        prBaseline: false,
+        authors: ["octocat"],
+      },
+    ],
+  }).repos[0]!;
+  return pollRepo(
+    {
+      db,
+      github: new GithubClient({ baseUrl: "https://api.github.test", fetch: gh.fetch }),
+      provider: "docker",
+      now: () => 1_800_000_000_000,
+      onPathFiltered: (info) => reporter.postPathFiltered(info).then(() => {}),
+    },
+    cfg,
+  );
+};
+
+describe("skipped checks for a path-filtered workflow (#729)", () => {
+  test("a docs-only PR gets one skipped check per job, and no run is made", async () => {
+    await setProjectChecksMode(db, world.scope, "live");
+    await optIn(true);
+    const { api, runs } = fakeApi();
+    const rep = new CheckReporter({ db, auth, api, sleep: async () => {} });
+    await poll(rep, WORKFLOW, ["docs/a.md"]);
+    expect(await listRuns(db, world.scope)).toHaveLength(0);
+    const posted = [...runs.values()];
+    expect(posted.map((r) => r.name).toSorted()).toEqual(["turntable / build", "turntable / lint"]);
+    for (const r of posted) {
+      expect(r).toMatchObject({ status: "completed", conclusion: "skipped", head_sha: SHA("d") });
+      expect(r.output?.summary).toContain("path filter");
+      expect(r.output?.summary).toContain("src/**");
+    }
+  });
+
+  test("a PR that touches a matching path is a normal run and posts no skipped check", async () => {
+    await setProjectChecksMode(db, world.scope, "live");
+    await optIn(true);
+    const { api, runs } = fakeApi();
+    const rep = new CheckReporter({ db, auth, api, sleep: async () => {} });
+    await poll(rep, WORKFLOW, ["src/a.ts"]);
+    expect(runs.size).toBe(0);
+    expect(await listRuns(db, world.scope)).toHaveLength(1);
+  });
+
+  test("posting twice for the same sha does not duplicate the checks", async () => {
+    await setProjectChecksMode(db, world.scope, "live");
+    await optIn(true);
+    const { api, runs } = fakeApi();
+    const rep = new CheckReporter({ db, auth, api, sleep: async () => {} });
+    const info = {
+      scope: world.scope,
+      repo: "acme/web",
+      sha: SHA("d"),
+      checkScope: undefined,
+      reason: "no changed file matches paths src/**",
+      jobs: [{ name: "build", matrix: null }],
+    };
+    expect(await rep.postPathFiltered(info)).toBe(1);
+    expect(await rep.postPathFiltered(info)).toBe(0);
+    expect(runs.size).toBe(1);
+  });
+
+  test("shadow mode posts a neutral shadow check", async () => {
+    await setProjectChecksMode(db, world.scope, "shadow");
+    await optIn(true);
+    const { api, runs } = fakeApi();
+    const rep = new CheckReporter({ db, auth, api, sleep: async () => {} });
+    await poll(rep, WORKFLOW, ["docs/a.md"]);
+    expect([...runs.values()].map((r) => [r.name, r.conclusion]).toSorted()).toEqual([
+      ["shadow / build", "neutral"],
+      ["shadow / lint", "neutral"],
+    ]);
+  });
+
+  test("a project that has not opted in, or has checks off, posts nothing", async () => {
+    const { api, runs } = fakeApi();
+    const rep = new CheckReporter({ db, auth, api, sleep: async () => {} });
+    await setProjectChecksMode(db, world.scope, "live");
+    await poll(rep, WORKFLOW, ["docs/a.md"]); // not opted in
+    expect(runs.size).toBe(0);
+    await optIn(true);
+    await setProjectChecksMode(db, world.scope, "off");
+    const gh2 = fakeApi();
+    const rep2 = new CheckReporter({ db, auth, api: gh2.api, sleep: async () => {} });
+    await poll(rep2, WORKFLOW, ["docs/a.md"]);
+    expect(gh2.runs.size).toBe(0);
+  });
+
+  test("a workflow whose event does not match posts nothing", async () => {
+    await setProjectChecksMode(db, world.scope, "live");
+    await optIn(true);
+    const { api, runs } = fakeApi();
+    const rep = new CheckReporter({ db, auth, api, sleep: async () => {} });
+    await poll(rep, WORKFLOW.replace("pull_request:", "release:"), ["docs/a.md"]);
+    await poll(rep, WORKFLOW.replace("pull_request:", "pull_request:\n    branches: [dev]"), [
+      "docs/a.md",
+    ]);
+    expect(runs.size).toBe(0);
+  });
+
+  test("a repo not bound to the project posts nothing", async () => {
+    await setProjectChecksMode(db, world.scope, "live");
+    await optIn(true);
+    const { api, runs } = fakeApi();
+    const rep = new CheckReporter({ db, auth, api, sleep: async () => {} });
+    await poll(rep, WORKFLOW, ["docs/a.md"], "acme/other");
+    expect(runs.size).toBe(0);
+  });
+});

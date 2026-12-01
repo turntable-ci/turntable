@@ -26,7 +26,7 @@ import {
   type DispatchRequest,
   type DispatchResult,
 } from "./dispatch";
-import { newTagCaches, pollRepo, targetScope } from "./ingest";
+import { newTagCaches, pollRepo, targetScope, type PathFilteredWorkflow } from "./ingest";
 import { githubNoticeWriter, type PrNoticeWriter } from "./pr-notices";
 import type { DefaultBranchRunResult, RepoReader } from "./onboarding-forge";
 import {
@@ -81,6 +81,8 @@ export type PollerOptions = {
   onSuperseded?: (
     running: { attemptId: string; sandboxId: string | null; provider: string }[],
   ) => void;
+  /** Called for a workflow whose path filter excluded a change (#729): posts its `skipped` checks. */
+  onPathFiltered?: (info: PathFilteredWorkflow) => Promise<void>;
 };
 
 const CLASSES: readonly TrustClass[] = ["protected", "release", "trusted_pr", "untrusted_pr"];
@@ -748,6 +750,7 @@ export class Poller {
             ...(this.#o.onSuperseded ? { onSuperseded: this.#o.onSuperseded } : {}),
             authMode: mode,
             notices: this.#noticesFor(entry),
+            ...(this.#o.onPathFiltered ? { onPathFiltered: this.#o.onPathFiltered } : {}),
             ...(this.#o.now ? { now: this.#o.now } : {}),
             log,
           },

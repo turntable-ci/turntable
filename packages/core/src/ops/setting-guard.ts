@@ -304,6 +304,22 @@ export async function effectivePrSummaryComment(
   return r.value === true;
 }
 
+/** Whether a project posts `skipped` checks for path-filtered workflows (#729; default off). */
+export async function effectiveChecksSkipPathFiltered(
+  rt: SettingsRuntime | undefined,
+  db: Db,
+  orgId: string,
+  projectId: string,
+): Promise<boolean> {
+  const r = await resolveSetting(
+    rt ?? createSettingsRuntime(settingsRegistry),
+    db,
+    "checks_skip_path_filtered",
+    await projectSubject(db, orgId, projectId),
+  );
+  return r.value === true;
+}
+
 /** Whether a project runs a step again after a transient failure (`step_retry`, #741; default off). */
 export async function effectiveStepRetry(
   rt: SettingsRuntime | undefined,

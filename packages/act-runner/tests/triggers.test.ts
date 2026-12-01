@@ -84,7 +84,25 @@ describe("matchTrigger", () => {
     const ev = (files: string[]) =>
       matchTrigger(on, { name: "pull_request", action: "opened", changedFiles: files });
     expect(ev(["docs/a.md", "README.md"]).matched).toBe(false);
+    expect(ev(["docs/a.md", "README.md"]).pathFiltered).toBe(true);
     expect(ev(["docs/a.md", "src/x.ts"]).matched).toBe(true);
+  });
+  test("only a path filter marks a miss as pathFiltered, never a different event or branch", () => {
+    expect(
+      matchTrigger({ release: {} }, { name: "pull_request", changedFiles: ["a"] }).pathFiltered,
+    ).toBeUndefined();
+    expect(
+      matchTrigger(
+        { pull_request: { branches: ["dev"], paths: ["src/**"] } },
+        { name: "pull_request", action: "opened", baseRef: "main", changedFiles: ["docs/a.md"] },
+      ).pathFiltered,
+    ).toBeUndefined();
+    expect(
+      matchTrigger(
+        { pull_request: { paths: ["src/**"] } },
+        { name: "pull_request", action: "opened", changedFiles: ["docs/a.md"] },
+      ).pathFiltered,
+    ).toBe(true);
   });
   test("path filters with unknown changed files do not drop the run, and say so", () => {
     const r = matchTrigger({ push: { paths: ["src/**"] } }, { name: "push", ref: "refs/heads/m" });

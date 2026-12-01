@@ -94,7 +94,7 @@ import { createDropReporter } from "./logstore/outage";
 import { setLogStore } from "./logstore/registry";
 import { bootstrapExpiryDays, bootstrapInstanceToken } from "./ops/instance-bootstrap";
 import { generateInstanceToken, generateToken, hashToken } from "./ops/tokens";
-import { DispatchError, Poller, type RunDispatcher } from "./poll";
+import { DispatchError, Poller, type PathFilteredWorkflow, type RunDispatcher } from "./poll";
 import type {
   ContainerJobs,
   DefaultBranchRunner,
@@ -743,6 +743,13 @@ async function startBackground(
       bindings: true,
       log,
       onQueued: () => scheduler?.nudge(),
+      ...(observer
+        ? {
+            onPathFiltered: async (info: PathFilteredWorkflow) => {
+              await observer.postPathFiltered(info);
+            },
+          }
+        : {}),
       // A newer cancel-in-progress run took over running attempts: stop their workers now and
       // destroy their sandboxes (the worker's own cleanup is the same; this is the backstop).
       onSuperseded: (running) => {
