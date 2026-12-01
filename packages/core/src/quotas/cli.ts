@@ -4,7 +4,14 @@
 // or hold an instance token (`set_quotas`, REST only), can change them. Reading them is `get_quotas` (REST and MCP, org-level reader token).
 import { parseArgs } from "node:util";
 import { openDatabase } from "../db";
-import { getOrgBySlug, getOrgQuotas, quotaStatuses, quotaUsage, setOrgQuotas } from "../db/repos";
+import {
+  appendAudit,
+  getOrgBySlug,
+  getOrgQuotas,
+  quotaStatuses,
+  quotaUsage,
+  setOrgQuotas,
+} from "../db/repos";
 import { resolveData } from "../release/lane-layout";
 
 export const QUOTAS_USAGE = `Usage: turntable quotas show --org <slug> [--data-dir ./data]
@@ -77,6 +84,19 @@ export async function quotasCommand(args: string[]): Promise<number> {
       }
       if (Object.keys(patch).length === 0) throw new Error("name at least one limit to set");
       await setOrgQuotas(db, org.id, patch, "cli", Date.now());
+      // Audited like `set_quotas` over REST: a stored row also verifies the org (ends its trial caps).
+      await appendAudit(
+        db,
+        { orgId: org.id },
+        {
+          principalKind: "host",
+          principalId: "cli",
+          op: "set_quotas",
+          effect: "write",
+          outcome: "ok",
+          input: { target_org: org.slug, ...patch, verifies_trial: true },
+        },
+      );
     }
     const q = await getOrgQuotas(db, org.id);
     const u = await quotaUsage(db, org.id, Date.now(), q);

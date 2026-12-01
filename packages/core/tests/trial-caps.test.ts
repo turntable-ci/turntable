@@ -5,10 +5,23 @@ import {
   createAttempt,
   createJob,
   createRun,
+  getOrgBySlug,
+  listAuditByOp,
   listEvents,
+  openDatabase,
   setOrgQuotas,
   type Db,
 } from "../src/db";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createOrg } from "../src/db";
+import { quotasCommand } from "../src/quotas/cli";
+import { quotaView } from "../src/ops/definitions/quotas";
+import { createSettingsRuntime } from "../src/settings/resolve";
+import { DrainState, Scheduler, type AttemptRunner } from "../src/scheduler";
+import { NetworkHealth } from "../src/network";
+import { FakeWorld } from "@turntable/provider-sdk/testing";
 import * as s from "../src/db/schema";
 import { trialDaysSetting, settingsRegistry } from "../src/settings/definitions";
 import { rawExec, seedWorld, type Tenant } from "./ops-helpers";
@@ -57,9 +70,10 @@ const claim = (withTrial: boolean) =>
   });
 
 describe("trial caps (#746)", () => {
-  test("a new org cannot exceed its trial cap; an older org is not capped", async () => {
+  test("a new org cannot exceed its trial cap; a verified older org is not capped", async () => {
     await age(a, 1);
     await age(b, 60);
+    await setOrgQuotas(db, b.orgId, { maxLogBytes: 1_000_000 }, "test", NOW);
     for (const t of [a, b]) {
       await queued(t, `${t.orgId}1`);
       await queued(t, `${t.orgId}2`);
@@ -137,5 +151,140 @@ describe("trial caps (#746)", () => {
       expect(settingsRegistry.get(k)?.scope).toBe("instance");
     }
     expect(trialDaysSetting.default).toBe(0);
+  });
+
+  test("an unverified org past its trial is held, not uncapped, and the refusal is audited", async () => {
+    await age(a, 15);
+    await queued(a, "e1");
+    await queued(a, "e2");
+    expect(await claim(true)).toBeUndefined();
+    const why = await db.run((h) =>
+      h.orm
+        .select({ r: s.jobAttempts.waitingReason })
+        .from(s.jobAttempts)
+        .where(eq(s.jobAttempts.orgId, a.orgId)),
+    );
+    expect(why.map((x) => x.r)).toContain("trial_expired");
+    const rows = await listAuditByOp(
+      db,
+      { orgId: a.orgId },
+      {
+        op: "trial_cap_refusal",
+        outcome: "refused",
+        limit: 10,
+      },
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.input).toContain("trial_expired");
+    // Verifying the org (any stored row) lets it run.
+    await setOrgQuotas(db, a.orgId, { maxLogBytes: 1_000_000 }, "test", NOW);
+    expect(await claim(true)).toBeDefined();
+  });
+
+  test("a refusal by the concurrency cap is audited once", async () => {
+    await age(a, 1);
+    await queued(a, "c1");
+    await queued(a, "c2");
+    expect(await claim(true)).toBeDefined();
+    expect(await claim(true)).toBeUndefined();
+    expect(await claim(true)).toBeUndefined();
+    const rows = await listAuditByOp(
+      db,
+      { orgId: a.orgId },
+      {
+        op: "trial_cap_refusal",
+        outcome: "refused",
+        limit: 10,
+      },
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.input).toContain("concurrent");
+    const ev = (await listEvents(db, { orgId: a.orgId }, { after: 0, limit: 100 })).filter(
+      (e) => e.type === "quota.reached",
+    );
+    expect(ev.length).toBeGreaterThan(0);
+  });
+
+  test("get_quotas shows the trial caps and the trial state of an unverified org", async () => {
+    await age(a, 1);
+    await age(b, 15);
+    const rt = createSettingsRuntime(settingsRegistry, {
+      TURNTABLE_TRIAL_DAYS: "14",
+      TURNTABLE_TRIAL_MAX_CONCURRENT: "3",
+    });
+    const ctx = { db, now: () => NOW, settings: rt };
+    const va = await quotaView(ctx, a.orgId);
+    expect(va.limits.max_concurrent).toBe(3);
+    expect(va.trial?.state).toBe("capped");
+    expect((await quotaView(ctx, b.orgId)).trial?.state).toBe("expired");
+    await setOrgQuotas(db, a.orgId, { maxConcurrent: 4 }, "test", NOW);
+    const verified = await quotaView(ctx, a.orgId);
+    expect(verified.trial).toBeUndefined();
+    expect(verified.limits.max_concurrent).toBe(4);
+  });
+
+  test("turntable quotas set is audited and says it verifies the org", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ls-trial-cli-"));
+    const log = console.log;
+    try {
+      const file = openDatabase(join(dir, "turntable.db"));
+      await createOrg(file, { slug: "acme", name: "Acme" });
+      file.close();
+      console.log = () => {};
+      expect(
+        await quotasCommand(["set", "--org", "acme", "--data-dir", dir, "--max-log-bytes", "5"]),
+      ).toBe(0);
+      console.log = log;
+      const check = openDatabase(join(dir, "turntable.db"));
+      const org = (await getOrgBySlug(check, "acme"))!;
+      const rows = await listAuditByOp(
+        check,
+        { orgId: org.id },
+        {
+          op: "set_quotas",
+          outcome: "ok",
+          limit: 5,
+        },
+      );
+      check.close();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.principalKind).toBe("host");
+      expect(rows[0]!.input).toContain("verifies_trial");
+    } finally {
+      console.log = log;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test("the scheduler reads the trial settings and passes them to the claim", async () => {
+    await age(a, 1);
+    await queued(a, "s1");
+    await queued(a, "s2");
+    await queued(a, "s3");
+    const world = new FakeWorld();
+    const runner: AttemptRunner = () => new Promise(() => {});
+    const mk = (env: Record<string, string>) =>
+      new Scheduler({
+        db,
+        runner,
+        providers: () => world.provider(),
+        globalCap: 50,
+        perOrgCap: 5,
+        drain: new DrainState(),
+        network: new NetworkHealth({ probe: async () => ({ ok: true, targets: [] }) }),
+        settings: createSettingsRuntime(settingsRegistry, env),
+        now: () => NOW,
+      });
+    try {
+      const capped = await mk({
+        TURNTABLE_TRIAL_DAYS: "14",
+        TURNTABLE_TRIAL_MAX_CONCURRENT: "1",
+      }).tick();
+      expect(capped).toBe(1);
+      const off = await mk({}).tick();
+      expect(off).toBe(2);
+    } finally {
+      world.dispose();
+    }
   });
 });

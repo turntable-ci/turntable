@@ -596,7 +596,7 @@ export const preemptWindowMinutesSetting = defineSetting({
 /**
  * Trial caps (#746): an org younger than `trial_days` with no stored quota row runs under these
  * limits. A stored row (`set_quotas`, `turntable quotas set`) is the verification step: it
- * replaces the trial caps for that org. 0 days, the default, turns the trial off.
+ * replaces the trial caps for that org; an unverified org past the window is held. 0 days, the default, turns the trial off.
  */
 function trialSetting(
   key: string,
@@ -625,7 +625,7 @@ export const trialDaysSetting = trialSetting(
   "trial_days",
   0,
   3650,
-  "How many days after its creation an org is on the trial caps (0 to 3650). 0, the default, turns trial caps off. An org with a stored quota row is treated as verified and is not capped by the trial. Refused work is held and audited as a `quota.reached` event with `trial: true`.",
+  "How many days after its creation an org is on the trial caps (0 to 3650). 0, the default, turns trial caps off. An org with no stored quota row is unverified: it runs under the trial caps for this many days, then its new work is held (`trial_expired`) until the instance operator sets a quota for it (`turntable quotas set` or `set_quotas`), which verifies it. This applies to every org with no stored row, including the operator's own, so verify those first when enabling it. Refusals are audited (`trial_cap_refusal`) and raise a `quota.reached` event with `trial: true`. Caps stop new claims only: running attempts finish.",
   0,
 );
 export const trialMaxConcurrentSetting = trialSetting(

@@ -178,6 +178,34 @@ async function noticesOnce(
   await emitQuotaNotices(db, orgId, statuses, now, trial);
 }
 
+/** Audits, once an hour per org, that an unverified org past its trial had work held. */
+async function noticeTrialExpired(
+  tx: Db,
+  orgId: string,
+  now: number,
+  ttl: number,
+  cacheKey: Db,
+): Promise<void> {
+  let m = noticeAt.get(cacheKey);
+  if (!m) noticeAt.set(cacheKey, (m = new Map()));
+  const key = `expired:${orgId}`;
+  const last = m.get(key);
+  if (last !== undefined && Math.abs(now - last) < Math.max(ttl, HOUR_MS)) return;
+  m.set(key, now);
+  await appendAudit(
+    tx,
+    { orgId },
+    {
+      principalKind: "system",
+      principalId: "scheduler",
+      op: "trial_cap_refusal",
+      effect: "write",
+      outcome: "refused",
+      input: { reason: "trial_expired" },
+    },
+  );
+}
+
 /** Runs that have an attempt started at or after `since`. */
 async function runsStartedSince(db: Db, orgId: string, since: number): Promise<Set<string>> {
   const rows = await db.orm
@@ -255,7 +283,8 @@ export function claimNextAttempt(db: Db, o: ClaimOptions): Promise<Claim | undef
     // why in `get_quotas` and in an event at 80% and 100%.
     const quotas = await orgsWithQuotas(tx);
     // Trial orgs (#746): a stored row wins, so these never overlap with `quotas`.
-    const trialQuotas = await trialOrgQuotas(tx, o.trial, o.now);
+    const trialOrgs = await trialOrgQuotas(tx, o.trial, o.now);
+    const trialQuotas = trialOrgs.capped;
     for (const [id, q] of trialQuotas) quotas.set(id, q);
     // Quotas limit tenants: a stored limit can lower an org's cap, never lift it above the
     // instance's per-org cap (whatever a row says).
@@ -359,6 +388,18 @@ export function claimNextAttempt(db: Db, o: ClaimOptions): Promise<Claim | undef
       const heldOrgs = new Set<string>();
       const runsFull = new Map<string, Set<string>>();
       for (const w of waiting) {
+        if (trialOrgs.expired.has(w.orgId)) {
+          // An unverified org past its trial: held until a stored quota row verifies it.
+          heldOrgs.add(w.orgId);
+          if (!probe) {
+            marks.push({
+              reason: "trial_expired",
+              where: [eq(s.jobAttempts.orgId, w.orgId), ...notProjectFull, ...classFilter],
+            });
+          }
+          await noticeTrialExpired(tx, w.orgId, o.now, o.quotaCacheMs ?? 0, db);
+          continue;
+        }
         const q = quotas.get(w.orgId);
         if (!q) continue;
         const cached = await cachedUsage(tx, w.orgId, o.now, o.quotaCacheMs ?? 0, q, db);

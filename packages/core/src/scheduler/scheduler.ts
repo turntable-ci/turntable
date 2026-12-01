@@ -59,15 +59,12 @@ import { effectiveChecksMode } from "../ops/setting-guard";
 import { ambientSettings } from "../settings/ambient";
 import {
   preemptMaxPerJobSetting,
-  trialDaysSetting,
-  trialMaxConcurrentSetting,
-  trialMaxRunsPerHourSetting,
-  trialMaxSandboxMinutesPerDaySetting,
   preemptWindowMinutesSetting,
   reservedSlotsNewRunsSetting,
 } from "../settings/definitions";
 import { LiveLimits } from "./live-limits";
 import { resolveSetting, type SettingsRuntime } from "../settings/resolve";
+import { resolveTrialCaps } from "../settings/trial";
 import { type ErrorDetail, errorDetailOf } from "./error-detail";
 import { type DrainState, processDrain } from "./drain";
 import { workflowReadiness } from "./workflow-readiness";
@@ -348,14 +345,7 @@ export class Scheduler {
   /** The trial caps (#746) from the `trial_*` settings, kept a few seconds. */
   async #trialCaps(now: number): Promise<TrialCaps> {
     if (this.#trial && Math.abs(now - this.#trial.at) < 5_000) return this.#trial.value;
-    const rt = this.#o.settings ?? ambientSettings();
-    const get = async (k: string) => (await resolveSetting(rt, this.#o.db, k)).value as number;
-    const value = {
-      days: await get(trialDaysSetting.key),
-      maxConcurrent: await get(trialMaxConcurrentSetting.key),
-      maxRunsPerHour: await get(trialMaxRunsPerHourSetting.key),
-      maxSandboxMinutesPerDay: await get(trialMaxSandboxMinutesPerDaySetting.key),
-    };
+    const value = await resolveTrialCaps(this.#o.settings ?? ambientSettings(), this.#o.db);
     this.#trial = { at: now, value };
     return value;
   }

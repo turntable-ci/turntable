@@ -6899,7 +6899,7 @@
       "get": {
         "operationId": "get_quotas",
         "summary": "The org's quotas, what is used against each, and why work is held.",
-        "description": "The limits of this org (null is no limit), the usage each is measured against (concurrent attempts now, runs started in the last hour, sandbox minutes in the last 24 hours, stored log bytes, stored artifact and cache bytes), the percent used, and for a limit that is reached the reason new work is held. A held limit stops new claims; running attempts finish. Events (`quota.warning` at 80% and `quota.reached` at 100%) fire once per window. Read-only. Needs an org-level token (a project-scoped one is refused). Limits are set by the instance operator, on the host (`turntable quotas set`) or with an instance token over REST (`set_quotas`), never by the org's own tokens: a tenant must not be able to raise its own.\n\nRequired role: reader. Read-only.",
+        "description": "The limits of this org (null is no limit), the usage each is measured against (concurrent attempts now, runs started in the last hour, sandbox minutes in the last 24 hours, stored log bytes, stored artifact and cache bytes), the percent used, and for a limit that is reached the reason new work is held. A held limit stops new claims; running attempts finish. Events (`quota.warning` at 80% and `quota.reached` at 100%) fire once per window. On an instance with trial caps (`trial_days`), an org with no stored quota row shows the trial caps as its limits and a `trial` field; setting any quota for the org verifies it and ends the trial. A limit stops new claims only: attempts already running finish, so sandbox minutes can pass the cap by up to the running attempts' remaining time. Read-only. Needs an org-level token (a project-scoped one is refused). Limits are set by the instance operator, on the host (`turntable quotas set`) or with an instance token over REST (`set_quotas`), never by the org's own tokens: a tenant must not be able to raise its own.\n\nRequired role: reader. Read-only.",
         "parameters": [
           {
             "name": "org",
@@ -7008,6 +7008,21 @@
                         "max_log_bytes",
                         "max_stored_bytes"
                       ],
+                      "additionalProperties": false
+                    },
+                    "trial": {
+                      "description": "Present while the org is on the instance's trial caps (it has no stored quota row): `limits` are then the trial caps. `expired`: the trial window is over and new work is held until the instance operator verifies the org.",
+                      "type": "object",
+                      "properties": {
+                        "state": {
+                          "type": "string",
+                          "enum": ["capped", "expired"]
+                        },
+                        "note": {
+                          "type": "string"
+                        }
+                      },
+                      "required": ["state", "note"],
                       "additionalProperties": false
                     },
                     "usage": {
@@ -23429,6 +23444,21 @@
                         "max_log_bytes",
                         "max_stored_bytes"
                       ],
+                      "additionalProperties": false
+                    },
+                    "trial": {
+                      "description": "Present while the org is on the instance's trial caps (it has no stored quota row): `limits` are then the trial caps. `expired`: the trial window is over and new work is held until the instance operator verifies the org.",
+                      "type": "object",
+                      "properties": {
+                        "state": {
+                          "type": "string",
+                          "enum": ["capped", "expired"]
+                        },
+                        "note": {
+                          "type": "string"
+                        }
+                      },
+                      "required": ["state", "note"],
                       "additionalProperties": false
                     },
                     "usage": {
