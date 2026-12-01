@@ -6,6 +6,7 @@
 // installation, account or repository than the API reports changes nothing.
 import type { Db } from "../db";
 import {
+  setBindingRepoPublic,
   adoptRepoBinding,
   appendAudit,
   bindRepo,
@@ -239,6 +240,11 @@ export async function syncInstallation(
       input: { repo: repo.fullName, installationId, projectId: reattachId, forgeRepoId: repo.id },
     });
     result.bound.push(repo.fullName);
+  }
+  // Visibility as GitHub reports it now; an unknown one counts as private. Set after every bind,
+  // adopt and follow above, so a binding created or moved in this sync is marked too.
+  for (const repo of repos) {
+    await setBindingRepoPublic(db, orgId, installationId, repo.id, repo.private === false);
   }
   for (const b of await listInstallationBindings(db, scope, installationId)) {
     if (b.forgeRepoId !== null && !granted.has(b.forgeRepoId)) {

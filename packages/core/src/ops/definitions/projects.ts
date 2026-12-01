@@ -12,6 +12,7 @@ import type { Db } from "../../db";
 import {
   appendAudit,
   bindRepo,
+  setBindingRepoPublic,
   createProject,
   deleteProjectCascade,
   findGithubRepoBinding,
@@ -56,6 +57,21 @@ export type AddedProject = {
  * Refuses a repo that is already another org's. Never changes the settings of an existing project.
  */
 export async function addProjectFor(
+  db: Db,
+  orgId: string,
+  installationId: string,
+  repo: GithubRepoFacts,
+  slug: string | undefined,
+  now: number,
+): Promise<AddedProject> {
+  const added = await addProjectBinding(db, orgId, installationId, repo, slug, now);
+  // Visibility as GitHub just reported it (unknown counts as private), set after the bind so the
+  // public run page does not wait for the next installation sync (#736).
+  await setBindingRepoPublic(db, orgId, installationId, repo.id, repo.private === false);
+  return added;
+}
+
+async function addProjectBinding(
   db: Db,
   orgId: string,
   installationId: string,

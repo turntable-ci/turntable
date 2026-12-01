@@ -253,6 +253,16 @@ turntable serve --worker --public-url https://ci.example.com ...   # or TURNTABL
 - **`shadow`** posts `shadow / <job name>` (plus the matrix leg). The conclusion is always `neutral`, so it can never gate a merge. The real result is in the output title (`Shadow: failure`) and summary, and the details link opens the run in Turntable.
 - **`live`** posts `turntable / <job name>` with real conclusions: success, failure, cancelled and skipped map directly, and an infrastructure error is a `failure` titled "Turntable: infrastructure error".
 - **What the summary says.** The real result, the failing step as the runner recorded it, and an extract of the failure (the same extraction as `failure_digest`) redacted and capped at 1 KiB, in a code fence so log text cannot add links or mentions. Never more log than that.
+
+### Public run page
+
+The details link of a check normally opens a page that needs a Turntable sign-in, so a contributor to a public repo cannot read why a run failed. A project can opt in to a public run page instead. It is off by default and set from the CLI only, so an agent cannot turn it on:
+
+```sh
+turntable policy set --public-runs on --org <slug> [--project <slug>]
+```
+
+The page is `/public/<org>/<project>/runs/<run id>`. It answers without sign-in only when the project opted in and every repo bound to it is public. The stored visibility is checked first, then GitHub is asked at request time (the answer is cached for up to a minute). An unknown visibility, a GitHub error and a repo with no App installation all count as private, so nothing is shown. Only runs of a repo bound to the project now are shown. Every other case is the same 404, so it does not say whether a project or run exists. It shows the run, its jobs, steps and conclusions, and the last 16 KiB of each job's log through the redactor. It never shows secrets, settings, the trust decision, approvals or audit data. A repo that turns private is hidden within a minute, and a `repository` privatized, publicized or deleted event re-syncs its installation. Requests are rate limited per client. After upgrading, bindings stay private until the next installation event or `resync_installation`. With the page on, the check's details link points to it.
 - **Token.** Each report mints an installation token for the one repository with `checks: write` and nothing else. The repo must be bound through the App installation; a repo bound without one, and local runs, are never reported.
 - **Reliable, never blocking.** The check run id is stored on the attempt, so a restart or re-attach updates the same check instead of adding another. A check created by a worker that died before storing its id is found by its external id (the attempt id). Requests are retried with backoff on outages and rate limits; a refusal (such as a missing permission) is logged and dropped. A GitHub outage never delays or fails a run.
 - **Not reported yet.** Jobs that never start (skipped by `if:` or a failed dependency, or cancelled while queued) get no check run.

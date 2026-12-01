@@ -276,6 +276,10 @@
     {
       "tag": "0069_sandbox_providers",
       "sha256": "177ca74599f1d7db6c76fd5b0e429153bc27d8aa8fe4279b934a5c2f41d49f47"
+    },
+    {
+      "tag": "0070_public_runs",
+      "sha256": "32459955e29c49278d15c3d60e591e4372e728564797443dc775eb5f67e7bade"
     }
   ],
   "pg": [
@@ -438,6 +442,10 @@
     {
       "tag": "0040_sandbox_providers",
       "sha256": "de8971b0f60547ceccae1fa82cef98a6b0f8cb848f666045541ca184913d6b62"
+    },
+    {
+      "tag": "0041_public_runs",
+      "sha256": "c867c242e7fe2adf7ea4d2f92e71e8aad5c3f9ab3732e7ad2e52c7ee78044318"
     }
   ]
 }

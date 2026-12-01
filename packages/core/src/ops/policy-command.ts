@@ -7,6 +7,8 @@ import {
   POLICY_USAGE,
   setCacheReleaseRestorePolicy,
   setChecksModePolicy,
+  setPublicRunsPolicy,
+  showPublicRuns,
   setOidcAudiencesPolicy,
   showOidcAudiences,
   setIngestPolicy,
@@ -59,6 +61,7 @@ async function ownPolicy(args: string[]): Promise<void> {
       "untrusted-run-approval": { type: "string" },
       config: { type: "string" },
       "checks-mode": { type: "string" },
+      "public-runs": { type: "string" },
       "oidc-audiences": { type: "string" },
       ingest: { type: "string" },
       workflow: { type: "string" },
@@ -110,6 +113,8 @@ async function ownPolicy(args: string[]): Promise<void> {
         loadSettingsRuntime({ config: values.config }),
       ))
         console.log(`checks-mode ${c.project}: ${c.mode}`);
+      for (const p of await showPublicRuns(db, values.org))
+        console.log(`public-runs ${p.project}: ${p.on ? "on" : "off"}`);
       for (const o of await showOidcAudiences(db, values.org))
         console.log(
           `oidc-audiences ${o.project}: ${o.audiences ? o.audiences.join(", ") || "(none allowed)" : "any"}`,
@@ -214,6 +219,17 @@ async function ownPolicy(args: string[]): Promise<void> {
       )) {
         console.error(`checks-mode ${r.project}: ${r.from} -> ${r.to}`);
       }
+    } else if (values["public-runs"] !== undefined) {
+      for (const r of await setPublicRunsPolicy(
+        db,
+        values.org,
+        values.project,
+        values["public-runs"],
+      )) {
+        console.error(
+          `public-runs ${r.project}: ${r.from ? "on" : "off"} -> ${r.to ? "on" : "off"}`,
+        );
+      }
     } else if (values.egress !== undefined) {
       for (const r of await setEgressPolicy(db, values.org, values.project, values.egress)) {
         console.error(`egress ${r.project}: ${r.from} -> ${r.to}`);
@@ -238,7 +254,7 @@ export async function policyCommand(args: string[]): Promise<void> {
   const ours =
     rest.includes("approve-run-min-role") ||
     rest.some((a) =>
-      /^--(egress|sandbox-snapshot|max-concurrent|untrusted-run-approval|checks-mode|oidc-audiences|ingest|release-refs|signing-key|signing-environment|tag-refs)(=|$)/.test(
+      /^--(egress|sandbox-snapshot|max-concurrent|untrusted-run-approval|checks-mode|public-runs|oidc-audiences|ingest|release-refs|signing-key|signing-environment|tag-refs)(=|$)/.test(
         a,
       ),
     );

@@ -219,3 +219,116 @@ export async function cappedProjectOrgs(db: Db): Promise<Map<string, string>> {
   );
   return new Map(rows.map((r) => [r.id, r.orgId]));
 }
+
+/** Whether the project opted in to a public run page. Never public by itself: see publicRunTarget. */
+export async function getProjectPublicRuns(db: Db, scope: Scope): Promise<boolean> {
+  const { projectId } = requireProject(scope);
+  const [row] = await db.run((h) =>
+    h.orm
+      .select({ on: s.projects.publicRuns })
+      .from(s.projects)
+      .where(and(eq(s.projects.id, projectId), eq(s.projects.orgId, scope.orgId)))
+      .limit(1),
+  );
+  return row?.on === 1;
+}
+
+/** Opts the project in or out of the public run page. Only the policy CLI calls this. */
+export function setProjectPublicRuns(db: Db, scope: Scope, on: boolean): Promise<void> {
+  return db.run(async (h) => {
+    const { projectId } = requireProject(scope);
+    await h.orm
+      .update(s.projects)
+      .set({ publicRuns: on ? 1 : 0 })
+      .where(and(eq(s.projects.id, projectId), eq(s.projects.orgId, scope.orgId)));
+  });
+}
+
+/**
+ * Records the forge's visibility of one repo an installation grants, on the binding in `orgId`
+ * that came from that installation. Only the installation sync calls this, with what GitHub
+ * reports; a webhook payload is never the source.
+ */
+export function setBindingRepoPublic(
+  db: Db,
+  orgId: string,
+  installationId: string,
+  forgeRepoId: string,
+  isPublic: boolean,
+): Promise<void> {
+  return db.run(async (h) => {
+    await h.orm
+      .update(s.projectRepos)
+      .set({ repoPublic: isPublic ? 1 : 0 })
+      .where(
+        and(
+          eq(s.projectRepos.orgId, orgId),
+          eq(s.projectRepos.installationId, installationId),
+          eq(s.projectRepos.forgeRepoId, forgeRepoId),
+        ),
+      );
+  });
+}
+
+/** The project a public run page may show: opted in, and every bound repo public. Else undefined. */
+export type PublicProject = {
+  orgId: string;
+  projectId: string;
+  orgSlug: string;
+  slug: string;
+  /** The bindings, each public at the last sync. A run is shown only when its repo is one. */
+  repos: { fullName: string; installationId: string | null; forgeRepoId: string | null }[];
+};
+
+/**
+ * Resolves `/public/<org>/<project>` to a project whose runs may be shown without sign-in. All of
+ * these must hold, or the answer is undefined (the caller answers 404 for every reason alike):
+ * the project exists in that org, `public_runs` is on, it has at least one bound repo, and every
+ * bound repo is GitHub and was public at the last sync.
+ */
+export function publicRunTarget(
+  db: Db,
+  orgSlug: string,
+  projectSlug: string,
+): Promise<PublicProject | undefined> {
+  return db.run(async (h) => {
+    const [row] = await h.orm
+      .select({
+        orgId: s.orgs.id,
+        orgSlug: s.orgs.slug,
+        projectId: s.projects.id,
+        slug: s.projects.slug,
+        on: s.projects.publicRuns,
+      })
+      .from(s.projects)
+      .innerJoin(s.orgs, eq(s.orgs.id, s.projects.orgId))
+      .where(and(eq(s.orgs.slug, orgSlug), eq(s.projects.slug, projectSlug)))
+      .limit(1);
+    if (!row || row.on !== 1) return undefined;
+    const repos = await h.orm
+      .select({
+        forge: s.projectRepos.forge,
+        pub: s.projectRepos.repoPublic,
+        owner: s.projectRepos.owner,
+        repo: s.projectRepos.repo,
+        installationId: s.projectRepos.installationId,
+        forgeRepoId: s.projectRepos.forgeRepoId,
+      })
+      .from(s.projectRepos)
+      .where(and(eq(s.projectRepos.orgId, row.orgId), eq(s.projectRepos.projectId, row.projectId)));
+    if (repos.length === 0 || repos.some((r) => r.forge !== "github" || r.pub !== 1)) {
+      return undefined;
+    }
+    return {
+      orgId: row.orgId,
+      orgSlug: row.orgSlug,
+      projectId: row.projectId,
+      slug: row.slug,
+      repos: repos.map((r) => ({
+        fullName: `${r.owner}/${r.repo}`.toLowerCase(),
+        installationId: r.installationId,
+        forgeRepoId: r.forgeRepoId,
+      })),
+    };
+  });
+}
