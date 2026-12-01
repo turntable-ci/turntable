@@ -140,4 +140,66 @@ describe("concurrency_queue_max (#730)", () => {
     const claim = await claimNextAttempt(db, opts);
     expect(claim?.job.runId).toBe(other!.run.id);
   });
+
+  test("claimNext's work does not grow with blocked runs, and the blocked say why (#989)", async () => {
+    await setMax(100);
+    const opts = {
+      owner: "w1",
+      now: Date.now(),
+      leaseMs: 60_000,
+      globalCap: 9,
+      perOrgCap: 9,
+      scanLimit: 10,
+    };
+    while (await claimNextAttempt(db, opts));
+    const first = await push(0);
+    expect((await claimNextAttempt(db, opts))?.job.runId).toBe(first);
+    await setRunStatus(db, t.scope, first, "running");
+    // 40 blocked runs of 3 jobs each: 120 queued rows, none claimable.
+    const blocked: string[] = [];
+    for (let i = 1; i <= 40; i++) {
+      const res = await createPolledRun(db, t.scope, {
+        repo: "acme/app",
+        provider: "test",
+        queueMax: 100,
+        run: {
+          workflowPath: ".github/workflows/q.yml",
+          event: "push",
+          ref: "refs/heads/main",
+          sha: String(i).padStart(40, "0"),
+          concurrencyGroup: "deploy",
+        },
+        jobs: ["a", "b", "c"].map((k) => ({ key: k, name: k, needs: [] })),
+      });
+      blocked.push(res!.run.id);
+    }
+    // Count the selects one claim issues, through a handle that counts `orm.select`.
+    let selects = 0;
+    const counting: Db = {
+      ...db,
+      transaction: (fn, o) =>
+        db.transaction(
+          (tx) =>
+            fn({
+              ...tx,
+              orm: new Proxy(tx.orm, {
+                get: (target, prop, recv) => {
+                  if (prop === "select") selects++;
+                  return Reflect.get(target, prop, recv);
+                },
+              }),
+            }),
+          o,
+        ),
+    };
+    expect(await claimNextAttempt(counting, opts)).toBeUndefined();
+    // Reading blocked rows would cost at least a run lookup each (10 rows, scan limit) plus group
+    // queries; excluded in SQL it is a handful of selects, whatever the group's length.
+    expect(selects).toBeLessThan(25);
+    // The excluded attempts are still marked as waiting for their group.
+    const { jobAttempts } = await import("../src/db/schema");
+    const rows = await db.orm.select().from(jobAttempts);
+    const reasons = rows.filter((a) => a.state === "queued").map((a) => a.waitingReason);
+    expect(reasons.filter((r) => r === "needs").length).toBeGreaterThanOrEqual(1);
+  });
 });

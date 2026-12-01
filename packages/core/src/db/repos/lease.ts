@@ -57,7 +57,7 @@ import {
   type QuotaStatus,
   type QuotaUsage,
 } from "./quotas";
-import { getProjectIngest, groupBlocked } from "./poll";
+import { getProjectIngest } from "./poll";
 import { closeWaiting, markWaiting, setWaitingReason } from "./waiting";
 import { RESERVE_MIN_CAP } from "../../settings/definitions";
 import {
@@ -280,10 +280,15 @@ export function claimNextAttempt(db: Db, o: ClaimOptions): Promise<Claim | undef
         sql`exists (select 1 from ${s.jobAttempts} as ra join ${s.jobs} as rj on rj.id = ra.job_id where rj.run_id = ${s.jobs.runId} and ra.state = 'running')`,
       ),
     );
-    // Both are left out of every query below, and of the instance and org cap marks.
+    // A queued run whose concurrency group still has an older unfinished run (#989), by the same
+    // predicate as `groupBlocked`. Excluded in SQL like the two above, so a long queued group
+    // costs the scan nothing (and `scanLimit` stays a bound on a claim's work).
+    const groupHeld = sql`(${s.runs.concurrencyGroup} is not null and ${s.runs.status} = 'queued' and exists (select 1 from ${s.runs} as gr where gr.org_id = ${s.runs.orgId} and gr.project_id = ${s.runs.projectId} and gr.concurrency_group = ${s.runs.concurrencyGroup} and (gr.repo = ${s.runs.repo} or (gr.repo is null and ${s.runs.repo} is null)) and gr.id < ${s.runs.id} and gr.status in ('queued', 'running', 'awaiting_approval')))`;
+    // All are left out of every query below, and of the instance and org cap marks.
     const notProjectFull = [
       ...(projectFull.length > 0 ? [notInArray(s.jobAttempts.projectId, projectFull)] : []),
       ...(reserveHeld.length > 0 ? [sql`not (${or(...reserveHeld)})`] : []),
+      sql`not ${groupHeld}`,
     ];
 
     // Scheduling classes: a `yield` project's work is claimed only when no `normal` work can be.
@@ -300,6 +305,7 @@ export function claimNextAttempt(db: Db, o: ClaimOptions): Promise<Claim | undef
       marks.push({ reason: "project_cap", where: [inArray(s.jobAttempts.projectId, projectFull)] });
     }
     if (reserveHeld.length > 0) marks.push({ reason: "project_cap", where: [or(...reserveHeld)] });
+    marks.push({ reason: "needs", where: [groupHeld] });
     const flushWaiting = async (): Promise<void> => {
       for (const { row, reason } of whyScanned.values()) {
         await setWaitingReason(tx, row, reason, o.now);
@@ -409,9 +415,6 @@ export function claimNextAttempt(db: Db, o: ClaimOptions): Promise<Claim | undef
       );
       const open = new Set(orgs);
       let scanned = 0;
-      // Group-blocked runs, checked once per run per scan (#989). A blocked run's rows are skipped
-      // without spending scan budget, so a long queued group cannot starve unrelated jobs.
-      const blockedRuns = new Set<string>();
 
       while (open.size > 0 && scanned < scanLimit) {
         for (const orgId of orgs) {
@@ -456,24 +459,11 @@ export function claimNextAttempt(db: Db, o: ClaimOptions): Promise<Claim | undef
           }
           cursor.set(`${orgId}|${tier}`, page.at(-1)!.attempt.id);
           for (const c of page) {
+            scanned++;
             const scope = { orgId: c.attempt.orgId, projectId: c.attempt.projectId };
             const hold = (reason: string): void => {
               if (!probe) whyScanned.set(c.attempt.id, { row: c.attempt, reason });
             };
-            // A run waiting for its concurrency group (an older run of it is still going) starts
-            // nothing yet.
-            if (blockedRuns.has(c.job.runId)) {
-              hold("needs");
-              continue;
-            }
-            scanned++;
-            const candRun = await getRun(tx, scope, c.job.runId);
-            if (candRun && (await groupBlocked(tx, candRun))) {
-              blockedRuns.add(c.job.runId);
-              scanned--; // refund: the verdict is cached, so the run's other rows cost nothing
-              hold("needs");
-              continue;
-            }
             const started = runsFull.get(orgId);
             if (started && !started.has(c.job.runId)) {
               hold("quota:runs_per_hour");
