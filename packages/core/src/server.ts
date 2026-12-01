@@ -241,7 +241,11 @@ export function startServer(options: ServeOptions) {
     trustForwardedProto:
       options.trustForwardedProto ?? options.transport?.trustForwardedProto === true,
   });
-  const publicRuns = createPublicRuns({ db: options.db });
+  const publicRuns = createPublicRuns({
+    db: options.db,
+    ...(options.githubFacts ? { facts: options.githubFacts } : {}),
+    ...(options.trustedProxies ? { trustedProxies: options.trustedProxies } : {}),
+  });
   const deployGate = createDeployGate({
     db: options.db,
     ...(options.trustedProxies ? { trustedProxies: options.trustedProxies } : {}),
@@ -286,7 +290,7 @@ export function startServer(options: ServeOptions) {
   async function route(req: Request, srv: Bun.Server<WsData>): Promise<Response | undefined> {
     const gate = await deployGate.handle(req, srv.requestIP(req)?.address);
     if (gate) return gate;
-    const pub = await publicRuns.handle(req);
+    const pub = await publicRuns.handle(req, srv.requestIP(req)?.address);
     if (pub) return pub;
     const hook = await options.webhooks?.handle(req, srv.requestIP(req)?.address);
     if (hook) return hook;

@@ -114,8 +114,6 @@ export async function syncInstallation(
   const repos = await facts.listInstallationRepos(installationId);
   const granted = new Set(repos.map((r) => r.id));
   for (const repo of repos) {
-    // Visibility as GitHub reports it now; an unknown one counts as private.
-    await setBindingRepoPublic(db, orgId, installationId, repo.id, repo.private === false);
     const found = await findGithubRepoBinding(db, {
       forgeRepoId: repo.id,
       owner: repo.owner,
@@ -242,6 +240,11 @@ export async function syncInstallation(
       input: { repo: repo.fullName, installationId, projectId: reattachId, forgeRepoId: repo.id },
     });
     result.bound.push(repo.fullName);
+  }
+  // Visibility as GitHub reports it now; an unknown one counts as private. Set after every bind,
+  // adopt and follow above, so a binding created or moved in this sync is marked too.
+  for (const repo of repos) {
+    await setBindingRepoPublic(db, orgId, installationId, repo.id, repo.private === false);
   }
   for (const b of await listInstallationBindings(db, scope, installationId)) {
     if (b.forgeRepoId !== null && !granted.has(b.forgeRepoId)) {

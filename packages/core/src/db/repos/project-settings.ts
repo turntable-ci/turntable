@@ -271,7 +271,14 @@ export function setBindingRepoPublic(
 }
 
 /** The project a public run page may show: opted in, and every bound repo public. Else undefined. */
-export type PublicProject = { orgId: string; projectId: string; orgSlug: string; slug: string };
+export type PublicProject = {
+  orgId: string;
+  projectId: string;
+  orgSlug: string;
+  slug: string;
+  /** The bindings, each public at the last sync. A run is shown only when its repo is one. */
+  repos: { fullName: string; installationId: string | null; forgeRepoId: string | null }[];
+};
 
 /**
  * Resolves `/public/<org>/<project>` to a project whose runs may be shown without sign-in. All of
@@ -299,12 +306,29 @@ export function publicRunTarget(
       .limit(1);
     if (!row || row.on !== 1) return undefined;
     const repos = await h.orm
-      .select({ forge: s.projectRepos.forge, pub: s.projectRepos.repoPublic })
+      .select({
+        forge: s.projectRepos.forge,
+        pub: s.projectRepos.repoPublic,
+        owner: s.projectRepos.owner,
+        repo: s.projectRepos.repo,
+        installationId: s.projectRepos.installationId,
+        forgeRepoId: s.projectRepos.forgeRepoId,
+      })
       .from(s.projectRepos)
       .where(and(eq(s.projectRepos.orgId, row.orgId), eq(s.projectRepos.projectId, row.projectId)));
     if (repos.length === 0 || repos.some((r) => r.forge !== "github" || r.pub !== 1)) {
       return undefined;
     }
-    return { orgId: row.orgId, orgSlug: row.orgSlug, projectId: row.projectId, slug: row.slug };
+    return {
+      orgId: row.orgId,
+      orgSlug: row.orgSlug,
+      projectId: row.projectId,
+      slug: row.slug,
+      repos: repos.map((r) => ({
+        fullName: `${r.owner}/${r.repo}`.toLowerCase(),
+        installationId: r.installationId,
+        forgeRepoId: r.forgeRepoId,
+      })),
+    };
   });
 }

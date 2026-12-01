@@ -142,6 +142,28 @@ describe("persistence, dedupe and routing", () => {
     expect(h.f.calls.getInstallation).toBe(calls);
   });
 
+  test("a repository visibility flip or delete re-syncs the installation (#736)", async () => {
+    const h = await harness();
+    await h.post(installed);
+    await h.handler.drain();
+    for (const action of ["privatized", "publicized", "deleted"]) {
+      const before = h.f.calls.listRepos;
+      const guid = `repo-${action}-0001`;
+      const res = await h.post(
+        JSON.stringify({
+          action,
+          installation: { id: 100 },
+          repository: { full_name: "acme/api" },
+        }),
+        { event: "repository", guid },
+      );
+      expect(res?.status).toBe(202);
+      await h.handler.drain();
+      expect(await getDelivery(h.db, guid)).toMatchObject({ status: "processed" });
+      expect(h.f.calls.listRepos).toBe(before + 1);
+    }
+  });
+
   test("unknown events are stored as ignored and acknowledged", async () => {
     const h = await harness();
     const res = await h.post(JSON.stringify({ zen: "hi" }), { event: "ping", guid: "ping-0001" });

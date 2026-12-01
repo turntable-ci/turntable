@@ -31,6 +31,11 @@ export interface GithubFacts {
   getInstallation(installationId: string): Promise<GithubInstallationFacts | undefined>;
   /** Every repo the installation can access, paged to the end. */
   listInstallationRepos(installationId: string): Promise<GithubRepoFacts[]>;
+  /**
+   * Whether GitHub says the repo is public right now. Throws when it cannot be asked. Absent on a
+   * fake: the public run page then treats visibility as unknown and shows nothing (#736).
+   */
+  isRepoPublic?(installationId: string, forgeRepoId: string): Promise<boolean>;
 }
 
 export function githubFacts(auth: AppAuth, fetchImpl: SafeFetch = safeFetch): GithubFacts {
@@ -72,6 +77,17 @@ export function githubFacts(auth: AppAuth, fetchImpl: SafeFetch = safeFetch): Gi
         suspended: j.suspended_at !== null,
         permissions: sanitizePermissions(j.permissions),
       };
+    },
+    async isRepoPublic(installationId, forgeRepoId) {
+      if (!/^\d{1,20}$/.test(forgeRepoId)) return false;
+      const { token } = await auth.mint(installationId, { permissions: { metadata: "read" } });
+      const res = await fetchImpl(`${auth.apiBase}/repositories/${forgeRepoId}`, {
+        headers: headers(token),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!res.ok) throw new Error(`GET repository failed: HTTP ${res.status}`);
+      const j = (await res.json()) as { private?: boolean; visibility?: string };
+      return j.private === false && (j.visibility === undefined || j.visibility === "public");
     },
     async listInstallationRepos(installationId) {
       // Read-only token, scoped to metadata: enough to list repositories.

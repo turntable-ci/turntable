@@ -232,10 +232,16 @@ export function createWebhookHandler(o: WebhookOptions): WebhookHandler {
         return json(400, { error: "body is not JSON" });
       }
       const action = typeof payload.action === "string" ? payload.action : undefined;
-      // A rename or transfer re-syncs the installation, so its binding follows the repo by id.
+      // A rename or transfer re-syncs the installation, so its binding follows the repo by id. A
+      // visibility flip or a delete re-syncs it too (#736), so the public run page tracks it.
       const handled =
         HANDLED.has(event) ||
-        (event === "repository" && (action === "renamed" || action === "transferred"));
+        (event === "repository" &&
+          (action === "renamed" ||
+            action === "transferred" ||
+            action === "privatized" ||
+            action === "publicized" ||
+            action === "deleted"));
       const instId = payload.installation?.id;
 
       const stored = await recordDelivery(o.db, {
