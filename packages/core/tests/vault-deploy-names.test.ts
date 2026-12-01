@@ -6,6 +6,7 @@ import { SecretVault } from "../src/secrets/vault";
 import { applyDeployPolicy, isDeployShaped } from "../src/secrets/deploy-names";
 import { settingsRegistry } from "../src/settings/definitions";
 import { mintToken, seedWorld, type Tenant } from "./ops-helpers";
+import { within } from "../../../scripts/perf-bound";
 
 let db: Db;
 let a: Tenant;
@@ -104,7 +105,7 @@ test("the glob matcher is linear: a many-star pattern on a long name returns at 
   const pattern = "*_".repeat(16) + "Z";
   const t = performance.now();
   expect(isDeployShaped([pattern], "A" + "_".repeat(60))).toBe(false);
-  expect(performance.now() - t).toBeLessThan(200);
+  within(performance.now() - t, 200);
   expect(isDeployShaped(["*_*_Z"], "a_b_c_z")).toBe(true);
   expect(isDeployShaped(["A*A"], "A")).toBe(false);
   expect(isDeployShaped(["*DEPLOY*"], "my_deploy_key")).toBe(true);

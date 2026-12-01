@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { SandboxSpec } from "@turntable/provider-sdk";
 import { DaytonaProvider, type DaytonaProviderOptions } from "../src/index";
 import { MOCK_KEY, startMock } from "../src/testing/mock-daytona";
+import { within } from "../../../scripts/perf-bound";
 
 let mock: ReturnType<typeof startMock>;
 beforeEach(() => {
@@ -59,7 +60,7 @@ describe("create concurrency", () => {
     await Promise.all(Array.from({ length: 8 }, (_, i) => p.create(spec(`j${i}`))));
     const took = Date.now() - t0;
     expect(slow.peak()).toBe(8);
-    expect(took).toBeLessThan(150 * 4);
+    within(took, 150 * 4);
   });
 
   test("a burst reserves together at a real poll interval, not one per poll", async () => {
@@ -73,7 +74,7 @@ describe("create concurrency", () => {
     const t0 = Date.now();
     await Promise.all(Array.from({ length: 8 }, (_, i) => p.create(spec(`j${i}`))));
     expect(slow.peak()).toBe(8);
-    expect(Date.now() - t0).toBeLessThan(900);
+    within(Date.now() - t0, 900);
   });
 
   test("createConcurrency bounds the creates in flight", async () => {
@@ -270,7 +271,7 @@ describe("create concurrency", () => {
     const p = make({
       ownerCiPreflight: { cpuLimit: 4 },
       createConcurrency: 2,
-      capacityWaitMs: 600,
+      capacityWaitMs: 600_000,
     });
     const blocked = Array.from({ length: 4 }, (_, i) =>
       p.create(spec(`big${i}`, 2)).then(
@@ -279,11 +280,14 @@ describe("create concurrency", () => {
       ),
     );
     await Bun.sleep(50);
-    const t0 = Date.now();
-    const small = await p.create(spec("small", 1));
-    expect(small.id).toBeTruthy();
-    expect(Date.now() - t0).toBeLessThan(400);
-    expect(await Promise.all(blocked)).toEqual(["failed", "failed", "failed", "failed"]);
+    // No timing: the blocked creates wait far past the test timeout, so the small one finishing
+    // first (and the race resolving to it) shows they hold no slot while they wait.
+    const winner = await Promise.race([
+      p.create(spec("small", 1)).then((sb) => ({ small: sb })),
+      ...blocked.map((b) => b.then((r) => ({ blocked: r }))),
+    ]);
+    expect(winner).toHaveProperty("small");
+    expect((winner as { small: { id: string } }).small.id).toBeTruthy();
   });
 
   test("a reservation outlives the create until the usage shows the sandbox (or two polls)", async () => {

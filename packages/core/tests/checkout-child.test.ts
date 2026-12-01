@@ -16,6 +16,7 @@ import {
   Semaphore,
 } from "../src/run/checkout-child";
 import { DEFAULT_FETCH_LIMITS } from "../src/run/git-fetch";
+import { within } from "../../../scripts/perf-bound";
 
 const tmp = mkdtempSync(join(tmpdir(), "ls-cochild-"));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
@@ -111,7 +112,7 @@ process.exit(1);`,
     await expect(
       runCheckoutChild(req(cmd, { config: { timeoutMs: 300 }, pollMs: 50 })),
     ).rejects.toThrow(/took too long/);
-    expect(Date.now() - t0).toBeLessThan(5000);
+    within(Date.now() - t0, 5000);
   });
 
   test("cancelling the attempt kills the child, and an already cancelled one never starts", async () => {
@@ -121,7 +122,7 @@ process.exit(1);`,
     const p = runCheckoutChild(req(cmd, { signal: ac.signal, pollMs: 50 }));
     setTimeout(() => ac.abort(), 150);
     await expect(p).rejects.toThrow(/cancelled/);
-    expect(Date.now() - t0).toBeLessThan(5000);
+    within(Date.now() - t0, 5000);
     const done = new AbortController();
     done.abort();
     await expect(runCheckoutChild(req(cmd, { signal: done.signal }))).rejects.toThrow(/cancelled/);
@@ -144,7 +145,7 @@ process.exit(1);`,
       ),
     ).rejects.toThrow(/memory limit of 100 MiB/);
     expect(seen.length).toBeGreaterThan(0);
-    expect(Date.now() - t0).toBeLessThan(5000);
+    within(Date.now() - t0, 5000);
     // a ceiling of 0 turns the check off: the reader is never asked
     const asked: number[] = [];
     const ok = stub("ok2", `console.log("ok ${SHA} files=1 tarball=1");`);
@@ -240,7 +241,7 @@ describe("the memory reading is missing or the child is gone", () => {
           req(hog, { config: { memoryMb: 200 }, pollMs: 50, log: (m) => logs.push(m) }),
         ),
       ).rejects.toThrow(/memory limit of 200 MiB/);
-      expect(Date.now() - t0).toBeLessThan(20_000);
+      within(Date.now() - t0, 20_000);
       expect(logs).toEqual([]);
     },
   );

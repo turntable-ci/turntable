@@ -11,6 +11,7 @@ import { applyMigrations } from "../src/db/migrate";
 import { migrations } from "../src/db/migrations.generated";
 import { migrations as pgMigrations } from "../src/db/migrations.pg.generated";
 import { applyPgMigrations } from "../src/db/pg";
+import { within } from "../../../scripts/perf-bound";
 
 const TAG = "_approval_policy_settings";
 const at = migrations.findIndex((m) => m.tag.endsWith(TAG));
@@ -143,7 +144,7 @@ test("sqlite: 12,000 events of about 400 bytes migrate in well under 5 s", () =>
   const ms = performance.now() - start;
   console.log(`events-check-drop: 12000 rows migrated in ${ms.toFixed(1)} ms`);
   expect(db.query("SELECT count(*) AS n FROM events").get()).toEqual({ n: 12000 });
-  expect(ms).toBeLessThan(5000);
+  within(ms, 5000);
 });
 
 test("postgres: rows, id sequence and indexes survive; the CHECK is gone", async () => {

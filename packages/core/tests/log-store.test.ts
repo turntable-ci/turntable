@@ -32,6 +32,7 @@ import { logStoreConfigFromEnv } from "../src/logstore/config";
 import type { LogKey, LogStore } from "../src/logstore/types";
 import { fakeClickHouse } from "./clickhouse-fake";
 import { seedTenant, type Tenant } from "./ops-helpers";
+import { within } from "../../../scripts/perf-bound";
 
 afterEach(() => setLogStore(undefined));
 
@@ -349,7 +350,7 @@ describe("store outage", () => {
         if (i % 100 === 0) await Bun.sleep(1);
       }
     });
-    expect(lag).toBeLessThan(150);
+    within(lag, 150);
     expect(drops.length).toBeGreaterThan(0);
     expect(store.queued.bytes).toBeLessThanOrEqual(256 * 1024);
     expect(store.dropped).toBe(drops.length);
@@ -493,12 +494,15 @@ describe("log_store_migrate", () => {
 });
 
 describe("review fixes (#719)", () => {
-  function hungWorld() {
+  // A hung store answers only at its request deadline. The "does not wait" tests pass a deadline far
+  // past the test timeout, so a call that waited on the store would hit the test timeout and fail:
+  // the property is asserted without a wall-clock bound.
+  function hungWorld(requestTimeoutMs = 400) {
     const fake = fakeClickHouse();
     const store = new ClickHouseLogStore({
       url: "http://ch.test",
       fetch: fake.fetch,
-      requestTimeoutMs: 400,
+      requestTimeoutMs,
       flushIntervalMs: 1,
     });
     return { fake, store };
@@ -507,7 +511,7 @@ describe("review fixes (#719)", () => {
   test("log reads wait on the store outside the database gate", async () => {
     const db = openDatabase(":memory:");
     const t = await seedTenant(db, "org-a");
-    const { fake, store } = hungWorld();
+    const { fake, store } = hungWorld(120_000);
     setLogStore(store);
     fake.hang = true;
     const reads = [
@@ -520,28 +524,28 @@ describe("review fixes (#719)", () => {
     await db.transaction(async (tx) => {
       await listCuts(tx, t.scope, t.attemptId);
     });
-    expect(performance.now() - t0).toBeLessThan(150);
-    await Promise.all(reads);
+    within(performance.now() - t0, 150);
+    // The reads are still hung on the store; they are not awaited.
+    void reads;
   });
 
   test("quota usage in the claim path does not wait on the store and fails open", async () => {
     const db = openDatabase(":memory:");
     const t = await seedTenant(db, "org-quota");
-    const { fake, store } = hungWorld();
+    const { fake, store } = hungWorld(120_000);
     setLogStore(store);
     fake.hang = true;
     const t0 = performance.now();
     const u = await quotaUsage(db, t.orgId, Date.now(), { maxLogBytes: 1000 }, { noWait: true });
-    expect(performance.now() - t0).toBeLessThan(150);
+    within(performance.now() - t0, 150);
     expect(u.logBytes).toBe(0);
-    await Bun.sleep(450);
   });
 
   test("claims proceed while the store is down, with a log-bytes limit set", async () => {
     const db = openDatabase(":memory:");
     const t = await seedTenant(db, "org-claim");
     await setOrgQuotas(db, t.orgId, { maxLogBytes: 1000 }, "test", Date.now());
-    const { fake, store } = hungWorld();
+    const { fake, store } = hungWorld(120_000);
     setLogStore(store);
     fake.hang = true;
     const run = await createRun(db, t.scope, {
@@ -562,8 +566,7 @@ describe("review fixes (#719)", () => {
         perOrgCap: 100,
       });
     }
-    expect(performance.now() - t0).toBeLessThan(150);
-    await Bun.sleep(450);
+    within(performance.now() - t0, 150);
   });
 
   test("deleting a project removes its logs from the external store", async () => {
@@ -584,7 +587,7 @@ describe("review fixes (#719)", () => {
   test("deleting a project inside an op transaction does not hold the write lock on the store", async () => {
     const db = openDatabase(":memory:");
     const t = await seedTenant(db, "org-lock");
-    const { fake, store } = hungWorld();
+    const { fake, store } = hungWorld(120_000);
     setLogStore(store);
     await appendLog(db, t.scope, t.attemptId, 0, enc("x\n"));
     await store.flush();
@@ -593,8 +596,7 @@ describe("review fixes (#719)", () => {
     await db.transaction(async (tx) => {
       expect(await deleteProjectCascade(tx, { orgId: t.orgId }, t.projectId)).toBe(true);
     });
-    expect(performance.now() - t0).toBeLessThan(150);
-    await Bun.sleep(450);
+    within(performance.now() - t0, 150);
   });
 
   test("an infra retry does not hold the write lock on the store and is not lost", async () => {
@@ -629,7 +631,7 @@ describe("review fixes (#719)", () => {
     }).catch(() => "threw");
     // The store call is made before the transaction and times out (400 ms) outside the lock.
     expect(retried).toBe(true);
-    expect(performance.now() - t0).toBeLessThan(2000);
+    within(performance.now() - t0, 2000);
     await Bun.sleep(450);
   });
 

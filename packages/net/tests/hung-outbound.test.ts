@@ -8,6 +8,7 @@ import {
   createHttpClient,
   outboundWatchdog,
 } from "../src/index";
+import { within } from "../../../scripts/perf-bound";
 
 const sockets: net.Socket[] = [];
 const servers: net.Server[] = [];
@@ -47,7 +48,7 @@ describe("hung outbound calls", () => {
     expect(snap.oldest?.ageMs ?? 0).toBeGreaterThanOrEqual(90);
     const err = await settled;
     expect(err).toBeInstanceOf(RequestTimeoutError);
-    expect(Date.now() - t0).toBeLessThan(2000);
+    within(Date.now() - t0, 2000);
     const after = outboundWatchdog.snapshot();
     expect(after.inFlight).toBe(0);
     expect(after.timeouts["127.0.0.1"]).toBe(1);
@@ -62,7 +63,7 @@ describe("hung outbound calls", () => {
     const t0 = Date.now();
     const err = await c.fetch("https://hung.example.test/x").catch((e: unknown) => e);
     expect(err).toBeInstanceOf(RequestTimeoutError);
-    expect(Date.now() - t0).toBeLessThan(1500);
+    within(Date.now() - t0, 1500);
     expect(outboundWatchdog.snapshot().inFlight).toBe(0);
   });
 

@@ -11,6 +11,7 @@ import {
   type PlannedJob,
 } from "../src";
 import { splitJob } from "../src/split";
+import { within } from "../../../scripts/perf-bound";
 
 const push = { name: "push", ref: "refs/heads/main" };
 
@@ -333,7 +334,7 @@ describe("expanding a dynamic matrix", () => {
         needs(JSON.stringify({ a: axis(40), b: axis(40) })),
       ),
     ).toMatchObject({ kind: "error" });
-    expect(performance.now() - t0).toBeLessThan(1000);
+    within(performance.now() - t0, 1000);
   });
 
   test("a wide include or exclude entry is refused before it is merged into every combination", () => {
@@ -349,7 +350,7 @@ describe("expanding a dynamic matrix", () => {
       expect(out).toMatchObject({ kind: "error" });
       expect((out as { message: string }).message).toMatch(/keys|larger/);
     }
-    expect(performance.now() - t0).toBeLessThan(1000);
+    within(performance.now() - t0, 1000);
   });
 
   test("a product over 256 fails before any include is merged", () => {
@@ -398,7 +399,7 @@ describe("expanding a dynamic matrix", () => {
     const t0 = performance.now();
     const out = expandDynamicMatrix(placeholder(whole), {}, needs(JSON.stringify(m)));
     expect(out.kind).toBe("legs");
-    expect(performance.now() - t0).toBeLessThan(2000);
+    within(performance.now() - t0, 2000);
   });
 
   test("a leg key named include or exclude is refused", () => {

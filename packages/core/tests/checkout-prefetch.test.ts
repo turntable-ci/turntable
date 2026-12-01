@@ -22,6 +22,7 @@ import {
   type RepoSource,
   sharedCheckout,
 } from "../src/scheduler/act-runner";
+import { within } from "../../../scripts/perf-bound";
 
 let world: FakeWorld;
 let db: Db;
@@ -75,6 +76,8 @@ describe("prefetch", () => {
     const keep = async () => true;
     const t0 = Date.now();
     shared.prefetch(run, bound, { keep });
+    // The fetch starts at the prefetch, not at the claim: that is what saves the job the wait.
+    expect(calls.length).toBe(1);
     await Bun.sleep(150); // queue wait and sandbox creation
     const claimed = Date.now();
     const co = await shared(run, bound, { keep });
@@ -82,8 +85,8 @@ describe("prefetch", () => {
     expect(calls.length).toBe(1);
     // Without the prefetch the job would wait the whole 200 ms after its claim.
     // Generous bounds, for a loaded runner: the point is well under the 200 ms fetch.
-    expect(waited).toBeLessThan(190);
-    expect(Date.now() - t0).toBeLessThan(1000);
+    within(waited, 190);
+    within(Date.now() - t0, 1000);
     co.dispose?.();
     shared.close();
   });

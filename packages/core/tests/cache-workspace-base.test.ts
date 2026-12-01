@@ -8,6 +8,7 @@ import { FsCacheStore } from "../src/cache/store";
 import { canonicalizeArchive } from "../src/cache/canon";
 import { ArchiveError, DEFAULT_BASE, DEFAULT_RULES, walkArchive } from "../src/cache/tar";
 import { createOrg, createProject, openDatabase } from "../src/db";
+import { within } from "../../../scripts/perf-bound";
 
 // actions/cache runs `tar -cf <archive> -P -C <GITHUB_WORKSPACE> --files-from manifest` with paths
 // made relative to the workspace, so ~/.cache/x becomes ../../../../.cache/x under act's host
@@ -214,7 +215,7 @@ describe("resolution stays fail-closed", () => {
     });
     const t0 = performance.now();
     await walkArchive(f, rules);
-    expect(performance.now() - t0).toBeLessThan(2000);
+    within(performance.now() - t0, 2000);
   });
 
   test("an entry that climbs into act's job directory is refused, not restored elsewhere (#860)", async () => {

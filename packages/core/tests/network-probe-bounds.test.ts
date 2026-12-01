@@ -2,6 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { checkEgress } from "../src/doctor/checks";
 import { NetworkHealth, egressProbe, networkProbeConfig } from "../src/network";
+import { within } from "../../../scripts/perf-bound";
 
 const never = () => new Promise<never>(() => {});
 
@@ -85,7 +86,7 @@ describe("max degraded duration", () => {
     const w = net.waitHealthy(60_000);
     clock.t = 100;
     await w;
-    expect(Date.now() - start).toBeLessThan(5_000);
+    within(Date.now() - start, 5_000);
   });
 });
 

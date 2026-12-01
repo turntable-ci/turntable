@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { RequestReader } from "../src/http";
+import { within } from "../../../scripts/perf-bound";
 
 const head = (extra = "") => `POST /v1/a HTTP/1.1\r\nHost: h.example.test\r\n${extra}\r\n`;
 const read = (text: string, limits?: { headerBytes: number; bodyBytes: number }) => {
@@ -68,11 +69,11 @@ describe("header parsing is linear", () => {
       const value = ws.repeat(3000);
       const { ms, res } = timed(`${head(`x-a:${value}b${value}\r\n`)}`);
       expect(res.kind).toBe("request" in res ? "request" : res.kind);
-      expect(ms).toBeLessThan(100);
+      within(ms, 100);
     }
     // And one that does not end in a value at all.
     const { ms } = timed(head(`x-a:${" ".repeat(8000)}\r\n`));
-    expect(ms).toBeLessThan(100);
+    within(ms, 100);
   });
 
   test("a header line over the cap is refused, quickly, however it is built", () => {
@@ -87,7 +88,7 @@ describe("header parsing is linear", () => {
       expect(["header_line_too_long", "headers_too_large"]).toContain(
         res.kind === "error" ? res.reason : "",
       );
-      expect(ms).toBeLessThan(100);
+      within(ms, 100);
     }
   });
 
@@ -119,7 +120,7 @@ describe("chunked bodies are parsed once", () => {
       r.feed(bytes.subarray(i, i + 3));
       last = r.next();
     }
-    expect(performance.now() - t0).toBeLessThan(500);
+    within(performance.now() - t0, 500);
     expect(last.kind).toBe("request");
     if (last.kind === "request") expect(last.request.body.toString()).toBe("x".repeat(4000));
   });
@@ -128,7 +129,7 @@ describe("chunked bodies are parsed once", () => {
     const body = `${"1\r\nx\r\n".repeat(5000)}0\r\n\r\n`;
     const t0 = performance.now();
     expect(read(chunked + body)).toEqual({ kind: "error", reason: "chunk_limit" });
-    expect(performance.now() - t0).toBeLessThan(200);
+    within(performance.now() - t0, 200);
   });
 
   test("one byte at a time yields the same request as one read", () => {

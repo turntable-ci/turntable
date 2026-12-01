@@ -20,6 +20,7 @@ import {
   STEP_ENV,
   STEP_SHIM,
 } from "../src/step-env";
+import { within } from "../../../scripts/perf-bound";
 
 /**
  * The real tool, never an interpreter shim of a Turntable job these tests may themselves run in
@@ -202,7 +203,7 @@ echo "step-err" >&2
     const r = await viaShim([]);
     expect(r.out).toContain("started");
     expect(r.code).toBe(0);
-    expect(Date.now() - t0).toBeLessThan(10_000);
+    within(Date.now() - t0, 10_000);
   }, 20_000);
 
   test("without a usable temp directory it still runs the step", async () => {
@@ -313,7 +314,7 @@ describe("the watchdog (act's step-timeout kill hits only the shim)", () => {
     const t0 = Date.now();
     p.kill("SIGTERM");
     await p.exited;
-    expect(Date.now() - t0).toBeLessThan(8000);
+    within(Date.now() - t0, 8000);
     const gone = await waitUntil(async () => (await running("sleep 31340")).length === 0, 8000);
     if (!gone) await Bun.spawn(["pkill", "-f", "sleep 31340"]).exited;
     expect(gone).toBe(true);

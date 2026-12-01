@@ -4,6 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createCachedResolver, createHttpClient } from "../src/index";
+import { within } from "../../../scripts/perf-bound";
 
 const ROOT = join(import.meta.dir, "../../..");
 /** The event-loop lag the outbound watchdog (#693) treats as a stall. */
@@ -177,7 +178,7 @@ describe("event loop under slow DNS", () => {
     const out = await Promise.all(calls);
     clearInterval(tick);
     expect(out.every((x) => x !== "ok")).toBe(true);
-    expect(maxLag).toBeLessThan(LAG_LIMIT_MS);
+    within(maxLag, LAG_LIMIT_MS);
   });
 
   test("real c-ares against a blackholed server does not lag the loop", async () => {
@@ -193,7 +194,7 @@ describe("event loop under slow DNS", () => {
     }, 10);
     await res.resolve4("example.com").catch(() => {});
     clearInterval(tick);
-    expect(maxLag).toBeLessThan(LAG_LIMIT_MS);
+    within(maxLag, LAG_LIMIT_MS);
   });
 });
 

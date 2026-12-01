@@ -14,6 +14,7 @@ import {
   tarDirectory,
   type RunEvent,
 } from "../src/index";
+import { within } from "../../../scripts/perf-bound";
 
 // CI only (TT_ACT_E2E=1): needs a Docker daemon, network for the pinned act download, and an
 // image with bash, git and node (host mode runs steps on the sandbox itself). The pinned image
@@ -198,7 +199,7 @@ describe.skipIf(!enabled)("act runner end to end (docker provider)", () => {
     expect(log).toContain("hang-started");
     expect(log).not.toContain("hang-not-reached");
     // One minute of timeout plus setup and the cleanup step, nowhere near the 600 s sleep.
-    expect(took).toBeLessThan(200_000);
+    within(took, 200_000);
     const ends = act.flatMap((e) => (e.type === "step-end" ? [`${e.name}:${e.result}`] : []));
     expect(ends).toContain("Hang past the step timeout:failure");
     // The `if: always()` step ran and found no `sleep 600` left in the sandbox.

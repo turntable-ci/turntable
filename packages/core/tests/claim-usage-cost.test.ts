@@ -20,6 +20,7 @@ import {
 import * as s from "../src/db/schema";
 import { seedWorld, type Tenant } from "./ops-helpers";
 import { onPostgres } from "./pg-mode";
+import { within } from "../../../scripts/perf-bound";
 
 const MIN = 60_000;
 const H = 60 * MIN;
@@ -134,7 +135,7 @@ describe("sandbox-span query at hosted size", () => {
       `bench: sandboxSeconds over ${TOTAL} attempts took ${ms.toFixed(1)} ms (best of 5)`,
     );
     // PGlite is single-threaded WASM, not the hosted engine: it gets a wider bound.
-    expect(ms).toBeLessThan(process.env.TURNTABLE_TEST_DB === "pglite" ? 150 : 50);
+    within(ms, process.env.TURNTABLE_TEST_DB === "pglite" ? 150 : 50);
     // The SQL sum is the JS span arithmetic (usage.ts), not a second definition.
     const spans = await sandboxSpans(db, { orgId: a.orgId }, W);
     expect(out.seconds).toBe(Math.round(spanMs(spans, W.from, W.to)) / 1000);

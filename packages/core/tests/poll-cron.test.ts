@@ -2,6 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { cronMatches, latestTick, nextTick, parseCron } from "../src/poll/cron";
 import { dueSchedule, workflowCrons } from "../src/poll/schedule";
+import { within } from "../../../scripts/perf-bound";
 
 const at = (iso: string): number => Date.parse(iso);
 
@@ -61,7 +62,7 @@ describe("next and latest tick", () => {
       expect(latestTick(parseCron("0 0 29 2 *"), now, 0)).toBeUndefined();
       expect(latestTick(parseCron("0 0 1 1 *"), now, 0)).toBeUndefined();
     }
-    expect((performance.now() - t0) / 200).toBeLessThan(5);
+    within((performance.now() - t0) / 200, 5);
     // Inside the 7 day look-back they are found.
     expect(latestTick(parseCron("0 0 29 2 *"), at("2028-03-03T00:00:00Z"), 0)).toBe(
       at("2028-02-29T00:00:00Z"),

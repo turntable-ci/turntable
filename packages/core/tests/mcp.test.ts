@@ -13,6 +13,7 @@ import { compileSafeRegex, SafeRegexError } from "../src/ops/safe-regex";
 import { startServer } from "../src/server";
 import { VERSION } from "../src/version";
 import { addLog, mintToken, seedWorld, type Tenant } from "./ops-helpers";
+import { within } from "../../../scripts/perf-bound";
 
 let db: Db;
 let a: Tenant;
@@ -383,7 +384,7 @@ describe("job_log grep", () => {
       regex: true,
     });
     expect(r.isError).toBe(false);
-    expect(Date.now() - started).toBeLessThan(2000);
+    within(Date.now() - started, 2000);
     await client.close();
   });
 });
@@ -408,7 +409,7 @@ describe("safe regex", () => {
     const t = Date.now();
     expect(compileSafeRegex("(a+)+$")(`${"a".repeat(20_000)}!`)).toBe(false);
     expect(compileSafeRegex("(.*)*(.*)*(.*)*x")("y".repeat(5000))).toBe(false);
-    expect(Date.now() - t).toBeLessThan(3000);
+    within(Date.now() - t, 3000);
     for (const p of [
       "(?=a)",
       "(?<n>a)",

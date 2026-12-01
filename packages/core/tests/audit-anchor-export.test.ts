@@ -39,6 +39,7 @@ import { SecretStore } from "../src/secrets/store";
 import { settingsRegistry } from "../src/settings/definitions";
 import { createSettingsRuntime, resolveSetting } from "../src/settings/resolve";
 import { seedWorld, type Tenant } from "./ops-helpers";
+import { within } from "../../../scripts/perf-bound";
 
 let db: Db;
 let a: Tenant;
@@ -319,7 +320,7 @@ describe("anchor export", () => {
       onCheckpoint: (orgId, cp) => ex.onCheckpoint(orgId, cp),
     });
     expect(n).toBe(1);
-    expect(Date.now() - t0).toBeLessThan(2_000);
+    within(Date.now() - t0, 2_000);
     // The next checkpoint also completes while the first send is still hanging.
     await add(a, 7);
     expect(

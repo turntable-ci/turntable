@@ -42,6 +42,7 @@ import { parseSandboxSizes, setOperatorSizes } from "../src/scheduler/sandbox-si
 import { ambientSettings } from "../src/settings/ambient";
 import type { Credential } from "../src/ops";
 import { makeGithub, SHA } from "./github-stub";
+import { within } from "../../../scripts/perf-bound";
 
 // Several tests here take 2-3 s alone and over 6 s under CPU load: well past bun's 5 s default.
 setDefaultTimeout(30_000);
@@ -1218,7 +1219,7 @@ describe("manual cancel stops the worker at once", () => {
     });
     expect(res.ok).toBe(true);
     await sched.idle(); // the runner returned: it was aborted, not left to finish
-    expect(Date.now() - t0).toBeLessThan(1500); // the job itself would have run for 3 s
+    within(Date.now() - t0, 1500); // the job itself would have run for 3 s
     expect(await provider.list({})).toEqual([]); // the sandbox is gone
     expect((await listAttempts(db, scope, job!.id))[0]).toMatchObject({
       state: "cancelled",

@@ -789,6 +789,7 @@ describe("object ids", () => {
 import { createHash } from "node:crypto";
 import { deflateSync } from "node:zlib";
 import { readPack } from "../src/run/git-fetch";
+import { within } from "../../../scripts/perf-bound";
 
 const sizeAndType = (type: number, size: number): number[] => {
   const out: number[] = [];
@@ -866,7 +867,7 @@ describe("a hostile pack is bounded before it is acted on", () => {
     expect(() => readPack(packOf([blob(bomb, 10)]), small)).toThrow(GitFetchError);
     const t0 = Date.now();
     expect(() => readPack(packOf([blob(new Uint8Array(10), 2 ** 40)]), small)).toThrow(/too large/);
-    expect(Date.now() - t0).toBeLessThan(1000);
+    within(Date.now() - t0, 1000);
     // honestly declared but over the per-object cap
     expect(() => readPack(packOf([blob(bomb)]), { ...small, maxObjectBytes: 1_000_000 })).toThrow(
       /too large/,
@@ -907,7 +908,7 @@ describe("a hostile pack is bounded before it is acted on", () => {
     expect(() => readPack(packOf([blob(base), ofsDelta(dist, d)]), small)).toThrow(
       /too large|more than the pack may unpack to/,
     );
-    expect(Date.now() - t0).toBeLessThan(1000);
+    within(Date.now() - t0, 1000);
   });
 
   const blobHeaderLen = (b: Uint8Array): number => sizeAndType(3, b.length).length;
@@ -921,7 +922,7 @@ describe("a hostile pack is bounded before it is acted on", () => {
     expect(() => readPack(packOf([blob(base), ofsDelta(dist, d)]), small)).toThrow(
       /more than the pack may unpack to|too large/,
     );
-    expect(Date.now() - t0).toBeLessThan(500);
+    within(Date.now() - t0, 500);
     expect(process.memoryUsage().arrayBuffers - before).toBeLessThan(50 * 1024 * 1024);
     // what is LEFT of the budget bounds it too, not only the per-object cap: 100 bytes of room, a 1 KB result
     const r = new Uint8Array([...varint(10), ...varint(1000), 0x90, 10]);
@@ -959,7 +960,7 @@ describe("a hostile pack is bounded before it is acted on", () => {
     expect(() => readPack(packOf(items), { ...small, maxInflatedBytes: 1024 * 1024 })).toThrow(
       /more than the pack may unpack to|too large/,
     );
-    expect(Date.now() - t0).toBeLessThan(1000);
+    within(Date.now() - t0, 1000);
     // and with the default budget the chain still stops: 2^30 bytes of base-times-doubling is over it
     expect(() => readPack(packOf(items), small)).toThrow(GitFetchError);
   });
@@ -1036,7 +1037,7 @@ describe("a hostile pack is bounded before it is acted on", () => {
     );
     const t0 = Date.now();
     expect(() => readPack(lying, small)).toThrow(/too many objects/);
-    expect(Date.now() - t0).toBeLessThan(500);
+    within(Date.now() - t0, 500);
     // three declared, one present
     expect(() => readPack(packOf([blob(new Uint8Array(5).fill(1))], 3), small)).toThrow(
       GitFetchError,
