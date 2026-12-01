@@ -9,7 +9,7 @@ const root = join(import.meta.dir, "..");
 
 /** An `expect(<timing>).toBeLessThan(...)` line: a clock read or a conventionally named duration. */
 export const WALLCLOCK =
-  /expect\((?=[^;]*(?:performance\.now\(\)|Date\.now\(\)\s*-|\b(?:took|ms|lag|maxLag|maxGap|worst|waited|elapsed|maxMs|[\w.]*\.ms)\b))[^;]*\)\s*\.toBeLessThan(?:OrEqual)?\(/;
+  /expect\((?=[^;]*(?:performance\.now\(\)|Date\.now\(\)\s*-|\b(?:took|ms|lag|maxLag|maxGap|worst|waited|elapsed\w*|dur\w*|maxMs|t\d\s*-\s*t\d|[\w.]*\.ms)\b))[^;]*\)\s*\.toBeLessThan(?:OrEqual)?\(/;
 
 function testFiles(): string[] {
   const out: string[] = [];
@@ -20,7 +20,7 @@ function testFiles(): string[] {
       for (const e of readdirSync(d, { withFileTypes: true })) {
         if (e.name === "node_modules") continue;
         if (e.isDirectory()) walk(join(d, e.name));
-        else if (e.name.endsWith(".ts")) out.push(join(d, e.name));
+        else if (/\.tsx?$/.test(e.name)) out.push(join(d, e.name));
       }
     };
     walk(dir);
@@ -33,6 +33,9 @@ describe("no wall-clock assertions in the merge-queue suites", () => {
     expect(WALLCLOCK.test("expect(Date.now() - t0).toBeLessThan(1000);")).toBe(true);
     expect(WALLCLOCK.test("expect(performance.now() - t).toBeLessThan(50);")).toBe(true);
     expect(WALLCLOCK.test("expect(ms).toBeLessThan(200);")).toBe(true);
+    expect(WALLCLOCK.test("expect(\n  Date.now() - t0,\n).toBeLessThan(5);")).toBe(true);
+    expect(WALLCLOCK.test("expect(elapsedMs).toBeLessThan(5);")).toBe(true);
+    expect(WALLCLOCK.test("expect(t1 - t0).toBeLessThan(5);")).toBe(true);
     expect(WALLCLOCK.test("expect(text.length).toBeLessThan(2000);")).toBe(false);
     expect(WALLCLOCK.test("expect(returned).toBeLessThan(2 * 64 * 1024);")).toBe(false);
   });
@@ -40,12 +43,13 @@ describe("no wall-clock assertions in the merge-queue suites", () => {
   test("no packages/*/tests file asserts a duration with toBeLessThan", () => {
     const bad: string[] = [];
     for (const f of testFiles()) {
-      readFileSync(f, "utf8")
-        .split("\n")
-        .forEach((line, i) => {
-          if (WALLCLOCK.test(line))
-            bad.push(`${f.slice(root.length + 1)}:${i + 1}: ${line.trim()}`);
-        });
+      // Whole file, so an `expect(` split over several lines is caught too.
+      const text = readFileSync(f, "utf8");
+      const re = new RegExp(WALLCLOCK.source, "g");
+      for (const m of text.matchAll(re)) {
+        const line = text.slice(0, m.index).split("\n").length;
+        bad.push(`${f.slice(root.length + 1)}:${line}: ${m[0].replace(/\s+/g, " ").slice(0, 80)}`);
+      }
     }
     expect(bad).toEqual([]);
   });

@@ -76,6 +76,8 @@ describe("prefetch", () => {
     const keep = async () => true;
     const t0 = Date.now();
     shared.prefetch(run, bound, { keep });
+    // The fetch starts at the prefetch, not at the claim: that is what saves the job the wait.
+    expect(calls.length).toBe(1);
     await Bun.sleep(150); // queue wait and sandbox creation
     const claimed = Date.now();
     const co = await shared(run, bound, { keep });
