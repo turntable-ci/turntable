@@ -733,5 +733,13 @@ export const migrations: Migration[] = [
       "CREATE UNIQUE INDEX `sandbox_providers_name_unique` ON `sandbox_providers` (`name`);",
       "ALTER TABLE `job_attempts` ADD `provider_kind` text;"
     ]
+  },
+  {
+    "tag": "0070_public_runs",
+    "when": 1796108900249,
+    "statements": [
+      "ALTER TABLE `project_repos` ADD `repo_public` integer DEFAULT 0 NOT NULL;",
+      "ALTER TABLE `projects` ADD `public_runs` integer DEFAULT 0 NOT NULL;"
+    ]
   }
 ];
