@@ -22,10 +22,37 @@ describe("parallel steps are refused at plan time (#727)", () => {
     test(key, () => {
       const plan = planWorkflow(wf(step), push, { readFile });
       const a = plan.jobs.find((j) => j.id === "a");
-      expect(a?.unsupported).toContain(`uses ${key}:`);
-      expect(a?.unsupported).toContain("not supported yet");
+      expect(a?.unsupported).toContain(`uses ${key}, and`);
+      expect(a?.unsupported).toContain("parallel steps are not supported yet");
       // Other jobs in the workflow are unaffected.
       expect(plan.jobs.find((j) => j.id === "b")?.unsupported).toBeUndefined();
     });
   }
+});
+
+describe("background false and reason text (#727)", () => {
+  test("a literal background: false step runs as a normal step", () => {
+    const plan = planWorkflow(wf("      - run: echo x\n        background: false"), push, {
+      readFile,
+    });
+    expect(plan.jobs.find((j) => j.id === "a")?.unsupported).toBeUndefined();
+  });
+  test("a background expression is still refused", () => {
+    const plan = planWorkflow(wf("      - run: echo x\n        background: ${{ vars.BG }}"), push, {
+      readFile,
+    });
+    expect(plan.jobs.find((j) => j.id === "a")?.unsupported).toContain("uses background, and");
+  });
+  test("the reason has no stray colon", () => {
+    const plan = planWorkflow(
+      wf("      - name: bg\n        run: x\n        background: true"),
+      push,
+      {
+        readFile,
+      },
+    );
+    expect(plan.jobs.find((j) => j.id === "a")?.unsupported).toBe(
+      "step bg uses background, and parallel steps are not supported yet",
+    );
+  });
 });

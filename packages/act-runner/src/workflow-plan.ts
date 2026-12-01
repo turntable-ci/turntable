@@ -528,11 +528,13 @@ const PARALLEL_STEP_KEYS = ["background", "wait", "wait-all", "cancel", "paralle
  */
 function parallelStepsReason(job: Obj): string | undefined {
   for (const [i, s] of stepsOf(job).entries()) {
-    const key = PARALLEL_STEP_KEYS.find((k) => s[k] !== undefined);
+    const key = PARALLEL_STEP_KEYS.find(
+      (k) => s[k] !== undefined && !(k === "background" && s[k] === false),
+    );
     if (key) {
       const label =
         typeof s.name === "string" ? s.name.replaceAll(/[`\r\n]+/g, " ").slice(0, 60) : `#${i + 1}`;
-      return `step ${label} uses ${key}: (parallel steps are not supported yet)`;
+      return `step ${label} uses ${key}, and parallel steps are not supported yet`;
     }
   }
   return undefined;
