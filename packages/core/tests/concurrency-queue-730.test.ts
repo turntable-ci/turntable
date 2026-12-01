@@ -2,6 +2,7 @@
 // replacing the older one (GitHub's rule). Off (0, the default), behaviour is unchanged.
 import { beforeEach, describe, expect, test } from "bun:test";
 import {
+  claimNextAttempt,
   createPolledRun,
   type Db,
   getRun,
@@ -104,5 +105,39 @@ describe("concurrency_queue_max (#730)", () => {
     expect(await statusOf(r1)).toBe("queued");
     expect(await statusOf(r2)).toBe("cancelled");
     expect(await statusOf(r3)).toBe("queued");
+  });
+
+  test("claimNext skips a 100-run blocked group and claims an unrelated job in one call (#989)", async () => {
+    await setMax(100);
+    const opts = {
+      owner: "w1",
+      now: Date.now(),
+      leaseMs: 60_000,
+      globalCap: 9,
+      perOrgCap: 9,
+      scanLimit: 50,
+    };
+    // Start the seeded fixture jobs so only this test's runs are queued.
+    while (await claimNextAttempt(db, opts));
+    // The group's first run is claimed and running: the 100 runs queued behind it are blocked.
+    const first = await push(0);
+    expect((await claimNextAttempt(db, opts))?.job.runId).toBe(first);
+    await setRunStatus(db, t.scope, first, "running");
+    for (let i = 1; i <= 100; i++) await push(i);
+    const other = await createPolledRun(db, t.scope, {
+      repo: "acme/app",
+      provider: "test",
+      run: {
+        workflowPath: ".github/workflows/o.yml",
+        event: "push",
+        ref: "refs/heads/other",
+        sha: "f".repeat(40),
+      },
+      jobs: [{ key: "j", name: "j", needs: [] }],
+    });
+    // The scan budget (50) is below the 100 blocked runs: counting each blocked row against it
+    // would end the scan before the unrelated job, which was queued last.
+    const claim = await claimNextAttempt(db, opts);
+    expect(claim?.job.runId).toBe(other!.run.id);
   });
 });

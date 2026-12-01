@@ -409,6 +409,9 @@ export function claimNextAttempt(db: Db, o: ClaimOptions): Promise<Claim | undef
       );
       const open = new Set(orgs);
       let scanned = 0;
+      // Group-blocked runs, checked once per run per scan (#989). A blocked run's rows are skipped
+      // without spending scan budget, so a long queued group cannot starve unrelated jobs.
+      const blockedRuns = new Set<string>();
 
       while (open.size > 0 && scanned < scanLimit) {
         for (const orgId of orgs) {
@@ -453,15 +456,21 @@ export function claimNextAttempt(db: Db, o: ClaimOptions): Promise<Claim | undef
           }
           cursor.set(`${orgId}|${tier}`, page.at(-1)!.attempt.id);
           for (const c of page) {
-            scanned++;
             const scope = { orgId: c.attempt.orgId, projectId: c.attempt.projectId };
-            // A run waiting for its concurrency group (an older run of it is still going) starts
-            // nothing yet.
-            const candRun = await getRun(tx, scope, c.job.runId);
             const hold = (reason: string): void => {
               if (!probe) whyScanned.set(c.attempt.id, { row: c.attempt, reason });
             };
+            // A run waiting for its concurrency group (an older run of it is still going) starts
+            // nothing yet.
+            if (blockedRuns.has(c.job.runId)) {
+              hold("needs");
+              continue;
+            }
+            scanned++;
+            const candRun = await getRun(tx, scope, c.job.runId);
             if (candRun && (await groupBlocked(tx, candRun))) {
+              blockedRuns.add(c.job.runId);
+              scanned--; // refund: the verdict is cached, so the run's other rows cost nothing
               hold("needs");
               continue;
             }
