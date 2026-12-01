@@ -519,6 +519,7 @@ describe("the registry routes new sandboxes", () => {
         db,
         providers: (n) => (n === "default" || n === "fake" ? fake() : undefined),
         route,
+        kindOf: (n) => (n === "default" ? "daytona" : undefined),
         runner: async (ctx) => {
           seen[ctx.attempt.id] = ctx.attempt.provider;
           return { state: "success", reason: "ok" };
@@ -542,6 +543,12 @@ describe("the registry routes new sandboxes", () => {
         await db.run((h) => h.orm.select().from(s.jobAttempts).where(eq(s.jobAttempts.id, at1.id)))
       )[0]!.provider,
     ).toBe("default");
+    // The row's kind is snapshotted on the attempt when it starts (priced by it later).
+    expect(
+      (
+        await db.run((h) => h.orm.select().from(s.jobAttempts).where(eq(s.jobAttempts.id, at1.id)))
+      )[0]!.providerKind,
+    ).toBe("daytona");
     const job2 = (await createJob(db, a.scope, { runId: a.runId, jobKey: "r2", name: "r2" }))!;
     const at2 = (await createAttempt(db, a.scope, { jobId: job2.id, provider: "fake" }))!;
     const s2 = sched(async () => ({ ok: false, reason: "provider x is draining" }));

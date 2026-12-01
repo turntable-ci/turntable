@@ -735,6 +735,8 @@ export function updateAttempt(
     sandboxId?: string | null;
     /** The provider row the attempt runs on, set once at the start (#906). */
     provider?: string;
+    /** The kind of that row, snapshotted when the attempt starts (#906). */
+    providerKind?: string;
     execId?: string | null;
     exitCode?: number | null;
     errorClass?: string | null;

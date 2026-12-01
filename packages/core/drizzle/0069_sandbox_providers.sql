@@ -16,4 +16,5 @@ CREATE TABLE `sandbox_providers` (
 	CONSTRAINT "sandbox_providers_state_check" CHECK(state IN ('active', 'draining', 'disabled'))
 );
 --> statement-breakpoint
-CREATE UNIQUE INDEX `sandbox_providers_name_unique` ON `sandbox_providers` (`name`);
+CREATE UNIQUE INDEX `sandbox_providers_name_unique` ON `sandbox_providers` (`name`);--> statement-breakpoint
+ALTER TABLE `job_attempts` ADD `provider_kind` text;

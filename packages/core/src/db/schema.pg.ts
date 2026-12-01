@@ -416,6 +416,8 @@ export const jobAttempts = pgTable(
     attempt: integer("attempt").notNull(),
     state: text("state").notNull().default("queued"),
     provider: text("provider").notNull(),
+    /** The kind of the provider row when the attempt started, so past usage is priced by what it ran on (#906). Null: an attempt from before rows. */
+    providerKind: text("provider_kind"),
     sandboxId: text("sandbox_id"),
     exitCode: integer("exit_code"),
     errorClass: text("error_class"),

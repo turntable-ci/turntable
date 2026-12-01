@@ -27,8 +27,8 @@ async function providerKinds(orm: Orm): Promise<ProviderKinds> {
 /**
  * The usage row an attempt with a sandbox maps to, or null without one. Pure; `now` ends a sandbox
  * not yet destroyed. An attempt's provider is a row name (#906); `kinds` maps it to its kind, and a
- * name with no row is already a kind (an attempt from before rows). `recordedKind` is the kind the
- * attempt's existing usage row already has: it wins, so past usage is priced by the kind it ran on,
+ * name with no row is already a kind (an attempt from before rows). The kind recorded on the attempt
+ * when it started wins, then `recordedKind` (the kind its existing usage row already has), so past usage is priced by the kind it ran on,
  * never by what a row (or the default provider) is now.
  */
 export function usageRowFor(
@@ -38,7 +38,7 @@ export function usageRowFor(
   recordedKind: string | null = null,
 ): UsageValues | null {
   if (a.sandboxCreatedAt === null) return null;
-  const kind = recordedKind ?? kinds.get(a.provider) ?? a.provider;
+  const kind = a.providerKind ?? recordedKind ?? kinds.get(a.provider) ?? a.provider;
   const end = a.sandboxDestroyedAt ?? a.finishedAt ?? now;
   const wallMs = Math.max(0, Math.round(end - a.sandboxCreatedAt));
   return {

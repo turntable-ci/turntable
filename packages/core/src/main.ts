@@ -592,6 +592,7 @@ async function startBackground(
       providers,
       route: (scope) => registry.route(scope),
       rowName,
+      kindOf: (name) => registry.kindOf(name),
       // Jobs never start on a provider weaker than their trust class allows (see isolation.ts).
       runner: withIsolationPolicy(
         // Egress is none by default and refused where it cannot be enforced; each `none`

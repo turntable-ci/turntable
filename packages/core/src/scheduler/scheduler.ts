@@ -81,6 +81,8 @@ export type SchedulerOptions = {
   providers: ProviderResolver;
   /** Names the row an attempt's recorded provider belongs to (a pre-rows kind name is `default`). */
   rowName?: (name: string) => string;
+  /** The kind of a provider row, recorded on the attempt when it starts so its usage is priced by it. */
+  kindOf?: (name: string) => string | undefined;
   /**
    * Picks the provider row a NEW attempt's sandbox is created on (#906). Absent: the name the
    * attempt carries. A refusal fails the attempt closed with its reason; a resumed attempt keeps
@@ -184,6 +186,7 @@ export class Scheduler {
       | "owner"
       | "route"
       | "rowName"
+      | "kindOf"
       | "log"
       | "readiness"
       | "onlyRun"
@@ -205,6 +208,7 @@ export class Scheduler {
     onlyRun?: string | undefined;
     route?: SchedulerOptions["route"];
     rowName?: SchedulerOptions["rowName"];
+    kindOf?: SchedulerOptions["kindOf"];
     settings?: SettingsRuntime | undefined;
     log: (message: string) => void;
     readiness: Readiness;
@@ -245,6 +249,7 @@ export class Scheduler {
       providers: o.providers,
       ...(o.route ? { route: o.route } : {}),
       ...(o.rowName ? { rowName: o.rowName } : {}),
+      ...(o.kindOf ? { kindOf: o.kindOf } : {}),
       leaseMs,
       heartbeatMs: o.heartbeatMs ?? Math.max(1, Math.floor(leaseMs / 3)),
       pollMs: o.pollMs ?? 1000,
@@ -879,6 +884,12 @@ export class Scheduler {
             providerName = n;
             await updateAttempt(db, scope, attempt.id, { provider: n });
           }
+        }
+        // Snapshot the row's kind when the attempt starts; a resumed attempt keeps the one it has.
+        const kind =
+          refused || (resume && attempt.providerKind) ? undefined : this.#o.kindOf?.(providerName);
+        if (kind && kind !== attempt.providerKind) {
+          await updateAttempt(db, scope, attempt.id, { providerKind: kind });
         }
         const provider = refused ? undefined : this.#o.providers(providerName);
         if (refused) {

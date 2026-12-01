@@ -204,7 +204,7 @@ export interface ProviderRegistryOptions {
   build?: (row: SandboxProviderRow, credential: () => Promise<string>) => Provider;
 }
 
-type Entry = { provider: Provider; stamp: string };
+type Entry = { provider: Provider; stamp: string; kind: string };
 
 export class ProviderRegistry {
   readonly #o: ProviderRegistryOptions;
@@ -217,7 +217,7 @@ export class ProviderRegistry {
 
   /** The boot provider (env or TOML), served as the locked `default` row. */
   registerDefault(provider: Provider): void {
-    this.#entries.set(DEFAULT_PROVIDER_NAME, { provider, stamp: "boot" });
+    this.#entries.set(DEFAULT_PROVIDER_NAME, { provider, stamp: "boot", kind: provider.info.name });
     this.#defaultKind = provider.info.name;
   }
 
@@ -231,6 +231,11 @@ export class ProviderRegistry {
     if (e) return e.provider;
     if (name === this.#defaultKind) return this.#entries.get(DEFAULT_PROVIDER_NAME)?.provider;
     return undefined;
+  }
+
+  /** The kind of the row an attempt runs on (the default row's is the boot provider's kind). */
+  kindOf(name: string): string | undefined {
+    return this.#entries.get(this.rowName(name))?.kind;
   }
 
   /** The row an attempt's recorded provider names: a pre-rows kind name (`daytona`) is `default`. */
@@ -291,7 +296,7 @@ export class ProviderRegistry {
               ...(this.#o.log ? { log: this.#o.log } : {}),
             },
           );
-      this.#entries.set(row.name, { provider, stamp });
+      this.#entries.set(row.name, { provider, stamp, kind: row.kind });
     } catch (err) {
       // A row that cannot be built serves nothing; it never takes the others down.
       this.#entries.delete(row.name);

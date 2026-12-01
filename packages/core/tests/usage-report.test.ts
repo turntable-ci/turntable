@@ -194,6 +194,38 @@ describe("usage_report", () => {
     expect(days[0]!.estCostMicroUsd).toBe(before.estCostMicroUsd!);
   });
 
+  test("an attempt with no usage row is priced by the kind recorded when it started (#906)", async () => {
+    await upsertBootProvider(db, "daytona", {});
+    // A cancelled attempt on `default`, whose kind the scheduler snapshotted at its start. No usage
+    // row exists yet: nothing has opened a report.
+    const att = (await createAttempt(db, a.scope, { jobId: a.jobId, provider: "default" }))!;
+    const created = D0 + 2 * DAY + 3_600_000;
+    await db.orm
+      .update(s.jobAttempts)
+      .set({
+        providerKind: "daytona",
+        state: "cancelled",
+        sandboxId: "sbx-2",
+        sandboxCreatedAt: created,
+        finishedAt: created + 60 * 60_000,
+        sandboxCpus: 2,
+        sandboxMemoryMb: 4096,
+        sandboxDiskGb: 10,
+        sandboxClass: "container",
+      })
+      .where(eq(s.jobAttempts.id, att.id));
+    expect(await db.orm.select().from(s.jobUsage).where(eq(s.jobUsage.attemptId, att.id))).toEqual(
+      [],
+    );
+    // The default row changes kind before the first report.
+    await upsertBootProvider(db, "docker", {});
+    const days = await usageByDay(db, a.scope, { fromDay: "2026-11-22", toDay: "2026-11-22" }, NOW);
+    expect(days.map((d) => d.provider)).toEqual(["daytona"]);
+    const [row] = await db.orm.select().from(s.jobUsage).where(eq(s.jobUsage.attemptId, att.id));
+    expect(row).toMatchObject({ provider: "daytona", containerType: "container" });
+    expect(row!.estCostMicroUsd).not.toBeNull();
+  });
+
   test("usage rows outlive the project that earned them", async () => {
     const id = await job(a, "daytona", 2, 10, 2000);
     expect(await deleteProjectCascade(db, a.scope, a.projectId)).toBe(true);
