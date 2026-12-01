@@ -747,3 +747,25 @@ test("rerun refuses a gated job that never ran: cancelled while awaiting approva
   expect(ok.reruns[0]).toMatchObject({ state: "queued", previous_state: "skipped" });
   expect((await getJob(db, a.scope, skippedPlain))?.state).toBe("queued");
 });
+
+test("skip_reason: a dependent of a failed or infra_error job is needs_failed in get_run and checks_for_sha (#669)", async () => {
+  for (const [upstream, sha] of [
+    ["infra_error", "9".repeat(40)],
+    ["failure", "a".repeat(40)],
+  ] as const) {
+    const c = await chain(sha, upstream);
+    const detail = await run(operator, "get_run", { run_id: c.run.id });
+    const byKey = Object.fromEntries(
+      detail.jobs.map((j: { job_key: string; skip_reason: string | null }) => [
+        j.job_key,
+        j.skip_reason,
+      ]),
+    );
+    expect(byKey).toEqual({ build: null, test: "needs_failed", deploy: "needs_failed" });
+    const checks = await run(operator, "checks_for_sha", { sha });
+    const reasons = checks.runs[0].jobs
+      .map((j: { skip_reason: string | null }) => j.skip_reason)
+      .sort();
+    expect(reasons).toEqual(["needs_failed", "needs_failed", null]);
+  }
+});

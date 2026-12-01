@@ -21,6 +21,7 @@ const job = (over: Partial<Job> & Pick<Job, "jobKey">): Job => ({
   createdAt: 0,
   startedAt: null,
   finishedAt: null,
+  skipReason: null,
   ...over,
 });
 const shard = (i: number, total: number, over: Partial<Job> = {}): Job =>
