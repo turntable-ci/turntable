@@ -700,7 +700,7 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
     area: "Worker and provider",
     default: "4",
     description:
-      "Shared checkouts kept in memory past a run's first job, so jobs that start later reuse the download, 0 to 64 (0 keeps none). Least recently used goes first; a kept checkout is dropped when its run reaches a terminal state (at once in the process that made the change, within about 30 seconds in another), and after an hour at most. Each can hold a tarball up to the checkout's tarball budget.",
+      "Shared checkouts kept in memory past a run's first job, so jobs that start later reuse the download, 0 to 64 (0 keeps none). Least recently used goes first; a kept checkout is dropped when its run reaches a terminal state (at once in the process that made the change, within about 30 seconds in another), and after an hour at most. Each can hold a tarball up to the checkout's tarball budget. A new run's first fetch starts when the run is created (not for an untrusted pull request or a run held for approval, and not with 0 here or in `TURNTABLE_CHECKOUT_KEEP_MAX_MIB`), so it overlaps the queue wait; it uses at most half of `TURNTABLE_CHECKOUT_CONCURRENCY` slots (none with 1) and is cancelled with the run (in another process, by the 30 second timer), and a fetch larger than `TURNTABLE_CHECKOUT_KEEP_MAX_MIB` is shared only with a job that joins while it runs. It starts only in a controller that also runs jobs, and pays off when that controller claims the job: with several worker controllers a job claimed by another one fetches again, and the prefetch stays in memory until the run ends or the age cap.",
   },
   {
     name: "TURNTABLE_CHECKOUT_KEEP_MAX_MIB",

@@ -55,7 +55,7 @@ import {
 import { rewrapMasterKey } from "./secrets/rewrap";
 import { RETIRE_FILE_ENV, retireMasterKeyFile } from "./secrets/retire-key-file";
 import { autoInitMasterKey, autoInitRequested } from "./secrets/autoinit";
-import { appendAudit, onRunTerminal, sweepJobResults } from "./db/repos";
+import { appendAudit, onRunCreated, onRunTerminal, sweepJobResults } from "./db/repos";
 import { backfillApprovalDefaultStrict } from "./db/repos/approval-default";
 import {
   egressProbe as networkProbe,
@@ -113,6 +113,7 @@ import {
 } from "./scheduler/provider-inventory";
 import {
   createActRunner,
+  prefetchRunCheckout,
   createProvider,
   gitRepoSource,
   CHECKOUT_PERMISSIONS,
@@ -390,6 +391,11 @@ async function startBackground(
   let repoSource: RepoSource | undefined;
   // A run in any terminal state, by any path, frees its kept shared checkouts at once (#859).
   const stopForgetting = onRunTerminal((runId) => repoSource?.forgetRun?.(runId));
+  // A new run's first fetch starts at once, so it overlaps the queue wait and the sandbox (#857).
+  const stopPrefetching = onRunCreated((scope, run) => {
+    if (repoSource)
+      void prefetchRunCheckout({ db, source: repoSource, scope, run }).catch(() => {});
+  });
   let liveLimits: LiveLimits | undefined;
   let reconcileTimer: ReturnType<typeof setInterval> | undefined;
   let poller: Poller | undefined;
@@ -761,6 +767,7 @@ async function startBackground(
       poller?.stop();
       if (reconcileTimer) clearInterval(reconcileTimer);
       stopForgetting();
+      stopPrefetching();
       repoSource?.close?.();
       if (scheduler) {
         // Drain (#446): start nothing new, wait for running attempts up to `drain_timeout_seconds`

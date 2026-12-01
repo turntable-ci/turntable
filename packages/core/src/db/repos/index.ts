@@ -363,7 +363,37 @@ function ensureLocalTenantOnce(db: Db): Promise<Required<Scope>> {
 
 // ---- runs ----
 
-export function createRun(db: Db, scope: Scope, input: RunInput): Promise<Run> {
+type RunCreatedHook = (scope: Scope, run: Run) => void;
+const runCreatedHooks = new Set<RunCreatedHook>();
+
+/**
+ * Calls `fn` with each run right after it is created (#857), so work that overlaps the queue wait
+ * can start early. Runs after the commit of the creating transaction, with the run as inserted
+ * (status `queued`, whatever hold the caller applied next in the same transaction): the hook must
+ * re-read the run before it acts on its state. A throwing hook is ignored. Returns the function that removes it.
+ */
+export function onRunCreated(fn: RunCreatedHook): () => void {
+  runCreatedHooks.add(fn);
+  return () => void runCreatedHooks.delete(fn);
+}
+
+export async function createRun(db: Db, scope: Scope, input: RunInput): Promise<Run> {
+  const run = await createRunRow(db, scope, input);
+  // After the outermost commit, so a rolled back creation never fires and a hook's reads see the
+  // committed state (a hold, the jobs) instead of joining the creating transaction.
+  db.afterCommit(() => {
+    for (const fn of runCreatedHooks) {
+      try {
+        fn(scope, run);
+      } catch {
+        // a hook never fails the creation
+      }
+    }
+  });
+  return run;
+}
+
+function createRunRow(db: Db, scope: Scope, input: RunInput): Promise<Run> {
   return db.transaction(async (h) => {
     const { projectId } = requireProject(scope);
     const id = ulid();

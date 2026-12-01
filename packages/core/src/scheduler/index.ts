@@ -14,6 +14,7 @@ export type {
 } from "./types";
 export {
   createActRunner,
+  prefetchRunCheckout,
   assertNoCredentials,
   gitRepoSource,
   CHECKOUT_PERMISSIONS,
