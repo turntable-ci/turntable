@@ -750,5 +750,16 @@ export const migrations: Migration[] = [
       "CREATE TABLE `gate_approvals` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`org_id` text NOT NULL,\n\t`project_id` text NOT NULL,\n\t`gate` text NOT NULL,\n\t`sha` text NOT NULL,\n\t`approved_by` text NOT NULL,\n\t`created_at` integer DEFAULT (unixepoch() * 1000) NOT NULL,\n\t`revoked_at` integer,\n\t`revoked_by` text,\n\tFOREIGN KEY (`project_id`,`org_id`) REFERENCES `projects`(`id`,`org_id`) ON UPDATE no action ON DELETE no action\n);",
       "CREATE INDEX `gate_approvals_lookup_idx` ON `gate_approvals` (`org_id`,`project_id`,`gate`,`sha`);"
     ]
+  },
+  {
+    "tag": "0072_org_sandbox_providers",
+    "when": 1796117266125,
+    "statements": [
+      "DROP INDEX `sandbox_providers_name_unique`;",
+      "ALTER TABLE `sandbox_providers` ADD `org_id` text REFERENCES orgs(id);",
+      "ALTER TABLE `sandbox_providers` ADD `opt_out` integer DEFAULT false NOT NULL;",
+      "CREATE UNIQUE INDEX `sandbox_providers_instance_name_unique` ON `sandbox_providers` (`name`) WHERE org_id IS NULL;",
+      "CREATE UNIQUE INDEX `sandbox_providers_org_name_unique` ON `sandbox_providers` (`org_id`,`name`) WHERE org_id IS NOT NULL;"
+    ]
   }
 ];

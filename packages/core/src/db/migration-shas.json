@@ -284,6 +284,10 @@
     {
       "tag": "0071_approval_gates",
       "sha256": "82bc4937fac6804291848f0495aeae21e7d40f3c3e6185dfebb55c1d59f936f0"
+    },
+    {
+      "tag": "0072_org_sandbox_providers",
+      "sha256": "7082827d9100865c91d5dcf7ac5492e51859e1898c36005a78acb73ed23f04c0"
     }
   ],
   "pg": [
@@ -454,6 +458,10 @@
     {
       "tag": "0042_approval_gates",
       "sha256": "8a8b947b9780535e36cc382f93ba9ad292a540c9534b3a7bb7cedc5dbb78b5b1"
+    },
+    {
+      "tag": "0043_org_sandbox_providers",
+      "sha256": "b8178c17f687f8f163dfe018ec044a8163838d78fb708c060c30e32313604af1"
     }
   ]
 }

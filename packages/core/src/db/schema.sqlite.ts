@@ -9,6 +9,7 @@ import {
   sqliteTable,
   text,
   unique,
+  uniqueIndex,
 } from "drizzle-orm/sqlite-core";
 
 // Portable types only, so a Postgres dialect is a mechanical port: ULID text ids, epoch-ms
@@ -672,7 +673,7 @@ export const PROVIDER_STATES = ["active", "draining", "disabled"] as const;
 export type ProviderState = (typeof PROVIDER_STATES)[number];
 
 /**
- * Compute providers managed at runtime (#906). Instance rows only in this slice: no org_id, like
+ * Compute providers managed at runtime (#906). Instance rows have no org_id; an org's own rows and opt-outs carry it (#907). Like
  * `instance_tokens`. `default` is the row the environment or TOML provider becomes at boot; it is
  * `locked` and the boot rewrites it. `credential_ref` names a vault secret (never a value) in the
  * provider-only scope that job secret resolution cannot read. `config` holds non-secret fields
@@ -682,6 +683,10 @@ export const sandboxProviders = sqliteTable(
   "sandbox_providers",
   {
     id: text("id").primaryKey(),
+    /** Null for an instance row; an org's own row, or its opt-out of an instance row, names the org. */
+    orgId: text("org_id").references(() => orgs.id),
+    /** True on an org row that opts the org out of the instance row of the same name (#907). */
+    optOut: integer("opt_out", { mode: "boolean" }).notNull().default(false),
     name: text("name").notNull(),
     kind: text("kind").notNull(),
     authMethod: text("auth_method"),
@@ -697,7 +702,13 @@ export const sandboxProviders = sqliteTable(
     updatedAt: integer("updated_at", { mode: "number" }).notNull().default(nowMs),
   },
   (t) => [
-    unique("sandbox_providers_name_unique").on(t.name),
+    // Names are unique among instance rows, and among one org's rows: two orgs may use one name.
+    uniqueIndex("sandbox_providers_instance_name_unique")
+      .on(t.name)
+      .where(sql`org_id IS NULL`),
+    uniqueIndex("sandbox_providers_org_name_unique")
+      .on(t.orgId, t.name)
+      .where(sql`org_id IS NOT NULL`),
     check("sandbox_providers_state_check", inList("state", PROVIDER_STATES)),
   ],
 );

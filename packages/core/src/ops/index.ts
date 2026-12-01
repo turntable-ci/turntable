@@ -28,6 +28,13 @@ import {
   instanceProviderRemoveOp,
   instanceProviderTestOp,
 } from "./definitions/instance-providers";
+import {
+  providerDisableOp,
+  providerPutOp,
+  providerRemoveOp,
+  providersListOp,
+  providerTestOp,
+} from "./definitions/org-providers";
 import { approveRunChallengeOp, approveRunOp } from "./definitions/approve-run";
 import { cancel } from "./definitions/cancel";
 import { doctor } from "./definitions/doctor";
@@ -290,6 +297,11 @@ export const registry = createRegistry([
   instanceProviderTestOp,
   instanceProviderDrainOp,
   instanceProviderRemoveOp,
+  providersListOp,
+  providerPutOp,
+  providerTestOp,
+  providerDisableOp,
+  providerRemoveOp,
   instanceAuditVerifyOp,
   setQuotas,
   bootstrapApprover,

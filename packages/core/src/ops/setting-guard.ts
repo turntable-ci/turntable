@@ -13,12 +13,15 @@ import {
   type ResultCacheUplift,
   type RunDispatchAgents,
   settingsRegistry,
+  orgProviderSetting,
+  projectProviderSetting,
   untrustedRunApprovalSetting,
 } from "../settings/definitions";
 import { loosens, type SettingDef } from "../settings/define";
 import { type Resolved, resolveSetting, type SettingSubject } from "../settings/resolve";
 import { createSettingsRuntime, type SettingsRuntime } from "../settings/resolve";
 import { ambientSettings } from "../settings/ambient";
+import { providerForOrg } from "../scheduler/provider-registry";
 import { OpError } from "./errors";
 import type { Principal } from "./principal";
 import { roleSatisfies } from "./roles";
@@ -104,6 +107,21 @@ export async function guardSettingChange(
       );
   }
   if (oneWay && p) refuseLoosening(def, before, parsed.data, caller);
+  if (
+    (def.key === orgProviderSetting.key || def.key === projectProviderSetting.key) &&
+    typeof parsed.data === "string" &&
+    parsed.data !== ""
+  ) {
+    // Only a provider the org can use may be chosen (#907): its own, or an instance row open to it.
+    const org = subject.orgId ? await getOrgById(db, subject.orgId) : undefined;
+    const use = org ? await providerForOrg(db, org, parsed.data) : undefined;
+    if (!use?.ok) {
+      throw new OpError(
+        "invalid_input",
+        `${def.key}: provider ${parsed.data} is not available to this org`,
+      );
+    }
+  }
   if (def.key === untrustedRunApprovalSetting.key && parsed.data === "human") {
     await requireApprover(db, subject.orgId);
   }

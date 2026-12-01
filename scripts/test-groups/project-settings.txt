@@ -19,4 +19,5 @@ packages/core/tests/project-pr-policy.test.ts
 packages/core/tests/sandbox-images.test.ts
 packages/core/tests/pr-policy-step-up.test.ts
 packages/core/tests/instance-providers.test.ts
+packages/core/tests/org-providers.test.ts
 packages/core/tests/pr-approval-label-web.test.ts

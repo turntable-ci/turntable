@@ -505,5 +505,17 @@ export const migrations: Migration[] = [
       "ALTER TABLE \"gate_approvals\" ADD CONSTRAINT \"gate_approvals_project_id_org_id_projects_id_org_id_fk\" FOREIGN KEY (\"project_id\",\"org_id\") REFERENCES \"projects\"(\"id\",\"org_id\") ON DELETE no action ON UPDATE no action;",
       "CREATE INDEX \"gate_approvals_lookup_idx\" ON \"gate_approvals\" USING btree (\"org_id\",\"project_id\",\"gate\",\"sha\");"
     ]
+  },
+  {
+    "tag": "0043_org_sandbox_providers",
+    "when": 1796117266959,
+    "statements": [
+      "ALTER TABLE \"sandbox_providers\" DROP CONSTRAINT \"sandbox_providers_name_unique\";",
+      "ALTER TABLE \"sandbox_providers\" ADD COLUMN \"org_id\" text;",
+      "ALTER TABLE \"sandbox_providers\" ADD COLUMN \"opt_out\" boolean DEFAULT false NOT NULL;",
+      "ALTER TABLE \"sandbox_providers\" ADD CONSTRAINT \"sandbox_providers_org_id_orgs_id_fk\" FOREIGN KEY (\"org_id\") REFERENCES \"orgs\"(\"id\") ON DELETE no action ON UPDATE no action;",
+      "CREATE UNIQUE INDEX \"sandbox_providers_instance_name_unique\" ON \"sandbox_providers\" USING btree (\"name\") WHERE org_id IS NULL;",
+      "CREATE UNIQUE INDEX \"sandbox_providers_org_name_unique\" ON \"sandbox_providers\" USING btree (\"org_id\",\"name\") WHERE org_id IS NOT NULL;"
+    ]
   }
 ];

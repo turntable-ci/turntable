@@ -89,6 +89,8 @@ export type OpContext = {
   providerInventory?: (() => Promise<ProviderFacts[]>) | undefined;
   /** The instance's per-org concurrency cap, for the instance ops that clamp to it. */
   instanceOrgCap?: number | undefined;
+  /** Whether this instance runs hosted (`--hosted`), so `provider_test` builds a provider as the registry does. */
+  hosted?: boolean | undefined;
   /** `org-slug/project-slug` pairs the running poll config names statically; empty when none. */
   staticPollProjects?: readonly string[] | undefined;
   /** Where `db_backup` may write; absent when the server was not set up for it. */

@@ -401,7 +401,7 @@ describe("the registry routes new sandboxes", () => {
       credentialRef: null,
       classes: {},
       limits: {},
-      availableTo: "none",
+      availableTo: name === "third" ? "all" : "none",
       state: "active",
       locked: false,
       createdBy: "t",

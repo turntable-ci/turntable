@@ -4,6 +4,7 @@
 // returned, logged, audited or echoed in an error: the audit carries the provider name and the
 // names of the fields that changed. Writes from an administrator's web session need a fresh
 // passkey step-up (#902 opens sessions to instance ops; the check is here already).
+import { HARD_MAX_LIVE } from "@turntable/provider-daytona";
 import { SpecError } from "@turntable/provider-sdk";
 import { z } from "zod";
 import { systemOrgId } from "../../audit/failures";
@@ -12,6 +13,7 @@ import {
   DEFAULT_PROVIDER_NAME,
   deleteSandboxProvider,
   getSandboxProvider,
+  providerKey,
   setSandboxProviderState,
   upsertSandboxProvider,
   type SandboxProviderRow,
@@ -40,6 +42,7 @@ const name = z
 
 export const providerView = z.object({
   name: z.string(),
+  scope: z.enum(["instance", "org"]).describe("Whose row it is: the instance's, or one org's own."),
   kind: z.string(),
   state: z.enum(["active", "draining", "disabled"]),
   locked: z.boolean().describe("True for the row the environment or TOML defines."),
@@ -57,10 +60,11 @@ export type ProviderView = z.infer<typeof providerView>;
 /** The row as the ops show it. The credential is `set` or `missing`; nothing else of it exists here. */
 export async function viewOfRow(ctx: OpContext, row: SandboxProviderRow): Promise<ProviderView> {
   const hasKey = ctx.vault
-    ? await ctx.vault.hasProviderCredential(await systemOrgId(ctx.db), row.name)
+    ? await ctx.vault.hasProviderCredential(row.orgId ?? (await systemOrgId(ctx.db)), row.name)
     : row.credentialRef !== null;
   return {
     name: row.name,
+    scope: row.orgId ? "org" : "instance",
     kind: row.kind,
     state: row.state as ProviderView["state"],
     locked: row.locked,
@@ -70,8 +74,8 @@ export async function viewOfRow(ctx: OpContext, row: SandboxProviderRow): Promis
     available_to: row.availableTo,
     live_sandboxes: await countLiveOnProvider(
       ctx.db,
-      row.name,
-      row.name === DEFAULT_PROVIDER_NAME ? row.kind : undefined,
+      providerKey(row),
+      row.name === DEFAULT_PROVIDER_NAME && !row.orgId ? row.kind : undefined,
     ),
     updated_at: iso(row.updatedAt),
   };
@@ -110,7 +114,7 @@ function refuseLocked(row: SandboxProviderRow): void {
 
 const limitsInput = z
   .object({
-    max_live: z.int().min(1).max(1000).optional(),
+    max_live: z.int().min(1).max(HARD_MAX_LIVE).optional(),
     cpu_limit: z.int().min(1).max(10_000).optional(),
   })
   .strict();

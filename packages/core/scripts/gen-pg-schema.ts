@@ -47,6 +47,7 @@ pg = pg.replace(
   primaryKey,
   text,
   unique,
+  uniqueIndex,
 } from "drizzle-orm/pg-core";`,
 );
 must(pg.includes("drizzle-orm/pg-core"), "no sqlite-core import to replace");

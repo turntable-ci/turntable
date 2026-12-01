@@ -1,7 +1,7 @@
 // Compute provider rows (#906). Instance-level, not tenant data: no org here, so these take no
 // scope. Reached from the provider registry and the instance provider ops only. A row holds a
 // credential REFERENCE (a vault secret name), never a value.
-import { and, asc, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, or, type SQL } from "drizzle-orm";
 import type { Db } from "..";
 import * as s from "../schema";
 import { ulid } from "../ulid";
@@ -12,7 +12,21 @@ export type ProviderState = (typeof s.PROVIDER_STATES)[number];
 /** The name of the row the environment or TOML provider becomes at boot. */
 export const DEFAULT_PROVIDER_NAME = "default";
 
+/**
+ * The registry key and the name an attempt records for a row: an instance row's name, or for an
+ * org's own row `org.<org id>.<name>`. A `.` is outside a row name, so the two never collide.
+ */
+export const providerKey = (row: { orgId: string | null; name: string }): string =>
+  row.orgId ? `org.${row.orgId}.${row.name}` : row.name;
+
+/** The rows an org may see: the instance rows (callers filter by availability) and its own. */
+const inScope = (orgId: string | null): SQL =>
+  orgId === null ? isNull(s.sandboxProviders.orgId) : eq(s.sandboxProviders.orgId, orgId);
+
 export interface SandboxProviderInput {
+  /** Null for an instance row. */
+  orgId?: string | null;
+  optOut?: boolean;
   name: string;
   kind: string;
   authMethod: string | null;
@@ -26,18 +40,46 @@ export interface SandboxProviderInput {
   createdBy: string;
 }
 
+/** Every row of every scope: for the worker's registry only, never for an op's output. */
 export function listSandboxProviders(db: Db): Promise<SandboxProviderRow[]> {
   return db.run((h) =>
     h.orm.select().from(s.sandboxProviders).orderBy(asc(s.sandboxProviders.name)),
   );
 }
 
-export function getSandboxProvider(db: Db, name: string): Promise<SandboxProviderRow | undefined> {
+/** The instance's own rows (no org). */
+export function listInstanceProviders(db: Db): Promise<SandboxProviderRow[]> {
+  return db.run((h) =>
+    h.orm
+      .select()
+      .from(s.sandboxProviders)
+      .where(isNull(s.sandboxProviders.orgId))
+      .orderBy(asc(s.sandboxProviders.name)),
+  );
+}
+
+/** One org's rows: its own providers and its opt-outs. Never another org's, never an instance row. */
+export function listOrgProviders(db: Db, orgId: string): Promise<SandboxProviderRow[]> {
+  return db.run((h) =>
+    h.orm
+      .select()
+      .from(s.sandboxProviders)
+      .where(eq(s.sandboxProviders.orgId, orgId))
+      .orderBy(asc(s.sandboxProviders.name)),
+  );
+}
+
+/** The row `name` of an org (`orgId`), or of the instance (null, the default). */
+export function getSandboxProvider(
+  db: Db,
+  name: string,
+  orgId: string | null = null,
+): Promise<SandboxProviderRow | undefined> {
   return db.run(async (h) => {
     const [row] = await h.orm
       .select()
       .from(s.sandboxProviders)
-      .where(eq(s.sandboxProviders.name, name))
+      .where(and(eq(s.sandboxProviders.name, name), inScope(orgId)))
       .limit(1);
     return row;
   });
@@ -50,12 +92,11 @@ export function upsertSandboxProvider(
   now: number = Date.now(),
 ): Promise<{ row: SandboxProviderRow; created: boolean }> {
   return db.transaction(async (tx) => {
-    const [existing] = await tx.orm
-      .select()
-      .from(s.sandboxProviders)
-      .where(eq(s.sandboxProviders.name, input.name))
-      .limit(1);
+    const orgId = input.orgId ?? null;
+    const same = and(eq(s.sandboxProviders.name, input.name), inScope(orgId));
+    const [existing] = await tx.orm.select().from(s.sandboxProviders).where(same).limit(1);
     const fields = {
+      optOut: input.optOut ?? false,
       kind: input.kind,
       authMethod: input.authMethod,
       config: JSON.stringify(input.config),
@@ -75,17 +116,14 @@ export function upsertSandboxProvider(
     } else {
       await tx.orm.insert(s.sandboxProviders).values({
         id: ulid(now),
+        orgId,
         name: input.name,
         createdBy: input.createdBy,
         createdAt: now,
         ...fields,
       });
     }
-    const [row] = await tx.orm
-      .select()
-      .from(s.sandboxProviders)
-      .where(eq(s.sandboxProviders.name, input.name))
-      .limit(1);
+    const [row] = await tx.orm.select().from(s.sandboxProviders).where(same).limit(1);
     return { row: row!, created: !existing };
   });
 }
@@ -95,22 +133,27 @@ export function setSandboxProviderState(
   name: string,
   state: ProviderState,
   now: number = Date.now(),
+  orgId: string | null = null,
 ): Promise<boolean> {
   return db.run(async (h) => {
     const rows = await h.orm
       .update(s.sandboxProviders)
       .set({ state, updatedAt: now })
-      .where(eq(s.sandboxProviders.name, name))
+      .where(and(eq(s.sandboxProviders.name, name), inScope(orgId)))
       .returning({ id: s.sandboxProviders.id });
     return rows.length > 0;
   });
 }
 
-export function deleteSandboxProvider(db: Db, name: string): Promise<boolean> {
+export function deleteSandboxProvider(
+  db: Db,
+  name: string,
+  orgId: string | null = null,
+): Promise<boolean> {
   return db.run(async (h) => {
     const rows = await h.orm
       .delete(s.sandboxProviders)
-      .where(eq(s.sandboxProviders.name, name))
+      .where(and(eq(s.sandboxProviders.name, name), inScope(orgId)))
       .returning({ id: s.sandboxProviders.id });
     return rows.length > 0;
   });
