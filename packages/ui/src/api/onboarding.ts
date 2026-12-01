@@ -118,6 +118,15 @@ export type PreviewWorkflow = {
   dispatch_inputs?: DispatchInput[] | null;
   jobs: PreviewJob[];
 };
+export type SetupPromptKind = "project_setup" | "secret_provider" | "secret_mapping";
+export type SetupPrompt = {
+  kind: SetupPromptKind;
+  title: string;
+  agent_prompt: string;
+  checklist: string[];
+};
+export type SetupPrompts = { prompts: SetupPrompt[]; needed_names: string[] };
+
 export type WorkflowPreview = {
   sha: string;
   truncated: boolean;
@@ -178,6 +187,14 @@ export interface OnboardingApi {
   /** Starts a passkey confirmation for `remove_project` with `delete_history`. */
   removeProjectChallenge(args: { org: string; project: string }): Promise<OnboardingStepUp>;
   previewWorkflows(args: { org: string; project: string }): Promise<WorkflowPreview>;
+  /** `get_setup_prompts`: agent prompts and passkey checklists (names only, no values). */
+  setupPrompts(args: {
+    org: string;
+    project: string;
+    vault?: string;
+    /** false skips the server-side workflow read; the prompts then point the agent at the preview. */
+    preview?: boolean;
+  }): Promise<SetupPrompts>;
   /** `list_project_vars`: the project's non-secret `vars.*` (plain text). */
   listProjectVars(args: { org: string; project: string }): Promise<ProjectVar[]>;
   /** `set_project_var`: create or replace one variable (a release operator or above). */
@@ -383,6 +400,14 @@ export function createOnboardingApi(options: OnboardingApiOptions = {}): Onboard
     },
     previewWorkflows({ org, project }) {
       return call<WorkflowPreview>("GET", "/workflow-preview", { org, project });
+    },
+    setupPrompts({ org, project, vault, preview }) {
+      return call<SetupPrompts>("GET", "/setup-prompts", {
+        org,
+        project,
+        vault,
+        preview: preview === false ? "no" : undefined,
+      });
     },
     async listProjectVars({ org, project }) {
       const out: ProjectVar[] = [];

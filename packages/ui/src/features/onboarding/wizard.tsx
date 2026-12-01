@@ -25,6 +25,7 @@ import { AgentSlot } from "./agent-slot";
 import { getOnboardingApi } from "./api";
 import { FinishView, NoWorkflowsHint, type RefusedJob } from "./finish-view";
 import { InstallModal } from "./install-modal";
+import { SetupPrompts } from "./setup-prompts";
 import { WorkflowPreviewView } from "./preview-view";
 import { RepoTable } from "./repo-table";
 
@@ -476,6 +477,7 @@ function PostRepos({
     );
   return step === "preview" ? (
     <PreviewStep
+      org={org}
       enabled={enabled}
       loadPreview={loadPreview}
       onBack={() => go({ step: "repos", org, installation })}
@@ -494,9 +496,11 @@ function PostRepos({
 }
 
 function ProjectPreview({
+  org,
   repo,
   loadPreview,
 }: {
+  org: string;
   repo: InstallationRepo;
   loadPreview: (project: string) => Promise<WorkflowPreview>;
 }) {
@@ -510,7 +514,10 @@ function ProjectPreview({
       {preview.error ? (
         <ErrorState message={preview.error} onRetry={preview.reload} />
       ) : preview.data ? (
-        <WorkflowPreviewView preview={preview.data} />
+        <>
+          <WorkflowPreviewView preview={preview.data} />
+          <SetupPrompts org={org} project={project} kinds={["project_setup"]} />
+        </>
       ) : (
         <Skeleton className="h-16 w-full" />
       )}
@@ -519,11 +526,13 @@ function ProjectPreview({
 }
 
 function PreviewStep({
+  org,
   enabled,
   loadPreview,
   onBack,
   onContinue,
 }: {
+  org: string;
   enabled: InstallationRepo[];
   loadPreview: (project: string) => Promise<WorkflowPreview>;
   onBack: () => void;
@@ -535,7 +544,7 @@ function PreviewStep({
         This is what Turntable would do with each workflow on the default branch. Nothing has run.
       </p>
       {enabled.map((r) => (
-        <ProjectPreview key={r.repo_id} repo={r} loadPreview={loadPreview} />
+        <ProjectPreview key={r.repo_id} org={org} repo={r} loadPreview={loadPreview} />
       ))}
       <div className="flex gap-3">
         <Button type="button" variant="ghost" onClick={onBack}>

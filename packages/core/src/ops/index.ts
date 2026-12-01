@@ -108,6 +108,7 @@ import {
   previewWorkflows,
   runDefaultBranch,
 } from "./definitions/onboarding-repos";
+import { getSetupPrompts } from "./definitions/setup-prompts";
 import { signRelease } from "./definitions/sign-release";
 import {
   getReleaseApprovalOp,
@@ -231,6 +232,7 @@ export const registry = createRegistry([
   addProject,
   removeProject,
   previewWorkflows,
+  getSetupPrompts,
   runDefaultBranch,
   approveRunOp,
   approveRunChallengeOp,

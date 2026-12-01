@@ -724,6 +724,8 @@ const UNREACHABLE: Record<string, string> = {
     "needs an admin (no token holds that role) and a configured GitHub App, so every token principal of A and B is refused alike; the installation scoping (another org's installation looks like none), the repo check and the audit are in projects-add-remove.test.ts",
   preview_workflows:
     "needs a configured GitHub App and a repo reader; org B is probed and finds no such project of its own, and the preview itself is in onboarding-repos.test.ts",
+  get_setup_prompts:
+    "reads the preview, so it needs a configured GitHub App and a repo reader like preview_workflows; org B is probed and finds no such project of its own, and the prompts are in onboarding-repos.test.ts",
   run_default_branch:
     "needs an admin (no token holds that role) and the poller; org B is probed and finds no such project or onboarding of its own, and the run, the onboarding row's org check and the refusals are in onboarding-repos.test.ts",
   release_pin_repo:

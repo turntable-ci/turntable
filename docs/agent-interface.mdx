@@ -75,6 +75,7 @@ Every operation in the registry, as it is wired today. REST is the route under `
 | `add_project` | `POST /api/v1/projects` | no |  | write | admin | token | Add a repository an installation can reach as a project. |
 | `remove_project` | `POST /api/v1/remove-project` | no |  | write | admin | token | Stop using a project: unbind its repo and keep its history, or delete it. |
 | `preview_workflows` | `GET /api/v1/workflow-preview` | yes |  | read | reader | token | Dry-run Turntable's planner over a project's workflow files at the default branch. |
+| `get_setup_prompts` | `GET /api/v1/setup-prompts` | yes |  | read | reader | token | Agent prompts and human checklists for project setup, the secret provider and mapping. |
 | `run_default_branch` | `POST /api/v1/run-default-branch` | no |  | write | admin | token | Run CI once for the default branch's head, as a push run. |
 | `approve_run` | `POST /api/v1/runs/{run_id}/approve` | yes |  | write | operator (per org policy) | token | Approve a run held for an untrusted author, bound to its head sha and workflow hash. |
 | `approve_run_challenge` | `POST /api/v1/runs/{run_id}/approve-challenge` | no |  | write | operator | token | Issue the statement an approver signs to approve a run held for an untrusted author. |

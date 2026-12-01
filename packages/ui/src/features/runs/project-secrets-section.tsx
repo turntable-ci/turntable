@@ -1,5 +1,6 @@
 import { getOnboardingApi } from "@/features/onboarding/api";
 import { SecretsSummary } from "@/features/onboarding/preview-view";
+import { SetupPrompts } from "@/features/onboarding/setup-prompts";
 import { ErrorState } from "@/components/empty-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAsync } from "@/lib/use-async";
@@ -18,6 +19,9 @@ export function ProjectSecretsSection({ org, project }: { org: string; project: 
       ) : (
         <Skeleton className="h-16 w-full" />
       )}
+      <div className="mt-4">
+        <SetupPrompts org={org} project={project} kinds={["secret_provider", "secret_mapping"]} />
+      </div>
     </div>
   );
 }
