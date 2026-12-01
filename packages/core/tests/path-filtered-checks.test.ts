@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { type Db, setProjectChecksMode } from "../src/db";
 import { putStoredSetting } from "../src/db/repos/settings";
 import { CheckReporter, type TokenMinter } from "../src/checks/reporter";
-import type { CheckRunBody, CheckRunsApi } from "../src/checks/client";
+import { CheckRunsError, type CheckRunBody, type CheckRunsApi } from "../src/checks/client";
 import { GithubClient, pollConfigSchema, pollRepo } from "../src/poll";
 import { listRuns } from "../src/db";
 import { SHA, makeGithub } from "./github-stub";
@@ -43,6 +43,11 @@ function fakeApi() {
     },
     async hasCheckRun(_t, _repo, _sha, name) {
       return [...runs.values()].some((b) => b.name === name);
+    },
+    async listByExternalPrefix(_t, _repo, sha, prefix) {
+      return [...runs.values()]
+        .filter((b) => b.head_sha === sha && b.external_id?.startsWith(prefix))
+        .map((b) => ({ name: b.name ?? "", externalId: b.external_id ?? "" }));
     },
   };
   return { api, runs };
@@ -330,6 +335,94 @@ jobs:
     const now = newest(runs).filter((r) => r.head_sha === SHA("a"));
     expect(now).toHaveLength(1);
     expect(now[0]!.status).toBe("queued");
+  });
+
+  // A later candidate that is the same PR, or does not use this workflow, needs no check: it
+  // must not turn the PR's own correct skip into a check that never resolves.
+  test("a docs-only draft PR marked ready keeps its skip (ready_for_review is not a trigger)", async () => {
+    await setProjectChecksMode(db, world.scope, "live");
+    await optIn(true);
+    const { api, runs } = fakeApi();
+    const rep = new CheckReporter({ db, auth, api, sleep: async () => {} });
+    const cfg = cfgOf({ prMode: "allowlist" });
+    const gh = (draft: boolean, labels: string[] = []) => {
+      const g = makeGithub();
+      g.state.files.set("*", WORKFLOW);
+      g.state.pulls = [
+        { number: 5, user: "octocat", headSha: SHA("d"), baseRef: "main", draft, labels },
+      ];
+      g.state.compare.set(`main...${SHA("d")}`, ["docs/a.md"]);
+      return g;
+    };
+    await run(gh(true), rep, cfg);
+    expect(newest(runs).map((r) => r.conclusion)).toEqual(["skipped", "skipped"]);
+    await run(gh(false), rep, cfg);
+    await run(gh(false), rep, cfg);
+    expect(newest(runs).map((r) => r.conclusion)).toEqual(["skipped", "skipped"]);
+    await run(gh(false, ["documentation"]), rep, cfg);
+    await run(gh(false, ["documentation"]), rep, cfg);
+    expect(newest(runs).map((r) => r.conclusion)).toEqual(["skipped", "skipped"]);
+  });
+
+  test("a revoke that fails is retried by a later poll", async () => {
+    await setProjectChecksMode(db, world.scope, "live");
+    await optIn(true);
+    const { api, runs } = fakeApi();
+    let down = false;
+    const flaky: CheckRunsApi = {
+      ...api,
+      async create(t, r, body) {
+        if (down && body.external_id?.startsWith("pathhold-")) throw new CheckRunsError(502, "x");
+        return api.create(t, r, body);
+      },
+    };
+    const rep = new CheckReporter({ db, auth, api: flaky, sleep: async () => {} });
+    const cfg = cfgOf({ prMode: "approval" });
+    await run(docsPush(), rep, cfg);
+    const gh = docsPush();
+    gh.state.pulls = [
+      { number: 9, user: "mallory", headSha: SHA("a"), baseRef: "release", headRepo: "evil/web" },
+    ];
+    gh.state.compare.set(`release...${SHA("a")}`, ["src/a.ts"]);
+    down = true;
+    await run(gh, rep, cfg);
+    expect(newest(runs).map((r) => r.conclusion)).toEqual(["skipped"]);
+    down = false;
+    await run(gh, rep, cfg);
+    expect(newest(runs).map((r) => r.status)).toEqual(["queued"]);
+  });
+
+  test("a skip posted by a post that failed half way is still revoked", async () => {
+    await setProjectChecksMode(db, world.scope, "live");
+    await optIn(true);
+    const { api, runs } = fakeApi();
+    let down = true;
+    const flaky: CheckRunsApi = {
+      ...api,
+      async create(t, r, body) {
+        if (down && body.name === "turntable / lint") throw new CheckRunsError(502, "x");
+        return api.create(t, r, body);
+      },
+    };
+    const rep = new CheckReporter({ db, auth, api: flaky, sleep: async () => {} });
+    const cfg = cfgOf({ prMode: "approval" });
+    const two = (g: ReturnType<typeof makeGithub>) => {
+      g.state.files.set(
+        "*",
+        `${BOTH}  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo l\n`,
+      );
+      return g;
+    };
+    await run(two(docsPush()), rep, cfg);
+    down = false;
+    expect(newest(runs).map((r) => r.name)).toEqual(["turntable / build"]);
+    const gh = two(docsPush());
+    gh.state.pulls = [
+      { number: 9, user: "mallory", headSha: SHA("a"), baseRef: "release", headRepo: "evil/web" },
+    ];
+    gh.state.compare.set(`release...${SHA("a")}`, ["src/a.ts"]);
+    await run(gh, rep, cfg);
+    expect(newest(runs).map((r) => r.status)).toEqual(["queued"]);
   });
 
   test("a PR the repo does not track still blocks a skip on its head", async () => {

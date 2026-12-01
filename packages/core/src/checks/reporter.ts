@@ -631,18 +631,12 @@ export class CheckReporter {
   async revokePathFiltered(info: PathFilteredWorkflow): Promise<number> {
     const { db } = this.#o;
     const { scope, repo, sha } = info;
-    const mode: ChecksMode = await effectiveChecksMode(
-      this.#o.settings,
-      db,
-      scope.orgId,
-      scope.projectId,
-    );
-    if (mode === "off") return 0;
     const [owner, name] = repo.split("/") as [string, string];
     const bound = (await listRepos(db, scope)).find(
       (r) => r.forge === "github" && r.owner === owner && r.repo === name,
     );
-    if (!bound?.installationId || info.jobs.length === 0) return 0;
+    const list = this.#o.api.listByExternalPrefix;
+    if (!bound?.installationId || !list) return 0;
     const installationId = bound.installationId;
     const { token } = await this.#retry("mint token", () =>
       this.#o.auth.mint(installationId, {
@@ -650,21 +644,15 @@ export class CheckReporter {
         permissions: { checks: "write" },
       }),
     );
+    // The skips found on the commit itself, whatever mode or job list posted them: nothing is
+    // recomputed, so a partial post or a mode change cannot strand one.
+    const prefix = `pathskip-${sha}-`;
+    const skips = await this.#retry("list check runs", () => list(token, repo, sha, prefix));
     let posted = 0;
-    for (const job of info.jobs) {
-      const checkName_ = checkName(mode, job, info.checkScope);
+    for (const skip of skips) {
+      const checkName_ = skip.name;
       const holdId = `pathhold-${sha}-${checkName_}`;
       await this.#locked(`${repo}@${sha}`, async () => {
-        const skip = await this.#retry("find check run", () =>
-          this.#o.api.findByExternalId(
-            token,
-            repo,
-            sha,
-            checkName_,
-            `pathskip-${sha}-${checkName_}`,
-          ),
-        );
-        if (skip === undefined) return;
         const hold = await this.#retry("find check run", () =>
           this.#o.api.findByExternalId(token, repo, sha, checkName_, holdId),
         );

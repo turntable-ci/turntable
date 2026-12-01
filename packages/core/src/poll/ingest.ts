@@ -29,6 +29,7 @@ import {
   clearPollMarker,
   markPollSkipped,
   pollMarkedAt,
+  listPollMarkerShas,
   pollMarkerEvent,
   pollSeen,
   type Superseded,
@@ -449,8 +450,12 @@ export type IngestDeps = {
   onPathFilterRevoke?: (info: PathFilteredWorkflow) => Promise<void>;
 };
 
-/** Prefix of the poll marker that records a posted path-filter skip (its jobs follow as JSON). */
+/**
+ * Poll marker written before a path-filter skip is posted (a marker with no skip is harmless), and
+ * the one that says its revoke is still due. Both are constant so the primary key stays small.
+ */
 const SKIP_POSTED = "pathskip:";
+const REVOKE_DUE = "pathrevoke:";
 
 export type PathFilteredWorkflow = {
   scope: Required<Scope>;
@@ -1516,6 +1521,9 @@ async function pollRepoInner(
   // Candidates that end this poll with a check of their own (a run that is not held), or that were
   // handled in an earlier poll. Every other one revokes a skip posted earlier on its sha.
   const own = new Set<Candidate>();
+  // Candidates whose event, branch or activity type does not match this workflow: it needs no
+  // check for them, and a skip judged for the same PR stays valid (a draft turned ready, a label).
+  const inert = new Set<Candidate>();
   for (const c of candidates) {
     const what = `${c.event} ${c.sha.slice(0, 7)}`;
     // A tag run is its own thing even at the default branch's head: it is keyed by the tag.
@@ -1691,6 +1699,7 @@ async function pollRepoInner(
           },
         });
       }
+      if (!wp.trigger.pathFiltered) inert.add(c);
       // Deterministic for this sha: remember it so the compare call is not repeated.
       await markPollSkipped(deps.db, scope, { ...key, now });
       if (c.pr) {
@@ -1898,51 +1907,50 @@ async function pollRepoInner(
         continue;
       }
       try {
-        await deps.onPathFiltered(info);
-        // Remembered so a later poll's candidate on this sha can revoke the skip.
+        // Remembered first, so a post that fails half way still leaves a skip a later poll revokes.
         await markPollSkipped(deps.db, scope, {
           repo,
           workflowPath: cfg.workflow,
-          event: `${SKIP_POSTED}${JSON.stringify({ checkScope: info.checkScope ?? null, jobs: info.jobs })}`,
+          event: SKIP_POSTED,
           sha: c.sha,
           now,
         });
+        await deps.onPathFiltered(info);
       } catch (err) {
         log(`poll ${repo}: path-filter checks not posted: ${String(err)}`);
       }
     }
   }
-  // A candidate that ends without a check of its own must not leave an earlier poll's skip as the
-  // only check of that name on its sha: replace it with a pending one.
+  // A candidate that ends without a check of its own must not leave a skip as the only check of
+  // that name on its sha: replace it with a pending one. The revoke is recorded as due first and
+  // retried every poll until it succeeds, so a GitHub error cannot leave the skip standing.
   if (deps.onPathFilterRevoke) {
-    const done = new Set<string>();
-    for (const c of candidates) {
-      if (own.has(c) || done.has(c.sha) || pendingSkips.some((p) => p.c === c)) continue;
-      done.add(c.sha);
-      try {
-        const ev = await pollMarkerEvent(deps.db, scope, {
-          repo,
-          workflowPath: cfg.workflow,
-          sha: c.sha,
-          prefix: SKIP_POSTED,
-        });
-        if (ev === undefined) continue;
-        const saved = JSON.parse(ev.slice(SKIP_POSTED.length)) as {
-          checkScope: string | null;
-          jobs: PathFilteredWorkflow["jobs"];
-        };
-        await deps.onPathFilterRevoke({
-          scope,
-          repo,
-          sha: c.sha,
-          checkScope: saved.checkScope ?? undefined,
-          reason: "a later candidate on this commit has no check of its own",
-          jobs: saved.jobs,
-        });
-      } catch (err) {
-        if (err instanceof RateLimited) throw err;
-        log(`poll ${repo}: path-filter skip not revoked: ${String(err)}`);
+    const at = { repo, workflowPath: cfg.workflow };
+    try {
+      for (const c of candidates) {
+        if (own.has(c) || inert.has(c) || pendingSkips.some((p) => p.c === c)) continue;
+        if (await pollSeen(deps.db, scope, { ...at, event: SKIP_POSTED, sha: c.sha }))
+          await markPollSkipped(deps.db, scope, { ...at, event: REVOKE_DUE, sha: c.sha, now });
       }
+      for (const sha of await listPollMarkerShas(deps.db, scope, { ...at, event: REVOKE_DUE })) {
+        try {
+          await deps.onPathFilterRevoke({
+            scope,
+            repo,
+            sha,
+            checkScope: undefined,
+            reason: "a later candidate on this commit has no check of its own",
+            jobs: [],
+          });
+          await clearPollMarker(deps.db, scope, { ...at, event: REVOKE_DUE, sha });
+        } catch (err) {
+          if (err instanceof RateLimited) throw err;
+          log(`poll ${repo}: path-filter skip not revoked, will retry: ${String(err)}`);
+        }
+      }
+    } catch (err) {
+      if (err instanceof RateLimited) throw err;
+      log(`poll ${repo}: path-filter revoke failed: ${String(err)}`);
     }
   }
   // Approval by label: only on an approval-mode repo whose project set a label. Runs after this
