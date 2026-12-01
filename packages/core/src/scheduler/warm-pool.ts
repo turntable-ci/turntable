@@ -10,6 +10,7 @@
 // Only a sandbox made for `none` or `open` egress is pooled. `deny-all-except-proxy` needs a
 // per-attempt proxy credential and address at create, so it always creates fresh.
 import type { Provider, SandboxHandle, SandboxSpec } from "@turntable/provider-sdk";
+import { INSTANCE_LABEL } from "./sandbox-labels";
 
 export type WarmKey = { snapshot: string; sizeClass: string; egress: "none" | "open" };
 
