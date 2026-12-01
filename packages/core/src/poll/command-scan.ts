@@ -29,7 +29,11 @@ const MAX_RUN_BYTES = 64 * 1024;
 /** The probe-list commands one `run` script calls. */
 export function commandsInScript(script: string): Set<string> {
   const out = new Set<string>();
-  const text = script.slice(0, MAX_RUN_BYTES).replaceAll(/\$\{\{[\s\S]*?\}\}/g, "X");
+  const text = script
+    .slice(0, MAX_RUN_BYTES)
+    .replaceAll(/\$\{\{[\s\S]*?\}\}/g, "X")
+    // `${var}` and `${var:-x}` are expansions, not command groups.
+    .replaceAll(/\$\{[^}\n]*\}/g, "X");
   // Continuations join; separators, pipes, subshells and substitutions start a new command.
   const segments = text.replaceAll(/\\\n/g, " ").split(/&&|\|\||[;|&\n(){}`]|\$\(/);
   for (const seg of segments) {
@@ -40,6 +44,8 @@ export function commandsInScript(script: string): Set<string> {
       if (PREFIX.has(w) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(w) || (w.startsWith("-") && i > 0)) i++;
       else break;
     }
+    // `command -v X` and `command -V X` look a tool up; they do not call it.
+    if (i >= 2 && words[i - 2] === "command" && /^-[vV]$/.test(words[i - 1]!)) continue;
     const cmd = words[i]?.replaceAll(/^["']|["']$/g, "");
     if (cmd && KNOWN.has(cmd)) out.add(cmd);
   }

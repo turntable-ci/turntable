@@ -74,3 +74,12 @@ test("probeTools keeps only the names it asked about", async () => {
   } as unknown as Provider;
   expect((await probeTools(provider, "sb", { pollMs: 1 }))?.toSorted()).toEqual(["jq", "make"]);
 });
+
+test("commandsInScript ignores `command -v` lookups and ${var} expansions", () => {
+  expect([
+    ...commandsInScript(
+      'command -v jq || apt-get install -y jq\nif ! command -v make; then exit 0; fi\necho "${go}"',
+    ),
+  ]).toEqual([]);
+  expect([...commandsInScript("command jq . x.json")]).toEqual(["jq"]);
+});
