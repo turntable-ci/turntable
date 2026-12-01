@@ -468,5 +468,15 @@ export const migrations: Migration[] = [
       "CREATE INDEX \"oauth_grants_org_idx\" ON \"oauth_grants\" USING btree (\"org_id\");",
       "CREATE INDEX \"oauth_spent_refresh_grant_idx\" ON \"oauth_spent_refresh\" USING btree (\"grant_id\");"
     ]
+  },
+  {
+    "tag": "0039_token_run_budgets",
+    "when": 1796096825333,
+    "statements": [
+      "ALTER TABLE \"api_tokens\" ADD COLUMN \"max_runs_per_hour\" integer;",
+      "ALTER TABLE \"api_tokens\" ADD COLUMN \"max_sandbox_minutes_per_day\" integer;",
+      "ALTER TABLE \"api_tokens\" ADD COLUMN \"runs_window_start\" bigint;",
+      "ALTER TABLE \"api_tokens\" ADD COLUMN \"runs_window_count\" integer DEFAULT 0 NOT NULL;"
+    ]
   }
 ];

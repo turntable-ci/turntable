@@ -268,6 +268,10 @@
     {
       "tag": "0067_mcp_oauth",
       "sha256": "71211b56c25b4c51e98c3f69c1f234c49c24ad8ef226e5c8a43a2e8df38336ab"
+    },
+    {
+      "tag": "0068_token_run_budgets",
+      "sha256": "3f85f27dfc91359928141eae1472e533b4d86202b3e6a286f2a9d1df55cc0eed"
     }
   ],
   "pg": [
@@ -422,6 +426,10 @@
     {
       "tag": "0038_mcp_oauth",
       "sha256": "443ff08ae7be5fe66165225c00cfe4cb52d5c27a0dbe489f7cd92d0518db929f"
+    },
+    {
+      "tag": "0039_token_run_budgets",
+      "sha256": "2e2d4aef0a80b1d42d5f43663a640cb3e9bd8eaa01d9de6eb199369fd2847d3d"
     }
   ]
 }

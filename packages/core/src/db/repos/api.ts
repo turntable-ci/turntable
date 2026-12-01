@@ -1,12 +1,13 @@
 // Repos for agent access (tokens, audit) and the read queries behind the operations registry.
 // Like index.ts, this is part of the only code allowed to name tenant tables.
-import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import type { Db } from "..";
 import { DIALECT } from "../dialect";
 import * as s from "../schema";
 import type { AgentRole, JobState, TokenKind } from "../schema";
 import { type ProjectSetup, projectSetup } from "../../ops/project-setup";
 import { ulid } from "../ulid";
+import { asBigint } from "../sql-dialect";
 import { logStoreFor } from "../../logstore/registry";
 import { readableLogKey } from "./index";
 import { type Scope, scoped } from "./scope";
@@ -44,6 +45,9 @@ export function insertApiToken(
     tokenHash: string;
     createdBy: string;
     expiresAt?: number | undefined;
+    /** Optional budgets (#739); absent means none. */
+    maxRunsPerHour?: number | undefined;
+    maxSandboxMinutesPerDay?: number | undefined;
   },
 ): Promise<ApiToken> {
   return db.run(async (h) => {
@@ -58,6 +62,8 @@ export function insertApiToken(
       tokenHash: input.tokenHash,
       createdBy: input.createdBy,
       expiresAt: input.expiresAt ?? null,
+      maxRunsPerHour: input.maxRunsPerHour ?? null,
+      maxSandboxMinutesPerDay: input.maxSandboxMinutesPerDay ?? null,
     });
     const [row] = await h.orm
       .select()
@@ -665,5 +671,146 @@ export function queryProjects(
         .filter((r) => r.projectId === p.id)
         .map((r) => ({ forge: r.forge, owner: r.owner, repo: r.repo })),
     }));
+  });
+}
+
+const RUN_WINDOW_MS = 3_600_000;
+
+export type TokenRunCharge =
+  | { ok: true; charges: { id: string; windowStart: number }[] }
+  | { ok: false; tokenId: string; max: number; resetAt: number };
+
+class ChargeRefused extends Error {
+  readonly refusal: Extract<TokenRunCharge, { ok: false }>;
+  constructor(refusal: Extract<TokenRunCharge, { ok: false }>) {
+    super("token run budget reached");
+    this.refusal = refusal;
+  }
+}
+
+/** One conditional UPDATE: check the cap and take a run in the same statement. */
+async function chargeOne(
+  h: Db,
+  scope: Scope,
+  id: string,
+  now: number,
+): Promise<{ id: string; windowStart: number } | { max: number; resetAt: number } | null> {
+  const t = s.apiTokens;
+  const expired = sql`(${t.runsWindowStart} is null or ${t.runsWindowStart} <= ${now - RUN_WINDOW_MS})`;
+  const [row] = await h.orm
+    .select({ max: t.maxRunsPerHour })
+    .from(t)
+    .where(scoped(scope, TOKEN_COLS, eq(t.id, id)))
+    .limit(1);
+  if (!row || row.max === null) return null;
+  const updated = await h.orm
+    .update(t)
+    .set({
+      runsWindowStart: sql`case when ${expired} then ${asBigint(now)} else ${t.runsWindowStart} end`,
+      runsWindowCount: sql`case when ${expired} then 1 else ${t.runsWindowCount} + 1 end`,
+    })
+    .where(
+      scoped(
+        scope,
+        TOKEN_COLS,
+        eq(t.id, id),
+        isNotNull(t.maxRunsPerHour),
+        sql`(${expired} or ${t.runsWindowCount} < ${t.maxRunsPerHour})`,
+      ),
+    )
+    .returning({ id: t.id, start: t.runsWindowStart });
+  if (updated.length > 0) return { id, windowStart: Number(updated[0]!.start) };
+  const [cur] = await h.orm
+    .select({ start: t.runsWindowStart })
+    .from(t)
+    .where(scoped(scope, TOKEN_COLS, eq(t.id, id)))
+    .limit(1);
+  return { max: row.max, resetAt: (cur?.start ?? now) + RUN_WINDOW_MS };
+}
+
+/** A token and the tokens above it (the chain of `created_by: token:<id>`), nearest first. */
+async function tokenChainRows(
+  h: Db,
+  orgId: string,
+  id: string,
+): Promise<{ id: string; maxSandboxMinutesPerDay: number | null }[]> {
+  const chain: { id: string; maxSandboxMinutesPerDay: number | null }[] = [];
+  let cur: string | null = id;
+  while (cur !== null && !chain.some((c) => c.id === cur) && chain.length < 64) {
+    const [row]: { createdBy: string; max: number | null }[] = await h.orm
+      .select({ createdBy: s.apiTokens.createdBy, max: s.apiTokens.maxSandboxMinutesPerDay })
+      .from(s.apiTokens)
+      .where(and(eq(s.apiTokens.orgId, orgId), eq(s.apiTokens.id, cur)))
+      .limit(1);
+    chain.push({ id: cur, maxSandboxMinutesPerDay: row?.max ?? null });
+    cur = row?.createdBy.startsWith("token:") ? row.createdBy.slice("token:".length) : null;
+  }
+  return chain;
+}
+
+/** The token and its creators with their sandbox-minute caps (revoked creators included). */
+export function tokenChainBudgets(
+  db: Db,
+  orgId: string,
+  id: string,
+): Promise<{ id: string; maxSandboxMinutesPerDay: number | null }[]> {
+  return db.run((h) => tokenChainRows(h, orgId, id));
+}
+
+/**
+ * Checks a token's runs-per-hour budget and charges one run (#739). Every budgeted token in its
+ * chain of creators is charged too, revoked ones included, in the same transaction: a child
+ * inherits its parent's cap but counts on its own row, so without this a parent could mint,
+ * use and revoke children to start more runs than its cap. Each charge is one conditional
+ * UPDATE (the row is only touched when the window is over or the count is below the cap), so two
+ * starts at the cap cannot both pass. If any token in the chain refuses, nothing is charged.
+ * A token with no budget is not written. The window is fixed: it opens at the first charge and
+ * resets an hour later. When refused, `resetAt` is when the refusing token's window ends.
+ */
+export async function chargeTokenRuns(
+  db: Db,
+  scope: Scope,
+  id: string,
+  now: number,
+): Promise<TokenRunCharge> {
+  try {
+    return await db.transaction(async (tx) => {
+      const charges: { id: string; windowStart: number }[] = [];
+      for (const { id: tid } of await tokenChainRows(tx, scope.orgId, id)) {
+        const r = await chargeOne(tx, { orgId: scope.orgId }, tid, now);
+        if (r === null) continue;
+        if ("windowStart" in r) charges.push(r);
+        else throw new ChargeRefused({ ok: false, tokenId: tid, ...r });
+      }
+      return { ok: true, charges } as const;
+    });
+  } catch (err) {
+    if (err instanceof ChargeRefused) return err.refusal;
+    throw err;
+  }
+}
+
+/** Gives back charges whose run never started (the dispatch was refused or failed). */
+export function refundTokenRuns(
+  db: Db,
+  scope: Scope,
+  charges: { id: string; windowStart: number }[],
+): Promise<void> {
+  return db.transaction(async (tx) => {
+    const t = s.apiTokens;
+    for (const c of charges) {
+      await tx.orm
+        .update(t)
+        .set({ runsWindowCount: sql`${t.runsWindowCount} - 1` })
+        .where(
+          scoped(
+            scope,
+            TOKEN_COLS,
+            eq(t.id, c.id),
+            gt(t.runsWindowCount, 0),
+            eq(t.runsWindowStart, c.windowStart),
+          ),
+        );
+    }
   });
 }

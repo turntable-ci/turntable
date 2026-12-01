@@ -617,6 +617,13 @@ export const apiTokens = sqliteTable(
     lastUsedAt: integer("last_used_at", { mode: "number" }),
     expiresAt: integer("expires_at", { mode: "number" }),
     revokedAt: integer("revoked_at", { mode: "number" }),
+    /** Optional agent budget (#739): runs the token may start per hour. Null means no budget. */
+    maxRunsPerHour: integer("max_runs_per_hour"),
+    /** Optional agent budget (#739): sandbox minutes, over the last 24 hours, of runs the token started. */
+    maxSandboxMinutesPerDay: integer("max_sandbox_minutes_per_day"),
+    /** Start of the token's current hour window and the runs charged in it; charged atomically. */
+    runsWindowStart: integer("runs_window_start", { mode: "number" }),
+    runsWindowCount: integer("runs_window_count").notNull().default(0),
   },
   (t) => [
     // NULL project_id is not checked by the composite FK (MATCH SIMPLE), as intended.
