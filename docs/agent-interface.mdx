@@ -251,6 +251,9 @@ Every operation in the registry, as it is wired today. REST is the route under `
 | `instance_sandbox_limits` | none | no |  | read | admin | instance | The sandbox limits with source and lock, and the concurrency they allow. |
 | `sandbox_limits` | `GET /api/v1/limits/sandbox` | yes |  | read | reader | token | The sandbox limits with source and lock, and the concurrency they allow. |
 | `instance_set_setting` | none | no |  | write | admin | instance | Set an instance setting (database layer, instance administrator only). |
+| `feedback_send` | `POST /api/v1/feedback` | yes | `turntable feedback send` | write | reader | token | Tell the Turntable maintainers about a problem, a rough edge or an idea. |
+| `feedback_list` | none | no | `turntable feedback list` | read | admin | instance | List feedback notes from every org, newest first, for the instance administrator. |
+| `feedback_triage` | none | no | `turntable feedback triage` | write | admin | instance | Mark a feedback note triaged or dismissed, for the instance administrator. |
 
 {/* ops:end */}
 

@@ -176,3 +176,9 @@ An org connects its own provider in Org settings, Compute providers (`provider_p
 - **Routing.** A job's provider is the project's `project_provider`, else the org's `org_provider`, else the instance `default_provider`, else `default`. A project or org choice must be one of the org's own rows or an available instance row it has not opted out of, checked when the setting is written and again at routing. The isolation a run needs (gVisor for untrusted runs, microVM on a hosted instance) and the egress it needs are hard filters: a provider below them fails the run closed with the reason, and no other provider is tried.
 - **Who.** An org owner or admin from a web session with a fresh passkey step-up, or the host CLI. Agent tokens are refused. None of these is an MCP tool.
 - **Fleets.** Each org row has its own fleet label and its sandboxes carry `turntable.provider` as `org.<org id>.<name>`, so a reaper never touches another row's sandboxes.
+
+## Feedback
+
+Any token can tell the instance about a problem with `feedback_send` (REST `POST /api/v1/feedback`, an MCP tool, and `turntable feedback send`). A note has a kind (`bug`, `friction`, `idea`, `praise` or `other`), up to 4000 characters of text and an optional run and job of the sender's own org. The text is untrusted: it is redacted for secrets, stored as data and shown as plain text. Each token may send 10 notes an hour (`rate_limited`, with `retry_after_seconds`).
+
+The instance administrator reads them with `feedback_list` and sets their status with `feedback_triage` (`new`, `triaged`, `dismissed`). Both are REST only, `turntable feedback list|triage` runs them on the host, and the **Feedback** page of the instance area shows them. Forwarding notes to an outbound webhook is not built yet.

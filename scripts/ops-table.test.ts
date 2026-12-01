@@ -82,6 +82,10 @@ const MCP_OFF: Record<string, string> = {
     "instance administrator ops are REST only: process health is the operator's view, never an agent's",
   instance_audit_verify:
     "instance administrator ops are REST only: audit integrity is the operator's check, never an agent's",
+  feedback_list:
+    "instance administrator ops are REST only: feedback text is untrusted input from other orgs and the operator's to read",
+  feedback_triage:
+    "instance administrator ops are REST only: triage is the operator's call, never an agent's",
   instance_audit_list:
     "instance administrator ops are REST only: the cross-org audit read is the operator's view, never an agent's",
   audit_list:

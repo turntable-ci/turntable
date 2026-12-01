@@ -126,7 +126,24 @@ export type ProviderTestResult = {
   errorClass?: "auth" | "network" | "config" | "error";
 };
 
+/** One feedback note (#732). `text` is untrusted: render it through `sanitize`. */
+export type FeedbackStatus = "new" | "triaged" | "dismissed";
+export type FeedbackEntry = {
+  id: string;
+  org: string;
+  kind: string;
+  text: string;
+  status: FeedbackStatus;
+  runId: string | null;
+  jobId: string | null;
+  principal: string;
+  triageNote: string | null;
+  createdAt: number | null;
+};
+
 export interface InstanceApi {
+  listFeedback(args?: { status?: FeedbackStatus }): Promise<FeedbackEntry[]>;
+  triageFeedback(args: { id: string; status: FeedbackStatus }): Promise<FeedbackEntry>;
   listProviderRows(): Promise<ProviderRow[]>;
   putProvider(args: ProviderPut): Promise<ProviderRow>;
   testProvider(name: string): Promise<ProviderTestResult>;
@@ -157,6 +174,20 @@ export type InstanceApiOptions = {
   /** Called on a 401: the token is not accepted. */
   onUnauthenticated?: () => void;
   fetch?: typeof fetch;
+};
+
+type WireFeedback = {
+  id: string;
+  org: string;
+  kind: string;
+  text: string;
+  status: FeedbackStatus;
+  run_id: string | null;
+  job_id: string | null;
+  principal_kind: string;
+  principal_id: string;
+  triage_note: string | null;
+  created_at: string;
 };
 
 const ms = (iso: string | null): number | null => {
@@ -238,7 +269,27 @@ export function createInstanceApi(options: InstanceApiOptions): InstanceApi {
     liveSandboxes: r.live_sandboxes,
   });
 
+  const mapFeedback = (w: WireFeedback): FeedbackEntry => ({
+    id: w.id,
+    org: w.org,
+    kind: w.kind,
+    text: w.text,
+    status: w.status,
+    runId: w.run_id,
+    jobId: w.job_id,
+    principal: `${w.principal_kind}:${w.principal_id}`,
+    triageNote: w.triage_note,
+    createdAt: ms(w.created_at),
+  });
   return {
+    async listFeedback(args) {
+      const q = args?.status ? `?status=${args.status}&limit=100` : "?limit=100";
+      const r = await call<{ entries: WireFeedback[] }>("GET", `/feedback${q}`);
+      return r.entries.map(mapFeedback);
+    },
+    async triageFeedback({ id, status }) {
+      return mapFeedback(await call<WireFeedback>("POST", "/feedback/triage", { id, status }));
+    },
     async listProviderRows() {
       const w = await call<{ rows?: WireRow[] }>("GET", "/providers");
       return (w.rows ?? []).map(rowOf);

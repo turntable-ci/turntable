@@ -20,6 +20,7 @@ import { InstanceProvidersPage } from "@/features/instance/providers-page";
 import { InstanceQuotasPage } from "@/features/instance/quotas-page";
 import { InstanceProjectsPage } from "@/features/instance/projects-page";
 import { InstanceBackupsPage } from "@/features/instance/backups-page";
+import { InstanceFeedbackPage } from "@/features/instance/feedback-page";
 import { InstanceTokenPage } from "@/features/instance/token-page";
 import { AddRepositoriesPage } from "@/features/onboarding/add-repositories";
 import { OnboardingPage, validateOnboardingSearch } from "@/features/onboarding/wizard";
@@ -206,6 +207,7 @@ const instanceRoutes = [
   ["quotas", InstanceQuotasPage],
   ["projects", InstanceProjectsPage],
   ["backups", InstanceBackupsPage],
+  ["feedback", InstanceFeedbackPage],
   ["token", InstanceTokenPage],
 ].map(([name, component]) =>
   createRoute({

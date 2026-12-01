@@ -51,6 +51,7 @@ export * from "./project-delete";
 export * from "./dismissals";
 export * from "./readiness";
 export * from "./usage";
+export * from "./feedback";
 export * from "./job-usage";
 export * from "./insights";
 export * from "./compare";

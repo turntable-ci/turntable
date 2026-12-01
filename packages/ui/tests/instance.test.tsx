@@ -164,6 +164,37 @@ describe("instance client", () => {
     expect(calls[0]!.url.pathname).toBe("/api/v1/instance/db-backup");
   });
 
+  test("feedback is listed by status and triaged over the instance routes", async () => {
+    const wire = {
+      id: "F1",
+      org: "acme",
+      project_id: null,
+      principal_kind: "token",
+      principal_id: "t1",
+      kind: "bug",
+      text: "it broke",
+      run_id: null,
+      job_id: null,
+      status: "new",
+      triage_note: null,
+      triaged_by: null,
+      triaged_at: null,
+      created_at: "2026-01-01T00:00:00.000Z",
+    };
+    const { api, calls } = make((url) =>
+      url.pathname.endsWith("/triage")
+        ? json({ ...wire, status: "triaged" })
+        : json({ entries: [wire], next_cursor: null }),
+    );
+    const list = await api.listFeedback({ status: "new" });
+    expect(list[0]).toMatchObject({ id: "F1", org: "acme", principal: "token:t1", status: "new" });
+    expect(calls[0]!.url.pathname).toBe("/api/v1/instance/feedback");
+    expect(calls[0]!.url.searchParams.get("status")).toBe("new");
+    const done = await api.triageFeedback({ id: "F1", status: "triaged" });
+    expect(done.status).toBe("triaged");
+    expect(calls[1]!.body).toEqual({ id: "F1", status: "triaged" });
+  });
+
   test("a refusal is thrown with the server's words, unchanged", async () => {
     const msg = "max_concurrent 9 is above the instance's per-org cap of 4; it can only lower it";
     const { api } = make(() => json({ error: { code: "invalid_input", message: msg } }, 400));
