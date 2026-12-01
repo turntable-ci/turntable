@@ -343,6 +343,24 @@ jobs:
         with:
           bun-version: 1.4.5
       - run: bun install --frozen-lockfile
+      # The pinned act release comes from the cache, so a warm run makes no request to github.com
+      # for it (#954). The key is the version and its sha256; fetchAct checks the pin again.
+      - name: Restore the pinned act tarball
+        id: act-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/act/act_Linux_x86_64.tar.gz
+          key: act-v0.2.97-67b4976a56f33ea7870b798912e738ec44eef38e7578ae7b532f2def1c73a5ad
+      - name: Download the pinned act tarball (cold cache only)
+        if: steps.act-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/act"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \
+            -o "$RUNNER_TEMP/act/act_Linux_x86_64.tar.gz" \
+            https://github.com/nektos/act/releases/download/v0.2.97/act_Linux_x86_64.tar.gz
+          echo "67b4976a56f33ea7870b798912e738ec44eef38e7578ae7b532f2def1c73a5ad  $RUNNER_TEMP/act/act_Linux_x86_64.tar.gz" | sha256sum -c -
+      - name: Use the local act tarball
+        run: echo "TURNTABLE_ACT_TARBALL=$RUNNER_TEMP/act/act_Linux_x86_64.tar.gz" >> "$GITHUB_ENV"
       - name: Run the example workflow in a Docker sandbox with act
         env:
           # Host mode runs steps on the sandbox itself, so the image needs bash, git and node.
