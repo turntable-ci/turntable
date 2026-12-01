@@ -207,14 +207,16 @@ export class CheckReporter {
     const repo = run.repo;
     const pr = run.prNumber;
     // The table holds the newest run of each workflow on the pull request's current commit.
-    // An event of an older commit changes nothing: the newer push owns the comment.
+    // An event of an older commit just repeats the current table, so a coalesced update never
+    // drops the newer run's state.
     const runs = await listPrSummaryRuns(db, {
       orgId: scope.orgId,
       projectId: scope.projectId,
       repo,
       prNumber: pr,
     });
-    if (!runs.some((r) => r.id === run.id)) return;
+    const newest = runs[0];
+    if (!newest) return;
     const [owner, name] = repo.split("/") as [string, string];
     const bound = (await listRepos(db, scope)).find(
       (r) => r.forge === "github" && r.owner === owner && r.repo === name,
@@ -232,7 +234,11 @@ export class CheckReporter {
         });
       }
     }
-    const body = renderPrSummary({ jobs, runUrl: await this.#runUrl(claim), sha: run.sha ?? "" });
+    const body = renderPrSummary({
+      jobs,
+      runUrl: await this.#runUrl({ ...claim, run: newest }),
+      sha: newest.sha ?? "",
+    });
     const { token } = await this.#retry("mint token", () =>
       this.#o.auth.mint(installationId, {
         // One repository, and only the permission the comment needs.
@@ -273,8 +279,13 @@ export class CheckReporter {
     );
     const keep = all[0] ?? made;
     for (const id of all) {
-      if (id !== keep)
+      if (id === keep) continue;
+      try {
         await this.#retry("delete summary comment", () => comments.remove(token, repo, id));
+      } catch (e) {
+        // Another replica already deleted it: the goal is met.
+        if (!(e instanceof PrCommentsError && e.status === 404)) throw e;
+      }
     }
     if (keep !== made) await post(keep);
     this.#commentIds.set(key, keep);

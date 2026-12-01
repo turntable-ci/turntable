@@ -230,6 +230,41 @@ describe("pr summary comment (#735)", () => {
     expect(c.store.size).toBe(1);
   });
 
+  test("an older commit's event coalesced with the newer run's last event still writes the newer state", async () => {
+    await on();
+    const c = fakeComments();
+    const r = reporter(c);
+    const [old] = await prRun(["old-job"], { sha: "a".repeat(40) });
+    const [fresh] = await prRun(["new-job"], { sha: "b".repeat(40) });
+    // The old run's event is queued first; the new run's events fold into that update.
+    r.finished(old!, { state: "cancelled", reason: "" });
+    r.started(fresh!);
+    r.finished(fresh!, { state: "success", reason: "" });
+    await r.idle();
+    const body = [...c.store.values()][0]!;
+    expect(body).toContain("new-job");
+    expect(body).not.toContain("old-job");
+  });
+
+  test("a delete that finds the comment already gone does not lose the update", async () => {
+    await on();
+    const shared = new Map<string, string>();
+    const a = fakeComments({ shared, findDelayMs: 10 });
+    const origRemove = a.api.remove;
+    a.api.remove = async (t, r, id) => {
+      await origRemove(t, r, id);
+      throw new PrCommentsError(404, "delete comment");
+    };
+    const b = fakeComments({ shared, findDelayMs: 10 });
+    const [c1, c2] = await prRun(["build", "test"]);
+    const ra = reporter(a);
+    const rb = reporter(b);
+    ra.started(c1!);
+    rb.started(c2!);
+    await Promise.all([ra.idle(), rb.idle()]);
+    expect(shared.size).toBe(1);
+  });
+
   test("queued updates for one pull request coalesce", async () => {
     await on();
     const c = fakeComments();
