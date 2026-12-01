@@ -895,9 +895,34 @@ export const defaultProviderSetting = defineSetting({
 });
 
 /**
- * Which provider row a project's new sandboxes are created on (#906). Empty uses the instance
- * default (`default_provider`). Instance administrator only: it decides which compute account a
- * project's jobs run on. The row must be active, or the project's jobs fail closed with a reason.
+ * Which provider an org's new sandboxes are created on by default (#907): one of the org's own
+ * rows, or an instance row available to it. Empty uses the instance default (`default_provider`).
+ * A project's own `project_provider` wins over it. Owners and admins set it; the name is checked
+ * against the org's usable providers when written and again at routing, so a provider the org
+ * cannot use fails the org's jobs closed with a reason.
+ */
+export const orgProviderSetting = defineSetting({
+  key: "org_provider",
+  scope: "org",
+  type: z
+    .string()
+    .regex(/^(?:[a-z][a-z0-9]*(-[a-z0-9]+)*)?$/)
+    .max(20),
+  default: "",
+  role: "admin",
+  mcpEditable: false,
+  mcpReason: "it decides which compute provider account this org's jobs run on",
+  description:
+    "The name of the compute provider this org's new sandboxes are created on by default: one of its own providers, or an instance provider available to it (empty uses the instance default). A project's own choice wins. A provider that is draining, disabled, not available to the org or too weak for a run fails the run closed with a reason. Running sandboxes are never moved.",
+  toml: "compute_provider",
+});
+
+/**
+ * Which provider a project's new sandboxes are created on (#906, #907). Empty uses the org's
+ * default (`org_provider`), then the instance default. A project owner or admin picks only among
+ * the providers the org can use: its own rows, and instance rows available to it that it has not
+ * opted out of. The name is checked when written and again at routing, and the isolation and
+ * egress a run needs still filter: a provider that is too weak fails the run closed.
  */
 export const projectProviderSetting = defineSetting({
   key: "project_provider",
@@ -908,11 +933,10 @@ export const projectProviderSetting = defineSetting({
     .max(20),
   default: "",
   role: "admin",
-  instanceAdminOnly: true,
   mcpEditable: false,
   mcpReason: "it decides which compute provider account this project's jobs run on",
   description:
-    "The name of the compute provider row this project's new sandboxes are created on (empty uses `default_provider`). The row must be active: a draining, disabled or missing row fails the project's jobs closed with a reason. Running sandboxes are never moved. Rows are managed with `instance_provider_put`.",
+    "The name of the compute provider this project's new sandboxes are created on: one of the org's own providers, or an instance provider available to the org (empty uses `org_provider`, then `default_provider`). The provider must be active and strong enough for each run, or the run fails closed with a reason. Running sandboxes are never moved.",
   toml: "provider",
 });
 
@@ -1055,6 +1079,7 @@ export const settingsRegistry = createSettingsRegistry([
   providerDaytonaCpuLimitSetting,
   providerDaytonaCreateConcurrencySetting,
   defaultProviderSetting,
+  orgProviderSetting,
   projectProviderSetting,
   sessionIdleHoursSetting,
   sessionAbsoluteDaysSetting,

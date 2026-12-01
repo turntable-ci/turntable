@@ -158,10 +158,20 @@ The job log of a requeued attempt starts with one line for each degraded window 
 
 The provider set by `TURNTABLE_PROVIDER` and its config becomes the locked instance row `default` at boot (available to all orgs). Rows you add with `instance_provider_put` live in the database and take effect with no restart. A boot with no provider creates no row.
 
-- **Routing.** New sandboxes are created on the row named by the `default_provider` instance setting (default: `default`). That row must be active: a draining, disabled or missing row fails jobs closed with the reason. An attempt recorded before rows existed resolves to `default`. Choosing a provider per project and per org is a later slice.
+- **Routing.** New sandboxes are created on the row named by the `default_provider` instance setting (default: `default`). That row must be active: a draining, disabled or missing row fails jobs closed with the reason. An attempt recorded before rows existed resolves to `default`. The org and the project choose below.
 - **Credentials.** Stored in the vault under `provider/<name>` in the system org. The `/` is outside the secret name grammar, so no job, secret rule or `set_secret` can name one, and secret resolution refuses the prefix again at use. They are never returned, logged or audited: the audit records the provider name and the names of the fields that changed.
 - **Fleets.** Each Daytona row gets its own fleet label (`turntable-<name>`) and every sandbox carries `turntable.provider`, so the reaper of one row never touches another row's sandboxes. A Docker row has no fleet label of its own: the `turntable.provider` label scopes its reaper.
-- **Routing.** New sandboxes go to the project's `project_provider` if set, else the instance `default_provider`, else `default`. A draining row fails the job closed with a reason.
 - **Names and keys.** `default` and the kind names (`docker`, `daytona`) are reserved. Changing a row's `baseUrl` needs the credential sent again: a stored key is never sent to a new host.
 - **Drain and remove.** Drain stops new creates at once. Remove is refused unless the row is draining and no attempt of it is running or has an unconfirmed sandbox.
 - **Who.** Instance administrator only, never an agent token or MCP. From a web session (when instance sessions are enabled) a write needs a fresh passkey step-up.
+
+## Org compute providers
+
+An org connects its own provider in Org settings, Compute providers (`provider_put`, `provider_test`, `provider_disable`, `provider_remove`, `providers_list`). Jobs on it bill the org's own provider account.
+
+- **What an org sees.** The instance rows whose `available_to` is `all` or lists the org's slug, each with an opt out, and its own rows. Never another org's. Two orgs may use one name.
+- **Kinds.** Only `daytona`: a kind that runs on this instance's host (Docker) is never an org's to add, and an org's config may not set `baseUrl`, so the controller never calls an address an org names.
+- **Credentials.** Sealed under `provider/<name>` in the org's own vault scope. No job, secret rule or `set_secret` can name it, secret resolution refuses the prefix again, and the org's secrets list hides it. Never returned, logged or audited.
+- **Routing.** A job's provider is the project's `project_provider`, else the org's `org_provider`, else the instance `default_provider`, else `default`. A project or org choice must be one of the org's own rows or an available instance row it has not opted out of, checked when the setting is written and again at routing. The isolation a run needs (gVisor for untrusted runs, microVM on a hosted instance) and the egress it needs are hard filters: a provider below them fails the run closed with the reason, and no other provider is tried.
+- **Who.** An org owner or admin from a web session with a fresh passkey step-up, or the host CLI. Agent tokens are refused. None of these is an MCP tool.
+- **Fleets.** Each org row has its own fleet label and its sandboxes carry `turntable.provider` as `org.<org id>.<name>`, so a reaper never touches another row's sandboxes.

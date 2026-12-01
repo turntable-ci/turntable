@@ -472,7 +472,10 @@ async function startBackground(
         "--isolation-override needs a reason (it is audited and shown on affected runs)",
       );
     }
-    if (override) log(`isolation override ON: ${override}`);
+    if (override) {
+      log(`isolation override ON: ${override}`);
+      registry.allowWeakerIsolation();
+    }
     const leaseMs = Number(v["lease-seconds"]) * 1000;
     // The secrets proxy (#15): opt in, and only with a vault. A job whose project has proxy rules
     // runs with no route but the proxy; see docs/secrets-proxy.mdx.
@@ -590,7 +593,7 @@ async function startBackground(
     scheduler = new Scheduler({
       db,
       providers,
-      route: (scope) => registry.route(scope),
+      route: (scope, job) => registry.route(scope, job),
       rowName,
       kindOf: (name) => registry.kindOf(name),
       // Jobs never start on a provider weaker than their trust class allows (see isolation.ts).

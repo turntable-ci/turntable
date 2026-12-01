@@ -31,6 +31,12 @@ import { removeProject } from "./projects";
 import { setApprovalPolicyOp } from "./approval-policy";
 import { changeProjectPrPolicy } from "./pr-policy";
 import { approveGate, deleteApprovalGate, revokeGate, setApprovalGate } from "./approval-gates";
+import {
+  providerDisableOp,
+  providerPutOp,
+  providerRemoveOp,
+  providerTestOp,
+} from "./org-providers";
 import { setSettingOp } from "./settings";
 import {
   releaseCosignKeyRemove,
@@ -61,6 +67,10 @@ const SCHEMAS: Record<string, z.ZodObject> = {
   revoke_gate: revokeGate.input,
   instance_rotate_webhook_secret: instanceRotateWebhookSecretOp.input,
   instance_replace_app_private_key: instanceReplaceAppPrivateKeyOp.input,
+  provider_put: providerPutOp.input,
+  provider_test: providerTestOp.input,
+  provider_disable: providerDisableOp.input,
+  provider_remove: providerRemoveOp.input,
 };
 /** The lane configuration ops (#541), whose schemas and secret fields the challenge honours too. */
 const LANE_OPS: Record<string, Op> = {};
@@ -84,7 +94,7 @@ export const sessionStepUpChallenge = defineOp({
   summary: "Start a passkey step-up for one sensitive action from a web session.",
   description:
     "Web sessions only. Names an action (create_api_token, invite_member for an admin or " +
-    "owner, set_setting to loosen a trust setting, or, for an owner of the operator org, instance_rotate_webhook_secret or instance_replace_app_private_key) and the exact `input` the action will be called with (project scope included), and " +
+    "owner, set_setting to loosen a trust setting, provider_put, provider_test, provider_disable or provider_remove for an org's own compute provider, or, for an owner of the operator org, instance_rotate_webhook_secret or instance_replace_app_private_key) and the exact `input` the action will be called with (project scope included), and " +
     "returns a single-use WebAuthn challenge. The signed-in person's own enrolled passkey signs " +
     "`challenge`; the sensitive call then carries `step_up: {id, approver, signature}` (the " +
     "assertion's credential_id, client_data_json, authenticator_data and signature). The step-up " +
@@ -127,7 +137,9 @@ export const sessionStepUpChallenge = defineOp({
     const plainSecretFields =
       i.action === instanceReplaceAppPrivateKeyOp.name
         ? instanceReplaceAppPrivateKeyOp.secretInputFields
-        : [];
+        : i.action === providerPutOp.name
+          ? providerPutOp.secretInputFields
+          : [];
     if (!schema || !SESSION_STEP_UP_OPS.has(i.action)) {
       throw new OpError("invalid_input", `${i.action} does not take a step-up`);
     }

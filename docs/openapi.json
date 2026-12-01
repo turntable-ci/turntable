@@ -6775,6 +6775,242 @@
         "x-turntable-untrusted-output": false
       }
     },
+    "/providers": {
+      "get": {
+        "operationId": "providers_list",
+        "summary": "The compute providers this org can use: instance ones available to it, and its own.",
+        "description": "Lists the instance providers made available to this org (with whether the org has opted out of each) and the org's own providers, with their credential shown only as `set` or `missing`, never a value. `kinds` lists what the org can connect, with the auth form from the berth catalog. Another org's providers are never shown. Read-only.\n\nRequired role: reader. Read-only.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "query",
+            "required": false,
+            "description": "Org slug. Defaults to the caller's org; a token can only name its own.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": false,
+            "description": "Project slug to narrow to. A project-scoped token is always narrowed to its project.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "headers": {
+              "Turntable-Version": {
+                "$ref": "#/components/headers/TurntableVersion"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "instance": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "state": {
+                            "type": "string",
+                            "enum": ["active", "draining", "disabled"]
+                          },
+                          "opted_out": {
+                            "type": "boolean",
+                            "description": "This org has opted out of the row: its jobs never run on it."
+                          }
+                        },
+                        "required": ["name", "kind", "state", "opted_out"],
+                        "additionalProperties": false
+                      }
+                    },
+                    "own": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "scope": {
+                            "type": "string",
+                            "enum": ["instance", "org"],
+                            "description": "Whose row it is: the instance's, or one org's own."
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "state": {
+                            "type": "string",
+                            "enum": ["active", "draining", "disabled"]
+                          },
+                          "locked": {
+                            "type": "boolean",
+                            "description": "True for the row the environment or TOML defines."
+                          },
+                          "auth_state": {
+                            "type": "string",
+                            "enum": ["set", "missing", "not_needed"],
+                            "description": "Only whether one is stored, never the value."
+                          },
+                          "config": {
+                            "type": "object",
+                            "propertyNames": {
+                              "type": "string"
+                            },
+                            "additionalProperties": {},
+                            "description": "Non-secret config only."
+                          },
+                          "limits": {
+                            "type": "object",
+                            "properties": {
+                              "max_live": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "cpu_limit": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "available_to": {
+                            "type": "string"
+                          },
+                          "live_sandboxes": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          },
+                          "updated_at": {
+                            "type": ["string", "null"]
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "scope",
+                          "kind",
+                          "state",
+                          "locked",
+                          "auth_state",
+                          "config",
+                          "limits",
+                          "available_to",
+                          "live_sandboxes",
+                          "updated_at"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "kinds": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string",
+                            "description": "The provider's name from the berth catalog."
+                          },
+                          "auth_methods": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "string"
+                                },
+                                "label": {
+                                  "type": "string"
+                                },
+                                "default": {
+                                  "type": "boolean"
+                                },
+                                "fields": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "name": {
+                                        "type": "string"
+                                      },
+                                      "sensitive": {
+                                        "type": "boolean",
+                                        "description": "The value is a credential: write-only."
+                                      },
+                                      "required": {
+                                        "type": "boolean"
+                                      },
+                                      "description": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": ["name", "sensitive", "required", "description"],
+                                    "additionalProperties": false
+                                  }
+                                }
+                              },
+                              "required": ["id", "label", "default", "fields"],
+                              "additionalProperties": false
+                            }
+                          }
+                        },
+                        "required": ["kind", "name", "auth_methods"],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": ["instance", "own", "kinds"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-turntable-effect": "read",
+        "x-turntable-min-role": "reader",
+        "x-turntable-untrusted-output": false
+      }
+    },
     "/action-pins/accept-move": {
       "post": {
         "operationId": "accept_action_move",
@@ -13926,7 +14162,7 @@
       "post": {
         "operationId": "session_step_up_challenge",
         "summary": "Start a passkey step-up for one sensitive action from a web session.",
-        "description": "Web sessions only. Names an action (create_api_token, invite_member for an admin or owner, set_setting to loosen a trust setting, or, for an owner of the operator org, instance_rotate_webhook_secret or instance_replace_app_private_key) and the exact `input` the action will be called with (project scope included), and returns a single-use WebAuthn challenge. The signed-in person's own enrolled passkey signs `challenge`; the sensitive call then carries `step_up: {id, approver, signature}` (the assertion's credential_id, client_data_json, authenticator_data and signature). The step-up is bound to the action and to a hash of that exact input, so it authorizes no other action and no other parameters, can be used once, and lasts 5 minutes. Needs a passkey enrolled for this person in the org (an approver key under their GitHub login that satisfies the org's key policy). Issuing a challenge changes nothing else. Audited. Not an MCP tool.\n\nRequired role: viewer. Side effects: write; audited.",
+        "description": "Web sessions only. Names an action (create_api_token, invite_member for an admin or owner, set_setting to loosen a trust setting, provider_put, provider_test, provider_disable or provider_remove for an org's own compute provider, or, for an owner of the operator org, instance_rotate_webhook_secret or instance_replace_app_private_key) and the exact `input` the action will be called with (project scope included), and returns a single-use WebAuthn challenge. The signed-in person's own enrolled passkey signs `challenge`; the sensitive call then carries `step_up: {id, approver, signature}` (the assertion's credential_id, client_data_json, authenticator_data and signature). The step-up is bound to the action and to a hash of that exact input, so it authorizes no other action and no other parameters, can be used once, and lasts 5 minutes. Needs a passkey enrolled for this person in the org (an approver key under their GitHub login that satisfies the org's key policy). Issuing a challenge changes nothing else. Audited. Not an MCP tool.\n\nRequired role: viewer. Side effects: write; audited.",
         "parameters": [],
         "requestBody": {
           "required": true,
@@ -21464,6 +21700,11 @@
                           "name": {
                             "type": "string"
                           },
+                          "scope": {
+                            "type": "string",
+                            "enum": ["instance", "org"],
+                            "description": "Whose row it is: the instance's, or one org's own."
+                          },
                           "kind": {
                             "type": "string"
                           },
@@ -21518,6 +21759,7 @@
                         },
                         "required": [
                           "name",
+                          "scope",
                           "kind",
                           "state",
                           "locked",
@@ -22165,6 +22407,11 @@
                         "name": {
                           "type": "string"
                         },
+                        "scope": {
+                          "type": "string",
+                          "enum": ["instance", "org"],
+                          "description": "Whose row it is: the instance's, or one org's own."
+                        },
                         "kind": {
                           "type": "string"
                         },
@@ -22219,6 +22466,7 @@
                       },
                       "required": [
                         "name",
+                        "scope",
                         "kind",
                         "state",
                         "locked",

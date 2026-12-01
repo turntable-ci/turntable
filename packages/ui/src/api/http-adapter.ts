@@ -796,6 +796,111 @@ export function createHttpApi(options: HttpApiOptions): TurntableApi {
       };
     },
 
+    async listOrgProviders() {
+      const w = await call<{
+        instance: { name: string; kind: string; state: string; opted_out: boolean }[];
+        own: {
+          name: string;
+          kind: string;
+          state: string;
+          auth_state: string;
+          config: Record<string, unknown>;
+          limits: { max_live?: number };
+          live_sandboxes: number;
+        }[];
+        kinds: {
+          kind: string;
+          name: string;
+          auth_methods: {
+            id: string;
+            label: string;
+            default: boolean;
+            fields: { name: string; sensitive: boolean; required: boolean; description: string }[];
+          }[];
+        }[];
+      }>("GET", "/providers", { org: org() });
+      return {
+        instance: w.instance.map((r) => ({
+          name: r.name,
+          kind: r.kind,
+          state: r.state as "active" | "draining" | "disabled",
+          optedOut: r.opted_out,
+        })),
+        own: w.own.map((r) => ({
+          name: r.name,
+          kind: r.kind,
+          state: r.state as "active" | "draining" | "disabled",
+          authState: r.auth_state as "set" | "missing" | "not_needed",
+          config: r.config,
+          limits: r.limits.max_live !== undefined ? { maxLive: r.limits.max_live } : {},
+          liveSandboxes: r.live_sandboxes,
+        })),
+        kinds: w.kinds.map((k) => ({
+          kind: k.kind,
+          name: k.name,
+          authMethods: k.auth_methods,
+        })),
+      };
+    },
+
+    async putOrgProvider({ put, stepUp }) {
+      const w = await call<{
+        provider: {
+          name: string;
+          kind: string;
+          state: string;
+          auth_state: string;
+          config: Record<string, unknown>;
+          limits: { max_live?: number };
+          live_sandboxes: number;
+        };
+      }>(
+        "POST",
+        "/providers/put",
+        {},
+        {
+          org: org(),
+          name: put.name,
+          kind: put.kind,
+          ...(put.authMethod ? { auth_method: put.authMethod } : {}),
+          config: put.config,
+          ...(put.credential ? { credential: put.credential } : {}),
+          ...(put.limits?.maxLive !== undefined
+            ? { limits: { max_live: put.limits.maxLive } }
+            : {}),
+          step_up: stepUp,
+        },
+      );
+      const r = w.provider;
+      return {
+        name: r.name,
+        kind: r.kind,
+        state: r.state as "active" | "draining" | "disabled",
+        authState: r.auth_state as "set" | "missing" | "not_needed",
+        config: r.config,
+        limits: r.limits.max_live !== undefined ? { maxLive: r.limits.max_live } : {},
+        liveSandboxes: r.live_sandboxes,
+      };
+    },
+
+    async testOrgProvider({ name, stepUp }) {
+      const w = await call<{ ok: boolean; error_class?: string }>(
+        "POST",
+        "/providers/test",
+        {},
+        { org: org(), name, step_up: stepUp },
+      );
+      return { ok: w.ok, ...(w.error_class ? { errorClass: w.error_class } : {}) };
+    },
+
+    async disableOrgProvider({ name, disabled, stepUp }) {
+      await call("POST", "/providers/disable", {}, { org: org(), name, disabled, step_up: stepUp });
+    },
+
+    async removeOrgProvider({ name, stepUp }) {
+      await call("POST", "/providers/remove", {}, { org: org(), name, step_up: stepUp });
+    },
+
     async laneWrite({ action, input, stepUp }) {
       return call<Record<string, unknown>>(
         "POST",

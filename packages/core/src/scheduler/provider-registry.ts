@@ -4,20 +4,35 @@
 // (locked); every other row is built here from its stored non-secret config and a vault credential
 // that is read only to hand to the provider, never returned or logged.
 import type { Provider } from "@turntable/provider-sdk";
-import { InfraError, SpecError, TransientInfraError } from "@turntable/provider-sdk";
+import {
+  InfraError,
+  isolationAtLeast,
+  SpecError,
+  TransientInfraError,
+} from "@turntable/provider-sdk";
+import { createHash } from "node:crypto";
 import type { Db } from "../db";
 import { getOrgById } from "../db/repos/api";
 import {
   getProject,
   DEFAULT_PROVIDER_NAME,
+  type Job,
+  type Run,
   getSandboxProvider,
   listSandboxProviders,
+  providerKey,
   upsertSandboxProvider,
   type SandboxProviderRow,
 } from "../db/repos";
+import { egressDecision, egressForRun } from "./egress";
+import { requiredIsolation, trustOf } from "./isolation";
 import type { SecretVault } from "../secrets/vault";
 import { resolveSetting, type SettingsRuntime } from "../settings/resolve";
-import { defaultProviderSetting, projectProviderSetting } from "../settings/definitions";
+import {
+  defaultProviderSetting,
+  orgProviderSetting,
+  projectProviderSetting,
+} from "../settings/definitions";
 import { createProvider } from "./providers";
 
 /** Kinds a runtime row may have: those with an adapter in this build. No code is loaded at runtime. */
@@ -42,6 +57,12 @@ const ROW_CONFIG_KEYS: Record<RowKind, readonly string[]> = {
   ],
   docker: ["maxFileBytes", "runtime"],
 };
+
+/**
+ * The kinds an org may connect. A kind that runs on the instance's own host (Docker) is never an
+ * org's to add: only a hosted provider reached with the org's own credential.
+ */
+export const ORG_ROW_KINDS = ["daytona"] as const;
 
 export const isRowKind = (k: string): k is RowKind => (ROW_KINDS as readonly string[]).includes(k);
 
@@ -74,8 +95,57 @@ export function validateRowConfig(kind: RowKind, config: Record<string, unknown>
   }
 }
 
+/**
+ * An org row's config: the instance rules, and no `baseUrl`. The org's key goes to the provider's
+ * own host only, never to an address an org names, so the controller makes no request to one.
+ */
+export function validateOrgRowConfig(kind: RowKind, config: Record<string, unknown>): void {
+  if (config.baseUrl !== undefined) {
+    throw new Error("baseUrl is not allowed for an org's own provider");
+  }
+  validateRowConfig(kind, config);
+}
+
 /** The fleet label of a runtime row: its own, so a reaper listing never sees another row's sandboxes. */
-export const rowFleet = (name: string): string => `turntable-${name}`;
+export const rowFleet = (key: string): string =>
+  // An org's own row (`org.<id>.<name>`) gets a short fleet of its own: a fleet name is at most 30.
+  key.startsWith("org.")
+    ? `turntable-o${createHash("sha256").update(key).digest("hex").slice(0, 12)}`
+    : `turntable-${key}`;
+
+/** Whether an instance row's `available_to` (`all`, `none` or a JSON array of org slugs) includes an org. */
+export function availableToOrg(availableTo: string, orgSlug: string): boolean {
+  if (availableTo === "all") return true;
+  if (availableTo === "none" || availableTo === "") return false;
+  try {
+    const v = JSON.parse(availableTo) as unknown;
+    return Array.isArray(v) && v.includes(orgSlug);
+  } catch {
+    return false;
+  }
+}
+
+export type ProviderUse =
+  { ok: true; row: SandboxProviderRow; own: boolean } | { ok: false; reason: string };
+
+/**
+ * Which row `name` means for an org: its own row first, else an instance row that is available to
+ * the org and that the org has not opted out of. Never another org's row. This is the one rule the
+ * routing, the project and org choice and `providers_list` all share.
+ */
+export async function providerForOrg(
+  db: Db,
+  org: { id: string; slug: string },
+  name: string,
+): Promise<ProviderUse> {
+  const mine = await getSandboxProvider(db, name, org.id);
+  if (mine && !mine.optOut) return { ok: true, row: mine, own: true };
+  const inst = await getSandboxProvider(db, name);
+  if (!inst || mine?.optOut || !availableToOrg(inst.availableTo, org.slug)) {
+    return { ok: false, reason: `provider ${name} is not available to this org` };
+  }
+  return { ok: true, row: inst, own: false };
+}
 
 const parseObject = (text: string): Record<string, unknown> => {
   try {
@@ -210,9 +280,15 @@ export class ProviderRegistry {
   readonly #o: ProviderRegistryOptions;
   readonly #entries = new Map<string, Entry>();
   #defaultKind: string | undefined;
+  #isolationOverride = false;
 
   constructor(o: ProviderRegistryOptions) {
     this.#o = o;
+  }
+
+  /** An audited `--isolation-override` is on: the route does not refuse a weaker provider. */
+  allowWeakerIsolation(): void {
+    this.#isolationOverride = true;
   }
 
   /** The boot provider (env or TOML), served as the locked `default` row. */
@@ -249,13 +325,15 @@ export class ProviderRegistry {
     const rows = await listSandboxProviders(this.#o.db);
     const names = new Set<string>();
     for (const row of rows) {
-      if (row.name === DEFAULT_PROVIDER_NAME) {
-        names.add(row.name);
+      if (row.optOut) continue;
+      const key = providerKey(row);
+      if (key === DEFAULT_PROVIDER_NAME) {
+        names.add(key);
         continue;
       }
       if (row.state === "disabled") continue;
       await this.#ensure(row);
-      if (this.#entries.has(row.name)) names.add(row.name);
+      if (this.#entries.has(key)) names.add(key);
     }
     for (const k of [...this.#entries.keys()]) {
       if (k !== DEFAULT_PROVIDER_NAME && !names.has(k)) this.#entries.delete(k);
@@ -264,6 +342,7 @@ export class ProviderRegistry {
   }
 
   async #ensure(row: SandboxProviderRow): Promise<void> {
+    const key = providerKey(row);
     // What the provider is built from, not `updatedAt`: a drain or resume changes the state only,
     // and must not throw away the live provider (its created set, reservations and create gate).
     const stamp = JSON.stringify([
@@ -273,12 +352,17 @@ export class ProviderRegistry {
       row.limits,
       row.credentialRef,
     ]);
-    const cur = this.#entries.get(row.name);
+    const cur = this.#entries.get(key);
     if (cur?.stamp === stamp) return;
     const vault = this.#o.vault;
     const credential = async (): Promise<string> => {
       if (!vault) throw new SpecError("no master key: the credential cannot be read");
-      const v = await vault.readProviderCredential(await this.#o.systemOrgId(), row.name);
+      // An org's own row keeps its credential in that org's provider-only scope; an instance
+      // row's is in the system org's.
+      const v = await vault.readProviderCredential(
+        row.orgId ?? (await this.#o.systemOrgId()),
+        row.name,
+      );
       if (!v) throw new SpecError("the provider's credential is missing");
       return v;
     };
@@ -286,7 +370,7 @@ export class ProviderRegistry {
       const provider = this.#o.build
         ? this.#o.build(row, credential)
         : rowProviderFactory.build(
-            row.name,
+            key,
             row.kind as RowKind,
             rowConfig(row),
             row.kind === "daytona" ? credential : undefined,
@@ -296,11 +380,11 @@ export class ProviderRegistry {
               ...(this.#o.log ? { log: this.#o.log } : {}),
             },
           );
-      this.#entries.set(row.name, { provider, stamp, kind: row.kind });
+      this.#entries.set(key, { provider, stamp, kind: row.kind });
     } catch (err) {
       // A row that cannot be built serves nothing; it never takes the others down.
-      this.#entries.delete(row.name);
-      this.#o.log?.(`provider ${row.name} is not usable (${classifyProviderError(err)})`);
+      this.#entries.delete(key);
+      this.#o.log?.(`provider ${key} is not usable (${classifyProviderError(err)})`);
     }
   }
 
@@ -311,43 +395,96 @@ export class ProviderRegistry {
 
   /**
    * Picks the row a NEW sandbox is created on, from the database at this moment, so a drain takes
-   * effect at once: the instance default (`default_provider`, else `default`), which must be
-   * active. A draining, disabled or missing row fails closed with a reason.
+   * effect at once: the project's choice, else the org's default, else the instance default
+   * (`default_provider`, else `default`). A project or org choice is one of the org's own rows or an
+   * instance row available to it. The row must be active, and (given the job) its isolation and
+   * egress must meet what the job needs: a hard filter, never a fallback to another row. Every
+   * refusal fails closed with a reason. The result names the row's key, which an attempt records.
    */
-  async route(scope?: { orgId: string; projectId: string }): Promise<RouteResult> {
+  async route(
+    scope?: { orgId: string; projectId: string },
+    job?: { job: Job; run: Run },
+  ): Promise<RouteResult> {
     let name = DEFAULT_PROVIDER_NAME;
+    let chosenByOrg = false;
+    const org = scope ? await getOrgById(this.#o.db, scope.orgId) : undefined;
     if (this.#o.settings) {
       const r = await resolveSetting(this.#o.settings, this.#o.db, defaultProviderSetting.key);
       if (typeof r.value === "string" && r.value !== "") name = r.value;
       if (scope) {
-        // A project's own choice wins over the instance default; empty means no choice.
-        const org = await getOrgById(this.#o.db, scope.orgId);
         const project = await getProject(this.#o.db, scope, scope.projectId);
-        const p = await resolveSetting(this.#o.settings, this.#o.db, projectProviderSetting.key, {
+        const subject = {
           orgId: scope.orgId,
           projectId: scope.projectId,
           ...(org ? { orgSlug: org.slug } : {}),
           ...(project ? { projectSlug: project.slug } : {}),
-        });
-        if (typeof p.value === "string" && p.value !== "") name = p.value;
+        };
+        // The org's default, then the project's own choice over it; empty means no choice.
+        const o = await resolveSetting(
+          this.#o.settings,
+          this.#o.db,
+          orgProviderSetting.key,
+          subject,
+        );
+        if (typeof o.value === "string" && o.value !== "") {
+          name = o.value;
+          chosenByOrg = true;
+        }
+        const p = await resolveSetting(
+          this.#o.settings,
+          this.#o.db,
+          projectProviderSetting.key,
+          subject,
+        );
+        if (typeof p.value === "string" && p.value !== "") {
+          name = p.value;
+          chosenByOrg = true;
+        }
       }
     }
-    const row = await getSandboxProvider(this.#o.db, name);
+    let row: SandboxProviderRow | undefined;
+    if (chosenByOrg) {
+      if (!org) return { ok: false, reason: `provider ${name} does not exist` };
+      const use = await providerForOrg(this.#o.db, org, name);
+      if (!use.ok) return use;
+      row = use.row;
+    } else {
+      row = await getSandboxProvider(this.#o.db, name);
+    }
     if (!row) return { ok: false, reason: `provider ${name} does not exist` };
+    const key = providerKey(row);
     if (row.state !== "active") {
       return {
         ok: false,
         reason: `provider ${name} is ${row.state}: no new sandboxes are created on it`,
       };
     }
-    if (name !== DEFAULT_PROVIDER_NAME) {
+    if (key !== DEFAULT_PROVIDER_NAME) {
       await this.#ensure(row);
-      if (!this.#entries.has(name)) {
+      if (!this.#entries.has(key)) {
         return { ok: false, reason: `provider ${name} is not usable` };
       }
-    } else if (!this.#entries.has(name)) {
+    } else if (!this.#entries.has(key)) {
       return { ok: false, reason: `provider ${name} is not running on this worker` };
     }
-    return { ok: true, name };
+    // The floors: a provider that is too weak, or cannot enforce the run's egress, is refused here,
+    // before any sandbox exists. (The runner checks again; an isolation override lowers only that.)
+    const info = job ? this.#entries.get(key)?.provider.info : undefined;
+    if (job && info && !this.#isolationOverride) {
+      const need = requiredIsolation(trustOf(job.job, job.run), this.#o.hosted === true);
+      if (!isolationAtLeast(info.isolation, need)) {
+        return {
+          ok: false,
+          reason: `isolation: provider ${name} is ${info.isolation}; this run needs ${need} or stronger`,
+        };
+      }
+      const d = egressDecision({
+        egress: egressForRun(job.run.plan, undefined),
+        secretBearing: false,
+        provider: { name, network: info.network },
+      });
+      if (!d.ok) return { ok: false, reason: d.reason };
+    }
+    return { ok: true, name: key };
   }
 }

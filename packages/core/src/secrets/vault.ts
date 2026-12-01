@@ -443,7 +443,11 @@ export class SecretVault {
       page,
     );
     const out: SecretView[] = [];
-    for (const r of rows) out.push(view(r, await listVaultVersions(this.#db, orgId, r.id)));
+    for (const r of rows) {
+      // An org's provider credentials (#907) are not secrets a job or a secrets page deals in.
+      if (r.name.startsWith(PROVIDER_SECRET_PREFIX)) continue;
+      out.push(view(r, await listVaultVersions(this.#db, orgId, r.id)));
+    }
     return out;
   }
 

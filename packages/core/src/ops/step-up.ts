@@ -111,6 +111,11 @@ export const SESSION_STEP_UP_OPS: ReadonlySet<string> = new Set([
   "delete_approval_gate",
   "approve_gate",
   "revoke_gate",
+  // An org's own compute provider (#907): its credential and where its jobs run.
+  "provider_put",
+  "provider_test",
+  "provider_disable",
+  "provider_remove",
   ...LANE_CONFIG_WRITE_OPS,
   // The GitHub App's webhook secret and private key (#586): an owner of the operator org only.
   "instance_rotate_webhook_secret",

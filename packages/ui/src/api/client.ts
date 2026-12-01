@@ -47,6 +47,9 @@ import type {
   ApprovalPolicy,
   ApiTokenRow,
   CreatedApiToken,
+  OrgOwnProvider,
+  OrgProviderPut,
+  OrgProviders,
   StepUpChallenge,
   StepUpProof,
   Whoami,
@@ -346,9 +349,26 @@ export interface TurntableApi {
       | "delete_approval_gate"
       | LaneAction
       | "instance_rotate_webhook_secret"
-      | "instance_replace_app_private_key";
+      | "instance_replace_app_private_key"
+      | "provider_put"
+      | "provider_test"
+      | "provider_disable"
+      | "provider_remove";
     input: Record<string, unknown>;
   }): Promise<StepUpChallenge>;
+  /** The compute providers this org can use (`providers_list`): instance ones offered to it and its own. */
+  listOrgProviders(): Promise<OrgProviders>;
+  /** Connects or changes the org's own provider (`provider_put`); needs the passkey step-up for exactly this input. */
+  putOrgProvider(args: { put: OrgProviderPut; stepUp: StepUpProof }): Promise<OrgOwnProvider>;
+  /** A read-only credential check of the org's own provider: `ok`, or an error class only. */
+  testOrgProvider(args: {
+    name: string;
+    stepUp: StepUpProof;
+  }): Promise<{ ok: boolean; errorClass?: string }>;
+  /** Opts out of an instance provider, or stops the org's own (`disabled` false undoes it). */
+  disableOrgProvider(args: { name: string; disabled: boolean; stepUp: StepUpProof }): Promise<void>;
+  /** Removes the org's own stopped provider with no live sandboxes. */
+  removeOrgProvider(args: { name: string; stepUp: StepUpProof }): Promise<void>;
   /**
    * The release lane's configuration (operator org owners only). A write carries the passkey
    * step-up for exactly this `input` (snake_case, as the op takes it; a secret `value` is bound by

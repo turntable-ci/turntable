@@ -51,6 +51,8 @@ import {
   truncateAttemptOutput,
   upsertStep,
   updateAttempt,
+  type Job,
+  type Run,
 } from "../db/repos";
 import { type NetworkHealth, processNetwork } from "../network";
 import { effectiveChecksMode } from "../ops/setting-guard";
@@ -88,10 +90,13 @@ export type SchedulerOptions = {
    * attempt carries. A refusal fails the attempt closed with its reason; a resumed attempt keeps
    * the row it started on.
    */
-  route?: (scope: {
-    orgId: string;
-    projectId: string;
-  }) => Promise<{ ok: true; name: string } | { ok: false; reason: string }>;
+  route?: (
+    scope: {
+      orgId: string;
+      projectId: string;
+    },
+    job: { job: Job; run: Run },
+  ) => Promise<{ ok: true; name: string } | { ok: false; reason: string }>;
   /** Unique per worker process. Default: a random id. */
   owner?: string;
   /** How long a claim lasts without a heartbeat. Default 30 s. */
@@ -870,7 +875,7 @@ export class Scheduler {
         let providerName = attempt.provider;
         let refused: string | undefined;
         if (!resume && this.#o.route) {
-          const r = await this.#o.route(scope);
+          const r = await this.#o.route(scope, { job: claim.job, run: claim.run });
           if (r.ok) {
             providerName = r.name;
             if (r.name !== attempt.provider) {

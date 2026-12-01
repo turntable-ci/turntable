@@ -6,7 +6,7 @@ import {
   providerDaytonaMaxLiveSetting,
   settingsRegistry,
 } from "../../settings/definitions";
-import { listSandboxProviders } from "../../db/repos";
+import { listInstanceProviders } from "../../db/repos";
 import { defineOp } from "../define";
 import { providerView, viewOfRow } from "./instance-providers";
 
@@ -147,7 +147,7 @@ export const instanceListProvidersOp = defineOp({
       });
     }
     const rows = [];
-    for (const r of await listSandboxProviders(ctx.db)) rows.push(await viewOfRow(ctx, r));
+    for (const r of await listInstanceProviders(ctx.db)) rows.push(await viewOfRow(ctx, r));
     return { providers, rows };
   },
 });

@@ -859,3 +859,57 @@ export type InsightsQuery = {
   bucketStart?: string | undefined;
   /** Price of one sandbox minute, to estimate cost. */
 };
+
+/** An instance provider offered to the org (`providers_list`). */
+export type OrgInstanceProvider = {
+  name: string;
+  kind: string;
+  state: "active" | "draining" | "disabled";
+  optedOut: boolean;
+};
+
+/** One of the org's own providers. The credential is `set` or `missing`, never a value. */
+export type OrgOwnProvider = {
+  name: string;
+  kind: string;
+  state: "active" | "draining" | "disabled";
+  authState: "set" | "missing" | "not_needed";
+  config: Record<string, unknown>;
+  limits: { maxLive?: number };
+  liveSandboxes: number;
+};
+
+/** A kind the org can connect, with its berth auth form. */
+export type OrgProviderKind = {
+  kind: string;
+  name: string;
+  authMethods: {
+    id: string;
+    label: string;
+    default: boolean;
+    fields: { name: string; sensitive: boolean; required: boolean; description: string }[];
+  }[];
+};
+
+export type OrgProviders = {
+  instance: OrgInstanceProvider[];
+  own: OrgOwnProvider[];
+  kinds: OrgProviderKind[];
+};
+
+/** What the org's provider form sends. `credential` is write-only. */
+export type OrgProviderPut = {
+  name: string;
+  kind: string;
+  authMethod?: string;
+  credential?: string;
+  config: Record<string, unknown>;
+  limits?: { maxLive?: number };
+};
+
+/** The op input a passkey confirms for an org provider write, snake_case as the op takes it. */
+export type OrgProviderAction =
+  | { action: "provider_put"; input: Record<string, unknown> }
+  | { action: "provider_test"; input: { name: string } }
+  | { action: "provider_disable"; input: { name: string; disabled: boolean } }
+  | { action: "provider_remove"; input: { name: string } };
