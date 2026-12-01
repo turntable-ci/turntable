@@ -50,8 +50,20 @@ async function deleteClients(h: Tx, ids: string[]): Promise<void> {
       .where(eq(s.oauthGrants.clientId, id));
     const grantIds = grants.map((g) => g.id);
     if (grantIds.length > 0) {
+      // The map is the only way to find the revoked access tokens refresh rotation and
+      // revocation left behind, so collect them before it goes.
+      const tokens = await h.orm
+        .select({ id: s.oauthGrantTokens.tokenId })
+        .from(s.oauthGrantTokens)
+        .where(inArray(s.oauthGrantTokens.grantId, grantIds));
       await h.orm.delete(s.oauthSpentRefresh).where(inArray(s.oauthSpentRefresh.grantId, grantIds));
       await h.orm.delete(s.oauthGrantTokens).where(inArray(s.oauthGrantTokens.grantId, grantIds));
+      const tokenIds = tokens.map((t) => t.id);
+      if (tokenIds.length > 0) {
+        await h.orm
+          .delete(s.apiTokens)
+          .where(and(inArray(s.apiTokens.id, tokenIds), isNotNull(s.apiTokens.revokedAt)));
+      }
       await h.orm.delete(s.oauthGrants).where(inArray(s.oauthGrants.id, grantIds));
     }
     await h.orm.delete(s.oauthCodes).where(eq(s.oauthCodes.clientId, id));
@@ -75,6 +87,18 @@ export function registerOauthClient(
       .where(
         and(
           lt(s.oauthClients.createdAt, cutoff),
+          // An unexpired authorization code is activity: the client is mid-consent.
+          notExists(
+            h.orm
+              .select({ one: s.oauthCodes.id })
+              .from(s.oauthCodes)
+              .where(
+                and(
+                  eq(s.oauthCodes.clientId, s.oauthClients.id),
+                  gt(s.oauthCodes.expiresAt, input.now),
+                ),
+              ),
+          ),
           notExists(
             h.orm
               .select({ one: s.oauthGrants.id })
