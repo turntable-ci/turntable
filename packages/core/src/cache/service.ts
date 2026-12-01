@@ -219,9 +219,15 @@ export function createCacheService(o: CacheOptions): CacheService {
   }
 
   // Keys whose archive was refused at commit, so a later miss can say why (bounded, in memory).
-  const refused = new Map<string, string>();
+  // One bounded memory per org, so a noisy org cannot push another's reasons out.
+  const refusedByOrg = new Map<string, Map<string, string>>();
+  const refusedFor = (g: CacheGrant): Map<string, string> => {
+    let m = refusedByOrg.get(g.own.orgId);
+    if (!m) refusedByOrg.set(g.own.orgId, (m = new Map()));
+    return m;
+  };
   const refusedKey = (g: CacheGrant, key: string, version: string) =>
-    [g.own.orgId, g.own.projectId, g.own.klass, g.own.refScope, key, version].join("\0");
+    [g.own.projectId, g.own.klass, g.own.refScope, key, version].join("\0");
 
   // Lookups are client-driven and unbounded, so each distinct hit/miss line is noted once per grant.
   const looked = new WeakMap<CacheGrant, Set<string>>();
@@ -271,7 +277,7 @@ export function createCacheService(o: CacheOptions): CacheService {
         return { id: hit.id, key: hit.key, direct };
       }
     }
-    const why = keys.some((k) => refused.has(refusedKey(g, k, version)))
+    const why = keys.some((k) => refusedByOrg.get(g.own.orgId)?.has(refusedKey(g, k, version)))
       ? "entry refused at validation"
       : "no entry";
     noteLookup(g, `cache: miss (${why})`);
@@ -465,6 +471,7 @@ export function createCacheService(o: CacheOptions): CacheService {
       } catch (err) {
         if (err instanceof ArchiveTooLargeError) return await bad(413, err.message);
         if (err instanceof ArchiveError) {
+          const refused = refusedFor(g);
           if (refused.size >= 1000) refused.delete(refused.keys().next().value!);
           refused.set(refusedKey(g, e.key, e.version), err.message);
           o.onNotice?.(g, "cache: save refused at validation");

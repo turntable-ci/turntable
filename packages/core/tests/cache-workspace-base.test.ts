@@ -178,6 +178,59 @@ describe("resolution stays fail-closed", () => {
     await expect(walkArchive(out, rules)).rejects.toThrow(/follows a link/);
   });
 
+  test("a '..' after a link inside a longer path is refused (#860)", async () => {
+    const root = join(tmp, "thr3");
+    mkdirSync(join(root, "ws", "d"), { recursive: true });
+    Bun.spawnSync(["ln", "-s", "d", join(root, "ws", "l")]);
+    writeFileSync(join(root, "ws", "f"), "x");
+    // `l` is keyed relative to the base; ../hostexecutor/l/../y re-enters the base through it.
+    for (const tail of ["../hostexecutor/l/../y", "../hostexecutor/l/a/../../y"]) {
+      const out = join(tmp, `thr3-${tail.length}.tar`);
+      const p = Bun.spawnSync([
+        "tar",
+        "-cf",
+        out,
+        "-P",
+        "-C",
+        join(root, "ws"),
+        "--transform",
+        `s,^f$,${tail},`,
+        "l",
+        "f",
+      ]);
+      expect(p.exitCode).toBe(0);
+      await expect(walkArchive(out, rules)).rejects.toThrow(/follows a link/);
+    }
+  });
+
+  test("deep '..' paths validate in bounded time (#860)", async () => {
+    const deep = `${"a/".repeat(800)}${"../".repeat(800)}f`;
+    const f = await actionsCacheTar("deep", {
+      [`${deep}0`]: "x",
+      [`${deep}1`]: "x",
+      [`${deep}2`]: "x",
+      [`${deep}3`]: "x",
+      [`${deep}4`]: "x",
+    });
+    const t0 = performance.now();
+    await walkArchive(f, rules);
+    expect(performance.now() - t0).toBeLessThan(2000);
+  });
+
+  test("an entry that climbs into act's job directory is refused, not restored elsewhere (#860)", async () => {
+    for (const rel of ["../tmp/x", "../x", "../../job/y"]) {
+      const f = await actionsCacheTar(`jobdir${rel.length}`, { [rel]: "x" });
+      await expect(walkArchive(f, rules)).rejects.toThrow(/job directory/);
+    }
+    // Above the job directory is still fine, and so is a container base (no placeholder).
+    const ok = await actionsCacheTar("jobdir-ok", { "../../../uv/p": "x" });
+    expect(await names(ok)).toEqual(["/root/.cache/uv/p"]);
+    const c = await actionsCacheTar("jobdir-ctr", { "../x/f": "x" });
+    expect(await names(c, { ...DEFAULT_RULES, base: "/workspace/repo/sub" })).toEqual([
+      "/workspace/repo/x/f",
+    ]);
+  });
+
   test("a non-root base keeps ~/.cache and /tmp entries under that home", async () => {
     const base = "/home/runner/.cache/act/job/hostexecutor";
     const f = await actionsCacheTar("nonroot", {
@@ -256,7 +309,7 @@ describe("the service", () => {
       baseUrl: "http://cache.test",
       onNotice: (_g, m) => void notices.push(m),
     });
-    return { svc, org, project, notices };
+    return { svc, org, project, notices, db };
   }
   const save = async (
     w: Awaited<ReturnType<typeof world>>,
@@ -370,6 +423,36 @@ describe("the service", () => {
     expect((await save(w, token, "home-key", bytes))!.status).toBe(200);
     w.svc.grants.setWorkspace("nobody", "/x");
   });
+
+  test("refusal memory is per org: one org's refusals do not push out another's (#860)", async () => {
+    const w = await world();
+    const other = await createOrg(w.db, { slug: "other", name: "Other" });
+    const otherProject = await createProject(
+      w.db,
+      { orgId: other.id },
+      { slug: "app", name: "App" },
+    );
+    const mk = (attemptId: string, orgId: string, projectId: string) =>
+      w.svc.grants.issue({
+        attemptId,
+        own: { orgId, projectId, klass: "protected", refScope: "-" },
+        releaseRestore: false,
+      });
+    const a = mk("ra", w.org.id, w.project.id);
+    const b = mk("rb", other.id, otherProject.id);
+    const bad = await actionsCacheTar("refuse", { "/etc/passwd": "x" });
+    const bytes = Buffer.from(await Bun.file(bad).arrayBuffer());
+    expect((await save(w, a, "victim", bytes))!.status).toBe(400);
+    // Another org refuses well over the old shared cap of 1,000.
+    for (let i = 0; i < 1100; i++) await save(w, b, `noise-${i}`, bytes);
+    const find = (t: string, k: string) =>
+      w.svc.handle(
+        new Request(`http://cache.test/_cache/${t}/_apis/artifactcache/cache?keys=${k}&version=v`),
+      );
+    w.notices.length = 0;
+    await find(a, "victim");
+    expect(w.notices).toContain("cache: miss (entry refused at validation)");
+  }, 60_000);
 
   test("control characters in a key never reach a notice", async () => {
     const w = await world();

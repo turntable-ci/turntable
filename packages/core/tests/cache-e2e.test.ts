@@ -124,6 +124,7 @@ describe.skipIf(!enabled)("job cache end to end (real act, real actions/cache, d
     payload: string,
     outside = false,
     v2 = false,
+    home?: string,
   ): Promise<string> {
     const { db, svc, scope, repoTarball } = await setup;
     const yaml = WORKFLOW(key, payload, outside, v2 ? CACHE_ACTION_V2 : CACHE_ACTION_V1);
@@ -155,7 +156,23 @@ describe.skipIf(!enabled)("job cache end to end (real act, real actions/cache, d
       cacheUrl: cache.url,
       ...(v2 && cache.v2 ? { cacheV2: cache.v2 } : {}),
     });
-    const provider = new DockerProvider();
+    const docker = new DockerProvider();
+    // A non-root job: every command the runner starts gets HOME set to a user's home, so the
+    // runner's probe and act's `<home>/.cache/act` both see it.
+    const provider: DockerProvider = home
+      ? new Proxy(docker, {
+          get(t, k) {
+            if (k !== "exec") return Reflect.get(t, k, t);
+            return new Proxy(t.exec, {
+              get(e, m) {
+                if (m !== "start") return Reflect.get(e, m, e);
+                return (sb: string, o: Parameters<typeof e.start>[1]) =>
+                  e.start(sb, { ...o, argv: ["env", `HOME=${home}`, ...o.argv] });
+              },
+            });
+          },
+        })
+      : docker;
     const { id } = await provider.create({
       name: `tt-cache-e2e-${jobId}-${attempt}-${Date.now()}`,
       labels: { tt_cache_e2e: jobId },
@@ -166,7 +183,13 @@ describe.skipIf(!enabled)("job cache end to end (real act, real actions/cache, d
     try {
       const events: string[] = [];
       const result = await drain(
-        runJob(provider, id, plan, { repoTarball }, { timeoutSeconds: 300 }),
+        runJob(
+          provider,
+          id,
+          plan,
+          { repoTarball },
+          { timeoutSeconds: 300, onHome: (h) => cache.setHome(h) },
+        ),
         (e) => {
           if (e.kind === "log") events.push(new TextDecoder().decode(e.bytes));
           if (e.kind === "act" && e.event.type === "step-end")
@@ -206,6 +229,24 @@ describe.skipIf(!enabled)("job cache end to end (real act, real actions/cache, d
     const saved = await runAs("protected", push, "save", "e2e-outside", payload, true);
     expect(saved).not.toContain("Failed to save");
     const log = await runAs("protected", push, "restore", "e2e-outside", payload, true);
+    expect(log).toContain(`restored-file=${payload}`);
+  }, 900_000);
+
+  test("a path under a non-root HOME is saved in one job and restored in another (#860)", async () => {
+    const payload = `payload-${crypto.randomUUID()}`;
+    const home = "/tmp/tt-nonroot-home";
+    const saved = await runAs("protected", push, "save", "e2e-nonroot", payload, true, false, home);
+    expect(saved).not.toContain("Failed to save");
+    const log = await runAs(
+      "protected",
+      push,
+      "restore",
+      "e2e-nonroot",
+      payload,
+      true,
+      false,
+      home,
+    );
     expect(log).toContain(`restored-file=${payload}`);
   }, 900_000);
 

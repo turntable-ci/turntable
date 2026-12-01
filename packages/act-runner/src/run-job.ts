@@ -148,6 +148,11 @@ export interface RunOptions {
    */
   onHome?: (home: string) => void | Promise<void>;
   /**
+   * Container mode only: called with the job's real workspace (act mounts the repo at the path it
+   * runs from, so it is the plan's cwd) instead of probing `$HOME`, which says nothing there.
+   */
+  onBase?: (base: string) => void | Promise<void>;
+  /**
    * Re-attach from a checkpoint (#761): output before this exec offset is still read and parsed
    * (the verdict needs every event) but its events carry `replay`, and the first read stops
    * exactly at it, so the caller renders only what comes after.
@@ -542,7 +547,15 @@ export async function* runJob(
       if (x.exitCode !== 0) return fail(`cannot unpack ${a.uses}: ${x.output.trim()}`);
     }
 
-    if (opts.onHome) {
+    if (plan.docker) {
+      if (opts.onBase && /^\/[\w@%+=:,./-]*$/.test(plan.cwd) && !plan.cwd.includes("/.")) {
+        try {
+          await opts.onBase(plan.cwd.replace(/\/+$/, "") || "/");
+        } catch {
+          // the cache service falls back to its default base
+        }
+      }
+    } else if (opts.onHome) {
       try {
         const h = await execShort(provider, sandboxId, 'printf %s "$HOME"', [], retry);
         const home = h.output.trim();

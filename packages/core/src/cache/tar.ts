@@ -133,25 +133,43 @@ function pathOf(
       throw new ArchiveError("archive base is not canonical");
     const stack = rules.base.split("/").filter(Boolean);
     const baseLen = stack.length;
-    const walked: string[] = [];
+    // Whether the stack, or any directory above it, is a link the archive made. A link made inside
+    // the base is keyed relative to it, one outside by its absolute name; the stack may be
+    // spelled either way (`../hostexecutor/l/..` re-enters the base), so test both.
+    const baseKey = rules.base.slice(1);
+    // `abs[i]` is the absolute name of the first i+1 stack entries and `linked[i]` whether that
+    // prefix, or any above it, is a link: kept beside the stack so each `..` is O(1), not a rescan.
+    const abs: string[] = [];
+    const linked: boolean[] = [];
+    const push = (p: string): void => {
+      const name = `${abs.at(-1) ?? ""}/${p}`;
+      const n = abs.length + 1;
+      const rel =
+        n > baseLen && name.startsWith(`/${baseKey}/`) ? name.slice(baseKey.length + 2) : "";
+      stack.push(p);
+      abs.push(name);
+      linked.push((linked.at(-1) ?? false) || links.has(name) || (rel !== "" && links.has(rel)));
+    };
+    const initial = stack.splice(0);
+    for (const p of initial) push(p);
     for (const p of parts) {
       if (p === "..") {
-        // A link made inside the base is keyed relative to it, one outside by its absolute name.
-        if (links.has(`/${stack.join("/")}`) || (walked.length > 0 && links.has(walked.join("/"))))
-          throw new ArchiveError(`".." follows a link: ${raw.slice(0, 120)}`);
+        if (linked.at(-1)) throw new ArchiveError(`".." follows a link: ${raw.slice(0, 120)}`);
         if (stack.length === 0)
           throw new ArchiveError(`path escapes its root: ${raw.slice(0, 120)}`);
         stack.pop();
-        walked.pop();
-      } else {
-        stack.push(p);
-        walked.push(p);
-      }
+        abs.pop();
+        linked.pop();
+      } else push(p);
     }
     const resolved = `/${stack.join("/")}`;
     const inBase =
       stack.length > baseLen && stack.slice(0, baseLen).join("/") === rules.base.slice(1);
     if (inBase) parts = stack.slice(baseLen);
+    else if (isInJobDir(resolved, rules.base))
+      // act's per-run directory is named by the run, not by the `job` placeholder the base carries,
+      // so a stored absolute name there would restore somewhere else than the client tarred from.
+      throw new ArchiveError(`path resolves into the job directory: ${raw.slice(0, 120)}`);
     else if (!roots.some((r) => resolved.startsWith(r)))
       throw new ArchiveError(`path resolves outside the allowed roots: ${raw.slice(0, 120)}`);
     else parts = stack;
@@ -162,6 +180,17 @@ function pathOf(
   if (absolute && !roots.some((r) => norm.startsWith(r)))
     throw new ArchiveError(`absolute path outside the allowed roots: ${raw.slice(0, 120)}`);
   return { norm, denied: deniedPath(parts) };
+}
+
+/**
+ * Whether `resolved` sits in (or is) act's per-run directory, the parent of the host executor's
+ * workspace, without being inside that workspace. Only a base of the form `<dir>/job/hostexecutor`
+ * has one: a base from the container layout has no placeholder.
+ */
+function isInJobDir(resolved: string, base: string): boolean {
+  if (!base.endsWith("/job/hostexecutor")) return false;
+  const jobDir = base.slice(0, -"/hostexecutor".length);
+  return resolved === jobDir || resolved.startsWith(`${jobDir}/`);
 }
 
 /** A path that must not be denied: link targets. */
