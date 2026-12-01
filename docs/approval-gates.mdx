@@ -48,6 +48,8 @@ The approval is bound to the exact sha. A new push is a new sha and needs a new 
 
 If an approval lands at the same moment as the run is created, the job can stay held. It fails closed: approve the sha again and the job is released.
 
+A gate never lowers sandbox isolation. A job on a held run stays at the untrusted minimum (gVisor) after the gate is approved.
+
 `approval_gates` (`GET /approval-gates`, also an MCP tool) lists the gates and the latest approvals; pass `sha` to see whether each gate is approved at it.
 
 ## Migrating from a GitHub status-based approval
