@@ -48,6 +48,12 @@ export async function guardSettingChange(
   caller: SettingCaller,
   i: { value?: unknown; unset?: boolean | undefined },
 ): Promise<{ before: Resolved; next: unknown }> {
+  if (def.bootOnly) {
+    throw new OpError(
+      "conflict",
+      `${def.key} is read once at boot: set it in the environment or turntable.toml and restart`,
+    );
+  }
   const before = await resolveSetting(rt, db, def.key, subject);
   if (before.locked) {
     throw new OpError(

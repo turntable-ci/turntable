@@ -4,7 +4,7 @@ import { startLoopLag } from "./loop-lag";
 import { readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { allowHostsFromEnv } from "@turntable/net";
+import { allowHostsFromEnv, safeFetch } from "@turntable/net";
 import type { Provider } from "@turntable/provider-sdk";
 import { checkoutConfigFromEnv } from "./run/checkout-child";
 import { addNotice, type Db, ensureInstance, getAttempt, openDatabase } from "./db";
@@ -17,6 +17,10 @@ import {
 import { adoptPolledBindings } from "./github/installations";
 import { CheckReporter } from "./checks/reporter";
 import { githubCheckRunsApi } from "./checks/client";
+import { observeCheckRuns, observeIngest, StatusCollector } from "./status/collector";
+import { recordGithubIncidents } from "./status/github-incidents";
+import { createStatusHandler } from "./status/http";
+import { StatusStore } from "./status/record";
 import { githubPrCommentsApi } from "./checks/pr-summary";
 import { AppAuth } from "./github/app-auth";
 import { registerCredentialRevoker } from "./incident";
@@ -143,9 +147,10 @@ import {
   DEFAULT_DRAIN_TIMEOUT_SECONDS,
   drainTimeoutSecondsSetting,
   settingsRegistry,
+  statusPageSetting,
 } from "./settings/definitions";
 import { withoutRefusals } from "./settings/define";
-import { resolveSetting } from "./settings/resolve";
+import { resolveSetting, resolveSettingBeforeDb } from "./settings/resolve";
 import { cachedDoctor } from "./doctor/cache";
 import { runtimeHealth } from "./health/monitor";
 import { runDoctor } from "./doctor/checks";
@@ -1332,6 +1337,39 @@ async function serve(args: string[]): Promise<void> {
   ]
     .map((o) => o.trim())
     .filter((o) => o !== "");
+  // The availability record behind /status (#725), kept in a file under the data dir. Off unless
+  // TURNTABLE_STATUS_PAGE=1: the page is public, and the incident feed is outbound traffic.
+  const statusOn = resolveSettingBeforeDb(settings, statusPageSetting.key).value === true;
+  const statusStore = new StatusStore({ file: join(dataDir, "status", "record.json") });
+  const statusCollector = new StatusCollector({
+    db,
+    store: statusStore,
+    log: (m) => console.log(`[turntable] ${m}`),
+  });
+  let statusIncidents: ReturnType<typeof setInterval> | undefined;
+  if (!statusOn) {
+    // Time the page is off is not downtime: drop the last sample time so a later enable starts clean.
+    statusStore.clearLast();
+    try {
+      statusStore.flush();
+    } catch (e) {
+      console.warn(
+        `[turntable] status record write failed: ${e instanceof Error ? e.message : "error"}`,
+      );
+    }
+  }
+  if (statusOn) {
+    statusCollector.start();
+    const pollIncidents = (): void =>
+      void recordGithubIncidents(statusStore, safeFetch).catch((e: unknown) =>
+        console.warn(
+          `[turntable] status incident feed failed: ${e instanceof Error ? e.message : "error"}`,
+        ),
+      );
+    pollIncidents();
+    statusIncidents = setInterval(pollIncidents, 5 * 60_000);
+    (statusIncidents as { unref?: () => void }).unref?.();
+  }
   // GitHub webhooks (/api/v1/webhooks/github) need the secret store, so they need a master key.
   let webhooks: WebhookHandler | undefined;
   let claims: { starter: InstallationClaims; handler: ClaimHandler } | undefined;
@@ -1353,6 +1391,11 @@ async function serve(args: string[]): Promise<void> {
   const claimMode = process.env.TURNTABLE_CLAIM_INSTALLATIONS === "1";
   let checks: CheckReporter | undefined;
   const auditStops: (() => void)[] = [];
+  auditStops.push(() => {
+    if (!statusOn) return;
+    statusCollector.stop();
+    clearInterval(statusIncidents);
+  });
   let appAuth: AppAuth | undefined;
   let vault: SecretVault | undefined;
   let auditStore: SecretStore | undefined;
@@ -1420,7 +1463,7 @@ async function serve(args: string[]): Promise<void> {
     checks = new CheckReporter({
       db,
       auth,
-      api: githubCheckRunsApi(),
+      api: statusOn ? observeCheckRuns(githubCheckRunsApi(), statusStore) : githubCheckRunsApi(),
       comments: githubPrCommentsApi(),
       appId: async () => (await auth.credentials()).appId,
       publicUrl: values["public-url"] ?? process.env.TURNTABLE_PUBLIC_URL?.trim(),
@@ -1598,7 +1641,10 @@ async function serve(args: string[]): Promise<void> {
         db,
         trustedProxies: parseTrustedProxies(process.env.TURNTABLE_TRUSTED_PROXIES),
         allowedOrigins,
-        ...(webhooks ? { webhooks } : {}),
+        ...(webhooks
+          ? { webhooks: statusOn ? observeIngest(webhooks, statusStore) : webhooks }
+          : {}),
+        ...(statusOn ? { status: createStatusHandler(statusStore) } : {}),
         ...(vault ? { vault } : {}),
         ...(webauthn ? { webauthn } : {}),
         ...(releaseConfig ? { releaseConfig } : {}),

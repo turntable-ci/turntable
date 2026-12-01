@@ -142,6 +142,8 @@ export type ServeOptions = {
   webhooks?: { handle(req: Request, peer?: string): Promise<Response | undefined> };
   /** Per-org OIDC issuer endpoints, when a master key and a public URL are configured. */
   oidc?: { handle(req: Request): Promise<Response | undefined> };
+  /** The public status page and its JSON export (#725). */
+  status?: { handle(req: Request): Promise<Response | undefined> };
   /** The secrets vault, when a master key is configured. */
   vault?: SecretVault;
   /** Installation claims (hosted): the start op and the setup callback. */
@@ -306,6 +308,8 @@ export function startServer(options: ServeOptions) {
     if (oauth) return oauth;
     const idp = await options.oidc?.handle(req);
     if (idp) return idp;
+    const statusPage = await options.status?.handle(req);
+    if (statusPage) return statusPage;
     const cached = await options.cache?.handle(req);
     if (cached) return cached;
     const artifact = await options.artifacts?.handle(req);

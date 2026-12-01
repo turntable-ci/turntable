@@ -1135,7 +1135,29 @@ function checkoutBudgetSettings(b: BudgetSpec): SettingDef[] {
 
 export const checkoutBudgetSettingList = CHECKOUT_BUDGETS.flatMap(checkoutBudgetSettings);
 
+/** The public status page and its availability record (#725). Read once at boot. */
+export const statusPageSetting = defineSetting({
+  key: "status_page",
+  scope: "instance",
+  type: z.boolean(),
+  default: false,
+  role: "instance_admin",
+  instanceAdminOnly: true,
+  bootOnly: true,
+  mcpEditable: false,
+  mcpReason:
+    "it publishes unauthenticated pages and starts outbound traffic, so only a person decides",
+  description:
+    "Serves the public status page (`/status`, `/status.json`), keeps its availability record and reads GitHub's public status feed every five minutes. The page is unauthenticated and shows jobs started per day. Set only from the environment or `turntable.toml` and read at boot, so a change needs a restart. Off by default. Run one replica per data directory: the record is a local file.",
+  warning: "The page shows aggregate job counts to anyone, with no sign-in.",
+  env: ["TURNTABLE_STATUS_PAGE"],
+  envParse: (raw) =>
+    raw === "1" || raw === "true" ? true : raw === "0" || raw === "false" ? false : raw,
+  toml: "status_page",
+});
+
 export const settingsRegistry = createSettingsRegistry([
+  statusPageSetting,
   backupKeepSetting,
   deployNamePatternsSetting,
   jobLogGrepScanBytesSetting,

@@ -168,6 +168,13 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
     description:
       "Set to `1` on a hosted instance: an org claims its own GitHub App installation (`start_installation_claim`, then GitHub redirects to `/api/v1/github/setup`).",
   },
+  {
+    name: "TURNTABLE_STATUS_PAGE",
+    area: "Server",
+    default: "off",
+    description:
+      "Set to `1` to serve the public status page (`/status`, `/status.json`) and keep its availability record. It also reads GitHub's public status feed every five minutes. The page is unauthenticated and shows jobs started per day, so leave it off on an instance whose CI volume is private. Run one replica per data directory: the record is a local file. The environment name of the `status_page` setting, which `turntable.toml` also sets.",
+  },
   // ---- Worker and provider ----
   {
     name: "TURNTABLE_WORKER",

@@ -34,6 +34,11 @@ export type SettingSpec<T> = {
    */
   instanceAdminOnly?: boolean;
   /**
+   * The setting is read once at boot from the environment or `turntable.toml`, before the database
+   * opens. A value stored in the database would be silently ignored, so every write is refused.
+   */
+  bootOnly?: boolean;
+  /**
    * The values of an enum setting from least to most strict. Only meaningful with
    * `instanceAdminOnly`, which it relaxes one way: `instanceAdminOnly` alone means every change
    * needs the instance administrator, while with `strictness` an org principal holding `role`
