@@ -384,3 +384,62 @@ export async function recentCreateDurations(
     .limit(limit);
   return rows.map((r) => r.created! - r.started!).filter((ms) => ms >= 0);
 }
+
+/**
+ * Sandbox use of the runs one token started (#739), over the 24 hours before `now`: the attempts
+ * of runs whose `actor` is `token:<id>` (what `run_dispatch` stores). `resetAt(capMinutes)` is
+ * the first moment the rolling-day usage is under the cap again if nothing new starts: usage
+ * falls as old sandbox time leaves the window, at one second per second for each sandbox that
+ * entered it then (swept piecewise between span starts and ends).
+ */
+export async function tokenSandboxUsage(
+  db: Db,
+  scope: Scope,
+  tokenId: string,
+  now: number,
+): Promise<{ minutes: number; resetAt: (capMinutes: number) => number }> {
+  const w = { from: now - DAY_MS, to: now, now };
+  const jobIds = await db.run(async (h) => {
+    const rows = await h.orm
+      .select({ id: s.jobs.id })
+      .from(s.jobs)
+      .innerJoin(s.runs, eq(s.runs.id, s.jobs.runId))
+      .where(
+        and(
+          eq(s.runs.orgId, scope.orgId),
+          eq(s.runs.actor, `token:${tokenId}`),
+          gte(s.runs.createdAt, w.from - MAX_SPAN_MS),
+        ),
+      );
+    return new Set(rows.map((r) => r.id));
+  });
+  const spans =
+    jobIds.size === 0
+      ? []
+      : (await sandboxSpans(db, { orgId: scope.orgId }, w)).filter((sp) => jobIds.has(sp.jobId));
+  return {
+    minutes: spanMs(spans, w.from, w.to) / 60_000,
+    resetAt(capMinutes) {
+      const cap = capMinutes * 60_000;
+      // Usage at a later time T (no new sandboxes; running ones are held at their end `now`).
+      const at = (T: number): number => spanMs(spans, T - DAY_MS, now);
+      if (at(now) < cap) return now;
+      const marks = [
+        ...new Set(
+          spans.flatMap((sp) => [sp.start + DAY_MS, sp.end + DAY_MS]).filter((m) => m > now),
+        ),
+      ].sort((a, b) => a - b);
+      let prevT = now;
+      for (const m of marks) {
+        if (at(m) < cap) {
+          // Linear between prevT and m: find where it crosses the cap.
+          const hi = at(prevT);
+          const lo = at(m);
+          return Math.ceil(prevT + ((hi - cap) / (hi - lo || 1)) * (m - prevT)) + 1;
+        }
+        prevT = m;
+      }
+      return prevT;
+    },
+  };
+}

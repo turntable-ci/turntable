@@ -1,12 +1,13 @@
 // Repos for agent access (tokens, audit) and the read queries behind the operations registry.
 // Like index.ts, this is part of the only code allowed to name tenant tables.
-import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import type { Db } from "..";
 import { DIALECT } from "../dialect";
 import * as s from "../schema";
 import type { AgentRole, JobState, TokenKind } from "../schema";
 import { type ProjectSetup, projectSetup } from "../../ops/project-setup";
 import { ulid } from "../ulid";
+import { asBigint } from "../sql-dialect";
 import { logStoreFor } from "../../logstore/registry";
 import { readableLogKey } from "./index";
 import { type Scope, scoped } from "./scope";
@@ -44,6 +45,9 @@ export function insertApiToken(
     tokenHash: string;
     createdBy: string;
     expiresAt?: number | undefined;
+    /** Optional budgets (#739); absent means none. */
+    maxRunsPerHour?: number | undefined;
+    maxSandboxMinutesPerDay?: number | undefined;
   },
 ): Promise<ApiToken> {
   return db.run(async (h) => {
@@ -58,6 +62,8 @@ export function insertApiToken(
       tokenHash: input.tokenHash,
       createdBy: input.createdBy,
       expiresAt: input.expiresAt ?? null,
+      maxRunsPerHour: input.maxRunsPerHour ?? null,
+      maxSandboxMinutesPerDay: input.maxSandboxMinutesPerDay ?? null,
     });
     const [row] = await h.orm
       .select()
@@ -665,5 +671,68 @@ export function queryProjects(
         .filter((r) => r.projectId === p.id)
         .map((r) => ({ forge: r.forge, owner: r.owner, repo: r.repo })),
     }));
+  });
+}
+
+const RUN_WINDOW_MS = 3_600_000;
+
+export type TokenRunCharge = { ok: true } | { ok: false; resetAt: number };
+
+/**
+ * Checks a token's runs-per-hour budget and charges one run in ONE conditional UPDATE (#739): the
+ * row is only touched when the window is over or the count is below the cap, so two starts at the
+ * cap cannot both pass (the database serialises writers on the row). A token with no budget is
+ * not written. The window is fixed: it opens at the first charge and resets an hour later.
+ * When refused, `resetAt` is when the window ends.
+ */
+export function chargeTokenRun(
+  db: Db,
+  scope: Scope,
+  id: string,
+  now: number,
+): Promise<TokenRunCharge> {
+  return db.run(async (h) => {
+    const t = s.apiTokens;
+    const expired = sql`(${t.runsWindowStart} is null or ${t.runsWindowStart} <= ${now - RUN_WINDOW_MS})`;
+    const [row] = await h.orm
+      .select({ max: t.maxRunsPerHour })
+      .from(t)
+      .where(scoped(scope, TOKEN_COLS, eq(t.id, id)))
+      .limit(1);
+    if (!row || row.max === null) return { ok: true } as const;
+    const updated = await h.orm
+      .update(t)
+      .set({
+        runsWindowStart: sql`case when ${expired} then ${asBigint(now)} else ${t.runsWindowStart} end`,
+        runsWindowCount: sql`case when ${expired} then 1 else ${t.runsWindowCount} + 1 end`,
+      })
+      .where(
+        scoped(
+          scope,
+          TOKEN_COLS,
+          eq(t.id, id),
+          isNotNull(t.maxRunsPerHour),
+          sql`(${expired} or ${t.runsWindowCount} < ${t.maxRunsPerHour})`,
+        ),
+      )
+      .returning({ id: t.id });
+    if (updated.length > 0) return { ok: true } as const;
+    const [cur] = await h.orm
+      .select({ start: t.runsWindowStart })
+      .from(t)
+      .where(scoped(scope, TOKEN_COLS, eq(t.id, id)))
+      .limit(1);
+    return { ok: false, resetAt: (cur?.start ?? now) + RUN_WINDOW_MS } as const;
+  });
+}
+
+/** Gives back a charge whose run never started (the dispatch was refused or failed). */
+export function refundTokenRun(db: Db, scope: Scope, id: string): Promise<void> {
+  return db.run(async (h) => {
+    const t = s.apiTokens;
+    await h.orm
+      .update(t)
+      .set({ runsWindowCount: sql`${t.runsWindowCount} - 1` })
+      .where(scoped(scope, TOKEN_COLS, eq(t.id, id), gt(t.runsWindowCount, 0)));
   });
 }
