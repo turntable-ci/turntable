@@ -216,7 +216,19 @@ describe("credentials are provider-only", () => {
       name: "provider/shadow",
       destination: "app.daytona.io",
     } as never);
-    expect(use).toMatchObject({ ok: false });
+    // no_match comes from the prefix guard, before any run lookup (which would say unknown_run).
+    expect(use).toEqual({ ok: false, reason: "no_match" });
+    const lane = new SecretVault({ db, masterKey: randomBytes(32), lane: "release" });
+    expect(
+      await lane.usePublishCredential({
+        orgId: sys,
+        projectId: a.projectId,
+        name: "provider/shadow",
+        destination: "app.daytona.io",
+        tag: "v1.0.0",
+        requestId: "req-1",
+      }),
+    ).toEqual({ ok: false, reason: "no_match" });
     // The row's reference is a name, never a value, and it is not listed as an org secret.
     expect((await getSandboxProvider(db, "shadow"))?.credentialRef).toBe("provider/shadow");
     expect(await vault.list(a.orgId)).toEqual([]);
