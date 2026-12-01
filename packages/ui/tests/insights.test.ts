@@ -28,6 +28,7 @@ const bucket = (start: string, p50: number | null, p95: number | null): Insights
     createMs: 1000,
     setupMs: 2000,
     stepsMs: 4000,
+    postMs: null,
     teardownMs: null,
   },
   sandbox: { attempts: 1, estimatedAttempts: 0, minutes: 1, cost: null },
@@ -95,14 +96,9 @@ test("stack segments split queue by reason and drop empty phases", () => {
   expect(h!.segs.reduce((n, s) => n + s.h, 0)).toBeCloseTo(1);
 });
 
-test("the cost rate is read from the URL and the fixture prices sandbox minutes", async () => {
-  expect(parseInsightsSearch({ rate: "0.008" }).rate).toBe(0.008);
-  expect(parseInsightsSearch({ rate: "-1" }).rate).toBeUndefined();
+test("the fixture prices sandbox minutes", async () => {
   const fx = createFixture({ latency: [0, 0], tickMs: 50, seed: "ins" });
-  const r = await fx.api.runInsights({ project: "api", days: 7, bucket: "day", costPerMinute: 2 });
-  expect(r.totals.sandbox.cost).toBeCloseTo(r.totals.sandbox.minutes * 2, 3);
-  expect(
-    (await fx.api.runInsights({ project: "api", days: 7, bucket: "day" })).totals.sandbox.cost,
-  ).toBeNull();
+  const r = await fx.api.runInsights({ project: "api", days: 7, bucket: "day" });
+  expect(r.totals.sandbox.cost).toBeCloseTo(r.totals.sandbox.minutes * 0.002, 3);
   fx.stop();
 });

@@ -461,7 +461,7 @@ function fixtureInsights(q: InsightsQuery): RunInsights {
     p95Ms: (120 + ((i * 29) % 140)) * 1000 * scale,
     avgMs: (80 + ((i * 11) % 40)) * 1000 * scale,
   });
-  const rate = q.costPerMinute;
+  const rate = 0.002; // stands in for the instance's sandbox_cost_per_vcpu_minute
   const breakdown = (i: number) => ({
     attempts: 3 + (i % 4),
     queueMs: 9000 + (i % 5) * 1000,
@@ -469,6 +469,7 @@ function fixtureInsights(q: InsightsQuery): RunInsights {
     createMs: 3000,
     setupMs: 8000 + (i % 3) * 1000,
     stepsMs: 40_000 + ((i * 7) % 20) * 1000,
+    postMs: 3000,
     teardownMs: 2000,
   });
   const sandbox = (i: number) => {
@@ -477,7 +478,7 @@ function fixtureInsights(q: InsightsQuery): RunInsights {
       attempts: 3 + (i % 4),
       estimatedAttempts: 0,
       minutes,
-      cost: rate === undefined ? null : Math.round(minutes * rate * 10_000) / 10_000,
+      cost: Math.round(minutes * rate * 10_000) / 10_000,
     };
   };
   const series = Array.from({ length: n }, (_, i) => ({
@@ -508,7 +509,7 @@ function fixtureInsights(q: InsightsQuery): RunInsights {
             createdAt: q.bucketStart!,
             durationMs: (70 + i * 20) * 1000,
             sandboxMinutes: 1.5 + i,
-            cost: rate === undefined ? null : (1.5 + i) * rate,
+            cost: (1.5 + i) * rate,
           })),
         }
       : {}),

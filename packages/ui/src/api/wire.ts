@@ -529,6 +529,7 @@ export type WireInsightsBreakdown = {
   create_ms: number | null;
   setup_ms: number | null;
   steps_ms: number | null;
+  post_ms: number | null;
   teardown_ms: number | null;
 };
 

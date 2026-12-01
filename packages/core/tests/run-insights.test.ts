@@ -14,6 +14,8 @@ import {
 } from "../src/db";
 import * as s from "../src/db/schema";
 import { dispatch, registry } from "../src/ops";
+import { settingsRegistry } from "../src/settings/definitions";
+import { createSettingsRuntime } from "../src/settings/resolve";
 import { mintToken, seedWorld, type Tenant } from "./ops-helpers";
 import { onPostgres } from "./pg-mode";
 
@@ -48,10 +50,18 @@ async function run(
   return r.id;
 }
 
-const call = async (t: Tenant, input: Record<string, unknown>) => {
+const call = async (t: Tenant, input: Record<string, unknown>, price?: string) => {
   const tok = (await mintToken(db, t.scope, "reader")).secret;
   const r = await dispatch(
-    { registry, db, now: () => NOW },
+    {
+      registry,
+      db,
+      now: () => NOW,
+      settings: createSettingsRuntime(
+        settingsRegistry,
+        price === undefined ? {} : { TURNTABLE_SANDBOX_COST_PER_VCPU_MINUTE: price },
+      ),
+    },
     { kind: "bearer", token: tok },
     "run_insights",
     input,
@@ -70,7 +80,8 @@ describe("run_insights breakdown and sandbox cost", () => {
       .set({
         createdAt: at,
         startedAt: at + 4000,
-        waitedMs: JSON.stringify({ needs: 1000, project_cap: 2000 }),
+        waitedMs: JSON.stringify({ needs: 1000, project_cap: 2000, provider_capacity: 9000 }),
+        sandboxCpus: 2,
         sandboxCreatedAt: at + 6000,
         sandboxDestroyedAt: at + 66_000,
         finishedAt: at + 65_000,
@@ -86,20 +97,41 @@ describe("run_insights breakdown and sandbox cost", () => {
       startedAt: at + 10_000,
       finishedAt: at + 62_000,
     });
+    await upsertStep(db, a.scope, {
+      attemptId: att.id,
+      stepKey: "pre1",
+      stage: "pre",
+      index: 0,
+      name: "checkout",
+      startedAt: at + 7000,
+      finishedAt: at + 9000,
+    });
+    await upsertStep(db, a.scope, {
+      attemptId: att.id,
+      stepKey: "post1",
+      stage: "post",
+      index: 0,
+      name: "cleanup",
+      startedAt: at + 62_000,
+      finishedAt: at + 64_000,
+    });
     const w = { from: new Date(D0).toISOString(), to: new Date(D0 + DAY).toISOString() };
-    const r = await call(a, { ...w, cost_per_sandbox_minute: 0.5, bucket_start: w.from });
+    const r = await call(a, { ...w, bucket_start: w.from }, "0.25");
     const bd = r.output.series[0].breakdown;
     expect(bd).toMatchObject({
       attempts: 1,
       queue_ms: 4000,
       create_ms: 2000,
-      setup_ms: 4000,
-      steps_ms: 52_000,
-      teardown_ms: 4000,
+      setup_ms: 3000,
+      steps_ms: 53_000,
+      post_ms: 2000,
+      teardown_ms: 2000,
     });
     expect(bd.queue_by_reason_ms).toEqual({ needs: 1000, project_cap: 2000, unattributed: 1000 });
     expect(r.output.series[0].sandbox).toMatchObject({ attempts: 1, minutes: 1, cost: 0.5 });
     expect(r.output.drilldown[0]).toMatchObject({ sandbox_minutes: 1, cost: 0.5 });
+    // provider_capacity wait is inside create, so it is not also a queue reason.
+    expect(bd.queue_by_reason_ms.provider_capacity).toBeUndefined();
     expect((await call(a, w)).output.totals.sandbox.cost).toBeNull();
     expect((await call(b, w)).output.totals.breakdown.attempts).toBe(0);
   });

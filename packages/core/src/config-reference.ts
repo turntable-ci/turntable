@@ -834,6 +834,13 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
       "Wall-clock milliseconds one `job_log` grep call may run. The environment name of the `job_log_grep_deadline_ms` setting, which `turntable.toml` and `instance_set_setting` also set.",
   },
   {
+    name: "TURNTABLE_SANDBOX_COST_PER_VCPU_MINUTE",
+    area: "Server",
+    default: "0",
+    description:
+      "Price of one vCPU-minute of sandbox time, for the cost estimate in `run_insights`; 0 means no price. The environment name of the `sandbox_cost_per_vcpu_minute` setting, which `turntable.toml` and `instance_set_setting` also set.",
+  },
+  {
     name: "TURNTABLE_APPROVER_REBOOTSTRAP_DELAY_HOURS",
     area: "Server",
     default: "24",

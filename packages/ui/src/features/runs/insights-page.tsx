@@ -1,5 +1,5 @@
 import { useNavigate, useSearch } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { getBackend } from "@/api";
 import type { InsightsBucket, RunInsights } from "@/api/types";
 import { ErrorState } from "@/components/empty-state";
@@ -24,7 +24,7 @@ import { RunLink } from "./common";
 const W = 600;
 const H = 160;
 
-/** Stacked time per attempt for each bucket: queue by reason, create, setup, steps, teardown. */
+/** Stacked time per attempt for each bucket: queue by reason, create, setup, steps, post steps, teardown. */
 export function BreakdownChart({
   data,
   selected,
@@ -36,10 +36,14 @@ export function BreakdownChart({
 }) {
   const stacks = stackHeights(data.series);
   const legend = new Map<string, { label: string; colour: string }>();
+  // One colour per queue reason across the whole series, so a bar and the legend agree.
+  const reasonIndex = new Map<string, number>();
+  for (const k of [...new Set(stacks.flatMap((st) => st.segs.map((s) => s.key)))].sort()) {
+    if (k.startsWith("queue:")) reasonIndex.set(k, reasonIndex.size);
+  }
   const colourFor = (segs: { key: string; label: string }[]) => {
-    let qi = 0;
     return segs.map((s) => {
-      const colour = segmentColour(s.key, s.key.startsWith("queue:") ? qi++ : 0);
+      const colour = segmentColour(s.key, reasonIndex.get(s.key) ?? 0);
       if (!legend.has(s.key)) legend.set(s.key, { label: s.label, colour });
       return colour;
     });
@@ -204,6 +208,8 @@ function TextFilter({
   onCommit: (v: string | undefined) => void;
 }) {
   const [draft, setDraft] = useState(value ?? "");
+  // Follow the URL (back and forward) so a blur never writes a stale value back.
+  useEffect(() => setDraft(value ?? ""), [value]);
   return (
     <label className="flex flex-col gap-1 text-xs text-dim">
       {name}
@@ -248,7 +254,6 @@ export function InsightsPage() {
         branch: search.branch,
         conclusion: search.conclusion,
         bucketStart: search.at,
-        costPerMinute: search.rate,
       }),
     [
       scope.orgSlug,
@@ -261,7 +266,6 @@ export function InsightsPage() {
       search.branch,
       search.conclusion,
       search.at,
-      search.rate,
     ],
   );
   const totals = q.data?.totals[kind];
@@ -304,14 +308,6 @@ export function InsightsPage() {
           onChange={(v) => set({ event: v })}
         />
         <TextFilter name="Branch" value={search.branch} onCommit={(v) => set({ branch: v })} />
-        <TextFilter
-          name="Cost per sandbox minute"
-          value={search.rate === undefined ? undefined : String(search.rate)}
-          onCommit={(v) => {
-            const n = Number(v);
-            set({ rate: v !== undefined && Number.isFinite(n) && n >= 0 ? n : undefined });
-          }}
-        />
         <Select
           name="Conclusion"
           value={search.conclusion}
@@ -373,8 +369,8 @@ export function InsightsPage() {
                   ? ` (${q.data.totals.sandbox.estimatedAttempts} still running, estimated)`
                   : ""}
                 . Estimated cost:{" "}
-                {search.rate === undefined
-                  ? "set a cost per sandbox minute to see it"
+                {q.data.totals.sandbox.cost === null
+                  ? "not set (the instance admin sets sandbox_cost_per_vcpu_minute)"
                   : money(q.data.totals.sandbox.cost)}
                 .
               </p>

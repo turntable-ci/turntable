@@ -24,8 +24,14 @@ export interface CompareAttempt {
   sandboxCreatedAt: number | null;
   sandboxDestroyedAt: number | null;
   sandboxTtlSeconds: number | null;
+  /** vCPUs of the sandbox, null when unknown. */
+  sandboxCpus: number | null;
   firstStepAt: number | null;
   lastStepAt: number | null;
+  /** Last finish of a `pre` stage step (action setup), null without one. */
+  preEndAt: number | null;
+  /** Last finish of a `pre` or `main` stage step: where the post stage starts. */
+  mainEndAt: number | null;
 }
 
 export interface CompareRows {
@@ -52,6 +58,7 @@ export function compareAttemptsQuery(orm: Orm, scope: Required<Scope>, f: Insigh
       sandboxCreatedAt: s.jobAttempts.sandboxCreatedAt,
       sandboxDestroyedAt: s.jobAttempts.sandboxDestroyedAt,
       sandboxTtlSeconds: s.jobAttempts.sandboxTtlSeconds,
+      sandboxCpus: s.jobAttempts.sandboxCpus,
     })
     .from(s.jobAttempts)
     .innerJoin(
@@ -86,12 +93,23 @@ export async function compareRows(
     coveredFrom = Math.max(coveredFrom, kept[kept.length - 1]!.runCreatedAt + 1);
     kept = kept.filter((r) => r.runCreatedAt >= coveredFrom);
   }
-  const bounds = new Map<string, { first: number | null; last: number | null }>();
+  type Bounds = {
+    first: number | null;
+    last: number | null;
+    preEnd: number | null;
+    mainEnd: number | null;
+  };
+  const lo = (a: number | null, b: number | null) =>
+    a === null ? b : b === null ? a : Math.min(a, b);
+  const hi = (a: number | null, b: number | null) =>
+    a === null ? b : b === null ? a : Math.max(a, b);
+  const bounds = new Map<string, Bounds>();
   for (let i = 0; i < kept.length; i += CHUNK) {
     const ids = kept.slice(i, i + CHUNK).map((r) => r.id);
     const steps = await orm
       .select({
         attemptId: s.attemptSteps.attemptId,
+        stage: s.attemptSteps.stage,
         first: min(s.attemptSteps.startedAt),
         last: max(s.attemptSteps.finishedAt),
       })
@@ -103,12 +121,21 @@ export async function compareRows(
           inArray(s.attemptSteps.attemptId, ids),
         ),
       )
-      .groupBy(s.attemptSteps.attemptId);
+      .groupBy(s.attemptSteps.attemptId, s.attemptSteps.stage);
     for (const b of steps) {
-      bounds.set(b.attemptId, {
-        first: b.first === null ? null : Number(b.first),
-        last: b.last === null ? null : Number(b.last),
-      });
+      const first = b.first === null ? null : Number(b.first);
+      const last = b.last === null ? null : Number(b.last);
+      const cur = bounds.get(b.attemptId) ?? {
+        first: null,
+        last: null,
+        preEnd: null,
+        mainEnd: null,
+      };
+      cur.first = lo(cur.first, first);
+      cur.last = hi(cur.last, last);
+      if (b.stage === "pre") cur.preEnd = hi(cur.preEnd, last);
+      if (b.stage !== "post") cur.mainEnd = hi(cur.mainEnd, last);
+      bounds.set(b.attemptId, cur);
     }
   }
   return {
@@ -116,6 +143,8 @@ export async function compareRows(
       ...r,
       firstStepAt: bounds.get(r.id)?.first ?? null,
       lastStepAt: bounds.get(r.id)?.last ?? null,
+      preEndAt: bounds.get(r.id)?.preEnd ?? null,
+      mainEndAt: bounds.get(r.id)?.mainEnd ?? null,
     })),
     truncated: cut,
     coveredFrom,

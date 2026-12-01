@@ -1074,6 +1074,7 @@ export function createHttpApi(options: HttpApiOptions): TurntableApi {
         createMs: b.create_ms,
         setupMs: b.setup_ms,
         stepsMs: b.steps_ms,
+        postMs: b.post_ms,
         teardownMs: b.teardown_ms,
       });
       const sandbox = (b: WireInsightsSandbox): InsightsSandbox => ({
@@ -1094,7 +1095,6 @@ export function createHttpApi(options: HttpApiOptions): TurntableApi {
         branch: q.branch,
         conclusion: q.conclusion,
         bucket_start: q.bucketStart,
-        cost_per_sandbox_minute: q.costPerMinute,
       });
       return {
         bucket: w.bucket,

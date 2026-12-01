@@ -767,6 +767,7 @@ export type InsightsBreakdown = {
   createMs: number | null;
   setupMs: number | null;
   stepsMs: number | null;
+  postMs: number | null;
   teardownMs: number | null;
 };
 
@@ -829,5 +830,4 @@ export type InsightsQuery = {
   conclusion?: string | undefined;
   bucketStart?: string | undefined;
   /** Price of one sandbox minute, to estimate cost. */
-  costPerMinute?: number | undefined;
 };

@@ -28,8 +28,6 @@ export type InsightsSearch = {
   event?: string | undefined;
   branch?: string | undefined;
   conclusion?: string | undefined;
-  /** Price of one sandbox minute, to estimate cost. */
-  rate?: number | undefined;
   /** A bucket's start: list the runs behind it. */
   at?: string | undefined;
 };
@@ -52,15 +50,6 @@ export function parseInsightsSearch(s: Record<string, unknown>): InsightsSearch 
   if (branch) out.branch = branch;
   if ((INSIGHT_CONCLUSIONS as readonly string[]).includes(s.conclusion as string))
     out.conclusion = s.conclusion as string;
-  const rate = Number(s.rate);
-  if (
-    s.rate !== undefined &&
-    s.rate !== "" &&
-    Number.isFinite(rate) &&
-    rate >= 0 &&
-    rate <= 1_000_000
-  )
-    out.rate = rate;
   const at = text(s.at, 40);
   if (at && !Number.isNaN(Date.parse(at))) out.at = at;
   return out;
@@ -108,6 +97,7 @@ export function stackSegments(b: InsightsBreakdown): StackSegment[] {
     { key: "create", label: "sandbox create", ms: b.createMs ?? 0 },
     { key: "setup", label: "setup", ms: b.setupMs ?? 0 },
     { key: "steps", label: "steps", ms: b.stepsMs ?? 0 },
+    { key: "post", label: "post steps", ms: b.postMs ?? 0 },
     { key: "teardown", label: "teardown", ms: b.teardownMs ?? 0 },
   ];
   return [...queue, ...rest].filter((s) => s.ms > 0);
@@ -126,9 +116,10 @@ const PHASE_COLOURS: Record<string, string> = {
   create: "bg-st-approval",
   setup: "bg-st-infra",
   steps: "bg-st-success",
+  post: "bg-st-cancelled",
   teardown: "bg-st-skipped",
 };
-const QUEUE_COLOURS = ["bg-st-queued", "bg-st-running", "bg-st-cancelled", "bg-st-failure"];
+const QUEUE_COLOURS = ["bg-st-queued", "bg-st-running", "bg-st-failure"];
 
 /** A colour class per segment: one per phase, and a distinct one per queue reason. */
 export function segmentColour(key: string, queueIndex: number): string {
