@@ -128,8 +128,10 @@ export function approveRun(
       // A named approval gate (#816) is a second, separate approval: approving the hold never
       // stands in for it. The job keeps waiting, now for the gate, until its sha is approved.
       if (environment !== undefined) {
-        const gate = await getGate(tx, scope, environment);
-        if (gate && !(await isGateApproved(tx, scope, gate.name, run.sha))) {
+        // The caller's scope may be org-wide; a gate belongs to the run's project.
+        const gateScope: Scope = { orgId: scope.orgId, projectId: run.projectId };
+        const gate = await getGate(tx, gateScope, environment);
+        if (gate && !(await isGateApproved(tx, gateScope, gate.name, run.sha))) {
           await tx.orm
             .update(s.jobs)
             .set({ approvalKind: "gate" })

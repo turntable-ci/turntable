@@ -44,6 +44,8 @@ jobs:
 
 The approval is bound to the exact sha. A new push is a new sha and needs a new approval; approving an older sha releases nothing at the new one. You can approve a sha before its run exists (for example a merge queue commit you already reviewed). A revocation holds runs and reruns created afterwards. A job that was already released or started keeps going.
 
+If an approval lands at the same moment as the run is created, the job can stay held. It fails closed: approve the sha again and the job is released.
+
 `approval_gates` (`GET /approval-gates`, also an MCP tool) lists the gates and the latest approvals; pass `sha` to see whether each gate is approved at it.
 
 ## Migrating from a GitHub status-based approval
