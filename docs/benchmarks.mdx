@@ -45,3 +45,35 @@ The two RunnersBench columns are examples of the published range (the GitHub bas
 ## Related work
 
 The numbers are the baseline for warm images ([#874](https://github.com/turntable-ci/turntable/issues/874)), checkout prefetch ([#857](https://github.com/turntable-ci/turntable/issues/857)), the [job cache](/cache) and cost routing ([#901](https://github.com/turntable-ci/turntable/issues/901)).
+
+## Head-to-head CI speed (issue #745)
+
+This section compares queue time and wall time for the same commit and workflow on three runners: GitHub 2-core, Blacksmith 2 vCPU and Turntable at a matched size. Issue [#745](https://github.com/turntable-ci/turntable/issues/745).
+
+**Status: not run yet.** No results are published. The cells below stay `TBD` until a maintainer runs the method with real accounts, and the date and commit are filled in with the numbers.
+
+### Method
+
+1. Pick 3 real repos and one pinned commit of each. Use the same workflow file on all three runners, changing only `runs-on`.
+2. Run it 20 times per runner and repo. Run the three runners interleaved, not one after the other, so load on the shared services is comparable.
+3. Collect samples. For GitHub and Blacksmith runs:
+
+   ```sh
+   GH_TOKEN=... bun scripts/bench-ci-speed.ts collect --repo owner/name \
+     --workflow ci.yml --label github-2core --runs 20 --sha <commit> > samples-github.json
+   ```
+
+   For Turntable, write the same JSON from the run records: `queueS` is trigger to first step start, `wallS` is first step start to run finish.
+4. Print the table: `bun scripts/bench-ci-speed.ts report samples-*.json`.
+
+Queue time is the first job's `created_at` to the earliest `started_at`. Wall time is the earliest `started_at` to the latest `completed_at`. Percentiles are nearest-rank over the 20 successful runs. Failed runs are dropped and the count is shown in the `N` column.
+
+### Results
+
+Measured on `TBD` (date), commit `TBD`.
+
+| Runner | Repo | N | Queue p50 (s) | Queue p95 (s) | Wall p50 (s) | Wall p95 (s) |
+| --- | --- | --- | --- | --- | --- | --- |
+| GitHub 2-core | TBD | TBD | TBD | TBD | TBD | TBD |
+| Blacksmith 2 vCPU | TBD | TBD | TBD | TBD | TBD | TBD |
+| Turntable (matched size) | TBD | TBD | TBD | TBD | TBD | TBD |
