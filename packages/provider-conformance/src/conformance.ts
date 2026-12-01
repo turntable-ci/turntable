@@ -381,7 +381,7 @@ export function runConformance(
       async () => {
         const id = await sandbox(p);
         const total = cap.head + cap.tail + cap.slack + 1000;
-        const execId = await startBig(p, id, total, 0);
+        const execId = await startBig(p, id, total, 2);
         const mid = cap.head + 500;
         // Acknowledge an offset past HEAD but well short of total - TAIL, then stall.
         await p.exec.logs(id, execId, { fromOffset: mid, maxBytes: 1024 });
