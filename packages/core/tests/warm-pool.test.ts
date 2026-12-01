@@ -182,4 +182,41 @@ describe("warm pool lifecycle", () => {
     expect(pool.take(key)?.id).toBe("sb0");
     expect(pool.take(key)).toBeUndefined();
   });
+
+  test("refill replaces an entry past the idle TTL", async () => {
+    const { pool, tick } = setup(1, 1000);
+    await pool.refill(key, 1);
+    tick(5000);
+    expect(await pool.refill(key, 1)).toBe(1);
+  });
+
+  test("refill rejects a spec that carries a proxy, another egress or an attempt label", async () => {
+    const errors: string[] = [];
+    const created: SandboxSpec[] = [];
+    const bad: Array<(s: SandboxSpec) => SandboxSpec> = [
+      (s) => ({ ...s, network: { egress: "none", proxy: { host: "h", port: 1 } as never } }),
+      (s) => ({ ...s, network: { egress: "deny-all-except-proxy" } }),
+      (s) => ({ ...s, labels: { "turntable.attempt": "a1" } }),
+    ];
+    for (const mutate of bad) {
+      const pool = new WarmPool({
+        provider: {
+          create: async (spec: SandboxSpec) => {
+            created.push(spec);
+            return { id: "x", startedAt: 0 };
+          },
+          destroy: async () => {},
+        },
+        size: () => 1,
+        idleMs: () => 1000,
+        spec: (k, name) =>
+          mutate({ name, labels: {}, ttlSeconds: 60, network: { egress: k.egress } }),
+        onError: (what) => errors.push(what),
+      });
+      await pool.refill(key, 1);
+      expect(pool.held(key)).toBe(0);
+    }
+    expect(created).toHaveLength(0);
+    expect(errors).toEqual(["spec", "spec", "spec"]);
+  });
 });

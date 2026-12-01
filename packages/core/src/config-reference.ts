@@ -262,7 +262,7 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
     area: "Worker and provider",
     default: "300",
     description:
-      "Seconds an unused warm pool sandbox is kept before it is destroyed (30 to 1800). The `sandbox_warm_pool_idle_seconds` setting (#832): set here it locks the setting; unset, it changes live from the instance settings page.",
+      "Seconds an unused warm pool sandbox is kept before it is destroyed (30 to 840). The `sandbox_warm_pool_idle_seconds` setting (#832): set here it locks the setting; unset, it changes live from the instance settings page.",
   },
   {
     name: "TURNTABLE_DAYTONA_CPU_LIMIT",

@@ -4,6 +4,9 @@
 // once, for one attempt, and is destroyed with that attempt like any other. A sandbox that nobody
 // takes within the idle TTL is destroyed. K is 0 by default, which turns the pool off.
 //
+// The key is names today (snapshot name, size class name); the wiring changes it to the realised
+// spec (image identity, resources, egress, provider, instance label), as the design says.
+//
 // Only a sandbox made for `none` or `open` egress is pooled. `deny-all-except-proxy` needs a
 // per-attempt proxy credential and address at create, so it always creates fresh.
 import type { Provider, SandboxHandle, SandboxSpec } from "@turntable/provider-sdk";
@@ -15,6 +18,16 @@ export const keyString = (k: WarmKey): string =>
 
 /** A label that marks a sandbox as pooled and not yet owned by an attempt. */
 export const WARM_LABEL = "turntable.warm";
+
+/** Why a spec may not be pooled, or undefined. A pooled sandbox holds no per-attempt data. */
+const unpoolable = (spec: SandboxSpec, key: WarmKey): string | undefined => {
+  const net = spec.network;
+  if (net.proxy) return "has a proxy endpoint";
+  if (net.egress !== key.egress) return "egress differs from the key";
+  for (const l of Object.keys(spec.labels ?? {}))
+    if (/attempt|run/i.test(l)) return `carries the label ${l}`;
+  return undefined;
+};
 
 type Entry = { handle: SandboxHandle; at: number };
 
@@ -86,14 +99,23 @@ export class WarmPool {
   async refill(key: WarmKey, queued: number): Promise<number> {
     const k = keyString(key);
     const want = Math.min(this.#o.size(), queued);
-    const have = (this.#idle.get(k)?.length ?? 0) + (this.#inflight.get(k) ?? 0);
+    const ttl = this.#o.idleMs();
+    const now = this.#now();
+    const fresh = (this.#idle.get(k) ?? []).filter((e) => now - e.at < ttl).length;
+    const have = fresh + (this.#inflight.get(k) ?? 0);
     const n = Math.max(0, want - have);
     if (n === 0 || this.#closed) return 0;
     this.#inflight.set(k, (this.#inflight.get(k) ?? 0) + n);
     const creates = Array.from({ length: n }, async () => {
       try {
         const name = `tt-warm-${this.#now().toString(36)}-${(this.#seq++).toString(36)}`;
-        const handle = await this.#o.provider.create(this.#o.spec(key, name));
+        const spec = this.#o.spec(key, name);
+        const bad = unpoolable(spec, key);
+        if (bad) {
+          this.#o.onError?.("spec", new Error(`warm pool spec rejected: ${bad}`));
+          return;
+        }
+        const handle = await this.#o.provider.create(spec);
         // A create that lands after drain, or after K fell to 0, must not be pooled: nothing
         // would ever destroy it.
         if (this.#closed || this.#o.size() === 0) {
