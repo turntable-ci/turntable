@@ -222,6 +222,41 @@ function runsOnLabels(runsOn: unknown): string[] {
 // Linux, sized by the operator's map.
 const isLinuxLabel = (l: string): boolean => !/^(macos|windows)/i.test(l);
 
+const CASE_CALL = /\bcase\s*\(/;
+
+/** True when a string holds a case() call inside a `${{ }}` expression. */
+function hasCaseExpr(v: unknown): boolean {
+  if (typeof v === "string") {
+    return [...v.matchAll(/\$\{\{([\s\S]*?)\}\}/g)].some((m) => CASE_CALL.test(m[1] ?? ""));
+  }
+  if (Array.isArray(v)) return v.some(hasCaseExpr);
+  if (isObj(v)) return Object.values(v).some(hasCaseExpr);
+  return false;
+}
+
+/**
+ * act v0.2.97 evaluates the job `if:` and every step expression and has no case(); it would fail
+ * the condition or blank the value. Turntable's own evaluator supports case() only in job-level
+ * fields, so a step or job `if:` use is rejected up front rather than run wrong.
+ */
+function rejectCase(jobId: string, job: Obj): void {
+  const jobIf = job.if;
+  const bareIf = typeof jobIf === "string" && !jobIf.includes("${{") && CASE_CALL.test(jobIf);
+  if (bareIf || hasCaseExpr(jobIf) || hasCaseExpr(job.steps)) {
+    throw new PlanError(
+      "case()",
+      `job "${jobId}" uses case() in an if: or a step; the pinned act has no case(), so it is supported only in job-level fields such as runs-on, name and concurrency`,
+    );
+  }
+  const steps = Array.isArray(job.steps) ? job.steps : [];
+  for (const st of steps) {
+    const si = isObj(st) ? st.if : undefined;
+    if (typeof si === "string" && !si.includes("${{") && CASE_CALL.test(si)) {
+      throw new PlanError("case()", `job "${jobId}" uses case() in a step if:; act has no case()`);
+    }
+  }
+}
+
 /**
  * Validates one job for M0 and builds the act command. Rejects, naming the feature: needs,
  * services, container, non-Linux runs-on, docker:// actions, matrix and reusable workflows.
@@ -254,6 +289,8 @@ export function planJob(workflowYaml: string, jobId: string, opts: PlanOptions):
   if (!opts.split && isObj(job.strategy) && job.strategy.matrix !== undefined) {
     throw new PlanError("matrix", `job "${jobId}" uses a matrix; matrices arrive in M1`);
   }
+
+  rejectCase(jobId, job);
 
   const labels = runsOnLabels(job["runs-on"]);
   for (const l of labels) {
