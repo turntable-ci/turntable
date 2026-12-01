@@ -107,12 +107,31 @@ describe("tt-retry wrapper", () => {
       "curl: (22) The requested URL returned error: 429",
       "curl: (22) The requested URL returned error: 502",
       "Error response from daemon: received unexpected HTTP status: 502 Bad Gateway",
+      "Error response from daemon: unexpected status from HEAD request to https://ghcr.io/v2/org/app/manifests/1.504.0: 502 Bad Gateway",
+      "Error response from daemon: unexpected status from HEAD request to https://ghcr.io/v2/org/app/manifests/sha256:ab503cd: 502 Bad Gateway",
+      "Error response from daemon: unexpected status from HEAD request to https://ghcr.io/v2/org/app/manifests/v503: 403 Forbidden",
+      "Error response from daemon: manifest for ghcr.io/org/app:2.503 not found: manifest unknown",
       "npm error code ENOTFOUND\nnpm error getaddrinfo ENOTFOUND registry.example",
     ]) {
       const r = runWrapper(t, 1);
       expect(r.runs).toBe(1);
       expect(r.out).not.toContain(RETRY_MARKER);
     }
+  });
+
+  test("registry 503 and 504 statuses are still transient", () => {
+    expect(
+      runWrapper(
+        "Error response from daemon: received unexpected HTTP status: 503 Service Unavailable",
+        1,
+      ).runs,
+    ).toBe(2);
+    expect(
+      runWrapper(
+        "Error response from daemon: unexpected status from HEAD request to https://ghcr.io/v2/a/manifests/v1: 504 Gateway Timeout",
+        1,
+      ).runs,
+    ).toBe(2);
   });
 
   test("TT_NO_RETRY opts the step out", () => {

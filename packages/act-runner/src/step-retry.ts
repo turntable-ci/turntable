@@ -36,7 +36,7 @@ export const TRANSIENT_SIGNATURES: readonly string[] = [
   "^curl: \\((35|52|55)\\)",
   "^curl: \\(56\\) (Recv failure|OpenSSL|Failure when receiving)",
   "^(curl: \\(22\\) |error: )The requested URL returned error: 50[34]",
-  "^(error pulling image|received unexpected HTTP status|Error response from daemon).*(50[34]|TLS handshake timeout)",
+  "^(error pulling image|received unexpected HTTP status|Error response from daemon).*(: 50[34] (Service Unavailable|Gateway Time-?out)|TLS handshake timeout)",
   "net/http: TLS handshake timeout$",
 ];
 
