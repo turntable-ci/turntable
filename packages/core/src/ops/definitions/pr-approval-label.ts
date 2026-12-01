@@ -4,7 +4,7 @@
 // SESSION read and change it: no org token, no agent, no MCP. Setting a label (which lets anyone
 // with write access release an untrusted pull request) needs a passkey step-up bound to the exact
 // input. Clearing it only turns a path off, so the session alone suffices. Env and
-// `turntable.toml` locks hold. Audited in the org's and the project's chains.
+// `turntable.toml` locks hold. Audited in the org's audit chain, tagged with the project.
 import { z } from "zod";
 import { appendAudit, getOrgById, getProject } from "../../db/repos";
 import { getStoredSetting, lockSettingKey, putStoredSetting } from "../../db/repos/settings";
@@ -88,7 +88,7 @@ export const setPrApprovalLabelOp = defineOp({
     "owner's signed-in web session may call it: an org token of any role, an agent and MCP are " +
     "refused. Setting or changing a label needs a passkey step-up bound to exactly this input " +
     "(`step_up_required` without one); clearing needs only the session. Refused when the " +
-    "environment or turntable.toml sets it. Audited in the org's and the project's chains with " +
+    "environment or turntable.toml sets it. Audited in the org's audit chain, tagged with the project, with " +
     "the old and new values. The instance administrator's `instance_set_setting` still works. " +
     "Pass the project.",
   input: z.object({

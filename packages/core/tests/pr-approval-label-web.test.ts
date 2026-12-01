@@ -101,11 +101,36 @@ async function harness(settings = rt()) {
     },
     Date.now(),
   );
+  const adminDev = passkey();
+  const adminUser = await createUser(db, { displayName: "admin" });
+  await db.run((h) =>
+    h.orm
+      .insert(schema.githubIdentities)
+      .values({ githubUserId: "1002", userId: adminUser.id, login: "admin" }),
+  );
+  await addMember(db, { orgId: org.id }, { userId: adminUser.id, role: "admin" });
+  await insertApprover(
+    db,
+    org.id,
+    {
+      person: "admin",
+      forgeLogin: "admin",
+      githubUserId: "1002",
+      kind: "webauthn",
+      credentialId: adminDev.credentialId,
+      publicKey: adminDev.spki,
+      alg: "ES256",
+      createdBy: "test",
+    },
+    Date.now(),
+  );
   const sessions = {
     resolve: async (c: string) =>
       c === "cookie-owner-aaaaaaaaaaaaaaaaaaaa"
         ? { userId: user.id, hash: "hash-owner" }
-        : undefined,
+        : c === "cookie-admin-aaaaaaaaaaaaaaaaaaaa"
+          ? { userId: adminUser.id, hash: "hash-admin" }
+          : undefined,
   } as unknown as WebSessions;
   const env = {
     registry,
@@ -125,8 +150,16 @@ async function harness(settings = rt()) {
     });
   const asInstance = (op: string, input: Record<string, unknown> = {}) =>
     dispatch(env, { kind: "bearer", token: instance }, op, input);
-  const token = async (role: "release_operator" | "operator" | "reader") =>
-    (await mintToken(db, { orgId: org.id }, role)).secret;
+  const admin = (op: string, input: Record<string, unknown> = {}) =>
+    dispatch(env, { kind: "session", cookie: "cookie-admin-aaaaaaaaaaaaaaaaaaaa" }, op, {
+      org: "tenant",
+      project: "app",
+      ...input,
+    });
+  const token = async (
+    role: "release_operator" | "operator" | "reader",
+    kind?: "agent" | "person",
+  ) => (await mintToken(db, { orgId: org.id }, role, kind ? { kind } : {})).secret;
   const asToken = (secret: string, op: string, input: Record<string, unknown> = {}) =>
     dispatch(env, { kind: "bearer", token: secret }, op, { project: "app", ...input });
   async function stepUp(input: Record<string, unknown>) {
@@ -146,6 +179,25 @@ async function harness(settings = rt()) {
       signature: dev.assert(out.challenge),
     };
   }
+  // The admin holds a registered passkey and a valid step-up bound to the exact input, so only the
+  // owner-only role check can refuse the set.
+  async function adminStepUp(input: Record<string, unknown>) {
+    const r = await admin("session_step_up_challenge", {
+      action: "set_pr_approval_label",
+      input: { org: "tenant", project: "app", ...input },
+    });
+    if (!r.ok) throw new Error(`challenge refused: ${r.error.message}`);
+    const out = r.output as {
+      step_up_id: string;
+      challenge: string;
+      passkeys: { approver: string }[];
+    };
+    return {
+      id: out.step_up_id,
+      approver: out.passkeys[0]!.approver,
+      signature: adminDev.assert(out.challenge),
+    };
+  }
   const project = async () =>
     (await db.run((h) => h.orm.select().from(schema.projects))).find((p) => p.slug === "app")!;
   const effective = async () =>
@@ -157,7 +209,20 @@ async function harness(settings = rt()) {
         projectSlug: "app",
       })
     ).value;
-  return { db, org, owner, asInstance, token, asToken, stepUp, effective, dev, ownerApprover };
+  return {
+    db,
+    org,
+    owner,
+    admin,
+    adminStepUp,
+    asInstance,
+    token,
+    asToken,
+    stepUp,
+    effective,
+    dev,
+    ownerApprover,
+  };
 }
 
 const reasonOf = (r: Awaited<ReturnType<typeof dispatch>>): unknown =>
@@ -205,7 +270,7 @@ describe("set_pr_approval_label", () => {
     expect(await h.effective()).toBe("");
   });
 
-  test("an org token of any role and an instance token's org path are refused", async () => {
+  test("an org token of any role is refused", async () => {
     const h = await harness();
     for (const role of ["release_operator", "operator", "reader"] as const) {
       const t = await h.token(role);
@@ -214,6 +279,38 @@ describe("set_pr_approval_label", () => {
         expect(!r.ok && r.error.code, `${role} ${op}`).toBe("forbidden");
       }
     }
+    expect(await h.effective()).toBe("");
+  });
+
+  test("agent-kind tokens of any role are refused on both ops", async () => {
+    const h = await harness();
+    for (const role of ["release_operator", "operator", "reader"] as const) {
+      const t = await h.token(role, "agent");
+      for (const op of ["set_pr_approval_label", "get_pr_approval_label"]) {
+        const r = await h.asToken(t, op, LABEL);
+        expect(!r.ok && r.error.code, `agent ${role} ${op}`).toBe("forbidden");
+      }
+    }
+    expect(await h.effective()).toBe("");
+  });
+
+  test("an instance token is refused on both ops", async () => {
+    const h = await harness();
+    for (const op of ["set_pr_approval_label", "get_pr_approval_label"]) {
+      const r = await h.asInstance(op, { org: "tenant", project: "app", ...LABEL });
+      expect(!r.ok && r.error.code, op).toBe("forbidden");
+    }
+    expect(await h.effective()).toBe("");
+  });
+
+  test("a non-owner session is refused even with a valid step-up", async () => {
+    const h = await harness();
+    const su = await h.adminStepUp(LABEL);
+    const r = await h.admin("set_pr_approval_label", { ...LABEL, step_up: su });
+    expect(!r.ok && r.error.code).toBe("forbidden");
+    expect(!r.ok && r.error.message).toMatch(/requires role owner/);
+    const g = await h.admin("get_pr_approval_label");
+    expect(!g.ok && g.error.code).toBe("forbidden");
     expect(await h.effective()).toBe("");
   });
 
