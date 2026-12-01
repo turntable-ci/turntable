@@ -374,6 +374,11 @@ describe("every run-scoped op hides a try run from anyone but its starter", () =
       ["get_artifact_file", { run_id: out.run_id, name: "out", path: "out.txt" }],
       ["get_artifact", { run_id: out.run_id, name: "out" }],
       ["approval_status", { run_id: out.run_id }],
+      ["request_release", { run_id: out.run_id, tag: "v1.0.0", artifacts: ["a"], dry_run: true }],
+      ["get_release_approval", { run_id: out.run_id }],
+      ["approve_run", { run_id: out.run_id, head_sha: SHA("a"), workflow_hash: "0".repeat(64) }],
+      ["approve_run_challenge", { run_id: out.run_id, approver: "nobody" }],
+      ["approval_challenge", { run_id: out.run_id, environment: "prod", approver: "nobody" }],
     ];
     const as = (tok: string, name: string, input: Record<string, unknown>) =>
       dispatch(w.env, { kind: "bearer", token: tok }, name, input);
@@ -608,6 +613,19 @@ describe("review round 1 repros", () => {
     // patchPaths agrees with git apply -p1 even on an unchecked patch.
     expect(patchPaths(body("tools/act/action.yml"))).toEqual(["tools/act/action.yml"]);
     expect(APPLY_PATCH_SH).toContain("apply -p1");
+  });
+
+  test("a header ending in a tab and a CR, U+2028 or U+2029 does not hide its path", async () => {
+    const w = await world();
+    const tok = await w.token("operator");
+    for (const end of ["\t\r", "\r", "\t\u2028", "\t\u2029"]) {
+      for (const f of [".github/actions/x/action.yml", ".github/workflows/ci.yml"]) {
+        const bad = `--- a/${f}${end}\n+++ b/${f}${end}\n@@ -1 +1 @@\n-a\n+b\n`;
+        expect(patchProblem(bad), JSON.stringify(end)).toBeDefined();
+        expect(patchPaths(bad)).toContain(f);
+        expect((await refused(tryCall(w, tok, { patch: bad }))).code).toBe("invalid_input");
+      }
+    }
   });
 
   test("a patch may not change the action.yml of a local action the workflow uses", async () => {

@@ -570,7 +570,8 @@ export async function* runJob(
     // Pin every `uses:` to its sha in the files act will read.
     for (const [i, f] of plan.files.entries()) {
       // The workflow itself is always uploaded: for a split job it exists only here.
-      if (i > 0 && f.text === f.source) continue;
+      // A try run uploads every file, so a patched local action is always overwritten.
+      if (i > 0 && f.text === f.source && input.patch === undefined) continue;
       await withRetry(
         () =>
           provider.files.put(

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { assertTryRunVisible } from "../try-visibility";
 import {
   createReleaseRequest,
   getFreeze,
@@ -211,6 +212,7 @@ export const requestReleaseOp = defineOp({
     }
     const run = await getRun(ctx.db, ctx.scope, i.run_id);
     if (!run) throw new OpError("not_found", "no such run in this project");
+    assertTryRunVisible(ctx, run);
     const row = await createReleaseRequest(ctx.db, ctx.scope, {
       runId: i.run_id,
       tag: i.tag,
@@ -302,6 +304,7 @@ export const getReleaseApprovalOp = defineOp({
   async handler(ctx, i) {
     const run = await getRun(ctx.db, ctx.scope, i.run_id);
     if (!run) throw new OpError("not_found", "no such run in this project");
+    assertTryRunVisible(ctx, run);
     const environment = (await getProjectSigning(ctx.db, ctx.scope)).environment;
     const now = ctx.now();
     const valid: {

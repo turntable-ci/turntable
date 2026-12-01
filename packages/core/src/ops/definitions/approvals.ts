@@ -461,6 +461,7 @@ export const approvalChallenge = defineOp({
     const now = ctx.now();
     const run = await getRun(ctx.db, ctx.scope, input.run_id);
     if (!run) throw new OpError("not_found", "run not found");
+    assertTryRunVisible(ctx, run);
     const trust = parseTrust(run);
     if (run.sha === null || !trust)
       throw new OpError("conflict", "the run has no recorded sha or workflow hash to approve");

@@ -66,7 +66,7 @@ export function patchOf(
   return patch === undefined ? {} : { patch };
 }
 
-const HEADER = /^(?:---|\+\+\+) (.+)$/;
+const HEADER = /^(?:---|\+\+\+) ([^\n]+)$/;
 const GIT_HEADER = /^diff --git a\/(.+) b\/(.+)$/;
 
 /**

@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { assertTryRunApprovable } from "../try-visibility";
 import { z } from "zod";
 import { verifyRunApproval } from "../../approvals/apply";
 import {
@@ -96,6 +97,7 @@ export const approveRunOp = defineOp({
     // A release tag run held because no ruleset protects the tag is a release decision: it needs a
     // release operator whatever the org lowered approve_run to for pull requests.
     const held = await getRun(ctx.db, ctx.scope, input.run_id);
+    if (held) await assertTryRunApprovable(ctx, held);
     if (held?.ref.startsWith("refs/tags/") && parseTrust(held)?.class === "release")
       needed = "release_operator";
     if (!roleSatisfies(orgRole(ctx.principal), needed)) {
@@ -198,6 +200,7 @@ export const approveRunChallengeOp = defineOp({
     const now = ctx.now();
     const run = await getRun(ctx.db, ctx.scope, input.run_id);
     if (!run) throw new OpError("not_found", "run not found");
+    await assertTryRunApprovable(ctx, run);
     const trust = parseTrust(run);
     if (run.sha === null || !trust)
       throw new OpError("conflict", "the run has no recorded sha or workflow hash to approve");
