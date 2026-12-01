@@ -69,7 +69,7 @@ export class WarmPool {
 
   /**
    * Takes the freshest idle sandbox for exactly this key, or undefined. The caller owns it from
-   * here: it labels it with its attempt, and destroys it with the attempt.
+   * here: it records the sandbox id on its attempt (the label stays, the SDK has no relabel call), and destroys it with the attempt.
    */
   take(key: WarmKey): SandboxHandle | undefined {
     const list = this.#idle.get(keyString(key));
