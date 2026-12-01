@@ -26,6 +26,8 @@ import {
   type ChecksMode,
   type EgressMode,
   getProjectChecksMode,
+  getProjectPublicRuns,
+  setProjectPublicRuns,
   setProjectChecksMode,
   getOrgBySlug,
   getProjectBySlug,
@@ -48,6 +50,7 @@ import {
 export const POLICY_USAGE = `Usage:
   turntable policy show --org <slug> [--data-dir ./data]
   turntable policy set approve-run-min-role <operator|release_operator> --org <slug> [--data-dir ./data]
+  turntable policy set --public-runs <on|off> --org <slug> [--project <slug>] [--data-dir ./data]
   turntable policy set --checks-mode <off|shadow|live> --org <slug> [--project <slug>] [--data-dir ./data]
   turntable policy set --egress <none|open|allowlist> --org <slug> [--project <slug>] [--data-dir ./data]
   turntable policy set --org <slug> --project <slug> [--sandbox-snapshot <name|none>]
@@ -707,6 +710,63 @@ export async function showSandbox(
     const s = await getProjectSandboxSettings(db, { orgId: org.id, projectId: p.id });
     s.untrustedRunApproval = await effectiveApproval(settings, db, org.id, p.id);
     out.push({ project: p.slug, settings: s });
+  }
+  return out;
+}
+
+/**
+ * Opts projects in or out of the public run page (#736): anyone can read a run's jobs, steps and
+ * redacted logs without signing in. It still needs every bound repo to be public (read at the
+ * last installation sync). Only this CLI can turn it on (no operation exists), so an agent
+ * cannot publish a project's runs. Without --project, every project.
+ */
+export async function setPublicRunsPolicy(
+  db: Db,
+  orgSlug: string,
+  projectSlug: string | undefined,
+  value: string,
+): Promise<{ project: string; from: boolean; to: boolean }[]> {
+  if (value !== "on" && value !== "off") throw new Error("--public-runs must be on or off");
+  const org = await orgOf(db, orgSlug);
+  const projects = projectSlug
+    ? [await getProjectBySlug(db, { orgId: org.id }, projectSlug)]
+    : await listProjects(db, { orgId: org.id });
+  if (projects.length === 0 || projects.some((p) => p === undefined)) {
+    throw new Error(
+      projectSlug ? `no project ${projectSlug} in org ${orgSlug}` : "org has no projects",
+    );
+  }
+  const out: { project: string; from: boolean; to: boolean }[] = [];
+  for (const p of projects) {
+    const scope = { orgId: org.id, projectId: p!.id };
+    const from = await getProjectPublicRuns(db, scope);
+    await db.transaction(async (tx) => {
+      await setProjectPublicRuns(tx, scope, value === "on");
+      await appendAudit(tx, scope, {
+        principalKind: "cli",
+        principalId: "local",
+        op: "policy_set",
+        effect: "write",
+        outcome: "ok",
+        input: { key: "public_runs", project: p!.slug, from, to: value },
+      });
+    });
+    out.push({ project: p!.slug, from, to: value === "on" });
+  }
+  return out;
+}
+
+export async function showPublicRuns(
+  db: Db,
+  orgSlug: string,
+): Promise<{ project: string; on: boolean }[]> {
+  const org = await orgOf(db, orgSlug);
+  const out: { project: string; on: boolean }[] = [];
+  for (const p of await listProjects(db, { orgId: org.id })) {
+    out.push({
+      project: p.slug,
+      on: await getProjectPublicRuns(db, { orgId: org.id, projectId: p.id }),
+    });
   }
   return out;
 }

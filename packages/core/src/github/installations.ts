@@ -6,6 +6,7 @@
 // installation, account or repository than the API reports changes nothing.
 import type { Db } from "../db";
 import {
+  setBindingRepoPublic,
   adoptRepoBinding,
   appendAudit,
   bindRepo,
@@ -113,6 +114,8 @@ export async function syncInstallation(
   const repos = await facts.listInstallationRepos(installationId);
   const granted = new Set(repos.map((r) => r.id));
   for (const repo of repos) {
+    // Visibility as GitHub reports it now; an unknown one counts as private.
+    await setBindingRepoPublic(db, orgId, installationId, repo.id, repo.private === false);
     const found = await findGithubRepoBinding(db, {
       forgeRepoId: repo.id,
       owner: repo.owner,

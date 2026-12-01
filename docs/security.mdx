@@ -216,6 +216,10 @@ An orchestrator that starts agent runs should not hand every run its own long-li
 
 Limits still apply to short-lived children: a token has at most 20 active children, a child's own children may not mint, and one lineage holds at most 50 live delegated tokens. An expired or revoked child no longer counts, so a per-run pattern does not exhaust the parent as long as runs end or expire.
 
+## Public run page
+
+`/public/<org>/<project>/runs/<id>` is the one unauthenticated read of tenant data (#736). It needs two independent facts: the project opted in (`turntable policy set --public-runs on`, CLI only and audited), and every repo bound to it is a GitHub repo that the installation sync last saw as public. Visibility comes from the GitHub API, never from a webhook payload, and an unknown value is private. All reads are scoped to the resolved project, every refusal is the same 404, and logs and forge text pass through the redactor before they are escaped. Residual risk: a repo made private stays visible until the next installation sync.
+
 ## Web sessions and sign-in
 
 The web UI signs people in with GitHub through the instance's own GitHub App ([Signing in to the web UI](/web-sign-in)). The identity is the numeric GitHub user id; roles come only from Turntable's membership rows, created by an invite or by the instance administrator, never from GitHub org membership or repo access. The OAuth `state` is an HMAC with a single-use nonce that is also bound to the browser by a `__Host-` cookie, and the nonce is spent before the code is exchanged. The session cookie is `__Host-`, `Secure`, `HttpOnly`, `SameSite=Lax`; only its hash is stored; it has an idle and an absolute lifetime and is revoked on sign-out. Every state-changing request from a session must carry an `Origin` equal to the configured public origin. A session is a REST credential only, and may make a few named writes with no step-up (`invite_member` for a viewer or member, and the onboarding writes below): every other write is refused by default or needs a fresh passkey step-up.

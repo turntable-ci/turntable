@@ -1,1 +1,2 @@
 packages/core/tests/tenant-isolation.test.ts
+packages/core/tests/public-runs.test.ts

@@ -40,6 +40,7 @@ import { createRealtime, type WsData } from "./realtime/server";
 import { createEventStream } from "./realtime/sse";
 import type { WebhookService } from "./webhooks/service";
 import { pageCsp, renderPage, servePageAsset } from "./pages/server-pages";
+import { createPublicRuns } from "./public-runs";
 import { serveUi } from "./ui-assets";
 import { BUILD_SHA, BUILD_TIME, VERSION } from "./version";
 import type { RunDispatcher } from "./poll/dispatch";
@@ -240,6 +241,7 @@ export function startServer(options: ServeOptions) {
     trustForwardedProto:
       options.trustForwardedProto ?? options.transport?.trustForwardedProto === true,
   });
+  const publicRuns = createPublicRuns({ db: options.db });
   const deployGate = createDeployGate({
     db: options.db,
     ...(options.trustedProxies ? { trustedProxies: options.trustedProxies } : {}),
@@ -284,6 +286,8 @@ export function startServer(options: ServeOptions) {
   async function route(req: Request, srv: Bun.Server<WsData>): Promise<Response | undefined> {
     const gate = await deployGate.handle(req, srv.requestIP(req)?.address);
     if (gate) return gate;
+    const pub = await publicRuns.handle(req);
+    if (pub) return pub;
     const hook = await options.webhooks?.handle(req, srv.requestIP(req)?.address);
     if (hook) return hook;
     const manifest = await options.appManifest?.handle(req, srv.requestIP(req)?.address);

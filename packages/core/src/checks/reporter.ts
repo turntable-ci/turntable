@@ -30,6 +30,7 @@ import {
   listNewerCheckedJobs,
   listUnreportedSkips,
   listProjects,
+  publicRunTarget,
   listRepos,
   releaseSkippedCheckClaim,
   setAttemptCheckRunId,
@@ -1088,7 +1089,10 @@ export class CheckReporter {
       (p) => p.id === claim.scope.projectId,
     );
     if (!org || !project) return undefined;
-    return `${base}/${encodeURIComponent(org.slug)}/${encodeURIComponent(project.slug)}/runs/${encodeURIComponent(claim.run.id)}`;
+    // A project that opted in to public runs (and whose repos are all public) links to the page
+    // a contributor can open without signing in.
+    const pub = (await publicRunTarget(this.#o.db, org.slug, project.slug)) ? "public/" : "";
+    return `${base}/${pub}${encodeURIComponent(org.slug)}/${encodeURIComponent(project.slug)}/runs/${encodeURIComponent(claim.run.id)}`;
   }
 }
 

@@ -232,6 +232,12 @@ export const projects = pgTable(
      * it to `any` is an instance-administrator act and is audited.
      */
     untrustedRunApproval: text("untrusted_run_approval").notNull().default("no_agents"),
+    /**
+     * 1: the project's runs have a public page (`/public/<org>/<project>/runs/<id>`) anyone can
+     * read without signing in, but only while every repo bound to the project is public. Default
+     * 0. Set only from the CLI (`turntable policy set --public-runs on`).
+     */
+    publicRuns: integer("public_runs").notNull().default(0),
     createdAt: createdAt(),
   },
   (t) => [
@@ -258,6 +264,11 @@ export const projectRepos = pgTable(
     /** Stored lowercase: forge owner and repo names are case-insensitive. */
     owner: text("owner").notNull(),
     repo: text("repo").notNull(),
+    /**
+     * 1: the forge reported the repo as public at the last installation sync. Default 0 (private):
+     * a repo never synced, or one whose visibility is unknown, is never public.
+     */
+    repoPublic: integer("repo_public").notNull().default(0),
     createdAt: createdAt(),
   },
   (t) => [
