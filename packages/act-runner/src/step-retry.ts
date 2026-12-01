@@ -32,10 +32,10 @@ export const TRANSIENT_SIGNATURES: readonly string[] = [
   "request to https?://[^ ]+ failed, reason: .*(ECONNRESET|ETIMEDOUT|socket hang up)",
   "curl: \\((28|35|52|55)\\)",
   "curl: \\(56\\) (Recv failure|OpenSSL|Failure when receiving)",
-  "The requested URL returned error: 50[234]",
-  "fatal: unable to access .*(timed out|Connection reset|error: 50[234])",
-  "RPC failed; .*(curl (28|55|56)|HTTP 50[234])",
-  "(error pulling image|received unexpected HTTP status|Error response from daemon).*(50[234]|TLS handshake timeout)",
+  "The requested URL returned error: 50[34]",
+  "fatal: unable to access .*(timed out|Connection reset|error: 50[34])",
+  "RPC failed; .*(curl (28|55|56)|HTTP 50[34])",
+  "(error pulling image|received unexpected HTTP status|Error response from daemon).*(50[34]|TLS handshake timeout)",
   "net/http: TLS handshake timeout",
 ];
 
@@ -104,14 +104,16 @@ chmod 0755 "$1/tt-retry"
 `;
 
 /**
- * What act runs for each shell, with no wrapper. An empty shell is act's `bash` (host mode), with
- * `-o pipefail`: a failing pipeline must fail the step the same way with or without a retry.
+ * What act runs for each shell, with no wrapper. A step with no `shell:` anywhere gets act's own
+ * `bash -e {0}`, with no pipefail (act adds pipefail only when `shell: bash` is named), so the
+ * step must pass or fail the same way with or without a retry. The proxy answers its policy
+ * refusals as 502, so 502 is not a signature; only 503 and 504 are.
  */
 export const SHELLS: Record<string, string> = {
   bash: "bash --noprofile --norc -e -o pipefail {0}",
   sh: "sh -e {0}",
 };
-export const DEFAULT_SHELL = SHELLS.bash as string;
+export const DEFAULT_SHELL = "bash -e {0}";
 
 const str = (n: unknown): string | undefined =>
   isScalar(n) && typeof n.value === "string" ? n.value : undefined;

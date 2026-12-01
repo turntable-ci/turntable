@@ -97,6 +97,24 @@ describe("tt-retry wrapper", () => {
     }
   });
 
+  test("CONNECT refusals, 429 quotas, proxy 502s and ENOTFOUND are never retried", () => {
+    for (const t of [
+      "curl: (56) CONNECT tunnel failed, response 403",
+      "curl: (56) CONNECT tunnel failed, response 429",
+      "curl: (56) CONNECT tunnel failed, response 502",
+      "curl: (56) Received HTTP code 403 from proxy after CONNECT",
+      "fatal: unable to access 'https://x/y.git/': CONNECT tunnel failed, response 502",
+      "curl: (22) The requested URL returned error: 429",
+      "curl: (22) The requested URL returned error: 502",
+      "Error response from daemon: received unexpected HTTP status: 502 Bad Gateway",
+      "npm error code ENOTFOUND\nnpm error getaddrinfo ENOTFOUND registry.example",
+    ]) {
+      const r = runWrapper(t, 1);
+      expect(r.runs).toBe(1);
+      expect(r.out).not.toContain(RETRY_MARKER);
+    }
+  });
+
   test("TT_NO_RETRY opts the step out", () => {
     const dir = mkdtempSync(join(tmpdir(), "tt-retry-"));
     dirs.push(dir);
@@ -176,12 +194,12 @@ jobs:
     expect(text).not.toContain("tt-retry pwsh");
   });
 
-  test("a step with no shell anywhere gets act's own bash template, pipefail included", () => {
+  test("a step with no shell anywhere gets act's own bash -e template, no pipefail", () => {
     const { text } = wrapStepsForRetry(
       "on: push\njobs:\n  a:\n    steps:\n      - run: x\n",
       SHIMS,
     );
-    expect(DEFAULT_SHELL).toBe("bash --noprofile --norc -e -o pipefail {0}");
+    expect(DEFAULT_SHELL).toBe("bash -e {0}");
     expect(text).toContain(`shell: ${SHIMS}/tt-retry ${DEFAULT_SHELL}`);
   });
 
