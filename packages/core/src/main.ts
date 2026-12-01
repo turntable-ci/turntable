@@ -465,6 +465,7 @@ async function startBackground(
     await registry.sync();
     // The name stored on an attempt is the row it was made for (a legacy kind name is `default`).
     const providers = (name: string) => registry.get(name);
+    const rowName = (name: string) => registry.rowName(name);
     const override = v["isolation-override"]?.trim();
     if (v["isolation-override"] !== undefined && !override) {
       throw new Error(
@@ -590,6 +591,7 @@ async function startBackground(
       db,
       providers,
       route: (scope) => registry.route(scope),
+      rowName,
       // Jobs never start on a provider weaker than their trust class allows (see isolation.ts).
       runner: withIsolationPolicy(
         // Egress is none by default and refused where it cannot be enforced; each `none`

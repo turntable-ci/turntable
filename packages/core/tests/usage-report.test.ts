@@ -13,6 +13,7 @@ import {
 } from "../src/db";
 import { estimateCostMicroUsd } from "../src/berth-catalog";
 import * as s from "../src/db/schema";
+import { upsertBootProvider } from "../src/scheduler/provider-registry";
 import { dispatch, registry } from "../src/ops";
 import { mintToken, seedWorld, type Tenant } from "./ops-helpers";
 
@@ -154,6 +155,16 @@ describe("usage_report", () => {
     expect(out.rows[0]).toMatchObject({ day: "2026-11-22", provider: "daytona", jobs: 1 });
     expect(registry.get("usage_report")).toMatchObject({ effect: "read", mcp: true });
     expect(registry.get("instance_usage_report")).toMatchObject({ effect: "read", mcp: false });
+  });
+
+  test("an attempt on a provider row is priced and reported by the row's kind (#906)", async () => {
+    await upsertBootProvider(db, "daytona", {});
+    const id = await job(a, "default", 2, 60, 1000);
+    const [row] = await db.orm.select().from(s.jobUsage).where(eq(s.jobUsage.attemptId, id));
+    expect(row).toMatchObject({ provider: "daytona", containerType: "container" });
+    expect(row!.estCostMicroUsd).not.toBeNull();
+    const days = await usageByDay(db, a.scope, { fromDay: "2026-11-22", toDay: "2026-11-22" });
+    expect(days.map((d) => d.provider)).toEqual(["daytona"]);
   });
 
   test("usage rows outlive the project that earned them", async () => {

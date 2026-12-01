@@ -314,7 +314,10 @@ export const instanceProviderTestOp = defineOp({
           }
         : undefined;
     const r = await testProvider(() =>
-      rowProviderFactory.build(row.name, kind, rowConfig(row), credential, rowLimits(row)),
+      rowProviderFactory.build(row.name, kind, rowConfig(row), credential, rowLimits(row), {
+        // Built as the scheduler would build it, so a row a hosted instance refuses is not "ok".
+        ...(process.env.TURNTABLE_HOSTED === "1" ? { hosted: true } : {}),
+      }),
     );
     return r.ok
       ? { name: row.name, ok: true }

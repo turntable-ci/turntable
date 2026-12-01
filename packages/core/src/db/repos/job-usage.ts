@@ -14,9 +14,28 @@ type Attempt = typeof s.jobAttempts.$inferSelect;
 
 type UsageValues = typeof s.jobUsage.$inferInsert;
 
-/** The usage row an attempt with a sandbox maps to, or null without one. Pure; `now` ends a sandbox not yet destroyed. */
-export function usageRowFor(a: Attempt, now: number): UsageValues | null {
+/** Provider row name to kind, so usage is priced and reported by kind (`daytona`), not row name. */
+export type ProviderKinds = ReadonlyMap<string, string>;
+
+async function providerKinds(orm: Orm): Promise<ProviderKinds> {
+  const rows = await orm
+    .select({ name: s.sandboxProviders.name, kind: s.sandboxProviders.kind })
+    .from(s.sandboxProviders);
+  return new Map(rows.map((r) => [r.name, r.kind]));
+}
+
+/**
+ * The usage row an attempt with a sandbox maps to, or null without one. Pure; `now` ends a sandbox
+ * not yet destroyed. An attempt's provider is a row name (#906); `kinds` maps it to its kind, and a
+ * name with no row is already a kind (an attempt from before rows).
+ */
+export function usageRowFor(
+  a: Attempt,
+  now: number,
+  kinds: ProviderKinds = new Map(),
+): UsageValues | null {
   if (a.sandboxCreatedAt === null) return null;
+  const kind = kinds.get(a.provider) ?? a.provider;
   const end = a.sandboxDestroyedAt ?? a.finishedAt ?? now;
   const wallMs = Math.max(0, Math.round(end - a.sandboxCreatedAt));
   return {
@@ -24,8 +43,8 @@ export function usageRowFor(a: Attempt, now: number): UsageValues | null {
     orgId: a.orgId,
     projectId: a.projectId,
     jobId: a.jobId,
-    provider: a.provider,
-    containerType: pricedTypeId(a.provider),
+    provider: kind,
+    containerType: pricedTypeId(kind),
     sizeClass: a.sandboxClass,
     cpus: a.sandboxCpus,
     memoryMb: a.sandboxMemoryMb,
@@ -36,7 +55,7 @@ export function usageRowFor(a: Attempt, now: number): UsageValues | null {
       a.sandboxReadyAt === null ? null : Math.max(0, a.sandboxReadyAt - a.sandboxCreatedAt),
     wallMs,
     estCostMicroUsd: estimateCostMicroUsd(
-      a.provider,
+      kind,
       { cpus: a.sandboxCpus, memoryMb: a.sandboxMemoryMb, diskGb: a.sandboxDiskGb },
       wallMs,
     ),
@@ -57,7 +76,7 @@ const VOLATILE = [
  * is a function of the attempt, so a later destroy or late create only moves its figures.
  */
 export async function recordJobUsage(orm: Orm, a: Attempt, now: number): Promise<void> {
-  const v = usageRowFor(a, now);
+  const v = usageRowFor(a, now, await providerKinds(orm));
   if (!v) return;
   const { attemptId: _id, createdAt: _c, ...rest } = v;
   await orm
@@ -96,8 +115,9 @@ export function syncJobUsage(
           ? scoped(scope, { orgId: s.jobAttempts.orgId, projectId: s.jobAttempts.projectId }, range)
           : range,
       );
+    const kinds = await providerKinds(h.orm);
     for (const { a, u } of rows) {
-      const v = usageRowFor(a, now);
+      const v = usageRowFor(a, now, kinds);
       if (!v) continue;
       if (u && VOLATILE.every((k) => u[k] === v[k]) && u.provider === v.provider) continue;
       await recordJobUsage(h.orm, a, now);

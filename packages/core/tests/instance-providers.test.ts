@@ -418,6 +418,8 @@ describe("the registry routes new sandboxes", () => {
     expect(reg.get("daytona")).toBe(def);
     expect(reg.get("default")).toBe(def);
     expect(reg.get("second")).toBeUndefined();
+    expect(reg.rowName("daytona")).toBe("default");
+    expect(reg.rowName("second")).toBe("second");
     await reg.sync();
     expect(reg.get("second")).toBe(second);
     expect(await reg.route()).toEqual({ ok: true, name: "default" });

@@ -84,6 +84,8 @@ export type SchedulerOptions = {
    * attempt carries. A refusal fails the attempt closed with its reason; a resumed attempt keeps
    * the row it started on.
    */
+  /** Names the row an attempt's recorded provider belongs to (a pre-rows kind name is `default`). */
+  rowName?: (name: string) => string;
   route?: (scope: {
     orgId: string;
     projectId: string;
@@ -181,6 +183,7 @@ export class Scheduler {
       SchedulerOptions,
       | "owner"
       | "route"
+      | "rowName"
       | "log"
       | "readiness"
       | "onlyRun"
@@ -201,6 +204,7 @@ export class Scheduler {
     onRunFinished?: ((runId: string) => void) | undefined;
     onlyRun?: string | undefined;
     route?: SchedulerOptions["route"];
+    rowName?: SchedulerOptions["rowName"];
     settings?: SettingsRuntime | undefined;
     log: (message: string) => void;
     readiness: Readiness;
@@ -240,6 +244,7 @@ export class Scheduler {
       runner: o.runner,
       providers: o.providers,
       ...(o.route ? { route: o.route } : {}),
+      ...(o.rowName ? { rowName: o.rowName } : {}),
       leaseMs,
       heartbeatMs: o.heartbeatMs ?? Math.max(1, Math.floor(leaseMs / 3)),
       pollMs: o.pollMs ?? 1000,
@@ -867,6 +872,13 @@ export class Scheduler {
               await updateAttempt(db, scope, attempt.id, { provider: r.name });
             }
           } else refused = r.reason;
+        } else if (this.#o.rowName) {
+          // A pre-rows attempt carries the kind name: its sandboxes are labelled with the row.
+          const n = this.#o.rowName(attempt.provider);
+          if (n !== attempt.provider) {
+            providerName = n;
+            await updateAttempt(db, scope, attempt.id, { provider: n });
+          }
         }
         const provider = refused ? undefined : this.#o.providers(providerName);
         if (refused) {

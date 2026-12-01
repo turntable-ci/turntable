@@ -233,6 +233,12 @@ export class ProviderRegistry {
     return undefined;
   }
 
+  /** The row an attempt's recorded provider names: a pre-rows kind name (`daytona`) is `default`. */
+  rowName(name: string): string {
+    if (this.#entries.has(name)) return name;
+    return name === this.#defaultKind ? DEFAULT_PROVIDER_NAME : name;
+  }
+
   /** Builds or rebuilds the provider of every non-disabled row; drops disabled and removed ones. */
   async sync(): Promise<string[]> {
     const rows = await listSandboxProviders(this.#o.db);
