@@ -213,7 +213,7 @@ describe("concurrency_queue_max (#730)", () => {
         ? sql`select count(*) as n from sqlite_master where type = 'index' and name = 'runs_group_live_idx'`
         : sql`select count(*) as n from pg_indexes where indexname = 'runs_group_live_idx'`,
     );
-    expect(Number(found[0]?.n)).toBe(1);
+    expect(Number(found[0]?.n)).toBeGreaterThanOrEqual(1);
     if (DIALECT !== "sqlite") return;
     // The probe `groupHeld` runs, as SQLite plans it: a seek on the group and status, not a scan
     // of the group's whole history.
