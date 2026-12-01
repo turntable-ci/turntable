@@ -527,5 +527,12 @@ export const migrations: Migration[] = [
       "CREATE INDEX \"feedback_status_idx\" ON \"feedback\" USING btree (\"status\",\"created_at\");",
       "CREATE INDEX \"feedback_org_idx\" ON \"feedback\" USING btree (\"org_id\",\"created_at\");"
     ]
+  },
+  {
+    "tag": "0045_runs_group_live_idx",
+    "when": 1796146132595,
+    "statements": [
+      "CREATE INDEX \"runs_group_live_idx\" ON \"runs\" USING btree (\"org_id\",\"project_id\",\"concurrency_group\",\"status\",\"id\");"
+    ]
   }
 ];

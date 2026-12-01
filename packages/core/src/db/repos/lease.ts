@@ -305,7 +305,15 @@ export function claimNextAttempt(db: Db, o: ClaimOptions): Promise<Claim | undef
       marks.push({ reason: "project_cap", where: [inArray(s.jobAttempts.projectId, projectFull)] });
     }
     if (reserveHeld.length > 0) marks.push({ reason: "project_cap", where: [or(...reserveHeld)] });
-    marks.push({ reason: "needs", where: [groupHeld] });
+    // A group-held attempt in a project already marked `project_cap` keeps that reason: marking it
+    // `needs` too would rewrite it on every idle tick.
+    marks.push({
+      reason: "needs",
+      where: [
+        groupHeld,
+        ...(projectFull.length > 0 ? [notInArray(s.jobAttempts.projectId, projectFull)] : []),
+      ],
+    });
     const flushWaiting = async (): Promise<void> => {
       for (const { row, reason } of whyScanned.values()) {
         await setWaitingReason(tx, row, reason, o.now);

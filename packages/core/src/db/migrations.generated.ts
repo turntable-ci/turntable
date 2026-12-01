@@ -770,5 +770,12 @@ export const migrations: Migration[] = [
       "CREATE INDEX `feedback_status_idx` ON `feedback` (`status`,`created_at`);",
       "CREATE INDEX `feedback_org_idx` ON `feedback` (`org_id`,`created_at`);"
     ]
+  },
+  {
+    "tag": "0074_runs_group_live_idx",
+    "when": 1796146131840,
+    "statements": [
+      "CREATE INDEX `runs_group_live_idx` ON `runs` (`org_id`,`project_id`,`concurrency_group`,`status`,`id`);"
+    ]
   }
 ];
