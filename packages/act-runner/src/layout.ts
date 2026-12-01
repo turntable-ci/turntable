@@ -17,6 +17,8 @@ export interface Layout {
   eventFile: string;
   /** The run's `vars.*` act reads with --var-file (0600), when the plan has any. */
   varsFile: string;
+  /** The changed-file list (`$TURNTABLE_CHANGED_FILES`), one path per line. */
+  changedFilesFile: string;
 }
 
 export function layoutFor(root: string = DEFAULT_ROOT): Layout {
@@ -31,5 +33,6 @@ export function layoutFor(root: string = DEFAULT_ROOT): Layout {
     outputsDir: `${root}/outputs`,
     eventFile: `${root}/event.json`,
     varsFile: `${root}/job.vars`,
+    changedFilesFile: `${root}/changed-files.txt`,
   };
 }

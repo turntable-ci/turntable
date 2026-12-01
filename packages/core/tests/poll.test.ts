@@ -1027,6 +1027,27 @@ test("changedFiles lists a rename by its old and new path and a deletion by its 
   ]);
 });
 
+test("changedFiles distrusts a first page at the 300-file cap and, with aheadOnly, a diverged compare", async () => {
+  const mk = (body: unknown) =>
+    new GithubClient({
+      baseUrl: "https://api.github.com",
+      fetch: async () =>
+        new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } }),
+    });
+  const many = Array.from({ length: 300 }, (_, i) => ({ filename: `f${i}` }));
+  expect(await mk({ files: many }).changedFiles("acme/web", "main", SHA("a"))).toBeUndefined();
+  const one = { files: [{ filename: "a" }], status: "diverged" };
+  expect(await mk(one).changedFiles("acme/web", "main", SHA("a"))).toEqual(["a"]);
+  expect(
+    await mk(one).changedFiles("acme/web", "main", SHA("a"), { aheadOnly: true }),
+  ).toBeUndefined();
+  expect(
+    await mk({ ...one, status: "ahead" }).changedFiles("acme/web", "main", SHA("a"), {
+      aheadOnly: true,
+    }),
+  ).toEqual(["a"]);
+});
+
 test("a closed PR's queued runs are cancelled with an audit entry; push runs and open PRs are untouched (#600)", async () => {
   const gh = makeGithub();
   gh.state.pulls = [

@@ -50,7 +50,7 @@ import { finishShadow, getRun, listJobs, listRepos, setRunTree, type Run } from 
 import { SecretRegistry } from "@turntable/redact";
 import { DEFAULT_IMAGE, executeJob } from "../run/job-exec";
 import { prefixedOut } from "../run/prefixed-out";
-import { buildActEvent } from "../run/act-event";
+import { buildActEvent, storedChangedFiles } from "../run/act-event";
 import { assertCloneHost, isRepoPart } from "../run/checkout";
 import {
   CheckoutAuthError,
@@ -1667,6 +1667,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
                 ...(planned.vars ? { vars: planned.vars } : {}),
                 ...(docker ? { docker } : {}),
                 eventPayload: buildActEvent(dbRun),
+                changedFiles: storedChangedFiles(dbRun.plan),
                 ...(dbRun.ref ? { ref: dbRun.ref } : {}),
                 ...root,
               },
@@ -1677,6 +1678,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
               readFile: checkout.readFile,
               failOnLint,
               eventPayload: buildActEvent(dbRun),
+              changedFiles: storedChangedFiles(dbRun.plan),
               ...(dbRun.ref ? { ref: dbRun.ref } : {}),
               ...root,
             });

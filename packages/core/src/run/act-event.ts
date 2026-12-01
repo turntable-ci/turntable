@@ -12,6 +12,8 @@
 // nothing beyond what the author's own code could already do. Turntable itself never renders,
 // returns or summarises PR text: no operation result, event, log line, check-run summary or
 // command line carries it (pr-text-not-exposed.test.ts holds that line).
+import { parseChangedFiles, type ChangedFiles } from "@turntable/act-runner";
+
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | undefined => (typeof v === "string" && v !== "" ? v : undefined);
@@ -38,6 +40,17 @@ function storedEvent(plan: string | null): Obj {
     return isObj(ev) ? ev : {};
   } catch {
     return {};
+  }
+}
+
+/** The changed files ingest stored in the run's plan; `unknown` when it stored none. */
+export function storedChangedFiles(plan: string | null): ChangedFiles {
+  try {
+    return parseChangedFiles(
+      plan ? (JSON.parse(plan) as { changedFiles?: unknown }).changedFiles : undefined,
+    );
+  } catch {
+    return parseChangedFiles(undefined);
   }
 }
 
