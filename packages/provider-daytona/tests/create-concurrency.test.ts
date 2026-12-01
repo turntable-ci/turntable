@@ -271,7 +271,7 @@ describe("create concurrency", () => {
     const p = make({
       ownerCiPreflight: { cpuLimit: 4 },
       createConcurrency: 2,
-      capacityWaitMs: 600,
+      capacityWaitMs: 600_000,
     });
     const blocked = Array.from({ length: 4 }, (_, i) =>
       p.create(spec(`big${i}`, 2)).then(
@@ -280,11 +280,14 @@ describe("create concurrency", () => {
       ),
     );
     await Bun.sleep(50);
-    const t0 = Date.now();
-    const small = await p.create(spec("small", 1));
-    expect(small.id).toBeTruthy();
-    within(Date.now() - t0, 400);
-    expect(await Promise.all(blocked)).toEqual(["failed", "failed", "failed", "failed"]);
+    // No timing: the blocked creates wait far past the test timeout, so the small one finishing
+    // first (and the race resolving to it) shows they hold no slot while they wait.
+    const winner = await Promise.race([
+      p.create(spec("small", 1)).then((sb) => ({ small: sb })),
+      ...blocked.map((b) => b.then((r) => ({ blocked: r }))),
+    ]);
+    expect(winner).toHaveProperty("small");
+    expect((winner as { small: { id: string } }).small.id).toBeTruthy();
   });
 
   test("a reservation outlives the create until the usage shows the sandbox (or two polls)", async () => {
