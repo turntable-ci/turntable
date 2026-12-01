@@ -714,5 +714,15 @@ export const migrations: Migration[] = [
       "CREATE TABLE `oauth_spent_refresh` (\n\t`hash` text PRIMARY KEY NOT NULL,\n\t`grant_id` text NOT NULL,\n\t`org_id` text NOT NULL,\n\tFOREIGN KEY (`grant_id`) REFERENCES `oauth_grants`(`id`) ON UPDATE no action ON DELETE no action,\n\tFOREIGN KEY (`org_id`) REFERENCES `orgs`(`id`) ON UPDATE no action ON DELETE no action\n);",
       "CREATE INDEX `oauth_spent_refresh_grant_idx` ON `oauth_spent_refresh` (`grant_id`);"
     ]
+  },
+  {
+    "tag": "0068_token_run_budgets",
+    "when": 1796096824685,
+    "statements": [
+      "ALTER TABLE `api_tokens` ADD `max_runs_per_hour` integer;",
+      "ALTER TABLE `api_tokens` ADD `max_sandbox_minutes_per_day` integer;",
+      "ALTER TABLE `api_tokens` ADD `runs_window_start` integer;",
+      "ALTER TABLE `api_tokens` ADD `runs_window_count` integer DEFAULT 0 NOT NULL;"
+    ]
   }
 ];
