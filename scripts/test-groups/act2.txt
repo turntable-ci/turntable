@@ -11,3 +11,4 @@ packages/act-runner/tests/dynamic-matrix.test.ts
 packages/act-runner/tests/services.test.ts
 packages/act-runner/tests/step-retry.test.ts
 packages/act-runner/tests/act-install.test.ts
+packages/act-runner/tests/parallel-steps-727.test.ts
