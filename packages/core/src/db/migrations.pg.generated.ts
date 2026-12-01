@@ -494,5 +494,16 @@ export const migrations: Migration[] = [
       "ALTER TABLE \"project_repos\" ADD COLUMN \"repo_public\" integer DEFAULT 0 NOT NULL;",
       "ALTER TABLE \"projects\" ADD COLUMN \"public_runs\" integer DEFAULT 0 NOT NULL;"
     ]
+  },
+  {
+    "tag": "0042_approval_gates",
+    "when": 1796111371429,
+    "statements": [
+      "CREATE TABLE \"approval_gates\" (\n\t\"org_id\" text NOT NULL,\n\t\"project_id\" text NOT NULL,\n\t\"name\" text NOT NULL,\n\t\"on_unapproved\" text DEFAULT 'wait' NOT NULL,\n\t\"min_role\" text DEFAULT 'admin' NOT NULL,\n\t\"updated_by\" text NOT NULL,\n\t\"updated_at\" bigint DEFAULT ((extract(epoch from now()) * 1000)::bigint) NOT NULL,\n\tCONSTRAINT \"approval_gates_org_id_project_id_name_pk\" PRIMARY KEY(\"org_id\",\"project_id\",\"name\"),\n\tCONSTRAINT \"approval_gates_on_unapproved_check\" CHECK (on_unapproved IN ('wait', 'fail'))\n);",
+      "CREATE TABLE \"gate_approvals\" (\n\t\"id\" text PRIMARY KEY NOT NULL,\n\t\"org_id\" text NOT NULL,\n\t\"project_id\" text NOT NULL,\n\t\"gate\" text NOT NULL,\n\t\"sha\" text NOT NULL,\n\t\"approved_by\" text NOT NULL,\n\t\"created_at\" bigint DEFAULT ((extract(epoch from now()) * 1000)::bigint) NOT NULL,\n\t\"revoked_at\" bigint,\n\t\"revoked_by\" text\n);",
+      "ALTER TABLE \"approval_gates\" ADD CONSTRAINT \"approval_gates_project_id_org_id_projects_id_org_id_fk\" FOREIGN KEY (\"project_id\",\"org_id\") REFERENCES \"projects\"(\"id\",\"org_id\") ON DELETE no action ON UPDATE no action;",
+      "ALTER TABLE \"gate_approvals\" ADD CONSTRAINT \"gate_approvals_project_id_org_id_projects_id_org_id_fk\" FOREIGN KEY (\"project_id\",\"org_id\") REFERENCES \"projects\"(\"id\",\"org_id\") ON DELETE no action ON UPDATE no action;",
+      "CREATE INDEX \"gate_approvals_lookup_idx\" ON \"gate_approvals\" USING btree (\"org_id\",\"project_id\",\"gate\",\"sha\");"
+    ]
   }
 ];

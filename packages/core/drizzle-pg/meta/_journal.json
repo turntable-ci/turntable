@@ -288,6 +288,13 @@
       "when": 1796108900945,
       "tag": "0041_public_runs",
       "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1796111371429,
+      "tag": "0042_approval_gates",
+      "breakpoints": true
     }
   ]
 }

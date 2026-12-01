@@ -280,6 +280,10 @@
     {
       "tag": "0070_public_runs",
       "sha256": "32459955e29c49278d15c3d60e591e4372e728564797443dc775eb5f67e7bade"
+    },
+    {
+      "tag": "0071_approval_gates",
+      "sha256": "82bc4937fac6804291848f0495aeae21e7d40f3c3e6185dfebb55c1d59f936f0"
     }
   ],
   "pg": [
@@ -446,6 +450,10 @@
     {
       "tag": "0041_public_runs",
       "sha256": "c867c242e7fe2adf7ea4d2f92e71e8aad5c3f9ab3732e7ad2e52c7ee78044318"
+    },
+    {
+      "tag": "0042_approval_gates",
+      "sha256": "8a8b947b9780535e36cc382f93ba9ad292a540c9534b3a7bb7cedc5dbb78b5b1"
     }
   ]
 }
