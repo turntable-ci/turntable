@@ -42,9 +42,10 @@ const env = (): DispatchEnv =>
     // A stand-in for the poller: it stores a real run, with the dispatching principal as actor.
     runDispatcher: async (s: Required<Scope>, _r: unknown, q: { actor: string }) => {
       calls++;
+      const failing = fail;
       // Yield so concurrent dispatches interleave.
       await new Promise((r) => setTimeout(r, 5));
-      if (fail) throw new Error("forge down");
+      if (failing) throw new Error("forge down");
       const run = await createRun(db, s, {
         workflowPath: ".github/workflows/r.yml",
         event: "workflow_dispatch",
@@ -161,7 +162,8 @@ describe("refund window", () => {
     // The first dispatch fails slowly; the hour rolls over meanwhile and a second one charges.
     fail = true;
     const slow = go(t.secret);
-    await new Promise((r) => setTimeout(r, 1));
+    // Wait until the first dispatch has charged and reached the forge.
+    while (calls < 1) await new Promise((r) => setTimeout(r, 1));
     now = t0 + HOUR + 1;
     fail = false;
     expect((await go(t.secret)).ok).toBe(true);
