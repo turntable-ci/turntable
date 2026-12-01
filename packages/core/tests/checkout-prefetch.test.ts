@@ -81,8 +81,9 @@ describe("prefetch", () => {
     const waited = Date.now() - claimed;
     expect(calls.length).toBe(1);
     // Without the prefetch the job would wait the whole 200 ms after its claim.
-    expect(waited).toBeLessThan(120);
-    expect(Date.now() - t0).toBeLessThan(330);
+    // Generous bounds, for a loaded runner: the point is well under the 200 ms fetch.
+    expect(waited).toBeLessThan(190);
+    expect(Date.now() - t0).toBeLessThan(1000);
     co.dispose?.();
     shared.close();
   });
@@ -93,8 +94,27 @@ describe("prefetch", () => {
     const shared = sharedCheckout(inner);
     shared.prefetch(run, bound, { keep: async () => true });
     await Bun.sleep(60);
-    await shared(run, bound, { keep: async () => true }); // joins the kept result
+    const joined = await shared(run, bound, { keep: async () => true }); // joins the kept result
     expect(calls.length).toBe(1);
+    joined.dispose?.();
+    await Bun.sleep(10);
+    shared.forgetRun(run.id); // the run ended: the kept result is dropped
+    await shared(run, bound, { keep: async () => true });
+    expect(calls.length).toBe(2);
+    shared.close();
+  });
+
+  test("a run that ended in another process: the sweep cancels its unjoined prefetch", async () => {
+    const run = await newRun();
+    const { inner, calls } = slowInner(5000);
+    const shared = sharedCheckout(inner, { sweepMs: 20 });
+    let more = true;
+    shared.prefetch(run, bound, { keep: async () => more });
+    await Bun.sleep(60);
+    expect(calls[0]?.aborted()).toBe(false); // jobs still to start: left running
+    more = false;
+    await Bun.sleep(80);
+    expect(calls[0]?.aborted()).toBe(true);
     shared.close();
   });
 

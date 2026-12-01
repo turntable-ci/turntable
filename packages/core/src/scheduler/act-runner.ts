@@ -548,8 +548,10 @@ export function sharedCheckout(
   // never holds the process open), stopped when nothing is kept and on `close`.
   const sweepMs = Math.min(o.sweepMs ?? 30_000, 30_000);
   let sweeper: ReturnType<typeof setInterval> | undefined;
+  // An unjoined prefetch still fetching counts too: the sweep ends it when its run ended elsewhere.
+  const unjoined = (e: Entry): boolean => e.prefetch === true && !e.settled && e.refs === 1;
   const hasKept = (): boolean =>
-    [...entries.values()].some((e) => e.refs === 0 && e.keptAt !== undefined);
+    [...entries.values()].some((e) => (e.refs === 0 && e.keptAt !== undefined) || unjoined(e));
   const stopSweeper = (): void => {
     if (sweeper) clearInterval(sweeper);
     sweeper = undefined;
@@ -560,7 +562,21 @@ export function sharedCheckout(
   const recheck = (): void => {
     for (const [k, e] of [...entries]) {
       const ask = e.keep;
-      if (e.refs !== 0 || e.keptAt === undefined || !ask) continue;
+      if (!ask) continue;
+      if (unjoined(e)) {
+        // The run may have ended in another process, whose hook never reached this one.
+        void ask().then(
+          (more) => {
+            if (!more && unjoined(e) && entries.get(k) === e) {
+              drop(k, e);
+              if (!hasKept()) stopSweeper();
+            }
+          },
+          () => {},
+        );
+        continue;
+      }
+      if (e.refs !== 0 || e.keptAt === undefined) continue;
       const at = e.keptAt;
       void ask().then(
         (more) => {
@@ -665,7 +681,9 @@ export function sharedCheckout(
       if (inFlight >= maxPrefetch) return;
       const entry = entryFor(key, run, bound, { limits: opts.limits, keep: opts.keep });
       entry.prefetch = true;
+      entry.keep = opts.keep;
       entry.refs++;
+      trimAndWatch();
       // Held until the fetch settles, then handed to the keep rule like a job's release.
       const release = releaser(key, entry, opts.keep);
       entry.done.then(release, release);
