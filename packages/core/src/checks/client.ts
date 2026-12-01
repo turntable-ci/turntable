@@ -39,6 +39,8 @@ export interface CheckRunsApi {
     name: string,
     externalId: string,
   ): Promise<string | undefined>;
+  /** Whether any check run of this name exists on the commit, whatever its external id. */
+  hasCheckRun?(token: string, repo: string, sha: string, name: string): Promise<boolean>;
 }
 
 /** A failed call. `retryable` is true for outages and rate limits, false for a refusal. */
@@ -113,6 +115,16 @@ export function githubCheckRunsApi(
         "update check run",
         body,
       );
+    },
+    async hasCheckRun(token, repo, sha, name) {
+      if (!/^[0-9a-f]{40,64}$/i.test(sha)) return true;
+      const json = (await call(
+        token,
+        "GET",
+        `/repos/${safeRepo(repo)}/commits/${sha}/check-runs?check_name=${encodeURIComponent(name)}&per_page=1`,
+        "list check runs",
+      )) as { total_count?: number; check_runs?: unknown[] };
+      return (json.total_count ?? json.check_runs?.length ?? 1) > 0;
     },
     async findByExternalId(token, repo, sha, name, externalId) {
       if (!/^[0-9a-f]{40,64}$/i.test(sha)) return undefined;

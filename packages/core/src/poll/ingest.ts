@@ -1646,7 +1646,15 @@ async function pollRepoInner(
       continue;
     }
     if (!wp.trigger.matched) {
-      if (wp.trigger.pathFiltered && deps.onPathFiltered) {
+      // A skipped check can satisfy a required one, so it is never posted for a candidate that may
+      // be held for approval (its workflow file is the author's own and could have edited the
+      // filter), nor from a first-parent `before` (a subset of a multi-commit push's files).
+      if (
+        wp.trigger.pathFiltered &&
+        deps.onPathFiltered &&
+        !mayBeHeld &&
+        c.beforeSource !== "first_parent"
+      ) {
         try {
           await deps.onPathFiltered({
             scope,

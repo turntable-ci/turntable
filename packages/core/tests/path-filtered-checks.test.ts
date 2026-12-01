@@ -41,6 +41,9 @@ function fakeApi() {
       for (const [id, b] of runs) if (b.external_id === externalId && b.name === name) return id;
       return undefined;
     },
+    async hasCheckRun(_t, _repo, _sha, name) {
+      return [...runs.values()].some((b) => b.name === name);
+    },
   };
   return { api, runs };
 }
@@ -68,10 +71,12 @@ const poll = async (
   workflow: string,
   files: string[],
   repo = "acme/web",
+  author = "octocat",
+  prMode: "allowlist" | "approval" = "allowlist",
 ) => {
   const gh = makeGithub(repo);
   gh.state.files.set("*", workflow);
-  gh.state.pulls = [{ number: 5, user: "octocat", headSha: SHA("d"), baseRef: "main" }];
+  gh.state.pulls = [{ number: 5, user: author, headSha: SHA("d"), baseRef: "main" }];
   gh.state.compare.set(`main...${SHA("d")}`, files);
   const cfg = pollConfigSchema.parse({
     allowUnauthenticated: true,
@@ -82,7 +87,7 @@ const poll = async (
         project: "app",
         workflow: ".github/workflows/ci.yml",
         defaultBranch: "main",
-        prMode: "allowlist",
+        prMode,
         prBaseline: false,
         authors: ["octocat"],
       },
@@ -190,5 +195,33 @@ describe("skipped checks for a path-filtered workflow (#729)", () => {
     const rep = new CheckReporter({ db, auth, api, sleep: async () => {} });
     await poll(rep, WORKFLOW, ["docs/a.md"], "acme/other");
     expect(runs.size).toBe(0);
+  });
+
+  test("a PR from a non-allowlisted author posts nothing, even when its filter excludes the change", async () => {
+    await setProjectChecksMode(db, world.scope, "live");
+    await optIn(true);
+    const { api, runs } = fakeApi();
+    const rep = new CheckReporter({ db, auth, api, sleep: async () => {} });
+    await poll(rep, WORKFLOW, ["docs/a.md"], "acme/web", "mallory", "approval");
+    expect(runs.size).toBe(0);
+  });
+
+  test("an existing check of the same name on the sha is never shadowed by a skipped one", async () => {
+    await setProjectChecksMode(db, world.scope, "live");
+    await optIn(true);
+    const { api, runs } = fakeApi();
+    runs.set("100", {
+      name: "turntable / build",
+      head_sha: SHA("d"),
+      external_id: "attempt-real",
+      status: "completed",
+      conclusion: "failure",
+    });
+    const rep = new CheckReporter({ db, auth, api, sleep: async () => {} });
+    await poll(rep, WORKFLOW, ["docs/a.md"]);
+    expect([...runs.values()].map((r) => [r.name, r.conclusion]).toSorted()).toEqual([
+      ["turntable / build", "failure"],
+      ["turntable / lint", "skipped"],
+    ]);
   });
 });

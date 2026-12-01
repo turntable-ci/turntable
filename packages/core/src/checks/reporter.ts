@@ -610,6 +610,11 @@ export class CheckReporter {
           this.#o.api.findByExternalId(token, repo, sha, checkName_, externalId),
         );
         if (found !== undefined) return;
+        // Never shadow a real check of this name: the newest one may be what a ruleset reads.
+        // An api that cannot tell posts nothing.
+        const has = this.#o.api.hasCheckRun;
+        if (!has || (await this.#retry("list check runs", () => has(token, repo, sha, checkName_))))
+          return;
         await this.#retry("create check run", () => this.#o.api.create(token, repo, body));
         posted++;
       });
