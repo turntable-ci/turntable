@@ -500,6 +500,14 @@ export const jobAttempts = sqliteTable(
     sandboxTtlSeconds: integer("sandbox_ttl_seconds", { mode: "number" }),
     /** The immutable identity of the image the sandbox started from (#873). Null: the provider could not read one. */
     sandboxImageIdentity: text("sandbox_image_identity"),
+    /** The size class the sandbox was sized for (#743). Null: none known (a legacy row, a docker-class job). */
+    sandboxClass: text("sandbox_class"),
+    /** The realised size, for pricing (#743). Null: none known. */
+    sandboxCpus: integer("sandbox_cpus", { mode: "number" }),
+    sandboxMemoryMb: integer("sandbox_memory_mb", { mode: "number" }),
+    sandboxDiskGb: integer("sandbox_disk_gb", { mode: "number" }),
+    /** When the job's exec started, so the sandbox was ready (#743). Null: it never got that far. */
+    sandboxReadyAt: integer("sandbox_ready_at", { mode: "number" }),
   },
   (t) => [
     foreignKey({
@@ -520,6 +528,49 @@ export const jobAttempts = sqliteTable(
       t.sandboxTtlSeconds,
       t.projectId,
     ),
+  ],
+);
+
+/**
+ * One row per finished attempt that had a sandbox (#743): what it ran on and what it cost. The
+ * usage report sums these rows per org per day, and the berth stats read the same rows (grouped by
+ * `provider`, the berth id, and `container_type`), so the two cannot disagree. `est_cost_micro_usd`
+ * is an estimate from the embedded berth catalog's price, null for a provider with no price.
+ *
+ * There is deliberately no foreign key to `job_attempts`: usage feeds billing, so a row outlives its
+ * attempt and its project (`remove_project --delete_history` and the unconfigured-project prune do
+ * not delete it). `org_id` and `project_id` are plain columns, and every read is tenant-scoped on them.
+ */
+export const jobUsage = sqliteTable(
+  "job_usage",
+  {
+    attemptId: text("attempt_id").primaryKey(),
+    orgId: text("org_id").notNull(),
+    projectId: text("project_id").notNull(),
+    jobId: text("job_id").notNull(),
+    /** The provider kind, which is its berth id. */
+    provider: text("provider").notNull(),
+    /** The berth container type the price came from; null when the provider has no priced type. */
+    containerType: text("container_type"),
+    /** The operator size class the sandbox ran as; null when none was recorded. */
+    sizeClass: text("size_class"),
+    cpus: integer("cpus", { mode: "number" }),
+    memoryMb: integer("memory_mb", { mode: "number" }),
+    diskGb: integer("disk_gb", { mode: "number" }),
+    /** The provider region; null until a provider reports one. */
+    region: text("region"),
+    /** UTC day of the sandbox's create, `YYYY-MM-DD`. */
+    day: text("day").notNull(),
+    /** Create to exec start, ms; null when the exec never started. */
+    createToReadyMs: integer("create_to_ready_ms", { mode: "number" }),
+    /** Create to confirmed destroy (else the attempt's finish), ms. */
+    wallMs: integer("wall_ms", { mode: "number" }).notNull(),
+    estCostMicroUsd: integer("est_cost_micro_usd", { mode: "number" }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("job_usage_org_day_idx").on(t.orgId, t.day, t.provider),
+    index("job_usage_provider_day_idx").on(t.provider, t.day),
   ],
 );
 

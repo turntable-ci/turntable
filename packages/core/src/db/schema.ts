@@ -17,6 +17,7 @@ export const orgMembers = (DIALECT === "pg" ? pg.orgMembers : sqlite.orgMembers)
 export const runs = (DIALECT === "pg" ? pg.runs : sqlite.runs) as unknown as typeof sqlite.runs;
 export const jobs = (DIALECT === "pg" ? pg.jobs : sqlite.jobs) as unknown as typeof sqlite.jobs;
 export const jobAttempts = (DIALECT === "pg" ? pg.jobAttempts : sqlite.jobAttempts) as unknown as typeof sqlite.jobAttempts;
+export const jobUsage = (DIALECT === "pg" ? pg.jobUsage : sqlite.jobUsage) as unknown as typeof sqlite.jobUsage;
 export const logChunks = (DIALECT === "pg" ? pg.logChunks : sqlite.logChunks) as unknown as typeof sqlite.logChunks;
 export const apiTokens = (DIALECT === "pg" ? pg.apiTokens : sqlite.apiTokens) as unknown as typeof sqlite.apiTokens;
 export const instanceTokens = (DIALECT === "pg" ? pg.instanceTokens : sqlite.instanceTokens) as unknown as typeof sqlite.instanceTokens;

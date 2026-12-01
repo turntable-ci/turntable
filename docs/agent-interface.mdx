@@ -173,6 +173,8 @@ Every operation in the registry, as it is wired today. REST is the route under `
 | `incident_status` | `GET /api/v1/incident` | yes | `turntable incident status` | read | reader | token | Whether the scope is frozen, why, and which secrets still need rotation. |
 | `secret_usage` | `GET /api/v1/secrets/usage` | yes |  | read | release_operator | token | Where a secret was used in a time range: runs, jobs, attempts and destinations. |
 | `sandbox_usage` | `GET /api/v1/usage/sandbox` | yes |  | read | reader | token | Exact sandbox time per UTC day: from the provider's create to its confirmed destroy. |
+| `usage_report` | `GET /api/v1/usage/report` | yes |  | read | reader | token | Per UTC day and provider: jobs, sandbox minutes and estimated cost of the org. |
+| `instance_usage_report` | none | no |  | read | admin | instance | Per UTC day, org and provider: jobs, sandbox minutes and estimated cost. |
 | `run_insights` | `GET /api/v1/insights/runs` | yes |  | read | reader | token | Run and job duration over time for a project: p50 and p95 per hour or day. |
 | `run_compare_periods` | `GET /api/v1/insights/compare-periods` | yes |  | read | reader | token | Compare run time, sandbox minutes and cost of a project across two periods. |
 | `result_cache_report` | `GET /api/v1/insights/result-cache` | yes |  | read | reader | token | What the job result cache would have reused in shadow mode, and what it would have saved. |

@@ -677,5 +677,19 @@ export const migrations: Migration[] = [
       "ALTER TABLE `job_attempts` ADD `check_queued_at` integer;",
       "ALTER TABLE `job_attempts` ADD `check_queued_mode` text;"
     ]
+  },
+  {
+    "tag": "0065_job_usage",
+    "when": 1796081307944,
+    "statements": [
+      "CREATE TABLE `job_usage` (\n\t`attempt_id` text PRIMARY KEY NOT NULL,\n\t`org_id` text NOT NULL,\n\t`project_id` text NOT NULL,\n\t`job_id` text NOT NULL,\n\t`provider` text NOT NULL,\n\t`container_type` text,\n\t`size_class` text,\n\t`cpus` integer,\n\t`memory_mb` integer,\n\t`disk_gb` integer,\n\t`region` text,\n\t`day` text NOT NULL,\n\t`create_to_ready_ms` integer,\n\t`wall_ms` integer NOT NULL,\n\t`est_cost_micro_usd` integer,\n\t`created_at` integer DEFAULT (unixepoch() * 1000) NOT NULL\n);",
+      "CREATE INDEX `job_usage_org_day_idx` ON `job_usage` (`org_id`,`day`,`provider`);",
+      "CREATE INDEX `job_usage_provider_day_idx` ON `job_usage` (`provider`,`day`);",
+      "ALTER TABLE `job_attempts` ADD `sandbox_class` text;",
+      "ALTER TABLE `job_attempts` ADD `sandbox_cpus` integer;",
+      "ALTER TABLE `job_attempts` ADD `sandbox_memory_mb` integer;",
+      "ALTER TABLE `job_attempts` ADD `sandbox_disk_gb` integer;",
+      "ALTER TABLE `job_attempts` ADD `sandbox_ready_at` integer;"
+    ]
   }
 ];

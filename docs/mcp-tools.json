@@ -2336,6 +2336,34 @@
     }
   },
   {
+    "name": "usage_report",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "days": {
+          "default": 7,
+          "description": "How many UTC days, ending today.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 92
+        },
+        "org": {
+          "description": "Org slug. Defaults to the caller's org; a token can only name its own.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "project": {
+          "description": "Project slug to narrow to. A project-scoped token is always narrowed to its project.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "whoami",
     "inputSchema": {
       "type": "object",

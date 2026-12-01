@@ -5,3 +5,4 @@ packages/core/tests/run-insights.test.ts
 packages/core/tests/result-cache-key.test.ts
 packages/core/tests/result-cache-shadow.test.ts
 packages/core/tests/run-compare-periods.test.ts
+packages/core/tests/usage-report.test.ts

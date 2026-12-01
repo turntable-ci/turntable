@@ -22,6 +22,7 @@ import { retryableAfterSteps } from "@turntable/act-runner";
 import { DIALECT } from "../dialect";
 import type { Db } from "..";
 import { sanitizeInfraError } from "../../infra-error-text";
+import { recordJobUsage } from "./job-usage";
 import { announceCancelled } from "../abort-bus";
 import { aggregateRunStatus } from "../job-state";
 import * as s from "../schema";
@@ -29,6 +30,7 @@ import { externalLogStore, logStoreFor } from "../../logstore/registry";
 import {
   appendLog,
   createAttempt,
+  getAttempt,
   getJob,
   getRun,
   listAttempts,
@@ -773,6 +775,12 @@ export function recordExec(
     sandboxImageIdentity?: string | undefined;
     /** Epoch ms the provider confirmed the destroy. */
     sandboxDestroyedAt?: number | undefined;
+    /** The size class the sandbox was sized for (#743). */
+    sandboxClass?: string | undefined;
+    /** The realised size, for pricing (#743). */
+    sandboxCpus?: number | undefined;
+    sandboxMemoryMb?: number | undefined;
+    sandboxDiskGb?: number | undefined;
     /** Why another controller may not re-attach (#761); null: it may. */
     adoptBlock?: string | null | undefined;
     /** What another controller needs to rebuild the attempt's credentials (#787); never a secret. */
@@ -785,6 +793,14 @@ export function recordExec(
       .set({
         ...(where.sandboxId === undefined ? {} : { sandboxId: where.sandboxId }),
         ...(where.execId === undefined ? {} : { execId: where.execId }),
+        // The first exec is the moment the sandbox was ready (#743); a re-attach keeps it.
+        ...(where.execId === undefined
+          ? {}
+          : { sandboxReadyAt: sql`coalesce(${s.jobAttempts.sandboxReadyAt}, ${Date.now()})` }),
+        ...(where.sandboxClass === undefined ? {} : { sandboxClass: where.sandboxClass }),
+        ...(where.sandboxCpus === undefined ? {} : { sandboxCpus: where.sandboxCpus }),
+        ...(where.sandboxMemoryMb === undefined ? {} : { sandboxMemoryMb: where.sandboxMemoryMb }),
+        ...(where.sandboxDiskGb === undefined ? {} : { sandboxDiskGb: where.sandboxDiskGb }),
         ...(where.sandboxCreatedAt === undefined
           ? {}
           : { sandboxCreatedAt: where.sandboxCreatedAt }),
@@ -1040,6 +1056,8 @@ export function finishAttempt(db: Db, scope: Scope, input: FinishInput): Promise
       .update(s.jobAttempts)
       .set({ leaseOwner: null, leaseExpiresAt: null })
       .where(eq(s.jobAttempts.id, cur.id));
+    const after = await getAttempt(tx, scope, cur.id);
+    if (after) await recordJobUsage(tx.orm, after, Date.now());
     const job = await transitionJob(tx, scope, cur.jobId, input.state, {
       exitCode: input.exitCode ?? null,
     });
