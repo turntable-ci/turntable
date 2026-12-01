@@ -51,6 +51,10 @@ const MCP_OFF: Record<string, string> = {
     "loosening the approval policy is a human act: an agent never creates the statement approvers sign",
   get_approval_policy:
     "the approval policy is an owner's to read and change: a person in a browser",
+  get_pr_approval_label:
+    "a project's approval label is an owner's to read and change: a person in a browser",
+  set_pr_approval_label:
+    "a label releases untrusted pull requests: an owner's web session only, never an agent",
   set_approval_policy:
     "it decides how many people must approve a release: an owner's web session only, never an agent",
   key_policy_challenge: "changing which approver keys count is a human act, like enrolment",

@@ -1,4 +1,4 @@
-import type { PrPolicy, TurntableApi } from "../client";
+import type { PrApprovalLabel, PrPolicy, TurntableApi } from "../client";
 import type {
   ChangeEvent,
   ConnectionStatus,
@@ -77,6 +77,7 @@ export function createFixture(options: FixtureOptions = {}): Fixture {
     );
 
   const settings = createFixtureSettings(() => options.role ?? "owner");
+  let demoLabel: PrApprovalLabel = { label: "", source: "default", locked: false, lockedBy: null };
   let demoPr: PrPolicy = {
     prMode: "allowlist",
     authors: ["octocat"],
@@ -255,6 +256,17 @@ export function createFixture(options: FixtureOptions = {}): Fixture {
     setApprovalGate: () => delay(() => undefined),
     deleteApprovalGate: () => delay(() => undefined),
     approveGate: () => delay(() => undefined),
+    getPrApprovalLabel: () => delay(() => ({ ...demoLabel })),
+    setPrApprovalLabel: ({ label }) =>
+      delay(() => {
+        demoLabel = {
+          label,
+          source: label === "" ? "default" : "db",
+          locked: false,
+          lockedBy: null,
+        };
+        return { ...demoLabel };
+      }),
     getProjectPrPolicy: () => delay(() => structuredClone(demoPr)),
     changeProjectPrPolicy: ({ prMode, authors, pushBranches }) =>
       delay(() => {

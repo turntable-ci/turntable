@@ -70,6 +70,14 @@ export type ApiCapabilities = {
 };
 
 export type PrMode = "off" | "allowlist" | "approval";
+/** A project's `pr_approval_label`: empty is off; `locked` when the environment or a file sets it. */
+export interface PrApprovalLabel {
+  label: string;
+  source: "env" | "toml" | "db" | "default";
+  locked: boolean;
+  lockedBy: string | null;
+}
+
 export interface PrPolicy {
   prMode: PrMode;
   authors: string[];
@@ -308,6 +316,17 @@ export interface TurntableApi {
   changeProjectPrPolicy(
     args: { project: string } & Omit<PrPolicy, "ingestEnabled"> & { stepUp?: StepUpProof },
   ): Promise<PrPolicy>;
+  /** The project's pull request approval label with its source and lock (`get_pr_approval_label`). */
+  getPrApprovalLabel(args: { project: string }): Promise<PrApprovalLabel>;
+  /**
+   * Sets or clears (empty `label`) the label (`set_pr_approval_label`, owner session). Setting
+   * carries the passkey `stepUp` for exactly these arguments; a refusal rejects with the server's words.
+   */
+  setPrApprovalLabel(args: {
+    project: string;
+    label: string;
+    stepUp?: StepUpProof;
+  }): Promise<PrApprovalLabel>;
   /**
    * Sets one environment's approval policy (`set_approval_policy`). A loosening carries the
    * passkey `stepUp` for exactly these arguments; a refusal rejects with the server's words.
@@ -341,6 +360,7 @@ export interface TurntableApi {
       | "create_api_token"
       | "set_setting"
       | "set_approval_policy"
+      | "set_pr_approval_label"
       | "change_project_pr_policy"
       | "approve_gate"
       | "revoke_gate"

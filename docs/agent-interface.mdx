@@ -167,6 +167,8 @@ Every operation in the registry, as it is wired today. REST is the route under `
 | `approve_approval_policy` | `POST /api/v1/approvers/approval-policy` | no |  | write | viewer | signature | Sign an approval policy loosening. Human only. |
 | `get_approval_policy` | `GET /api/v1/approval-policy` | no |  | read | owner | token | The org's effective approval policy per environment, with its source and lock. |
 | `set_approval_policy` | `POST /api/v1/approval-policy` | no |  | write | owner | token | Set one environment's approval policy (org owner, web session). |
+| `get_pr_approval_label` | `GET /api/v1/pr-approval-label` | no |  | read | owner | token | A project's pull request approval label, with its source and lock. |
+| `set_pr_approval_label` | `POST /api/v1/pr-approval-label` | no |  | write | owner | token | Set or clear a project's pull request approval label (org owner, web session). |
 | `request_enrolment` | `POST /api/v1/approvers/enrolments` | no |  | write | release_operator | token | Ask to enrol a passkey or an ed25519 public key as an approver, pending a quorum. |
 | `submit_approval` | `POST /api/v1/approvals/relay` | yes |  | write | operator | token | Upload an approval statement a human already signed. |
 | `approve_environment` | `POST /api/v1/approvals` | no |  | write | viewer | signature | Approve a run for an environment with a signed statement. Human only. |
