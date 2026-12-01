@@ -20861,7 +20861,7 @@
       "get": {
         "operationId": "instance_list_providers",
         "summary": "The compute providers this instance runs jobs on, with config source, limits and health.",
-        "description": "Lists each configured sandbox provider (#866): kind, isolation class, the size classes it serves and their snapshot or image, whether the environment or TOML locks its config, its limits with the setting keys that hold them, its name, links and auth methods from the berth catalog (each input is `set` or `missing`, never the value; `auth_state` is the key's), the live sandbox count of this instance's fleet, and the health from the last create or preflight (an error shows its class only). Empty on a process with no provider (web-only). Only the instance administrator can call it. Read-only. Not an MCP tool.\n\nInstance administrator only: a `tti_` token minted on the host with `turntable token create --instance`. No org token of any role can call it. Not an MCP tool. Read-only.",
+        "description": "Lists each configured sandbox provider (#866): kind, isolation class, the size classes it serves and their snapshot or image, whether the environment or TOML locks its config, its limits with the setting keys that hold them, its name, links and auth methods from the berth catalog (each input is `set` or `missing`, never the value; `auth_state` is the key's), the live sandbox count of this instance's fleet, and the health from the last create or preflight (an error shows its class only). Empty on a process with no provider (web-only). Only the instance administrator can call it. `rows` lists the runtime provider rows (`instance_provider_put`). Read-only. Not an MCP tool.\n\nInstance administrator only: a `tti_` token minted on the host with `turntable token create --instance`. No org token of any role can call it. Not an MCP tool. Read-only.",
         "parameters": [],
         "responses": {
           "200": {
@@ -21118,9 +21118,85 @@
                         ],
                         "additionalProperties": false
                       }
+                    },
+                    "rows": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "state": {
+                            "type": "string",
+                            "enum": ["active", "draining", "disabled"]
+                          },
+                          "locked": {
+                            "type": "boolean",
+                            "description": "True for the row the environment or TOML defines."
+                          },
+                          "auth_state": {
+                            "type": "string",
+                            "enum": ["set", "missing", "not_needed"],
+                            "description": "Only whether one is stored, never the value."
+                          },
+                          "config": {
+                            "type": "object",
+                            "propertyNames": {
+                              "type": "string"
+                            },
+                            "additionalProperties": {},
+                            "description": "Non-secret config only."
+                          },
+                          "limits": {
+                            "type": "object",
+                            "properties": {
+                              "max_live": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "cpu_limit": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "available_to": {
+                            "type": "string"
+                          },
+                          "live_sandboxes": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          },
+                          "updated_at": {
+                            "type": ["string", "null"]
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "kind",
+                          "state",
+                          "locked",
+                          "auth_state",
+                          "config",
+                          "limits",
+                          "available_to",
+                          "live_sandboxes",
+                          "updated_at"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "description": "The provider rows managed at runtime (#906), with state, lock and credential `set` or `missing`."
                     }
                   },
-                  "required": ["providers"],
+                  "required": ["providers", "rows"],
                   "additionalProperties": false
                 }
               }
@@ -21619,6 +21695,306 @@
           }
         ],
         "x-turntable-effect": "read",
+        "x-turntable-instance-only": true,
+        "x-turntable-untrusted-output": false
+      }
+    },
+    "/instance/providers/test": {
+      "post": {
+        "operationId": "instance_provider_test",
+        "summary": "Check a provider's stored credential with a read-only call (instance administrator).",
+        "description": "Builds the provider from its stored config and credential and makes one read-only call (its health check: nothing is created, started or deleted), bounded to 10 seconds. Returns `ok`, or an error class only (`auth`: the credential was refused or is missing, `network`: unreachable or timed out, `config`, `error`). The vendor's reply, the credential, a prefix or a length are never returned. For the locked `default` row it reports the last preflight. Only the instance administrator can call it. Not an MCP tool.\n\nInstance administrator only: a `tti_` token minted on the host with `turntable token create --instance`. No org token of any role can call it. Not an MCP tool. Side effects: write; audited.",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 20,
+                    "description": "The provider's name: lower case letters, digits and single hyphens, at most 20."
+                  }
+                },
+                "required": ["name"],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "headers": {
+              "Turntable-Version": {
+                "$ref": "#/components/headers/TurntableVersion"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "error_class": {
+                      "type": "string",
+                      "enum": ["auth", "network", "config", "error"]
+                    }
+                  },
+                  "required": ["name", "ok"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-turntable-effect": "write",
+        "x-turntable-instance-only": true,
+        "x-turntable-untrusted-output": false
+      }
+    },
+    "/instance/providers/drain": {
+      "post": {
+        "operationId": "instance_provider_drain",
+        "summary": "Stop new sandboxes on a provider, or resume it (instance administrator).",
+        "description": "Sets the provider `draining` (the default) or back to `active`. A draining provider creates no new sandbox: a job that would route to it fails closed with a clear reason, and sandboxes already running finish or hit their TTL. Applies at once, with no restart. Drain first, then `instance_provider_remove`. Only the instance administrator can call it; a web session needs a fresh passkey step-up. Not an MCP tool.\n\nInstance administrator only: a `tti_` token minted on the host with `turntable token create --instance`. No org token of any role can call it. Not an MCP tool. Side effects: write; audited.",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 20,
+                    "description": "The provider's name: lower case letters, digits and single hyphens, at most 20."
+                  },
+                  "resume": {
+                    "default": false,
+                    "description": "True: make a draining provider active again.",
+                    "type": "boolean"
+                  }
+                },
+                "required": ["name"],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "headers": {
+              "Turntable-Version": {
+                "$ref": "#/components/headers/TurntableVersion"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "provider": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string"
+                        },
+                        "state": {
+                          "type": "string",
+                          "enum": ["active", "draining", "disabled"]
+                        },
+                        "locked": {
+                          "type": "boolean",
+                          "description": "True for the row the environment or TOML defines."
+                        },
+                        "auth_state": {
+                          "type": "string",
+                          "enum": ["set", "missing", "not_needed"],
+                          "description": "Only whether one is stored, never the value."
+                        },
+                        "config": {
+                          "type": "object",
+                          "propertyNames": {
+                            "type": "string"
+                          },
+                          "additionalProperties": {},
+                          "description": "Non-secret config only."
+                        },
+                        "limits": {
+                          "type": "object",
+                          "properties": {
+                            "max_live": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "cpu_limit": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "available_to": {
+                          "type": "string"
+                        },
+                        "live_sandboxes": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "updated_at": {
+                          "type": ["string", "null"]
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "kind",
+                        "state",
+                        "locked",
+                        "auth_state",
+                        "config",
+                        "limits",
+                        "available_to",
+                        "live_sandboxes",
+                        "updated_at"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": ["provider"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-turntable-effect": "write",
+        "x-turntable-instance-only": true,
+        "x-turntable-untrusted-output": false
+      }
+    },
+    "/instance/providers/remove": {
+      "post": {
+        "operationId": "instance_provider_remove",
+        "summary": "Delete a drained provider with no live sandboxes (instance administrator).",
+        "description": "Deletes the provider row and its stored credential. Refused (`conflict`) unless the provider is draining and no sandbox of it is live (a running attempt, or a recorded sandbox not yet confirmed destroyed). The locked `default` row cannot be removed. Only the instance administrator can call it; a web session needs a fresh passkey step-up. Not an MCP tool.\n\nInstance administrator only: a `tti_` token minted on the host with `turntable token create --instance`. No org token of any role can call it. Not an MCP tool. Side effects: destructive; audited.",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 20,
+                    "description": "The provider's name: lower case letters, digits and single hyphens, at most 20."
+                  }
+                },
+                "required": ["name"],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "headers": {
+              "Turntable-Version": {
+                "$ref": "#/components/headers/TurntableVersion"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "removed": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": ["name", "removed"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-turntable-effect": "destructive",
         "x-turntable-instance-only": true,
         "x-turntable-untrusted-output": false
       }

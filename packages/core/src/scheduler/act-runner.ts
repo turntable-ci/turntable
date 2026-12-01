@@ -1245,6 +1245,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
           egress: egressForRun(ctx.run.plan, o.egress) === "open" ? "open" : "none",
           ...(o.canary ? { canary: true } : {}),
           ...(o.instanceId ? { instanceId: o.instanceId } : {}),
+          providerRow: ctx.attempt.provider,
           ...(o.timeoutSeconds !== undefined ? { timeoutSeconds: o.timeoutSeconds } : {}),
           onHome: (home) => jobCaches.get(ctx.attempt.id)?.setHome(home),
           onBase: (base) => jobCaches.get(ctx.attempt.id)?.setBase(base),

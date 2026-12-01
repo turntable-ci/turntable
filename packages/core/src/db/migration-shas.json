@@ -272,6 +272,10 @@
     {
       "tag": "0068_token_run_budgets",
       "sha256": "3f85f27dfc91359928141eae1472e533b4d86202b3e6a286f2a9d1df55cc0eed"
+    },
+    {
+      "tag": "0069_sandbox_providers",
+      "sha256": "177ca74599f1d7db6c76fd5b0e429153bc27d8aa8fe4279b934a5c2f41d49f47"
     }
   ],
   "pg": [
@@ -430,6 +434,10 @@
     {
       "tag": "0039_token_run_budgets",
       "sha256": "2e2d4aef0a80b1d42d5f43663a640cb3e9bd8eaa01d9de6eb199369fd2847d3d"
+    },
+    {
+      "tag": "0040_sandbox_providers",
+      "sha256": "de8971b0f60547ceccae1fa82cef98a6b0f8cb848f666045541ca184913d6b62"
     }
   ]
 }

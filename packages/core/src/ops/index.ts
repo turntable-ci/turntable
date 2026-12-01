@@ -21,6 +21,12 @@ import { getApprovalPolicyOp, setApprovalPolicyOp } from "./definitions/approval
 import { dbBackupOp } from "./definitions/db-backup";
 import { logStoreMigrateOp } from "./definitions/log-store-migrate";
 import { instanceDbCopyOp } from "./definitions/instance-db-copy";
+import {
+  instanceProviderDrainOp,
+  instanceProviderPutOp,
+  instanceProviderRemoveOp,
+  instanceProviderTestOp,
+} from "./definitions/instance-providers";
 import { approveRunChallengeOp, approveRunOp } from "./definitions/approve-run";
 import { cancel } from "./definitions/cancel";
 import { doctor } from "./definitions/doctor";
@@ -270,6 +276,10 @@ export const registry = createRegistry([
   instanceAuditListOp,
   auditListOp,
   instanceRuntimeHealthOp,
+  instanceProviderPutOp,
+  instanceProviderTestOp,
+  instanceProviderDrainOp,
+  instanceProviderRemoveOp,
   instanceAuditVerifyOp,
   setQuotas,
   bootstrapApprover,

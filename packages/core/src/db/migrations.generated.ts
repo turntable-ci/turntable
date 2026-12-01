@@ -724,5 +724,14 @@ export const migrations: Migration[] = [
       "ALTER TABLE `api_tokens` ADD `runs_window_start` integer;",
       "ALTER TABLE `api_tokens` ADD `runs_window_count` integer DEFAULT 0 NOT NULL;"
     ]
+  },
+  {
+    "tag": "0069_sandbox_providers",
+    "when": 1796103987768,
+    "statements": [
+      "CREATE TABLE `sandbox_providers` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`name` text NOT NULL,\n\t`kind` text NOT NULL,\n\t`auth_method` text,\n\t`config` text DEFAULT '{}' NOT NULL,\n\t`credential_ref` text,\n\t`classes` text DEFAULT '{}' NOT NULL,\n\t`limits` text DEFAULT '{}' NOT NULL,\n\t`available_to` text DEFAULT 'none' NOT NULL,\n\t`state` text DEFAULT 'active' NOT NULL,\n\t`locked` integer DEFAULT false NOT NULL,\n\t`created_by` text NOT NULL,\n\t`created_at` integer DEFAULT (unixepoch() * 1000) NOT NULL,\n\t`updated_at` integer DEFAULT (unixepoch() * 1000) NOT NULL,\n\tCONSTRAINT \"sandbox_providers_state_check\" CHECK(state IN ('active', 'draining', 'disabled'))\n);",
+      "CREATE UNIQUE INDEX `sandbox_providers_name_unique` ON `sandbox_providers` (`name`);",
+      "ALTER TABLE `job_attempts` ADD `provider_kind` text;"
+    ]
   }
 ];

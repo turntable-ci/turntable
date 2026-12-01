@@ -56,6 +56,7 @@ export {
 export {
   ATTEMPT_LABEL,
   INSTANCE_LABEL,
+  PROVIDER_LABEL,
   createSandboxReaper,
   type ReaperAlert,
   type ReaperMode,

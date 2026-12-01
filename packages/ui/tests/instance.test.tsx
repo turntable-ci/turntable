@@ -2,7 +2,12 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ApiError } from "../src/api/http-adapter";
-import { createInstanceApi, type ProviderInfo } from "../src/api/instance";
+import { createInstanceApi, type ProviderInfo, type ProviderRow } from "../src/api/instance";
+import {
+  buildProviderPut,
+  ProviderForm,
+  ProviderRowList,
+} from "../src/features/instance/provider-rows";
 import { ProvidersView } from "../src/features/instance/providers-page";
 import { RotatedNotice } from "../src/features/instance/rotated-notice";
 import { EffectiveConcurrencyNote } from "../src/features/instance/settings-page";
@@ -491,7 +496,7 @@ describe("compute providers page (#866)", () => {
     const html = renderToStaticMarkup(<ProvidersView providers={[]} />);
     expect(html).toContain('data-empty="providers"');
     expect(html).toContain("TURNTABLE_PROVIDER_CONFIG_JSON");
-    expect(html).toContain("#662");
+    expect(html).toContain("need no restart");
   });
 
   test("the client maps the wire and never has a credential field", async () => {
@@ -546,5 +551,120 @@ describe("compute providers page (#866)", () => {
     });
     expect(p!.authMethods[0]!.fields[0]).toMatchObject({ sensitive: true, state: "set" });
     expect(Object.keys(p!)).not.toContain("apiKey");
+  });
+});
+
+describe("compute provider rows (#906)", () => {
+  const row = (over: Partial<ProviderRow> = {}): ProviderRow => ({
+    name: "shadow",
+    kind: "daytona",
+    state: "active",
+    locked: false,
+    authState: "set",
+    config: { target: "eu" },
+    limits: { maxLive: 3 },
+    availableTo: "none",
+    liveSandboxes: 1,
+    ...over,
+  });
+
+  test("an env-defined row is locked: no edit, drain or remove, a note instead", () => {
+    const html = renderToStaticMarkup(
+      <ProviderRowList rows={[row({ name: "default", locked: true }), row()]} />,
+    );
+    const [locked, free] = html.split('data-provider-row="shadow"') as [string, string];
+    expect(locked).toContain("data-locked-note");
+    expect(locked).not.toContain(">Edit<");
+    expect(locked).not.toContain(">Drain<");
+    expect(locked).toContain(">Test<");
+    expect(free).toContain(">Edit<");
+    expect(free).toContain(">Drain<");
+    expect(free).toContain(">Remove<");
+    expect(free).not.toContain("data-locked-note");
+  });
+
+  test("a draining row offers resume and enables remove; the credential is only set or missing", () => {
+    const html = renderToStaticMarkup(
+      <ProviderRowList rows={[row({ state: "draining", authState: "missing" })]} />,
+    );
+    expect(html).toContain(">Resume<");
+    expect(html).toContain('data-auth="missing"');
+    expect(html).not.toMatch(/Remove<\/button>.*disabled/);
+  });
+
+  test("the add form takes the credential write-only, and the edit form never shows it", () => {
+    const add = renderToStaticMarkup(<ProviderForm error={null} onSubmit={() => {}} />);
+    expect(add).toContain('type="password"');
+    expect(add).toContain("Add provider");
+    const edit = renderToStaticMarkup(
+      <ProviderForm initial={row()} error="refused" onSubmit={() => {}} />,
+    );
+    expect(edit).toContain("Edit");
+    expect(edit).toContain('placeholder="set"');
+    expect(edit).not.toContain('value="set"');
+    expect(edit).toContain("refused");
+  });
+
+  test("saving an edit keeps the config and limits the form does not show", () => {
+    const initial = row({
+      config: { target: "eu", ttlSeconds: 600, quotaMode: "strict" },
+      limits: { maxLive: 3, cpuLimit: 4 },
+    });
+    const put = buildProviderPut(initial, {
+      name: "shadow",
+      kind: "daytona",
+      credential: "",
+      target: "us",
+      baseUrl: "",
+      snapshot: "",
+      maxLive: "5",
+    });
+    expect(put.config).toEqual({ target: "us", ttlSeconds: 600, quotaMode: "strict" });
+    expect(put.limits).toEqual({ maxLive: 5, cpuLimit: 4 });
+    expect("credential" in put).toBe(false);
+  });
+
+  test("the client maps the rows, sends the credential only on put and has no credential field back", async () => {
+    const seen: { path: string; body: string }[] = [];
+    const wireRow = {
+      name: "shadow",
+      kind: "daytona",
+      state: "active",
+      locked: false,
+      auth_state: "set",
+      config: { target: "eu" },
+      limits: { max_live: 3 },
+      available_to: "none",
+      live_sandboxes: 1,
+      updated_at: null,
+    };
+    const { api } = make((url, init) => {
+      seen.push({ path: url.pathname, body: String(init.body ?? "") });
+      if (url.pathname.endsWith("/providers/test"))
+        return json({ name: "shadow", ok: false, error_class: "auth" });
+      if (url.pathname.endsWith("/providers/remove"))
+        return json({ name: "shadow", removed: true });
+      if (url.pathname.endsWith("/providers")) return json({ providers: [], rows: [wireRow] });
+      return json({ provider: wireRow });
+    });
+    const [r] = await api.listProviderRows();
+    expect(r).toMatchObject({ name: "shadow", authState: "set", limits: { maxLive: 3 } });
+    expect(Object.keys(r!)).not.toContain("credential");
+    await api.putProvider({ name: "shadow", kind: "daytona", config: {}, credential: "k" });
+    await api.putProvider({ name: "shadow", kind: "daytona", config: {} });
+    expect(await api.testProvider("shadow")).toEqual({ ok: false, errorClass: "auth" });
+    await api.drainProvider({ name: "shadow" });
+    await api.removeProvider("shadow");
+    const puts = seen.filter((x) => x.path.endsWith("/providers/put"));
+    expect(puts[0]!.body).toContain('"credential":"k"');
+    expect(puts[1]!.body).not.toContain("credential");
+    expect(seen.map((x) => x.path.split("/").pop())).toEqual([
+      "providers",
+      "put",
+      "put",
+      "test",
+      "drain",
+      "remove",
+    ]);
   });
 });

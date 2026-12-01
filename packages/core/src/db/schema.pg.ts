@@ -416,6 +416,8 @@ export const jobAttempts = pgTable(
     attempt: integer("attempt").notNull(),
     state: text("state").notNull().default("queued"),
     provider: text("provider").notNull(),
+    /** The kind of the provider row when the attempt started, so past usage is priced by what it ran on (#906). Null: an attempt from before rows. */
+    providerKind: text("provider_kind"),
     sandboxId: text("sandbox_id"),
     exitCode: integer("exit_code"),
     errorClass: text("error_class"),
@@ -667,6 +669,40 @@ export const instanceTokens = pgTable(
     revokedAt: bigint("revoked_at", { mode: "number" }),
   },
   (t) => [unique("instance_tokens_hash_unique").on(t.tokenHash)],
+);
+
+export const PROVIDER_STATES = ["active", "draining", "disabled"] as const;
+export type ProviderState = (typeof PROVIDER_STATES)[number];
+
+/**
+ * Compute providers managed at runtime (#906). Instance rows only in this slice: no org_id, like
+ * `instance_tokens`. `default` is the row the environment or TOML provider becomes at boot; it is
+ * `locked` and the boot rewrites it. `credential_ref` names a vault secret (never a value) in the
+ * provider-only scope that job secret resolution cannot read. `config` holds non-secret fields
+ * only. `available_to` is `all`, `none` or a JSON array of org slugs.
+ */
+export const sandboxProviders = pgTable(
+  "sandbox_providers",
+  {
+    id: text("id").primaryKey(),
+    name: text("name").notNull(),
+    kind: text("kind").notNull(),
+    authMethod: text("auth_method"),
+    config: text("config").notNull().default("{}"),
+    credentialRef: text("credential_ref"),
+    classes: text("classes").notNull().default("{}"),
+    limits: text("limits").notNull().default("{}"),
+    availableTo: text("available_to").notNull().default("none"),
+    state: text("state").notNull().default("active"),
+    locked: boolean("locked").notNull().default(false),
+    createdBy: text("created_by").notNull(),
+    createdAt: createdAt(),
+    updatedAt: bigint("updated_at", { mode: "number" }).notNull().default(nowMs),
+  },
+  (t) => [
+    unique("sandbox_providers_name_unique").on(t.name),
+    check("sandbox_providers_state_check", inList("state", PROVIDER_STATES)),
+  ],
 );
 
 /** Append-only record of write and destructive operations, including denied attempts. */

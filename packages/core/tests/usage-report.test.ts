@@ -13,6 +13,7 @@ import {
 } from "../src/db";
 import { estimateCostMicroUsd } from "../src/berth-catalog";
 import * as s from "../src/db/schema";
+import { upsertBootProvider } from "../src/scheduler/provider-registry";
 import { dispatch, registry } from "../src/ops";
 import { mintToken, seedWorld, type Tenant } from "./ops-helpers";
 
@@ -154,6 +155,75 @@ describe("usage_report", () => {
     expect(out.rows[0]).toMatchObject({ day: "2026-11-22", provider: "daytona", jobs: 1 });
     expect(registry.get("usage_report")).toMatchObject({ effect: "read", mcp: true });
     expect(registry.get("instance_usage_report")).toMatchObject({ effect: "read", mcp: false });
+  });
+
+  test("an attempt on a provider row is priced and reported by the row's kind (#906)", async () => {
+    await upsertBootProvider(db, "daytona", {});
+    const id = await job(a, "default", 2, 60, 1000);
+    const [row] = await db.orm.select().from(s.jobUsage).where(eq(s.jobUsage.attemptId, id));
+    expect(row).toMatchObject({ provider: "daytona", containerType: "container" });
+    expect(row!.estCostMicroUsd).not.toBeNull();
+    const days = await usageByDay(db, a.scope, { fromDay: "2026-11-22", toDay: "2026-11-22" });
+    expect(days.map((d) => d.provider)).toEqual(["daytona"]);
+  });
+
+  test("past usage keeps the kind it ran on after a kind change or a row removal (#906)", async () => {
+    await upsertBootProvider(db, "daytona", {});
+    const id = await job(a, "default", 2, 60, 1000);
+    const win = { fromDay: "2026-11-22", toDay: "2026-11-22" };
+    const read = async () =>
+      (await db.orm.select().from(s.jobUsage).where(eq(s.jobUsage.attemptId, id)))[0]!;
+    const before = await read();
+    expect(before.provider).toBe("daytona");
+    expect(before.estCostMicroUsd).not.toBeNull();
+    // A later boot with another kind on the default row must not reprice past usage.
+    await upsertBootProvider(db, "docker", {});
+    await usageByDay(db, a.scope, win, NOW);
+    expect(await read()).toMatchObject({
+      provider: "daytona",
+      estCostMicroUsd: before.estCostMicroUsd,
+    });
+    // Nor does removing the row.
+    await db.orm.delete(s.sandboxProviders).where(eq(s.sandboxProviders.name, "default"));
+    const days = await usageByDay(db, a.scope, win, NOW);
+    expect(await read()).toMatchObject({
+      provider: "daytona",
+      estCostMicroUsd: before.estCostMicroUsd,
+    });
+    expect(days.map((d) => d.provider)).toEqual(["daytona"]);
+    expect(days[0]!.estCostMicroUsd).toBe(before.estCostMicroUsd!);
+  });
+
+  test("an attempt with no usage row is priced by the kind recorded when it started (#906)", async () => {
+    await upsertBootProvider(db, "daytona", {});
+    // A cancelled attempt on `default`, whose kind the scheduler snapshotted at its start. No usage
+    // row exists yet: nothing has opened a report.
+    const att = (await createAttempt(db, a.scope, { jobId: a.jobId, provider: "default" }))!;
+    const created = D0 + 2 * DAY + 3_600_000;
+    await db.orm
+      .update(s.jobAttempts)
+      .set({
+        providerKind: "daytona",
+        state: "cancelled",
+        sandboxId: "sbx-2",
+        sandboxCreatedAt: created,
+        finishedAt: created + 60 * 60_000,
+        sandboxCpus: 2,
+        sandboxMemoryMb: 4096,
+        sandboxDiskGb: 10,
+        sandboxClass: "container",
+      })
+      .where(eq(s.jobAttempts.id, att.id));
+    expect(await db.orm.select().from(s.jobUsage).where(eq(s.jobUsage.attemptId, att.id))).toEqual(
+      [],
+    );
+    // The default row changes kind before the first report.
+    await upsertBootProvider(db, "docker", {});
+    const days = await usageByDay(db, a.scope, { fromDay: "2026-11-22", toDay: "2026-11-22" }, NOW);
+    expect(days.map((d) => d.provider)).toEqual(["daytona"]);
+    const [row] = await db.orm.select().from(s.jobUsage).where(eq(s.jobUsage.attemptId, att.id));
+    expect(row).toMatchObject({ provider: "daytona", containerType: "container" });
+    expect(row!.estCostMicroUsd).not.toBeNull();
   });
 
   test("usage rows outlive the project that earned them", async () => {

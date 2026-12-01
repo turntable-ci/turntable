@@ -56,6 +56,7 @@ import { rewrapMasterKey } from "./secrets/rewrap";
 import { RETIRE_FILE_ENV, retireMasterKeyFile } from "./secrets/retire-key-file";
 import { autoInitMasterKey, autoInitRequested } from "./secrets/autoinit";
 import { appendAudit, onRunCreated, onRunTerminal, sweepJobResults } from "./db/repos";
+import { ProviderRegistry, upsertBootProvider } from "./scheduler/provider-registry";
 import { backfillApprovalDefaultStrict } from "./db/repos/approval-default";
 import {
   egressProbe as networkProbe,
@@ -449,8 +450,22 @@ async function startBackground(
         { cause: err },
       );
     }
-    // One provider per server for now; the name stored on an attempt is the provider it was made for.
-    const providers = () => provider;
+    // The provider rows (#906): the env or TOML provider is the locked `default` row; the others
+    // are built from their stored config and vault credential, and picked up with no restart.
+    await upsertBootProvider(db, providerName, providerConfig);
+    const registry = new ProviderRegistry({
+      db,
+      vault: extras.vault,
+      systemOrgId: () => systemOrgId(db),
+      settings: ambientSettings(),
+      hosted: v.hosted === true || process.env.TURNTABLE_HOSTED === "1",
+      log,
+    });
+    registry.registerDefault(provider);
+    await registry.sync();
+    // The name stored on an attempt is the row it was made for (a legacy kind name is `default`).
+    const providers = (name: string) => registry.get(name);
+    const rowName = (name: string) => registry.rowName(name);
     const override = v["isolation-override"]?.trim();
     if (v["isolation-override"] !== undefined && !override) {
       throw new Error(
@@ -575,6 +590,9 @@ async function startBackground(
     scheduler = new Scheduler({
       db,
       providers,
+      route: (scope) => registry.route(scope),
+      rowName,
+      kindOf: (name) => registry.kindOf(name),
       // Jobs never start on a provider weaker than their trust class allows (see isolation.ts).
       runner: withIsolationPolicy(
         // Egress is none by default and refused where it cannot be enforced; each `none`
@@ -654,11 +672,13 @@ async function startBackground(
       db,
       instanceId,
       providers,
-      providerNames: [providerName],
+      providerNames: () => registry.names(),
       mode: reaperEnv as "on" | "dry-run" | "off",
       log,
     });
     const reconcile = async () => {
+      // Rows added, changed or removed since the last pass: no restart needed.
+      await registry.sync().catch((e) => log(`provider registry sync failed: ${String(e)}`));
       // A provider that cannot trust its listings (Daytona) counts its own fleet by recorded id:
       // tell it which sandboxes the database says are still ours before anything else.
       await adoptRecordedSandboxes(db, providers);

@@ -487,7 +487,12 @@ describe("token kind", () => {
     // release_publish_target_set's `kind` is the publish target type (npm, github-release,
     // oci-image), not a token's kind; it neither mints a token nor changes one. The same holds
     // for set_notification_prefs, whose `kind` is a notification kind (#611).
-    const notTokenKind = new Set(["release_publish_target_set", "set_notification_prefs"]);
+    // instance_provider_put's `kind` is the compute provider type (#906).
+    const notTokenKind = new Set([
+      "release_publish_target_set",
+      "set_notification_prefs",
+      "instance_provider_put",
+    ]);
     const withKind = registry.ops
       .filter((o) => "kind" in o.input.shape && !notTokenKind.has(o.name))
       .map((o) => o.name);
