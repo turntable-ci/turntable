@@ -251,6 +251,20 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
       "Most Daytona sandbox creates in flight at once (1 to 64). A create waiting on capacity holds no slot. The `provider_daytona_create_concurrency` setting (#834): set here it locks the setting; unset, it changes live from the instance settings page.",
   },
   {
+    name: "TURNTABLE_SANDBOX_WARM_POOL_SIZE",
+    area: "Worker and provider",
+    default: "0",
+    description:
+      "Pre-created sandboxes kept per snapshot, size class and egress while jobs are queued (0 to 8; 0 is off). The `sandbox_warm_pool_size` setting (#832): set here it locks the setting; unset, it changes live from the instance settings page.",
+  },
+  {
+    name: "TURNTABLE_SANDBOX_WARM_POOL_IDLE_SECONDS",
+    area: "Worker and provider",
+    default: "300",
+    description:
+      "Seconds an unused warm pool sandbox is kept before it is destroyed (30 to 840). The `sandbox_warm_pool_idle_seconds` setting (#832): set here it locks the setting; unset, it changes live from the instance settings page.",
+  },
+  {
     name: "TURNTABLE_DAYTONA_CPU_LIMIT",
     area: "Worker and provider",
     default: "200",

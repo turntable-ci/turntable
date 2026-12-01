@@ -872,6 +872,44 @@ export const providerDaytonaCreateConcurrencySetting = defineSetting({
   toml: "provider.daytona.create_concurrency",
 });
 
+/** Most pre-created sandboxes a warm pool keeps per (snapshot, class, egress) key (#832). */
+export const MAX_WARM_POOL_SIZE = 8;
+/** Below the reaper's 15 minute unknown-attempt grace (UNKNOWN_GRACE_MS), so it never reaps a pooled sandbox. */
+export const MAX_WARM_POOL_IDLE_SECONDS = 840;
+
+export const sandboxWarmPoolSizeSetting = defineSetting({
+  key: "sandbox_warm_pool_size",
+  scope: "instance",
+  type: z.int().min(0).max(MAX_WARM_POOL_SIZE),
+  default: 0,
+  role: "instance_admin",
+  instanceAdminOnly: true,
+  mcpEditable: false,
+  mcpReason:
+    "it decides how many idle sandboxes the instance keeps running in the provider's account",
+  description: `Pre-created sandboxes the warm pool keeps per snapshot, size class and egress while a project has queued jobs (0 to ${MAX_WARM_POOL_SIZE}). 0 turns the pool off, which is the default. Not yet used (#832): the pool is not wired into the scheduler, so this changes nothing today. Once wired it is read at every refill, and lowering it never stops a sandbox a job holds.`,
+  env: ["TURNTABLE_SANDBOX_WARM_POOL_SIZE"],
+  envDocument: true,
+  envParse: (raw) => (/^\d+$/.test(raw) ? Number(raw) : raw),
+  toml: "scheduler.warm_pool_size",
+});
+
+export const sandboxWarmPoolIdleSecondsSetting = defineSetting({
+  key: "sandbox_warm_pool_idle_seconds",
+  scope: "instance",
+  type: z.int().min(30).max(MAX_WARM_POOL_IDLE_SECONDS),
+  default: 300,
+  role: "instance_admin",
+  instanceAdminOnly: true,
+  mcpEditable: false,
+  mcpReason: "it decides how long an idle sandbox stays running in the provider's account",
+  description: `Seconds an unused warm pool sandbox is kept before it is destroyed (30 to ${MAX_WARM_POOL_IDLE_SECONDS}). Not yet used (#832): the pool is not wired into the scheduler, so this changes nothing today.`,
+  env: ["TURNTABLE_SANDBOX_WARM_POOL_IDLE_SECONDS"],
+  envDocument: true,
+  envParse: (raw) => (/^\d+$/.test(raw) ? Number(raw) : raw),
+  toml: "scheduler.warm_pool_idle_seconds",
+});
+
 /** The shipped registry. */
 /**
  * Checkout size budgets (#677): what a checkout of a repository may fetch, unpack and pack. The
@@ -1010,6 +1048,8 @@ export const settingsRegistry = createSettingsRegistry([
   providerDaytonaMaxLiveSetting,
   providerDaytonaCpuLimitSetting,
   providerDaytonaCreateConcurrencySetting,
+  sandboxWarmPoolSizeSetting,
+  sandboxWarmPoolIdleSecondsSetting,
   sessionIdleHoursSetting,
   sessionAbsoluteDaysSetting,
   selfServeOrgsSetting,

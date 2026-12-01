@@ -34,3 +34,4 @@ packages/core/tests/placement.test.ts
 packages/core/tests/placement-record.test.ts
 packages/core/tests/snapshot-tools.test.ts
 packages/core/tests/capacity-wait-summary.test.ts
+packages/core/tests/warm-pool.test.ts
