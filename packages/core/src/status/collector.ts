@@ -1,15 +1,17 @@
 // Feeds the record: a once-a-minute sample of the database and the job queue, plus wrappers that
 // turn real webhook deliveries and check run writes into observations. Reads aggregate columns
 // only (timestamps and states), never a name, a log or a payload.
-import { and, eq, gte, isNotNull } from "drizzle-orm";
 import type { Db } from "../db";
-import { jobs } from "../db/schema";
-import type { CheckRunsApi } from "../checks/client";
+import { oldestInstanceHeld, startedWaits } from "../db/repos/status-samples";
+import { CheckRunsError, type CheckRunsApi } from "../checks/client";
 import { runtimeHealth } from "../health/monitor";
 import type { StatusStore } from "./record";
 
 export const SAMPLE_MS = 60_000;
-/** A job that has waited this long in the queue is a scheduling failure for that sample. */
+/**
+ * An attempt that only the instance is holding (no room, or not looked at yet) and that has waited
+ * this long is a scheduling failure for that sample. A wait the tenant caused does not count.
+ */
 export const STUCK_QUEUE_MS = 15 * 60_000;
 
 export class StatusCollector {
@@ -31,22 +33,13 @@ export class StatusCollector {
     const { db, store } = this.o;
     const now = (this.o.now ?? Date.now)();
     try {
-      const started = await db.orm
-        .select({ created: jobs.createdAt, started: jobs.startedAt })
-        .from(jobs)
-        .where(and(isNotNull(jobs.startedAt), gte(jobs.startedAt, this.#last)));
-      for (const j of started) {
-        if (j.started !== null) store.jobStarted(Math.max(0, j.started - j.created), j.started);
-      }
-      const queued = await db.orm
-        .select({ created: jobs.createdAt })
-        .from(jobs)
-        .where(eq(jobs.state, "queued"))
-        .orderBy(jobs.createdAt)
-        .limit(1);
+      // `[last, now)`: a job that starts while this runs is counted by the next sample, once.
+      const started = await startedWaits(db, this.#last, now);
+      const oldest = await oldestInstanceHeld(db);
       this.#last = now;
+      for (const j of started) store.jobStarted(j.waitMs, j.startedAt);
       store.observe("api", true, now);
-      const oldest = queued[0]?.created;
+      store.sampled(now);
       store.observe("scheduling", oldest === undefined || now - oldest < STUCK_QUEUE_MS, now);
     } catch (e) {
       store.observe("api", false, now);
@@ -60,6 +53,9 @@ export class StatusCollector {
 
   start(): void {
     if (this.#timer) return;
+    // Minutes since the last recorded sample are downtime, not missing data.
+    const down = this.o.store.markDowntime((this.o.now ?? Date.now)(), SAMPLE_MS);
+    if (down > 0) this.o.log?.(`status record: ${down} sample minutes missed while stopped`);
     this.#timer = setInterval(() => void this.sample(), SAMPLE_MS);
     (this.#timer as { unref?: () => void }).unref?.();
   }
@@ -80,8 +76,12 @@ export function observeCheckRuns(api: CheckRunsApi, store: StatusStore): CheckRu
       store.observe("check_posting", true);
       return v;
     } catch (e) {
-      store.checkPosted(false);
-      store.observe("check_posting", false);
+      // A refusal the tenant caused (a revoked installation, a deleted repo) is not ours.
+      const ours = !(e instanceof CheckRunsError) || e.retryable;
+      if (ours) {
+        store.checkPosted(false);
+        store.observe("check_posting", false);
+      }
       throw e;
     }
   };
@@ -92,7 +92,11 @@ export function observeCheckRuns(api: CheckRunsApi, store: StatusStore): CheckRu
   } as CheckRunsApi;
 }
 
-/** Counts each webhook delivery as ingest working (anything but a 5xx) or not. */
+/**
+ * Counts a webhook delivery as ingest working (a 2xx) or not (a 5xx). A 4xx is not counted: bad
+ * signatures, wrong methods and malformed requests come from anyone, and must not move the record
+ * either way.
+ */
 export function observeIngest<
   H extends { handle(req: Request, peer?: string): Promise<Response | undefined> },
 >(h: H, store: StatusStore): H {
@@ -101,7 +105,8 @@ export function observeIngest<
     handle: async (req: Request, peer?: string) => {
       try {
         const res = await h.handle(req, peer);
-        if (res) store.observe("ingest", res.status < 500);
+        if (res && (res.status >= 500 || (res.status >= 200 && res.status < 300)))
+          store.observe("ingest", res.status < 500);
         return res;
       } catch (e) {
         store.observe("ingest", false);

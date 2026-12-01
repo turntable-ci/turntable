@@ -86,9 +86,10 @@ export interface IncidentBehaviour {
   checksAttempted: number;
   probes: Partial<Record<Component, { ok: number; total: number }>>;
   p95QueueMs: number | null;
-  /** Did runs keep starting, and did checks keep posting? */
+  /** Did runs keep starting? */
   runsKeptStarting: boolean;
-  checksKeptPosting: boolean;
+  /** Did checks keep posting? Null when none were attempted in the window. */
+  checksKeptPosting: boolean | null;
 }
 
 interface Persisted {
@@ -96,6 +97,8 @@ interface Persisted {
   fine: Record<string, Tally>;
   days: Record<string, Tally>;
   incidents: IncidentRecord[];
+  /** The last time a sample was taken, to count the minutes the server was down. */
+  last?: number;
 }
 
 export const dayKey = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
@@ -113,6 +116,7 @@ export class StatusStore {
   #file: string | undefined;
   #now: () => number;
   #dirty = false;
+  #last: number | undefined;
 
   constructor(o: StatusStoreOptions = {}) {
     this.#file = o.file;
@@ -131,6 +135,38 @@ export class StatusStore {
     for (const [k, t] of Object.entries(p.fine ?? {})) this.#fine.set(Number(k), t);
     for (const [k, t] of Object.entries(p.days ?? {})) this.#days.set(k, t);
     for (const i of p.incidents ?? []) this.#incidents.set(i.id, i);
+    if (typeof p.last === "number") this.#last = p.last;
+  }
+
+  /** The last sample time the record knows of (persisted), if any. */
+  lastSampleAt(): number | undefined {
+    return this.#last;
+  }
+
+  /**
+   * Counts every sample minute between the last recorded one and `now` as a failed API probe: the
+   * record is taken by the process it measures, so a minute with no sample means the server was
+   * down. Capped at the 90 days the page shows. Call once at start, before the first sample.
+   */
+  markDowntime(now: number, everyMs: number): number {
+    const last = this.#last;
+    if (last === undefined) return 0;
+    let n = 0;
+    for (
+      let t = last + everyMs;
+      t <= now - everyMs / 2 && n < (DAYS * DAY_MS) / everyMs;
+      t += everyMs
+    ) {
+      this.observe("api", false, t);
+      n++;
+    }
+    return n;
+  }
+
+  /** Notes that a sample was taken at `at`. */
+  sampled(at: number): void {
+    this.#last = at;
+    this.#dirty = true;
   }
 
   #tallies(at: number): [Tally, Tally] {
@@ -196,13 +232,23 @@ export class StatusStore {
     const prev = this.#incidents.get(i.id);
     if (prev?.resolvedAt !== null && prev?.behaviour) return prev;
     const end = i.resolvedAt ?? this.#now();
-    const rec: IncidentRecord = { ...i, behaviour: this.behaviourDuring(i.startedAt, end) };
-    // Fine buckets cover seven days. An incident older than that keeps what it had.
-    if (prev?.behaviour && i.startedAt < this.#now() - FINE_RETENTION_MS)
-      rec.behaviour = prev.behaviour;
+    // A window the record does not cover has no behaviour to show: never a made-up "did not start".
+    // Fine buckets cover seven days, so an older incident keeps what it had, or nothing.
+    let behaviour = this.#covers(i.startedAt, end) ? this.behaviourDuring(i.startedAt, end) : null;
+    if (!behaviour && prev?.behaviour) behaviour = prev.behaviour;
+    const rec: IncidentRecord = { ...i, behaviour };
     this.#incidents.set(i.id, rec);
     this.#dirty = true;
     return rec;
+  }
+
+  /** True when the fine buckets reach back to `start` and hold a probe inside the window. */
+  #covers(start: number, end: number): boolean {
+    let first = Infinity;
+    for (const b of this.#fine.keys()) if (b < first) first = b;
+    if (!(start >= first) || start < this.#now() - FINE_RETENTION_MS) return false;
+    const w = this.window(start, end);
+    return COMPONENTS.some((k) => (w.c[k]?.[1] ?? 0) > 0);
   }
 
   behaviourDuring(start: number, end: number): IncidentBehaviour {
@@ -221,7 +267,7 @@ export class StatusStore {
       probes,
       p95QueueMs: p95Ms(t.q),
       runsKeptStarting: t.started > 0,
-      checksKeptPosting: t.checks[1] === 0 ? false : t.checks[0] / t.checks[1] >= 0.9,
+      checksKeptPosting: t.checks[1] === 0 ? null : t.checks[0] / t.checks[1] >= 0.9,
     };
   }
 
@@ -230,6 +276,8 @@ export class StatusStore {
     for (const b of this.#fine.keys()) if (b < now - FINE_RETENTION_MS) this.#fine.delete(b);
     const cutoff = dayKey(now - (DAYS + 1) * DAY_MS);
     for (const k of this.#days.keys()) if (k < cutoff) this.#days.delete(k);
+    for (const [id, i] of this.#incidents)
+      if ((i.resolvedAt ?? i.startedAt) < now - DAYS * DAY_MS) this.#incidents.delete(id);
     this.#dirty = true;
   }
 
@@ -241,9 +289,10 @@ export class StatusStore {
       fine: Object.fromEntries(this.#fine),
       days: Object.fromEntries(this.#days),
       incidents: [...this.#incidents.values()],
+      ...(this.#last !== undefined ? { last: this.#last } : {}),
     };
     mkdirSync(dirname(this.#file), { recursive: true });
-    const tmp = `${this.#file}.tmp`;
+    const tmp = `${this.#file}.${process.pid}.tmp`;
     writeFileSync(tmp, JSON.stringify(p), { mode: 0o600 });
     renameSync(tmp, this.#file);
     this.#dirty = false;

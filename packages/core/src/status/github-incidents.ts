@@ -1,5 +1,6 @@
 // GitHub's public status feed (Statuspage API v2). An Actions incident opens a window in the
 // record: what Turntable did during it is the evidence behind a reliability claim.
+import { safeFetch, type SafeFetch } from "@turntable/net";
 import type { StatusStore } from "./record";
 
 export const GITHUB_INCIDENTS_URL = "https://www.githubstatus.com/api/v2/incidents.json";
@@ -50,8 +51,7 @@ export function parseGithubIncidents(body: unknown): GithubIncident[] {
 /** Fetches the feed and records each Actions incident with Turntable's behaviour in its window. */
 export async function recordGithubIncidents(
   store: StatusStore,
-  doFetch: (url: string, init: { signal: AbortSignal }) => Promise<Response> = (u, i) =>
-    fetch(u, i),
+  doFetch: SafeFetch = safeFetch,
 ): Promise<number> {
   const res = await doFetch(GITHUB_INCIDENTS_URL, { signal: AbortSignal.timeout(15_000) });
   if (!res.ok) throw new Error(`github status feed answered ${res.status}`);

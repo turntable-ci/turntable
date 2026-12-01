@@ -26,7 +26,7 @@ function incidentHtml(i: IncidentRecord): string {
   const b = i.behaviour;
   const when = `${new Date(i.startedAt).toISOString()} to ${i.resolvedAt ? new Date(i.resolvedAt).toISOString() : "ongoing"}`;
   const what = b
-    ? `${b.jobsStarted} jobs started, ${b.checksPosted} of ${b.checksAttempted} check writes succeeded, queue p95 ${esc(fmtMs(b.p95QueueMs))}. Runs ${b.runsKeptStarting ? "kept starting" : "did not start"}; checks ${b.checksKeptPosting ? "kept posting" : "did not keep posting"}.`
+    ? `${b.jobsStarted} jobs started, ${b.checksPosted} of ${b.checksAttempted} check writes succeeded, queue p95 ${esc(fmtMs(b.p95QueueMs))}. Runs ${b.runsKeptStarting ? "kept starting" : "did not start"}; ${b.checksKeptPosting === null ? "no checks were attempted" : b.checksKeptPosting ? "checks kept posting" : "checks did not keep posting"}.`
     : "No record of Turntable's behaviour for this window.";
   return `<li><strong>${esc(i.name)}</strong> (GitHub, ${esc(i.impact)}) <br>${esc(when)}<br>${what}</li>`;
 }

@@ -1336,19 +1336,24 @@ async function serve(args: string[]): Promise<void> {
   ]
     .map((o) => o.trim())
     .filter((o) => o !== "");
-  // The availability record behind /status (#725), kept in a file under the data dir.
+  // The availability record behind /status (#725), kept in a file under the data dir. Off unless
+  // TURNTABLE_STATUS_PAGE=1: the page is public, and the incident feed is outbound traffic.
+  const statusOn = process.env.TURNTABLE_STATUS_PAGE === "1";
   const statusStore = new StatusStore({ file: join(dataDir, "status", "record.json") });
   const statusCollector = new StatusCollector({
     db,
     store: statusStore,
     log: (m) => console.log(`[turntable] ${m}`),
   });
-  statusCollector.start();
-  const statusIncidents = setInterval(
-    () => void recordGithubIncidents(statusStore, safeFetch).catch(() => {}),
-    5 * 60_000,
-  );
-  (statusIncidents as { unref?: () => void }).unref?.();
+  let statusIncidents: ReturnType<typeof setInterval> | undefined;
+  if (statusOn) {
+    statusCollector.start();
+    statusIncidents = setInterval(
+      () => void recordGithubIncidents(statusStore, safeFetch).catch(() => {}),
+      5 * 60_000,
+    );
+    (statusIncidents as { unref?: () => void }).unref?.();
+  }
   // GitHub webhooks (/api/v1/webhooks/github) need the secret store, so they need a master key.
   let webhooks: WebhookHandler | undefined;
   let claims: { starter: InstallationClaims; handler: ClaimHandler } | undefined;
@@ -1371,6 +1376,7 @@ async function serve(args: string[]): Promise<void> {
   let checks: CheckReporter | undefined;
   const auditStops: (() => void)[] = [];
   auditStops.push(() => {
+    if (!statusOn) return;
     statusCollector.stop();
     clearInterval(statusIncidents);
   });
@@ -1441,7 +1447,7 @@ async function serve(args: string[]): Promise<void> {
     checks = new CheckReporter({
       db,
       auth,
-      api: observeCheckRuns(githubCheckRunsApi(), statusStore),
+      api: statusOn ? observeCheckRuns(githubCheckRunsApi(), statusStore) : githubCheckRunsApi(),
       comments: githubPrCommentsApi(),
       appId: async () => (await auth.credentials()).appId,
       publicUrl: values["public-url"] ?? process.env.TURNTABLE_PUBLIC_URL?.trim(),
@@ -1619,8 +1625,10 @@ async function serve(args: string[]): Promise<void> {
         db,
         trustedProxies: parseTrustedProxies(process.env.TURNTABLE_TRUSTED_PROXIES),
         allowedOrigins,
-        ...(webhooks ? { webhooks: observeIngest(webhooks, statusStore) } : {}),
-        status: createStatusHandler(statusStore),
+        ...(webhooks
+          ? { webhooks: statusOn ? observeIngest(webhooks, statusStore) : webhooks }
+          : {}),
+        ...(statusOn ? { status: createStatusHandler(statusStore) } : {}),
         ...(vault ? { vault } : {}),
         ...(webauthn ? { webauthn } : {}),
         ...(releaseConfig ? { releaseConfig } : {}),

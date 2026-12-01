@@ -2,8 +2,20 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ensureInstance, openDatabase } from "../src/db";
-import { observeCheckRuns, StatusCollector } from "../src/status/collector";
+import { eq } from "drizzle-orm";
+import {
+  createAttempt,
+  createJob,
+  createOrg,
+  createProject,
+  createRun,
+  ensureInstance,
+  openDatabase,
+} from "../src/db";
+import { jobAttempts } from "../src/db/schema";
+import { CheckRunsError } from "../src/checks/client";
+import { observeCheckRuns, observeIngest, StatusCollector } from "../src/status/collector";
+import { instanceWaitMs } from "../src/db/repos/status-samples";
 import { parseGithubIncidents, recordGithubIncidents } from "../src/status/github-incidents";
 import { createStatusHandler } from "../src/status/http";
 import { BUCKET_MS, p95Ms, StatusStore } from "../src/status/record";
@@ -100,6 +112,8 @@ describe("github incident window", () => {
 
   test("an incident records what Turntable did inside the window", async () => {
     const s = new StatusStore({ now: () => T0 + 2 * 3_600_000 });
+    s.observe("api", true, T0 - 3_600_000); // the record started before the incident
+    s.observe("api", true, T0 + 300_000); // and has probes inside it
     s.jobStarted(1000, T0 + 600_000);
     s.jobStarted(1000, T0 + 1_200_000);
     s.checkPosted(true, T0 + 1_200_000);
@@ -136,6 +150,7 @@ describe("github incident window", () => {
 
 describe("public routes", () => {
   const s = new StatusStore({ now: () => T0 });
+  s.observe("api", true, T0 - 3_600_000);
   s.observe("api", true, T0);
   s.jobStarted(300, T0);
   s.upsertIncident({
@@ -215,5 +230,172 @@ describe("collector sample", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("review fixes", () => {
+  const incident = (startedAt: number, resolvedAt: number | null) => ({
+    id: "x1",
+    name: "n",
+    impact: "minor",
+    startedAt,
+    resolvedAt,
+  });
+
+  test("an incident from before the record has no behaviour, and is not frozen", () => {
+    const s = new StatusStore({ now: () => T0 });
+    s.observe("api", true, T0 - 3_600_000);
+    const day = 86_400_000;
+    expect(
+      s.upsertIncident(incident(T0 - 30 * day, T0 - 30 * day + 3_600_000)).behaviour,
+    ).toBeNull();
+    // Starting before the first sample is not covered either.
+    expect(s.upsertIncident(incident(T0 - 3 * day, T0 - 2 * day)).behaviour).toBeNull();
+    // A covered window with no samples in it is not covered.
+    expect(s.upsertIncident(incident(T0 - 1_800_000, T0 - 1_700_000)).behaviour).toBeNull();
+    // A covered window with samples is recorded and frozen.
+    const ok = s.upsertIncident(incident(T0 - 3_600_000, T0));
+    expect(ok.behaviour).not.toBeNull();
+    s.jobStarted(1, T0 - 1000);
+    expect(s.upsertIncident(incident(T0 - 3_600_000, T0)).behaviour).toBe(ok.behaviour);
+  });
+
+  test("checks kept posting is null when none were attempted", () => {
+    const s = new StatusStore({ now: () => T0 });
+    s.observe("api", true, T0 - 1_800_000);
+    s.observe("api", true, T0 - 900_000);
+    const b = s.upsertIncident(incident(T0 - 1_200_000, T0)).behaviour!;
+    expect(b.checksAttempted).toBe(0);
+    expect(b.checksKeptPosting).toBeNull();
+  });
+
+  test("incidents older than 90 days are pruned", () => {
+    const s = new StatusStore({ now: () => T0 });
+    s.upsertIncident({ ...incident(T0 - 100 * 86_400_000, T0 - 99 * 86_400_000), id: "old" });
+    s.upsertIncident({ ...incident(T0 - 86_400_000, T0), id: "new" });
+    s.prune();
+    expect(s.incidents().map((i) => i.id)).toEqual(["new"]);
+  });
+
+  test("minutes with no sample count as API downtime", () => {
+    const dir = mkdtempSync(join(tmpdir(), "status-down-"));
+    try {
+      const file = join(dir, "record.json");
+      const a = new StatusStore({ file, now: () => T0 });
+      a.observe("api", true, T0);
+      a.sampled(T0);
+      a.flush();
+      const b = new StatusStore({ file, now: () => T0 + 10 * 60_000 });
+      expect(b.markDowntime(T0 + 10 * 60_000, 60_000)).toBe(9);
+      const t = b.window(T0, T0 + 11 * 60_000).c.api!;
+      expect(t).toEqual([1, 10]);
+      expect(new StatusStore().markDowntime(T0, 60_000)).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("only the instance's own queue wait counts", () => {
+    const waited = JSON.stringify({
+      needs: 1_200_000,
+      quota: 5,
+      claimable: 400,
+      "quota:runs": 9000,
+    });
+    expect(instanceWaitMs(waited, 0, 2_000_000)).toBe(400);
+    expect(instanceWaitMs(null, 100, 600)).toBe(500);
+  });
+
+  test("a tenant's long wait does not make scheduling an outage or move queue p95", async () => {
+    const db = openDatabase(":memory:");
+    const org = await createOrg(db, { slug: "org-a", name: "a" });
+    const project = await createProject(db, { orgId: org.id }, { slug: "app", name: "app" });
+    const scope = { orgId: org.id, projectId: project.id };
+    const run = await createRun(db, scope, {
+      workflowPath: "w.yml",
+      event: "push",
+      ref: "main",
+      sha: "a".repeat(40),
+    });
+    const attempt = async (key: string) => {
+      const job = (await createJob(db, scope, {
+        runId: run.id,
+        jobKey: key,
+        name: key,
+        needs: [],
+      }))!;
+      return (await createAttempt(db, scope, { jobId: job.id, provider: "fake" }))!;
+    };
+    const now = Date.now();
+    const old = now - 2 * 3_600_000;
+    const held = await attempt("held");
+    await db.orm
+      .update(jobAttempts)
+      .set({ createdAt: old, waitingReason: "needs", waitingSince: old })
+      .where(eq(jobAttempts.id, held.id));
+    const s = new StatusStore();
+    let clock = now;
+    const c = new StatusCollector({ db, store: s, now: () => clock });
+    await c.sample();
+    expect(s.window(0, now + BUCKET_MS * 2).c.scheduling).toEqual([1, 1]);
+    // The same wait with the instance holding it is an outage.
+    await db.orm
+      .update(jobAttempts)
+      .set({ waitingReason: "claimable", waitingSince: old })
+      .where(eq(jobAttempts.id, held.id));
+    await c.sample();
+    expect(s.window(0, now + BUCKET_MS * 2).c.scheduling).toEqual([1, 2]);
+    // A started attempt that waited on needs counts only its own part, and only once.
+    const done = await attempt("done");
+    await db.orm
+      .update(jobAttempts)
+      .set({
+        createdAt: now - 3_000_000,
+        startedAt: now + 5,
+        waitedMs: JSON.stringify({ needs: 2_900_000, claimable: 200 }),
+      })
+      .where(eq(jobAttempts.id, done.id));
+    await c.sample(); // now still `now`: the attempt starts after it, so it is not counted yet
+    expect(s.window(0, now + BUCKET_MS * 2).started).toBe(0);
+    clock = now + 10;
+    await c.sample();
+    expect(s.window(0, now + BUCKET_MS * 2).started).toBe(1);
+    expect(p95Ms(s.window(0, now + BUCKET_MS * 2).q)).toBe(250);
+    await c.sample();
+    expect(s.window(0, now + BUCKET_MS * 2).started).toBe(1);
+    db.close();
+  });
+
+  test("ingest counts 2xx up and 5xx down, and ignores 4xx", async () => {
+    const s = new StatusStore({ now: () => T0 });
+    let status = 202;
+    const h = observeIngest({ handle: async (_req: Request) => new Response("", { status }) }, s);
+    for (const st of [202, 401, 405, 400, 413, 500]) {
+      status = st;
+      await h.handle(new Request("http://x/"));
+    }
+    expect(s.window(0, Date.now() + BUCKET_MS * 2).c.ingest).toEqual([1, 2]);
+  });
+
+  test("a tenant-caused check refusal is not counted, an outage is", async () => {
+    const s = new StatusStore({ now: () => T0 });
+    let status = 403;
+    const api = observeCheckRuns(
+      {
+        create: async () => {
+          throw new CheckRunsError(status, "create");
+        },
+        update: async () => {},
+        findByExternalId: async () => undefined,
+      },
+      s,
+    );
+    await expect(api.create("t", "o/r", {} as never)).rejects.toThrow();
+    status = 404;
+    await expect(api.create("t", "o/r", {} as never)).rejects.toThrow();
+    expect(s.window(0, Date.now() + BUCKET_MS * 2).checks).toEqual([0, 0]);
+    status = 502;
+    await expect(api.create("t", "o/r", {} as never)).rejects.toThrow();
+    expect(s.window(0, Date.now() + BUCKET_MS * 2).checks).toEqual([0, 1]);
   });
 });
