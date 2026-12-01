@@ -748,3 +748,88 @@ export type LaneKey = { keyid: string; publicKeyPem: string; createdAt: string }
 
 /** Whether a lane secret was set, when and by whom. Never the value. */
 export type LaneSecretStatus = { set: boolean; setAt: string | null; setBy: string | null };
+
+/** Duration stats for runs or jobs created in one bucket, from the `run_insights` op. */
+export type InsightsStats = {
+  count: number;
+  finished: number;
+  p50Ms: number | null;
+  p95Ms: number | null;
+  avgMs: number | null;
+};
+
+/** Average time per attempt by phase; the parts stack to the attempt's total. */
+export type InsightsBreakdown = {
+  attempts: number;
+  queueMs: number | null;
+  /** Queue wait by reason (needs, project_cap, org_cap, instance_cap, quota:*, unattributed ...). */
+  queueByReasonMs: Record<string, number>;
+  createMs: number | null;
+  /** Of `createMs`, the wait for provider capacity or the CPU guard. */
+  createCapacityMs: number | null;
+  setupMs: number | null;
+  stepsMs: number | null;
+  postMs: number | null;
+  teardownMs: number | null;
+};
+
+export type InsightsSandbox = {
+  attempts: number;
+  estimatedAttempts: number;
+  minutes: number;
+  /** Null without a price per sandbox minute. */
+  cost: number | null;
+};
+
+export type InsightsBucket = {
+  /** ISO start of the bucket (UTC). */
+  start: string;
+  partial: boolean;
+  runs: InsightsStats;
+  jobs: InsightsStats;
+  breakdown: InsightsBreakdown;
+  sandbox: InsightsSandbox;
+};
+
+export type InsightsRun = {
+  runId: string;
+  workflowPath: string;
+  event: string;
+  ref: string;
+  state: string;
+  createdAt: string;
+  durationMs: number | null;
+  sandboxMinutes: number;
+  cost: number | null;
+};
+
+export type RunInsights = {
+  bucket: "hour" | "day";
+  from: string;
+  to: string;
+  truncated: boolean;
+  coveredFrom: string;
+  series: InsightsBucket[];
+  totals: {
+    runs: InsightsStats;
+    jobs: InsightsStats;
+    breakdown: InsightsBreakdown;
+    sandbox: InsightsSandbox;
+  };
+  /** Present only when a bucket was asked for. */
+  drilldown?: InsightsRun[];
+};
+
+export type InsightsQuery = {
+  project: string;
+  /** Window length in days, ending now. */
+  days: number;
+  bucket: "hour" | "day";
+  workflow?: string | undefined;
+  job?: string | undefined;
+  event?: string | undefined;
+  branch?: string | undefined;
+  conclusion?: string | undefined;
+  bucketStart?: string | undefined;
+  /** Price of one sandbox minute, to estimate cost. */
+};

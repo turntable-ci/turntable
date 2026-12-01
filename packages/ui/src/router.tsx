@@ -10,6 +10,7 @@ import { IngestPage } from "@/features/runs/ingest-page";
 import { ApproveEnvironmentPage } from "@/features/runs/approve-environment-page";
 import { ApproversPage } from "@/features/runs/approvers-page";
 import { QuotasPage } from "@/features/runs/quotas-page";
+import { InsightsPage } from "@/features/runs/insights-page";
 import { UsagePage } from "@/features/runs/usage-page";
 import { OrgSettingsPage } from "@/features/settings/org-settings-page";
 import { ReleaseLanePage } from "@/features/settings/release-lane-page";
@@ -21,6 +22,7 @@ import { InstanceBackupsPage } from "@/features/instance/backups-page";
 import { InstanceTokenPage } from "@/features/instance/token-page";
 import { AddRepositoriesPage } from "@/features/onboarding/add-repositories";
 import { OnboardingPage, validateOnboardingSearch } from "@/features/onboarding/wizard";
+import { parseInsightsSearch } from "@/lib/insights";
 import { parseFeedSearch } from "@/lib/activity";
 import { sanitizeNext } from "@/lib/session";
 import { SettingsPage } from "@/features/runs/settings-page";
@@ -112,6 +114,13 @@ const jobRoute = createRoute({
     const n = Number(s.attempt);
     return Number.isInteger(n) && n > 0 ? { attempt: n } : {};
   },
+});
+
+const insightsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/$org/$project/insights",
+  component: InsightsPage,
+  validateSearch: parseInsightsSearch,
 });
 
 const approveRoute = createRoute({
@@ -215,6 +224,7 @@ export const routeTree = rootRoute.addChildren([
   approversRoute,
   quotasRoute,
   usageRoute,
+  insightsRoute,
   orgSettingsRoute,
   releaseLaneRoute,
   settingsRoute,

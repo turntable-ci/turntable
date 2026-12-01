@@ -154,6 +154,23 @@ export const jobLogGrepScanBytesSetting = defineSetting({
 
 export const DEFAULT_JOB_LOG_GREP_DEADLINE_MS = 2000;
 
+export const sandboxCostPerVcpuMinuteSetting = defineSetting({
+  key: "sandbox_cost_per_vcpu_minute",
+  scope: "instance",
+  type: z.number().min(0).max(1_000_000),
+  default: 0,
+  role: "instance_admin",
+  instanceAdminOnly: true,
+  mcpEditable: false,
+  mcpReason:
+    "it is the instance's price list for the cost estimates, so only the instance administrator changes it",
+  description:
+    "Price of one vCPU-minute of sandbox time, in any currency, used by `run_insights` to estimate cost: sandbox minutes times the sandbox's vCPU count (1 when unknown) times this price. 0 (the default) means no price is set and the cost is null.",
+  env: ["TURNTABLE_SANDBOX_COST_PER_VCPU_MINUTE"],
+  envParse: (raw) => (/^\d+(\.\d+)?$/.test(raw) ? Number(raw) : raw),
+  toml: "insights.sandbox_cost_per_vcpu_minute",
+});
+
 export const jobLogGrepDeadlineSetting = defineSetting({
   key: "job_log_grep_deadline_ms",
   scope: "instance",
@@ -933,6 +950,7 @@ export const settingsRegistry = createSettingsRegistry([
   backupKeepSetting,
   jobLogGrepScanBytesSetting,
   jobLogGrepDeadlineSetting,
+  sandboxCostPerVcpuMinuteSetting,
   approverRebootstrapDelaySetting,
   defaultProjectMaxConcurrentSetting,
   orgTokenRemintDelaySetting,

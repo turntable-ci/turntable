@@ -7,7 +7,15 @@ import type {
   SubscribeOptions,
   Topic,
 } from "../realtime";
-import type { ActivityRun, ApprovalPolicy, CheckSummary, RunDetail, Whoami } from "../types";
+import type {
+  ActivityRun,
+  ApprovalPolicy,
+  CheckSummary,
+  InsightsQuery,
+  RunDetail,
+  RunInsights,
+  Whoami,
+} from "../types";
 import { createFixtureSettings } from "./settings";
 import { createRng } from "./prng";
 import { createWorld, type World } from "./world";
@@ -231,6 +239,7 @@ export function createFixture(options: FixtureOptions = {}): Fixture {
     getNotificationPrefs: () => delay(() => ({ prefs: [], defaults: [] })),
     setNotificationPref: () => delay(() => undefined),
     sandboxUsage: ({ days }) => delay(() => world.sandboxUsage(days)),
+    runInsights: (q) => delay(() => fixtureInsights(q)),
     getArtifacts: ({ runId }) => delay(() => world.getArtifacts(runId)),
     checkArtifactConsumption: (a) => delay(() => world.checkArtifactConsumption(a)),
     getQuotas: () => delay(() => world.getQuotas()),
@@ -437,5 +446,73 @@ function subscribeLog(
     stopped = true;
     markClosed();
     if (handle) clearTimeout(handle);
+  };
+}
+
+/** A deterministic series: a steady p50 with a wobbling p95, and three runs behind every bucket. */
+function fixtureInsights(q: InsightsQuery): RunInsights {
+  const step = q.bucket === "hour" ? 3_600_000 : 86_400_000;
+  const n = Math.min(q.days * (q.bucket === "hour" ? 24 : 1), 200);
+  const end = Math.floor(Date.now() / step) * step;
+  const stat = (i: number, scale: number) => ({
+    count: 3 + (i % 4),
+    finished: 3 + (i % 4),
+    p50Ms: (60 + ((i * 7) % 30)) * 1000 * scale,
+    p95Ms: (120 + ((i * 29) % 140)) * 1000 * scale,
+    avgMs: (80 + ((i * 11) % 40)) * 1000 * scale,
+  });
+  const rate = 0.002; // stands in for the instance's sandbox_cost_per_vcpu_minute
+  const breakdown = (i: number) => ({
+    attempts: 3 + (i % 4),
+    queueMs: 9000 + (i % 5) * 1000,
+    queueByReasonMs: { needs: 4000, project_cap: 2000 + (i % 5) * 1000, unattributed: 3000 },
+    createMs: 3000,
+    createCapacityMs: 1000,
+    setupMs: 8000 + (i % 3) * 1000,
+    stepsMs: 40_000 + ((i * 7) % 20) * 1000,
+    postMs: 3000,
+    teardownMs: 2000,
+  });
+  const sandbox = (i: number) => {
+    const minutes = (3 + (i % 4)) * 1.1;
+    return {
+      attempts: 3 + (i % 4),
+      estimatedAttempts: 0,
+      minutes,
+      cost: Math.round(minutes * rate * 10_000) / 10_000,
+    };
+  };
+  const series = Array.from({ length: n }, (_, i) => ({
+    start: new Date(end - (n - 1 - i) * step).toISOString(),
+    partial: false,
+    runs: stat(i, 1),
+    jobs: stat(i + 3, 0.5),
+    breakdown: breakdown(i),
+    sandbox: sandbox(i),
+  }));
+  const sum = (k: "runs" | "jobs") => stat(0, k === "runs" ? 1 : 0.5);
+  return {
+    bucket: q.bucket,
+    from: new Date(end - n * step).toISOString(),
+    to: new Date(end + step).toISOString(),
+    truncated: false,
+    coveredFrom: new Date(end - n * step).toISOString(),
+    series,
+    totals: { runs: sum("runs"), jobs: sum("jobs"), breakdown: breakdown(0), sandbox: sandbox(0) },
+    ...(q.bucketStart
+      ? {
+          drilldown: [0, 1, 2].map((i) => ({
+            runId: `01FIXTURE0INSIGHT0RUN${i}000000`,
+            workflowPath: ".github/workflows/ci.yml",
+            event: q.event ?? "push",
+            ref: "refs/heads/main",
+            state: q.conclusion ?? "success",
+            createdAt: q.bucketStart!,
+            durationMs: (70 + i * 20) * 1000,
+            sandboxMinutes: 1.5 + i,
+            cost: (1.5 + i) * rate,
+          })),
+        }
+      : {}),
   };
 }
