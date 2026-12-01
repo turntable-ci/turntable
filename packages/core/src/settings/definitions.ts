@@ -885,7 +885,7 @@ export const sandboxWarmPoolSizeSetting = defineSetting({
   mcpEditable: false,
   mcpReason:
     "it decides how many idle sandboxes the instance keeps running in the provider's account",
-  description: `Pre-created sandboxes the warm pool keeps per snapshot, size class and egress while a project has queued jobs (0 to ${MAX_WARM_POOL_SIZE}). 0 turns the pool off, which is the default. Read at every refill: lowering it never stops a sandbox a job holds.`,
+  description: `Pre-created sandboxes the warm pool keeps per snapshot, size class and egress while a project has queued jobs (0 to ${MAX_WARM_POOL_SIZE}). 0 turns the pool off, which is the default. Not yet used (#832): the pool is not wired into the scheduler, so this changes nothing today. Once wired it is read at every refill, and lowering it never stops a sandbox a job holds.`,
   env: ["TURNTABLE_SANDBOX_WARM_POOL_SIZE"],
   envDocument: true,
   envParse: (raw) => (/^\d+$/.test(raw) ? Number(raw) : raw),
@@ -902,7 +902,7 @@ export const sandboxWarmPoolIdleSecondsSetting = defineSetting({
   mcpEditable: false,
   mcpReason: "it decides how long an idle sandbox stays running in the provider's account",
   description:
-    "Seconds an unused warm pool sandbox is kept before it is destroyed (30 to 1800). Read at every reap.",
+    "Seconds an unused warm pool sandbox is kept before it is destroyed (30 to 1800). Not yet used (#832): the pool is not wired into the scheduler, so this changes nothing today.",
   env: ["TURNTABLE_SANDBOX_WARM_POOL_IDLE_SECONDS"],
   envDocument: true,
   envParse: (raw) => (/^\d+$/.test(raw) ? Number(raw) : raw),

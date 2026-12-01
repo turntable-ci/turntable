@@ -33,7 +33,9 @@ export class WarmPool {
   readonly #o: WarmPoolOptions;
   readonly #idle = new Map<string, Entry[]>();
   readonly #inflight = new Map<string, number>();
+  readonly #pending = new Set<Promise<unknown>>();
   #seq = 0;
+  #closed = false;
 
   constructor(o: WarmPoolOptions) {
     this.#o = o;
@@ -54,8 +56,27 @@ export class WarmPool {
    */
   take(key: WarmKey): SandboxHandle | undefined {
     const list = this.#idle.get(keyString(key));
-    const e = list?.pop();
+    if (!list) return undefined;
+    const now = this.#now();
+    const ttl = this.#o.idleMs();
+    // Entries at or past the idle TTL are expired even if no reap has run yet: never hand one out.
+    const live: Entry[] = [];
+    for (const e of list) {
+      if (now - e.at >= ttl) this.#destroy(e.handle);
+      else live.push(e);
+    }
+    const e = live.pop();
+    this.#idle.set(keyString(key), live);
     return e?.handle;
+  }
+
+  #destroy(h: SandboxHandle): Promise<void> {
+    const p: Promise<void> = this.#o.provider
+      .destroy(h.id)
+      .catch((e) => this.#o.onError?.("destroy", e))
+      .finally(() => this.#pending.delete(p));
+    this.#pending.add(p);
+    return p;
   }
 
   /**
@@ -67,23 +88,32 @@ export class WarmPool {
     const want = Math.min(this.#o.size(), queued);
     const have = (this.#idle.get(k)?.length ?? 0) + (this.#inflight.get(k) ?? 0);
     const n = Math.max(0, want - have);
-    if (n === 0) return 0;
+    if (n === 0 || this.#closed) return 0;
     this.#inflight.set(k, (this.#inflight.get(k) ?? 0) + n);
-    await Promise.all(
-      Array.from({ length: n }, async () => {
-        try {
-          const name = `tt-warm-${Date.now().toString(36)}-${(this.#seq++).toString(36)}`;
-          const handle = await this.#o.provider.create(this.#o.spec(key, name));
-          const list = this.#idle.get(k) ?? [];
-          list.push({ handle, at: this.#now() });
-          this.#idle.set(k, list);
-        } catch (e) {
-          this.#o.onError?.("create", e);
-        } finally {
-          this.#inflight.set(k, (this.#inflight.get(k) ?? 1) - 1);
+    const creates = Array.from({ length: n }, async () => {
+      try {
+        const name = `tt-warm-${this.#now().toString(36)}-${(this.#seq++).toString(36)}`;
+        const handle = await this.#o.provider.create(this.#o.spec(key, name));
+        // A create that lands after drain, or after K fell to 0, must not be pooled: nothing
+        // would ever destroy it.
+        if (this.#closed || this.#o.size() === 0) {
+          await this.#destroy(handle);
+          return;
         }
-      }),
-    );
+        const list = this.#idle.get(k) ?? [];
+        list.push({ handle, at: this.#now() });
+        this.#idle.set(k, list);
+      } catch (e) {
+        this.#o.onError?.("create", e);
+      } finally {
+        this.#inflight.set(k, (this.#inflight.get(k) ?? 1) - 1);
+      }
+    });
+    for (const c of creates) {
+      this.#pending.add(c);
+      void c.finally(() => this.#pending.delete(c));
+    }
+    await Promise.all(creates);
     return n;
   }
 
@@ -103,22 +133,19 @@ export class WarmPool {
       while (keep.length > cap) doomed.push((keep.shift() as Entry).handle);
       this.#idle.set(k, keep);
     }
-    await Promise.all(
-      doomed.map((h) =>
-        this.#o.provider.destroy(h.id).catch((e) => this.#o.onError?.("destroy", e)),
-      ),
-    );
+    await Promise.all(doomed.map((h) => this.#destroy(h)));
     return doomed.length;
   }
 
-  /** Destroys everything: a drain or shutdown. */
+  /**
+   * Destroys everything: a drain or shutdown. It closes the pool, waits for creates in flight and
+   * destroys what they produce, so no sandbox is left running. Later refills create nothing.
+   */
   async drain(): Promise<void> {
+    this.#closed = true;
     const all = [...this.#idle.values()].flat();
     this.#idle.clear();
-    await Promise.all(
-      all.map((e) =>
-        this.#o.provider.destroy(e.handle.id).catch((er) => this.#o.onError?.("destroy", er)),
-      ),
-    );
+    await Promise.all(all.map((e) => this.#destroy(e.handle)));
+    while (this.#pending.size > 0) await Promise.allSettled([...this.#pending]);
   }
 }

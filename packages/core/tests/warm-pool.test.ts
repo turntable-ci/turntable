@@ -131,3 +131,55 @@ describe("claim latency", () => {
     expect(s.find((x) => x.source === "warm")?.p95).toBe(50);
   });
 });
+
+describe("warm pool lifecycle", () => {
+  test("drain destroys a create that lands after it", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const destroyed: string[] = [];
+    const pool = new WarmPool({
+      provider: {
+        create: async (): Promise<SandboxHandle> => {
+          await gate;
+          return { id: "late", startedAt: 0 };
+        },
+        destroy: async (id: string) => {
+          destroyed.push(id);
+        },
+      },
+      size: () => 1,
+      idleMs: () => 1000,
+      spec: (k, name) => ({
+        name,
+        labels: {},
+        snapshot: k.snapshot,
+        ttlSeconds: 60,
+        network: { egress: k.egress },
+      }),
+      now: () => 0,
+    });
+    const refill = pool.refill(key, 1);
+    const drained = pool.drain();
+    release();
+    await Promise.all([refill, drained]);
+    expect(pool.held(key)).toBe(0);
+    expect(destroyed).toEqual(["late"]);
+    expect(await pool.refill(key, 1)).toBe(0);
+  });
+
+  test("take never returns a sandbox past the idle TTL", async () => {
+    const { pool, destroyed, tick } = setup(1, 1000);
+    await pool.refill(key, 1);
+    tick(10_000);
+    expect(pool.take(key)).toBeUndefined();
+    await Promise.resolve();
+    expect(destroyed).toEqual(["sb0"]);
+  });
+
+  test("take returns a live sandbox once and not again", async () => {
+    const { pool } = setup(1, 1000);
+    await pool.refill(key, 1);
+    expect(pool.take(key)?.id).toBe("sb0");
+    expect(pool.take(key)).toBeUndefined();
+  });
+});
