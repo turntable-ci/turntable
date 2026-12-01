@@ -522,14 +522,43 @@ export type WireInsightsStats = {
   avg_ms: number | null;
 };
 
+export type WireInsightsBreakdown = {
+  attempts: number;
+  queue_ms: number | null;
+  queue_by_reason_ms: Record<string, number>;
+  create_ms: number | null;
+  setup_ms: number | null;
+  steps_ms: number | null;
+  teardown_ms: number | null;
+};
+
+export type WireInsightsSandbox = {
+  attempts: number;
+  estimated_attempts: number;
+  minutes: number;
+  cost: number | null;
+};
+
 export type WireRunInsights = {
   bucket: "hour" | "day";
   from: string;
   to: string;
   truncated: boolean;
   covered_from: string;
-  series: { start: string; partial: boolean; runs: WireInsightsStats; jobs: WireInsightsStats }[];
-  totals: { runs: WireInsightsStats; jobs: WireInsightsStats };
+  series: {
+    start: string;
+    partial: boolean;
+    runs: WireInsightsStats;
+    jobs: WireInsightsStats;
+    breakdown: WireInsightsBreakdown;
+    sandbox: WireInsightsSandbox;
+  }[];
+  totals: {
+    runs: WireInsightsStats;
+    jobs: WireInsightsStats;
+    breakdown: WireInsightsBreakdown;
+    sandbox: WireInsightsSandbox;
+  };
   drilldown?: {
     run_id: string;
     workflow_path: string;
@@ -538,5 +567,7 @@ export type WireRunInsights = {
     state: string;
     created_at: string;
     duration_ms: number | null;
+    sandbox_minutes: number;
+    cost: number | null;
   }[];
 };

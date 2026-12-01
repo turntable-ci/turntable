@@ -15,12 +15,83 @@ import {
   INSIGHT_RANGES,
   type InsightsSearch,
   linePath,
+  segmentColour,
+  stackHeights,
 } from "@/lib/insights";
 import { useAsync } from "@/lib/use-async";
 import { RunLink } from "./common";
 
 const W = 600;
 const H = 160;
+
+/** Stacked time per attempt for each bucket: queue by reason, create, setup, steps, teardown. */
+export function BreakdownChart({
+  data,
+  selected,
+  onPick,
+}: {
+  data: RunInsights;
+  selected: string | undefined;
+  onPick: (start: string) => void;
+}) {
+  const stacks = stackHeights(data.series);
+  const legend = new Map<string, { label: string; colour: string }>();
+  const colourFor = (segs: { key: string; label: string }[]) => {
+    let qi = 0;
+    return segs.map((s) => {
+      const colour = segmentColour(s.key, s.key.startsWith("queue:") ? qi++ : 0);
+      if (!legend.has(s.key)) legend.set(s.key, { label: s.label, colour });
+      return colour;
+    });
+  };
+  const cols = stacks.map((st) => colourFor(st.segs));
+  return (
+    <figure className="m-0">
+      <ol
+        className="m-0 flex list-none items-end p-0 border-b border-line"
+        style={{ height: H }}
+        aria-label={`Average time per attempt, per ${data.bucket}, stacked by phase.`}
+      >
+        {data.series.map((b, i) => {
+          const st = stacks[i]!;
+          const total = st.segs.reduce((n, s) => n + s.ms, 0);
+          const detail = st.segs.map((s) => `${s.label} ${formatDuration(s.ms)}`).join(", ");
+          return (
+            <li key={b.start} className="flex h-full min-w-0 flex-1 items-end px-px">
+              <button
+                type="button"
+                aria-pressed={selected === b.start}
+                aria-label={`${label(b, data.bucket)}: ${formatDuration(total)} per attempt over ${b.breakdown.attempts} attempts. ${detail}. Show runs.`}
+                title={`${label(b, data.bucket)}\n${detail.split(", ").join("\n")}`}
+                className="flex h-full w-full cursor-pointer flex-col-reverse justify-start"
+                onClick={() => onPick(b.start)}
+              >
+                {st.segs.map((s, j) => (
+                  <span
+                    key={s.key}
+                    className={`block w-full ${cols[i]![j]}`}
+                    style={{ height: `${(s.h * 100).toFixed(2)}%` }}
+                  />
+                ))}
+              </button>
+            </li>
+          );
+        })}
+      </ol>
+      <figcaption className="mt-2 flex flex-wrap gap-x-4 text-xs text-dim">
+        {[...legend.entries()].map(([k, v]) => (
+          <span key={k}>
+            <span className={`mr-1 inline-block h-2 w-3 align-middle ${v.colour}`} />
+            {v.label}
+          </span>
+        ))}
+        <span>Average per attempt, by when its runs were created.</span>
+      </figcaption>
+    </figure>
+  );
+}
+
+const money = (n: number | null): string => (n === null ? "n/a" : n.toFixed(2));
 
 const label = (b: InsightsBucket, bucket: "hour" | "day"): string =>
   bucket === "day" ? b.start.slice(5, 10) : `${b.start.slice(5, 10)} ${b.start.slice(11, 16)}`;
@@ -177,6 +248,7 @@ export function InsightsPage() {
         branch: search.branch,
         conclusion: search.conclusion,
         bucketStart: search.at,
+        costPerMinute: search.rate,
       }),
     [
       scope.orgSlug,
@@ -189,6 +261,7 @@ export function InsightsPage() {
       search.branch,
       search.conclusion,
       search.at,
+      search.rate,
     ],
   );
   const totals = q.data?.totals[kind];
@@ -231,6 +304,14 @@ export function InsightsPage() {
           onChange={(v) => set({ event: v })}
         />
         <TextFilter name="Branch" value={search.branch} onCommit={(v) => set({ branch: v })} />
+        <TextFilter
+          name="Cost per sandbox minute"
+          value={search.rate === undefined ? undefined : String(search.rate)}
+          onCommit={(v) => {
+            const n = Number(v);
+            set({ rate: v !== undefined && Number.isFinite(n) && n >= 0 ? n : undefined });
+          }}
+        />
         <Select
           name="Conclusion"
           value={search.conclusion}
@@ -277,6 +358,28 @@ export function InsightsPage() {
               onPick={(start) => set({ at: start })}
             />
           )}
+          {q.data.series.length > 0 ? (
+            <div className="mt-6">
+              <h2 className="mb-2 text-sm font-medium">Where the time goes</h2>
+              <BreakdownChart
+                data={q.data}
+                selected={search.at}
+                onPick={(start) => set({ at: start })}
+              />
+              <p className="mt-3 text-sm text-dim">
+                Sandbox time: {q.data.totals.sandbox.minutes.toFixed(1)} min over{" "}
+                {q.data.totals.sandbox.attempts} attempts
+                {q.data.totals.sandbox.estimatedAttempts > 0
+                  ? ` (${q.data.totals.sandbox.estimatedAttempts} still running, estimated)`
+                  : ""}
+                . Estimated cost:{" "}
+                {search.rate === undefined
+                  ? "set a cost per sandbox minute to see it"
+                  : money(q.data.totals.sandbox.cost)}
+                .
+              </p>
+            </div>
+          ) : null}
           {search.at && q.data.drilldown ? (
             <div className="mt-5">
               <h2 className="mb-2 text-sm font-medium">
@@ -300,6 +403,10 @@ export function InsightsPage() {
                       <span className="text-dim">{r.event}</span>
                       <span className="text-dim">{r.state}</span>
                       <span className="ml-auto tabular-nums">{formatDuration(r.durationMs)}</span>
+                      <span className="tabular-nums text-dim">
+                        {r.sandboxMinutes.toFixed(1)} min
+                        {r.cost === null ? "" : `, ${money(r.cost)}`}
+                      </span>
                     </li>
                   ))}
                 </ul>

@@ -11,6 +11,9 @@ import { requireProject } from "./scope";
 
 export interface CompareAttempt {
   id: string;
+  runId: string;
+  /** Queued time per reason as stored JSON (#775); null for an older attempt. */
+  waitedMs: string | null;
   runCreatedAt: number;
   state: string;
   /** Queued at. */
@@ -39,6 +42,8 @@ export function compareAttemptsQuery(orm: Orm, scope: Required<Scope>, f: Insigh
   return orm
     .select({
       id: s.jobAttempts.id,
+      runId: s.runs.id,
+      waitedMs: s.jobAttempts.waitedMs,
       runCreatedAt: s.runs.createdAt,
       state: s.jobAttempts.state,
       createdAt: s.jobAttempts.createdAt,

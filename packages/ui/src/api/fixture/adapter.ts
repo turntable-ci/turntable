@@ -461,11 +461,32 @@ function fixtureInsights(q: InsightsQuery): RunInsights {
     p95Ms: (120 + ((i * 29) % 140)) * 1000 * scale,
     avgMs: (80 + ((i * 11) % 40)) * 1000 * scale,
   });
+  const rate = q.costPerMinute;
+  const breakdown = (i: number) => ({
+    attempts: 3 + (i % 4),
+    queueMs: 9000 + (i % 5) * 1000,
+    queueByReasonMs: { needs: 4000, project_cap: 2000 + (i % 5) * 1000, unattributed: 3000 },
+    createMs: 3000,
+    setupMs: 8000 + (i % 3) * 1000,
+    stepsMs: 40_000 + ((i * 7) % 20) * 1000,
+    teardownMs: 2000,
+  });
+  const sandbox = (i: number) => {
+    const minutes = (3 + (i % 4)) * 1.1;
+    return {
+      attempts: 3 + (i % 4),
+      estimatedAttempts: 0,
+      minutes,
+      cost: rate === undefined ? null : Math.round(minutes * rate * 10_000) / 10_000,
+    };
+  };
   const series = Array.from({ length: n }, (_, i) => ({
     start: new Date(end - (n - 1 - i) * step).toISOString(),
     partial: false,
     runs: stat(i, 1),
     jobs: stat(i + 3, 0.5),
+    breakdown: breakdown(i),
+    sandbox: sandbox(i),
   }));
   const sum = (k: "runs" | "jobs") => stat(0, k === "runs" ? 1 : 0.5);
   return {
@@ -475,7 +496,7 @@ function fixtureInsights(q: InsightsQuery): RunInsights {
     truncated: false,
     coveredFrom: new Date(end - n * step).toISOString(),
     series,
-    totals: { runs: sum("runs"), jobs: sum("jobs") },
+    totals: { runs: sum("runs"), jobs: sum("jobs"), breakdown: breakdown(0), sandbox: sandbox(0) },
     ...(q.bucketStart
       ? {
           drilldown: [0, 1, 2].map((i) => ({
@@ -486,6 +507,8 @@ function fixtureInsights(q: InsightsQuery): RunInsights {
             state: q.conclusion ?? "success",
             createdAt: q.bucketStart!,
             durationMs: (70 + i * 20) * 1000,
+            sandboxMinutes: 1.5 + i,
+            cost: rate === undefined ? null : (1.5 + i) * rate,
           })),
         }
       : {}),

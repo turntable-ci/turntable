@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { eq, sql } from "drizzle-orm";
 import {
+  createAttempt,
   createJob,
   createRun,
   type Db,
@@ -9,6 +10,7 @@ import {
   insightJobsQuery,
   insightRunsQuery,
   percentile,
+  upsertStep,
 } from "../src/db";
 import * as s from "../src/db/schema";
 import { dispatch, registry } from "../src/ops";
@@ -56,6 +58,52 @@ const call = async (t: Tenant, input: Record<string, unknown>) => {
   );
   return r as { ok: boolean; output: any };
 };
+
+describe("run_insights breakdown and sandbox cost", () => {
+  test("stacks queue by reason, create, setup, steps and teardown; prices sandbox minutes", async () => {
+    const id = await run(a, { at: D0 + 1000, secs: 70 });
+    const job = (await createJob(db, a.scope, { runId: id, jobKey: "b", name: "B" }))!;
+    const att = (await createAttempt(db, a.scope, { jobId: job.id, provider: "fake" }))!;
+    const at = D0 + 1000;
+    await db.orm
+      .update(s.jobAttempts)
+      .set({
+        createdAt: at,
+        startedAt: at + 4000,
+        waitedMs: JSON.stringify({ needs: 1000, project_cap: 2000 }),
+        sandboxCreatedAt: at + 6000,
+        sandboxDestroyedAt: at + 66_000,
+        finishedAt: at + 65_000,
+        state: "success",
+      })
+      .where(eq(s.jobAttempts.id, att.id));
+    await upsertStep(db, a.scope, {
+      attemptId: att.id,
+      stepKey: "s1",
+      stage: "main",
+      index: 0,
+      name: "run",
+      startedAt: at + 10_000,
+      finishedAt: at + 62_000,
+    });
+    const w = { from: new Date(D0).toISOString(), to: new Date(D0 + DAY).toISOString() };
+    const r = await call(a, { ...w, cost_per_sandbox_minute: 0.5, bucket_start: w.from });
+    const bd = r.output.series[0].breakdown;
+    expect(bd).toMatchObject({
+      attempts: 1,
+      queue_ms: 4000,
+      create_ms: 2000,
+      setup_ms: 4000,
+      steps_ms: 52_000,
+      teardown_ms: 4000,
+    });
+    expect(bd.queue_by_reason_ms).toEqual({ needs: 1000, project_cap: 2000, unattributed: 1000 });
+    expect(r.output.series[0].sandbox).toMatchObject({ attempts: 1, minutes: 1, cost: 0.5 });
+    expect(r.output.drilldown[0]).toMatchObject({ sandbox_minutes: 1, cost: 0.5 });
+    expect((await call(a, w)).output.totals.sandbox.cost).toBeNull();
+    expect((await call(b, w)).output.totals.breakdown.attempts).toBe(0);
+  });
+});
 
 describe("run_insights", () => {
   test("buckets by day with p50 and p95 and totals", async () => {

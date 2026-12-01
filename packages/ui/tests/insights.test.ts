@@ -1,6 +1,12 @@
 import { expect, test } from "bun:test";
 import type { InsightsBucket } from "../src/api/types";
-import { chartPoints, linePath, parseInsightsSearch } from "../src/lib/insights";
+import {
+  chartPoints,
+  linePath,
+  parseInsightsSearch,
+  stackHeights,
+  stackSegments,
+} from "../src/lib/insights";
 import { createFixture } from "../src/api/fixture/adapter";
 
 const stats = (p50: number | null, p95: number | null) => ({
@@ -15,6 +21,16 @@ const bucket = (start: string, p50: number | null, p95: number | null): Insights
   partial: false,
   runs: stats(p50, p95),
   jobs: stats(p50, p95),
+  breakdown: {
+    attempts: 1,
+    queueMs: 3000,
+    queueByReasonMs: { needs: 1000, org_cap: 2000 },
+    createMs: 1000,
+    setupMs: 2000,
+    stepsMs: 4000,
+    teardownMs: null,
+  },
+  sandbox: { attempts: 1, estimatedAttempts: 0, minutes: 1, cost: null },
 });
 
 test("the URL search keeps only valid filters", () => {
@@ -63,5 +79,30 @@ test("the fixture answers a series and a drill-down for a picked bucket", async 
     bucketStart: a.series[0]!.start,
   });
   expect(b.drilldown?.length).toBeGreaterThan(0);
+  fx.stop();
+});
+
+test("stack segments split queue by reason and drop empty phases", () => {
+  const b = bucket("a", 1, 1);
+  expect(stackSegments(b.breakdown).map((s) => [s.key, s.ms])).toEqual([
+    ["queue:needs", 1000],
+    ["queue:org_cap", 2000],
+    ["create", 1000],
+    ["setup", 2000],
+    ["steps", 4000],
+  ]);
+  const [h] = stackHeights([b]);
+  expect(h!.segs.reduce((n, s) => n + s.h, 0)).toBeCloseTo(1);
+});
+
+test("the cost rate is read from the URL and the fixture prices sandbox minutes", async () => {
+  expect(parseInsightsSearch({ rate: "0.008" }).rate).toBe(0.008);
+  expect(parseInsightsSearch({ rate: "-1" }).rate).toBeUndefined();
+  const fx = createFixture({ latency: [0, 0], tickMs: 50, seed: "ins" });
+  const r = await fx.api.runInsights({ project: "api", days: 7, bucket: "day", costPerMinute: 2 });
+  expect(r.totals.sandbox.cost).toBeCloseTo(r.totals.sandbox.minutes * 2, 3);
+  expect(
+    (await fx.api.runInsights({ project: "api", days: 7, bucket: "day" })).totals.sandbox.cost,
+  ).toBeNull();
   fx.stop();
 });

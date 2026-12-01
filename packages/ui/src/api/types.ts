@@ -758,12 +758,34 @@ export type InsightsStats = {
   avgMs: number | null;
 };
 
+/** Average time per attempt by phase; the parts stack to the attempt's total. */
+export type InsightsBreakdown = {
+  attempts: number;
+  queueMs: number | null;
+  /** Queue wait by reason (needs, project_cap, org_cap, instance_cap, quota:*, unattributed ...). */
+  queueByReasonMs: Record<string, number>;
+  createMs: number | null;
+  setupMs: number | null;
+  stepsMs: number | null;
+  teardownMs: number | null;
+};
+
+export type InsightsSandbox = {
+  attempts: number;
+  estimatedAttempts: number;
+  minutes: number;
+  /** Null without a price per sandbox minute. */
+  cost: number | null;
+};
+
 export type InsightsBucket = {
   /** ISO start of the bucket (UTC). */
   start: string;
   partial: boolean;
   runs: InsightsStats;
   jobs: InsightsStats;
+  breakdown: InsightsBreakdown;
+  sandbox: InsightsSandbox;
 };
 
 export type InsightsRun = {
@@ -774,6 +796,8 @@ export type InsightsRun = {
   state: string;
   createdAt: string;
   durationMs: number | null;
+  sandboxMinutes: number;
+  cost: number | null;
 };
 
 export type RunInsights = {
@@ -783,7 +807,12 @@ export type RunInsights = {
   truncated: boolean;
   coveredFrom: string;
   series: InsightsBucket[];
-  totals: { runs: InsightsStats; jobs: InsightsStats };
+  totals: {
+    runs: InsightsStats;
+    jobs: InsightsStats;
+    breakdown: InsightsBreakdown;
+    sandbox: InsightsSandbox;
+  };
   /** Present only when a bucket was asked for. */
   drilldown?: InsightsRun[];
 };
@@ -799,4 +828,6 @@ export type InsightsQuery = {
   branch?: string | undefined;
   conclusion?: string | undefined;
   bucketStart?: string | undefined;
+  /** Price of one sandbox minute, to estimate cost. */
+  costPerMinute?: number | undefined;
 };

@@ -1,4 +1,4 @@
-import type { InsightsBucket } from "@/api/types";
+import type { InsightsBreakdown, InsightsBucket } from "@/api/types";
 
 export const INSIGHT_RANGES = [7, 30, 90] as const;
 export const INSIGHT_EVENTS = [
@@ -28,6 +28,8 @@ export type InsightsSearch = {
   event?: string | undefined;
   branch?: string | undefined;
   conclusion?: string | undefined;
+  /** Price of one sandbox minute, to estimate cost. */
+  rate?: number | undefined;
   /** A bucket's start: list the runs behind it. */
   at?: string | undefined;
 };
@@ -50,6 +52,15 @@ export function parseInsightsSearch(s: Record<string, unknown>): InsightsSearch 
   if (branch) out.branch = branch;
   if ((INSIGHT_CONCLUSIONS as readonly string[]).includes(s.conclusion as string))
     out.conclusion = s.conclusion as string;
+  const rate = Number(s.rate);
+  if (
+    s.rate !== undefined &&
+    s.rate !== "" &&
+    Number.isFinite(rate) &&
+    rate >= 0 &&
+    rate <= 1_000_000
+  )
+    out.rate = rate;
   const at = text(s.at, 40);
   if (at && !Number.isNaN(Date.parse(at))) out.at = at;
   return out;
@@ -82,4 +93,44 @@ export function linePath(points: ChartPoint[], key: "p50" | "p95", w: number, h:
     pen = true;
   }
   return d;
+}
+
+export type StackSegment = { key: string; label: string; ms: number };
+
+/** The phases of one bucket's average attempt, in the order they happen; queue is split by reason. */
+export function stackSegments(b: InsightsBreakdown): StackSegment[] {
+  const queue = Object.entries(b.queueByReasonMs).map(([k, ms]) => ({
+    key: `queue:${k}`,
+    label: `queue (${k})`,
+    ms,
+  }));
+  const rest: StackSegment[] = [
+    { key: "create", label: "sandbox create", ms: b.createMs ?? 0 },
+    { key: "setup", label: "setup", ms: b.setupMs ?? 0 },
+    { key: "steps", label: "steps", ms: b.stepsMs ?? 0 },
+    { key: "teardown", label: "teardown", ms: b.teardownMs ?? 0 },
+  ];
+  return [...queue, ...rest].filter((s) => s.ms > 0);
+}
+
+/** The segments of every bucket as shares of the tallest stack (0..1), for drawing. */
+export function stackHeights(
+  series: InsightsBucket[],
+): { segs: (StackSegment & { h: number })[] }[] {
+  const all = series.map((b) => stackSegments(b.breakdown));
+  const top = Math.max(1, ...all.map((s) => s.reduce((n, x) => n + x.ms, 0)));
+  return all.map((segs) => ({ segs: segs.map((s) => ({ ...s, h: s.ms / top })) }));
+}
+
+const PHASE_COLOURS: Record<string, string> = {
+  create: "bg-st-approval",
+  setup: "bg-st-infra",
+  steps: "bg-st-success",
+  teardown: "bg-st-skipped",
+};
+const QUEUE_COLOURS = ["bg-st-queued", "bg-st-running", "bg-st-cancelled", "bg-st-failure"];
+
+/** A colour class per segment: one per phase, and a distinct one per queue reason. */
+export function segmentColour(key: string, queueIndex: number): string {
+  return PHASE_COLOURS[key] ?? QUEUE_COLOURS[queueIndex % QUEUE_COLOURS.length]!;
 }

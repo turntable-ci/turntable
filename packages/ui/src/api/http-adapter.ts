@@ -14,6 +14,8 @@ import type {
   NotificationPrefs,
   PendingApproval,
   SandboxUsage,
+  InsightsBreakdown,
+  InsightsSandbox,
   InsightsStats,
   RunInsights,
   PolicyStatement,
@@ -55,6 +57,8 @@ import type {
 import type {
   WireActivity,
   WireSandboxUsage,
+  WireInsightsBreakdown,
+  WireInsightsSandbox,
   WireInsightsStats,
   WireRunInsights,
   WireApprovalStatus,
@@ -1063,6 +1067,21 @@ export function createHttpApi(options: HttpApiOptions): TurntableApi {
         p95Ms: s.p95_ms,
         avgMs: s.avg_ms,
       });
+      const breakdown = (b: WireInsightsBreakdown): InsightsBreakdown => ({
+        attempts: b.attempts,
+        queueMs: b.queue_ms,
+        queueByReasonMs: b.queue_by_reason_ms,
+        createMs: b.create_ms,
+        setupMs: b.setup_ms,
+        stepsMs: b.steps_ms,
+        teardownMs: b.teardown_ms,
+      });
+      const sandbox = (b: WireInsightsSandbox): InsightsSandbox => ({
+        attempts: b.attempts,
+        estimatedAttempts: b.estimated_attempts,
+        minutes: b.minutes,
+        cost: b.cost,
+      });
       const w = await call<WireRunInsights>("GET", "/insights/runs", {
         org: org(),
         project: q.project,
@@ -1075,6 +1094,7 @@ export function createHttpApi(options: HttpApiOptions): TurntableApi {
         branch: q.branch,
         conclusion: q.conclusion,
         bucket_start: q.bucketStart,
+        cost_per_sandbox_minute: q.costPerMinute,
       });
       return {
         bucket: w.bucket,
@@ -1087,8 +1107,15 @@ export function createHttpApi(options: HttpApiOptions): TurntableApi {
           partial: b.partial,
           runs: stats(b.runs),
           jobs: stats(b.jobs),
+          breakdown: breakdown(b.breakdown),
+          sandbox: sandbox(b.sandbox),
         })),
-        totals: { runs: stats(w.totals.runs), jobs: stats(w.totals.jobs) },
+        totals: {
+          runs: stats(w.totals.runs),
+          jobs: stats(w.totals.jobs),
+          breakdown: breakdown(w.totals.breakdown),
+          sandbox: sandbox(w.totals.sandbox),
+        },
         ...(w.drilldown
           ? {
               drilldown: w.drilldown.map((r) => ({
@@ -1099,6 +1126,8 @@ export function createHttpApi(options: HttpApiOptions): TurntableApi {
                 state: r.state,
                 createdAt: r.created_at,
                 durationMs: r.duration_ms,
+                sandboxMinutes: r.sandbox_minutes,
+                cost: r.cost,
               })),
             }
           : {}),
