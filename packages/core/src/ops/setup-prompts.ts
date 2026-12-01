@@ -19,6 +19,13 @@ export const setupPromptsInput = z.object({
     .regex(/^[\w .-]+$/)
     .optional()
     .describe("Name of the password-manager vault to scope the service account to."),
+  preview: z
+    .enum(["yes", "no"])
+    .optional()
+    .describe(
+      "Read the project's workflows (GitHub reads) to list jobs and secret names. Default yes; " +
+        "no skips the read and the prompts tell the agent to call `preview_workflows` itself.",
+    ),
 });
 
 export const setupPromptsOutput = z.object({
@@ -40,8 +47,12 @@ export type SetupPromptContext = {
   /** `owner/repo`, or null when the project has no bound repo. */
   repo: string | null;
   vault?: string | undefined;
-  preview: Pick<PreviewWorkflowsOutput, "workflows" | "default_branch">;
+  /** Null when the preview was skipped or could not be read. */
+  preview: Pick<PreviewWorkflowsOutput, "workflows" | "default_branch"> | null;
 };
+
+/** GitHub's job id grammar. A workflow key is free text, so anything else never reaches a prompt. */
+const JOB_ID = /^[A-Za-z_][A-Za-z0-9_-]*$/;
 
 /** A name from a workflow file goes on one line, in backticks, with no control characters. */
 function safe(s: string): string {
@@ -49,22 +60,36 @@ function safe(s: string): string {
 }
 
 export function buildSetupPrompts(c: SetupPromptContext): SetupPromptsOutput {
-  const { needed } = secretsSummary(c.preview.workflows);
+  const { needed } = c.preview ? secretsSummary(c.preview.workflows) : { needed: [] as string[] };
   const where = `org \`${safe(c.org)}\`, project \`${safe(c.project)}\`${c.repo ? `, repo \`${safe(c.repo)}\`` : ""}`;
   const vault = c.vault ? `\`${safe(c.vault)}\`` : "the vault I name";
-  const deploys = c.preview.workflows.flatMap((w) =>
-    w.jobs.filter((j) => j.will_run).map((j) => `${safe(w.path)}:${safe(j.job_id)}`),
+  let dropped = 0;
+  const willRun = (c.preview?.workflows ?? []).flatMap((w) =>
+    w.jobs
+      .filter((j) => j.will_run)
+      .flatMap((j) => {
+        if (!JOB_ID.test(j.job_id) || /[^\w./-]/.test(w.path)) {
+          dropped++;
+          return [];
+        }
+        return [`\`${w.path}:${j.job_id}\``];
+      }),
   );
+  const jobsLine = !c.preview
+    ? "I have not read the workflows for you: call `preview_workflows` to see which jobs will run."
+    : willRun.length > 0
+      ? `Jobs the preview says will run: ${willRun.join(", ")}.${dropped > 0 ? ` (${dropped} more with unusual ids not listed.)` : ""}`
+      : dropped > 0
+        ? `${dropped} jobs will run, with unusual ids not listed here.`
+        : "The preview lists no jobs that will run yet.";
 
   const setup = [
     `I am setting up Turntable CI for ${where}.`,
-    `Read this repo's .github/workflows files at ${safe(c.preview.default_branch)} and report:`,
+    `Read this repo's .github/workflows files${c.preview ? ` at ${safe(c.preview.default_branch)}` : ""} and report:`,
     "1. Which jobs Turntable will run (the same data as the `preview_workflows` op, which you can call if you have the Turntable MCP).",
     "2. Which `secrets.*` names each of those jobs needs.",
     "3. Which jobs deploy or publish. Those stay off while Turntable runs side by side with GitHub Actions.",
-    deploys.length > 0
-      ? `Jobs the preview says will run: ${deploys.join(", ")}.`
-      : "The preview lists no jobs that will run yet.",
+    jobsLine,
     NEVER_PRINT_SECRETS,
   ].join("\n");
 
@@ -78,9 +103,11 @@ export function buildSetupPrompts(c: SetupPromptContext): SetupPromptsOutput {
 
   const mapping = [
     `I am mapping secrets for Turntable, ${where}.`,
-    needed.length > 0
-      ? `In vault ${vault}, create one item per name below, with the field named exactly as the secret:`
-      : "The jobs that will run need no secrets, so there is nothing to create.",
+    !c.preview
+      ? "I have not read the workflows for you: call `preview_workflows` for the secret names the jobs need, then create one item per name in the vault I name."
+      : needed.length > 0
+        ? `In vault ${vault}, create one item per name below, with the field named exactly as the secret:`
+        : "The jobs that will run need no secrets, so there is nothing to create.",
     ...needed.map((n) => `- \`${safe(n)}\``),
     "Then give me the reference for each item (for example `op://vault/item/field`), one per line as NAME=reference, so I can paste them into the Turntable mapping form. References only, never values.",
     NEVER_PRINT_SECRETS,

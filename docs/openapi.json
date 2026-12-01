@@ -3422,6 +3422,16 @@
             }
           },
           {
+            "name": "preview",
+            "in": "query",
+            "required": false,
+            "description": "Read the project's workflows (GitHub reads) to list jobs and secret names. Default yes; no skips the read and the prompts tell the agent to call `preview_workflows` itself.",
+            "schema": {
+              "type": "string",
+              "enum": ["yes", "no"]
+            }
+          },
+          {
             "name": "org",
             "in": "query",
             "required": false,

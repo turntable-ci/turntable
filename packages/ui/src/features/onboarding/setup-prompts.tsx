@@ -1,7 +1,12 @@
 // The agent prompt and the human checklist for a setup page (#658). The text comes from the
 // `get_setup_prompts` op, so the web UI and MCP users see the same words. Names only: the server
 // never has a value to put in it. Workflow-derived names are untrusted, so they render as text.
-import type { SetupPrompt, SetupPromptKind } from "@/api/onboarding";
+import type {
+  OnboardingApi,
+  SetupPrompt,
+  SetupPromptKind,
+  SetupPrompts as SetupPromptsResult,
+} from "@/api/onboarding";
 import { ErrorState } from "@/components/empty-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAsync } from "@/lib/use-async";
@@ -48,6 +53,21 @@ export function SetupPromptsView({
   );
 }
 
+/**
+ * The one request both pages make. Only the mapping prompt needs the secret names from a workflow
+ * read, so a page without it asks the server to skip that read (the page already shows a preview).
+ */
+export function loadSetupPrompts(
+  api: Pick<OnboardingApi, "setupPrompts">,
+  args: { org: string; project: string; kinds: SetupPromptKind[] },
+): Promise<SetupPromptsResult> {
+  return api.setupPrompts({
+    org: args.org,
+    project: args.project,
+    ...(args.kinds.includes("secret_mapping") ? {} : { preview: false }),
+  });
+}
+
 export function SetupPrompts({
   org,
   project,
@@ -58,7 +78,10 @@ export function SetupPrompts({
   kinds: SetupPromptKind[];
 }) {
   const api = getOnboardingApi();
-  const q = useAsync(() => api.setupPrompts({ org, project }), [api, org, project]);
+  const q = useAsync(
+    () => loadSetupPrompts(api, { org, project, kinds }),
+    [api, org, project, kinds.join(",")],
+  );
   if (q.error) return <ErrorState message={q.error} onRetry={q.reload} />;
   if (!q.data) return <Skeleton className="h-16 w-full" />;
   return <SetupPromptsView prompts={q.data.prompts} kinds={kinds} />;

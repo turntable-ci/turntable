@@ -29,7 +29,15 @@ export const getSetupPrompts = defineOp({
     const project = await getProject(ctx.db, { orgId: scope.orgId }, scope.projectId);
     if (!org || !project) throw new OpError("not_found", "no such project");
     const repo = (await listRepos(ctx.db, scope)).find((r) => r.forge === "github");
-    const preview = await buildWorkflowPreview(ctx);
+    // The provider prompt needs no preview, so an unreadable one (no binding, no GitHub App, rate
+    // limit) must not hide it. The prompts then tell the agent to read the workflows itself.
+    const preview =
+      i.preview === "no"
+        ? null
+        : await buildWorkflowPreview(ctx).catch((e: unknown) => {
+            if (e instanceof OpError) return null;
+            throw e;
+          });
     return buildSetupPrompts({
       org: org.slug,
       project: project.slug,
