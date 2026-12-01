@@ -42,6 +42,11 @@ export const jobSteps = defineOp({
         finished_at: z.string().nullable(),
         duration_ms: z.int().nullable(),
         log_offset: z.int().describe("Byte offset in the log where the step starts."),
+        retries: z
+          .int()
+          .describe(
+            "Times Turntable ran the step again after a failure with a known transient signature (#741). 0 unless the project turned `step_retry` on; at most 1.",
+          ),
       }),
     ),
   }),
@@ -81,6 +86,7 @@ export const jobSteps = defineOp({
         finished_at: iso(s.finishedAt),
         duration_ms: durationMs(s.startedAt, s.finishedAt),
         log_offset: s.logOffset,
+        retries: s.retries,
       })),
     };
   },

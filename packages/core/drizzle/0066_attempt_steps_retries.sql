@@ -1,0 +1,1 @@
+ALTER TABLE `attempt_steps` ADD `retries` integer DEFAULT 0 NOT NULL;

@@ -35,6 +35,8 @@ export interface StepRecord {
   durationMs?: number;
   /** Offset in the stored log where the step's output begins. */
   logOffset: number;
+  /** Times the step ran again after a transient failure (#741). Absent when it did not. */
+  retries?: number;
 }
 
 export interface JobIds {
@@ -274,6 +276,7 @@ export function stepInputOf(attemptId: string, step: StepRecord): StepInput {
     startedAt: step.startedAt ?? null,
     finishedAt: step.endedAt ?? null,
     logOffset: step.logOffset,
+    retries: step.retries ?? 0,
   };
 }
 

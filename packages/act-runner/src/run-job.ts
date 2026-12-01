@@ -38,6 +38,7 @@ import {
   STEP_ENV,
   STEP_SHIM,
 } from "./step-env";
+import { INSTALL_RETRY_SH, STEP_RETRY_SCRIPT, wrapStepsForRetry } from "./step-retry";
 
 export type JobState = "success" | "failure" | "skipped" | "infra_error";
 
@@ -121,6 +122,11 @@ export interface RunInput {
    * so the job fails naming it instead of hanging in act.
    */
   docker?: { egress: "none" | "open" | "other"; waitSeconds?: number };
+  /**
+   * Run a `run:` step once more when it fails with a known transient signature (#741; see
+   * step-retry.ts). Host mode only. The workflow file is rewritten as it is uploaded.
+   */
+  stepRetry?: boolean;
 }
 
 export interface RunOptions {
@@ -443,6 +449,18 @@ export async function* runJob(
         retry,
       );
       if (shims.exitCode !== 0) return fail(`cannot install step shims: ${shims.output.trim()}`);
+      if (input.stepRetry) {
+        const wrapper = await execShort(
+          provider,
+          sandboxId,
+          INSTALL_RETRY_SH,
+          [L.shims, STEP_RETRY_SCRIPT],
+          retry,
+        );
+        if (wrapper.exitCode !== 0) {
+          return fail(`cannot install the step retry wrapper: ${wrapper.output.trim()}`);
+        }
+      }
     }
     if (plan.docker) {
       // The daemon must be up before act starts: act's own failure is an unreadable stack. A
@@ -533,7 +551,16 @@ export async function* runJob(
       // The workflow itself is always uploaded: for a split job it exists only here.
       if (i > 0 && f.text === f.source) continue;
       await withRetry(
-        () => provider.files.put(sandboxId, `${L.repo}/${f.path}`, enc.encode(f.text)),
+        () =>
+          provider.files.put(
+            sandboxId,
+            `${L.repo}/${f.path}`,
+            enc.encode(
+              i === 0 && input.stepRetry && !plan.docker
+                ? wrapStepsForRetry(f.text, L.shims).text
+                : f.text,
+            ),
+          ),
         maxErr,
         pollMs,
       );

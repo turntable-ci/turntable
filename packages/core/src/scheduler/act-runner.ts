@@ -39,6 +39,7 @@ import {
   effectiveChecksMode,
   effectivePrCodeScanningUpload,
   effectiveResultCache,
+  effectiveStepRetry,
 } from "../ops/setting-guard";
 import { type ShadowHandle, shadowBegin, withShadow } from "../result-cache/shadow";
 import { ambientSettings } from "../settings/ambient";
@@ -1033,6 +1034,17 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
       : undefined;
     // The project's own snapshot (set by the instance operator) beats the provider's default.
     const { sandboxSnapshot } = await getProjectSandboxSettings(o.db, ctx.scope);
+    // Host mode only: the retry wrapper rides the step shim directory (#741).
+    // Never in a release-class run: a publish step must not run twice.
+    const stepRetry =
+      !dockerMode &&
+      (effectiveClass ?? ctx.attempt.trustClass) !== "release" &&
+      (await effectiveStepRetry(
+        o.settings ?? ambientSettings(),
+        o.db,
+        ctx.scope.orgId,
+        ctx.scope.projectId,
+      ));
     // The result cache's shadow record (#870): what a lookup would have done. The job runs either way.
     const shadow = shadowSeed
       ? await startShadow(ctx, plan, shadowSeed, {
@@ -1066,6 +1078,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
           ...(realised.sandbox ? { sandbox: realised.sandbox } : {}),
           ...(githubToken !== undefined ? { githubToken } : {}),
           ...(oidc ? { oidc } : {}),
+          ...(stepRetry ? { stepRetry: true } : {}),
           // A job holding a minted token, in its environment or behind the proxy, is secret-bearing:
           // an egress canary that cannot verify isolation refuses it instead of letting it run.
           ...(githubToken !== undefined || oidc ? { secretBearing: true } : {}),

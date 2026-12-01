@@ -1433,6 +1433,12 @@
                             "minimum": -9007199254740991,
                             "maximum": 9007199254740991,
                             "description": "Byte offset in the log where the step starts."
+                          },
+                          "retries": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991,
+                            "description": "Times Turntable ran the step again after a failure with a known transient signature (#741). 0 unless the project turned `step_retry` on; at most 1."
                           }
                         },
                         "required": [
@@ -1444,7 +1450,8 @@
                           "started_at",
                           "finished_at",
                           "duration_ms",
-                          "log_offset"
+                          "log_offset",
+                          "retries"
                         ],
                         "additionalProperties": false
                       }

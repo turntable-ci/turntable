@@ -774,6 +774,8 @@ export const attemptSteps = pgTable(
     startedAt: bigint("started_at", { mode: "number" }),
     finishedAt: bigint("finished_at", { mode: "number" }),
     logOffset: bigint("log_offset", { mode: "number" }).notNull().default(0),
+    /** Times the runner ran the step again after a transient failure (#741); 0 when it did not. */
+    retries: integer("retries").notNull().default(0),
   },
   (t) => [
     primaryKey({ columns: [t.attemptId, t.stepKey, t.stage] }),

@@ -47,3 +47,4 @@ packages/core/tests/project-vars-ops.test.ts
 packages/core/tests/cancel-reason-888.test.ts
 packages/core/tests/cancel-protected.test.ts
 packages/core/tests/workflow-commands.test.ts
+packages/core/tests/step-retry-741.test.ts

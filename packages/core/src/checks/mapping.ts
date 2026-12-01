@@ -248,7 +248,21 @@ export type SummaryInput = {
   runName?: string | null | undefined;
   /** The kind of the infra failure this attempt is the retry of (#517), when it is one. */
   retryOf?: string | null | undefined;
+  /** Names of steps Turntable ran a second time after a transient failure (#741; `step_retry`). */
+  retriedSteps?: readonly string[] | undefined;
 };
+
+/** At most this many retried steps are named in a summary; the rest are counted. */
+const MAX_RETRIED_STEPS = 10;
+
+/** The summary line for steps that were run again (#741), or undefined when none was. */
+export function retriedStepsLine(names: readonly string[] | undefined): string | undefined {
+  if (!names || names.length === 0) return undefined;
+  const shown = names.slice(0, MAX_RETRIED_STEPS).map((n) => `- ${plain(n, 120)}`);
+  const more = names.length - shown.length;
+  if (more > 0) shown.push(`- and ${more} more`);
+  return `**Retried steps:** each ran a second time after a failure with a known transient signature (the project's \`step_retry\` is on). The result above is the second run's.\n${shown.join("\n")}`;
+}
 
 /** The fix a refused job's summary always offers. */
 export const REFUSAL_FIX =
@@ -301,6 +315,8 @@ export function summaryFor(i: SummaryInput): string {
   }
   if (i.shards && i.shards.length > 0)
     lines.push(`**Shards:**\n${i.shards.map((s) => `- ${s}`).join("\n")}`);
+  const retried = retriedStepsLine(i.retriedSteps);
+  if (retried) lines.push(retried);
   if (i.failingStep) lines.push(`**Failing step:** ${plain(i.failingStep, 120)}`);
   if (i.runUrl) lines.push(`[Open the run in Turntable](${i.runUrl})`);
   if (i.excerpt) lines.push(fenced(i.excerpt));

@@ -24,6 +24,7 @@ import {
   getAttemptCheckRunId,
   getOrgById,
   listAttempts,
+  listSteps,
   isRunSuperseded,
   listJobs,
   listNewerCheckedJobs,
@@ -850,6 +851,20 @@ export class CheckReporter {
       }
     }
     let annotations: ReturnType<typeof toCheckAnnotation>[] = [];
+    let retriedSteps: string[] = [];
+    if (result === "failure" || result === "success") {
+      try {
+        const of = group ? (group.failedJob ?? job) : job;
+        const latest = (await listAttempts(db, scope, of.id)).at(-1);
+        if (latest) {
+          retriedSteps = (await listSteps(db, scope, latest.id))
+            .filter((st) => st.retries > 0)
+            .map((st) => redactString(st.name));
+        }
+      } catch (err) {
+        this.#log(`retried steps for ${job.id} unavailable: ${msg(err)}`);
+      }
+    }
     if (result === "failure" || result === "success") {
       try {
         const failed = group ? (group.failedJob ?? job) : job;
@@ -879,6 +894,7 @@ export class CheckReporter {
           runUrl,
           runName: claim.run.runName,
           failingStep,
+          retriedSteps,
           excerpt,
           infraClass: result === "infra_error" ? classifyInfra(outcome.reason) : undefined,
           retryOf,
