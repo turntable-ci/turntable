@@ -391,6 +391,20 @@ export const checksModeSetting = defineSetting({
   toml: "checks_mode",
 });
 
+export const checksSkipPathFilteredSetting = defineSetting({
+  key: "checks_skip_path_filtered",
+  scope: "project",
+  type: z.boolean(),
+  default: false,
+  role: "admin",
+  // A skipped check satisfies a required-check rule, so only a person opts a project in.
+  mcpEditable: false,
+  mcpReason: "a skipped check satisfies a required-check rule, so only a person opts a project in",
+  description:
+    "When on and `checks_mode` is `shadow` or `live`, a bound workflow whose event matches but whose `paths` or `paths-ignore` filter excludes the change gets one `skipped` check per job, so a required check resolves instead of staying pending. A workflow whose event does not match gets nothing. In `shadow` mode the checks are neutral, as every shadow check is. No skipped check is posted for a commit that a held, capped or refused candidate shares, and one posted earlier is replaced by a pending check when such a candidate appears. A skip that was blocked is not retried, so its check stays pending. Off by default.",
+  toml: "checks_skip_path_filtered",
+});
+
 export const prCodeScanningUploadSetting = defineSetting({
   key: "pr_code_scanning_upload",
   scope: "project",
@@ -1080,6 +1094,7 @@ export const settingsRegistry = createSettingsRegistry([
   auditAnchorExportIntervalSetting,
   untrustedRunApprovalSetting,
   checksModeSetting,
+  checksSkipPathFilteredSetting,
   prApprovalLabelSetting,
   schedulesSetting,
   resultCacheSetting,
