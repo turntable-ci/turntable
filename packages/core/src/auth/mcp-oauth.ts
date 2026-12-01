@@ -76,6 +76,34 @@ export const pkceChallenge = (verifier: string): string =>
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "[::1]", "localhost"]);
 
 /** A redirect URI a client may register: https, or http on a loopback host. Never a fragment. */
+/**
+ * The key the per-caller registration cap counts. An IPv6 host usually owns a whole /64, so it is
+ * keyed on that prefix; otherwise one host could change address on every call. IPv4 and
+ * IPv4-mapped addresses key on the full address.
+ */
+export function registrationKey(addr: string): string {
+  const a = addr.toLowerCase().split("%")[0]!;
+  if (!a.includes(":")) return a;
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(a);
+  if (mapped) return mapped[1]!;
+  const [head = "", tail] = a.split("::");
+  const front = head === "" ? [] : head.split(":");
+  const back = tail === undefined || tail === "" ? [] : tail.split(":");
+  const groups =
+    tail === undefined
+      ? front
+      : [
+          ...front,
+          ...Array<string>(Math.max(0, 8 - front.length - back.length)).fill("0"),
+          ...back,
+        ];
+  if (groups.length !== 8) return a;
+  return `${groups
+    .slice(0, 4)
+    .map((g) => g.replace(/^0+(?=.)/, ""))
+    .join(":")}::/64`;
+}
+
 export function validRedirectUri(raw: unknown): string | undefined {
   if (typeof raw !== "string" || raw.length === 0 || raw.length > 2048) return undefined;
   // biome-ignore lint/suspicious/noControlCharactersInRegex: rejecting them is the point
@@ -194,7 +222,7 @@ export function createMcpOAuth(o: McpOAuthOptions): McpOAuthHandler {
 
   async function register(req: Request, peer: string | undefined): Promise<Response> {
     const now = o.sessions.now();
-    const ip = clientAddress(req.headers, peer, trusted);
+    const ip = registrationKey(clientAddress(req.headers, peer, trusted));
     // The per-address cap comes first and a refused call is not counted against the instance, so
     // one anonymous caller cannot lock registration for everyone.
     for (const [k, v] of registrationsByIp) {

@@ -26,6 +26,7 @@ import {
   openDatabase,
   schema,
 } from "../src/db";
+import { registrationKey } from "../src/auth/mcp-oauth";
 import { rotateOauthRefresh, UNUSED_CLIENT_MS } from "../src/db/repos/oauth";
 import { testDb } from "../src/db/dialect";
 import { openPostgres } from "../src/db/pg";
@@ -808,6 +809,57 @@ describe.each(dialects)("MCP OAuth (%s)", (_name, open) => {
     expect(left).not.toContain(idle);
     expect(left).not.toContain(coded.clientId);
     expect(left).toContain(used.clientId);
+  });
+
+  test("idle clients are pruned even when more than a batch of old clients hold a grant", async () => {
+    const h = await harness();
+    const p = await h.person("admin");
+    const used = await h.getCode(p);
+    expect((await h.exchange(used)).status).toBe(200);
+    const [grant] = await h.db.run((d) => d.orm.select().from(schema.oauthGrants));
+    const old = 1;
+    // 250 old clients with a grant each (more than the prune batch), registered before the idle one.
+    await h.db.run(async (d) => {
+      for (let i = 0; i < 250; i += 1) {
+        const id = `ttc_granted${i}`;
+        await d.orm
+          .insert(schema.oauthClients)
+          .values({ id, name: "g", redirectUris: "[]", createdAt: old - 10_000 });
+        await d.orm.insert(schema.oauthGrants).values({
+          ...grant!,
+          id: `grant_x${i}`,
+          clientId: id,
+          codeId: `code_x${i}`,
+          refreshHash: `refresh_x${i}`,
+        });
+      }
+    });
+    const idle = (await h.register()).body.client_id as string;
+    h.advance(UNUSED_CLIENT_MS + 1000);
+    await h.register();
+    const left = (
+      await h.db.run((d) => d.orm.select({ id: schema.oauthClients.id }).from(schema.oauthClients))
+    ).map((r) => r.id);
+    expect(left).not.toContain(idle);
+    expect(left).toContain("ttc_granted0");
+  });
+
+  test("an IPv6 host counts by its /64, not by address", async () => {
+    expect(registrationKey("2001:db8:1:2::1")).toBe(registrationKey("2001:DB8:1:2:ffff::9"));
+    expect(registrationKey("2001:db8:1:3::1")).not.toBe(registrationKey("2001:db8:1:2::1"));
+    expect(registrationKey("::ffff:203.0.113.9")).toBe("203.0.113.9");
+    expect(registrationKey("203.0.113.9")).toBe("203.0.113.9");
+    const h = await harness();
+    let ok = 0;
+    for (let i = 1; i <= 20; i += 1) {
+      if (
+        (await h.register([REDIRECT], {}, `2001:db8:1:2::${i.toString(16)}`)).res.status === 201
+      ) {
+        ok += 1;
+      }
+    }
+    expect(ok).toBe(10);
+    expect((await h.register([REDIRECT], {}, "203.0.113.9")).res.status).toBe(201);
   });
 
   test("a code exchange re-checks org membership: a removed member gets no token", async () => {

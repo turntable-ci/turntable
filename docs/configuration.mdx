@@ -242,7 +242,7 @@ Every environment variable Turntable reads, grouped by area. A variable that sta
 | `TURNTABLE_ROLES` | `--roles` |  | Which parts this process runs: `web`, `worker`, `poller`, `all` (those three), or `release`, which runs alone. Without it, `--worker` and `--poll` decide. |
 | `TURNTABLE_PUBLIC_URL` | `--public-url` |  | The server's public base URL, linked from check runs and used for WebAuthn and OIDC defaults. |
 | `TURNTABLE_ALLOWED_ORIGINS` | `--allowed-origin` |  | Comma-separated extra origins allowed to open the realtime WebSocket. The page's own origin is always allowed. |
-| `TURNTABLE_TRUSTED_PROXIES` |  |  | Comma-separated addresses and CIDR ranges of the proxies in front of the server. The webhook failure limiter keys on the client address the forwarded chain reports through them. Required for correct client addresses behind a proxy. |
+| `TURNTABLE_TRUSTED_PROXIES` |  |  | Comma-separated addresses and CIDR ranges of the proxies in front of the server. The webhook failure limiter and the OAuth client registration limiter key on the client address the forwarded chain reports through them. Required for correct client addresses behind a proxy. |
 | `TURNTABLE_TRUST_FORWARDED_PROTO` |  | off | Set to `1` behind a TLS-terminating proxy you control: plain-http requests it forwards get a 301 to https (GET and HEAD; 400 otherwise), and secret values sent over `x-forwarded-proto: https` are accepted. |
 | `TURNTABLE_TRUST_FORWARDED_FOR` |  |  | No longer read (a warning is printed). Name your proxies in `TURNTABLE_TRUSTED_PROXIES`. |
 | `TURNTABLE_HSTS_MAX_AGE` |  | 31536000 | `Strict-Transport-Security` max-age in seconds on https responses. `0` or `off` disables it. |

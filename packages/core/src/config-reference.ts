@@ -94,7 +94,7 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
     name: "TURNTABLE_TRUSTED_PROXIES",
     area: "Server",
     description:
-      "Comma-separated addresses and CIDR ranges of the proxies in front of the server. The webhook failure limiter keys on the client address the forwarded chain reports through them. Required for correct client addresses behind a proxy.",
+      "Comma-separated addresses and CIDR ranges of the proxies in front of the server. The webhook failure limiter and the OAuth client registration limiter key on the client address the forwarded chain reports through them. Required for correct client addresses behind a proxy.",
   },
   {
     name: "TURNTABLE_TRUST_FORWARDED_PROTO",

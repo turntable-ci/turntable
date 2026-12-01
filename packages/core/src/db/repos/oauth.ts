@@ -1,7 +1,7 @@
 // MCP OAuth (#795): registered clients, authorization codes and grants. Like the other repo
 // modules this is part of the only code that names tenant tables. Secrets (codes, refresh
 // tokens, access tokens) arrive here as hashes: nothing in this file can read one back.
-import { and, count, eq, gt, inArray, isNotNull, isNull, lt } from "drizzle-orm";
+import { and, count, eq, gt, inArray, isNotNull, isNull, lt, notExists } from "drizzle-orm";
 import type { Db } from "..";
 import * as s from "../schema";
 import type { AgentRole } from "../schema";
@@ -35,18 +35,24 @@ export function registerOauthClient(
 ): Promise<OauthClient | undefined> {
   return txRun(db, async (h) => {
     // Prune clients that never completed a code exchange: no grant, however many codes.
+    // The "no grant" filter runs in SQL before the limit, so clients that did exchange never crowd
+    // idle ones out of the batch.
     const stale = await h.orm
       .select({ id: s.oauthClients.id })
       .from(s.oauthClients)
-      .where(lt(s.oauthClients.createdAt, input.now - UNUSED_CLIENT_MS))
+      .where(
+        and(
+          lt(s.oauthClients.createdAt, input.now - UNUSED_CLIENT_MS),
+          notExists(
+            h.orm
+              .select({ one: s.oauthGrants.id })
+              .from(s.oauthGrants)
+              .where(eq(s.oauthGrants.clientId, s.oauthClients.id)),
+          ),
+        ),
+      )
       .limit(PRUNE_BATCH * 2);
     for (const c of stale) {
-      const [grant] = await h.orm
-        .select({ id: s.oauthGrants.id })
-        .from(s.oauthGrants)
-        .where(eq(s.oauthGrants.clientId, c.id))
-        .limit(1);
-      if (grant) continue;
       await h.orm.delete(s.oauthCodes).where(eq(s.oauthCodes.clientId, c.id));
       await h.orm.delete(s.oauthClients).where(eq(s.oauthClients.id, c.id));
     }
