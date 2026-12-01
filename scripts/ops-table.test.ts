@@ -129,6 +129,14 @@ const MCP_OFF: Record<string, string> = {
     "instance administrator ops are REST only: widening a project's egress is an operator control, never an agent's",
   tighten_project_egress:
     "web only: an org owner is a person, and an agent never changes a project's egress, even to tighten it",
+  set_approval_gate:
+    "web only: which jobs wait on a person is a person's decision, and an agent never defines or removes a gate",
+  delete_approval_gate:
+    "web only: which jobs wait on a person is a person's decision, and an agent never defines or removes a gate",
+  approve_gate:
+    "web only: approving a commit sha is a person's act with a passkey step-up, never an agent's",
+  revoke_gate:
+    "web only: revoking an approval is a person's act with a passkey step-up, never an agent's",
   change_project_pr_policy:
     "web only: who a project trusts is a person's decision, and an agent never widens its own allowlist",
   set_project_pr_policy:

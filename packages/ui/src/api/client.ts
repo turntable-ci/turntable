@@ -77,6 +77,21 @@ export interface PrPolicy {
   ingestEnabled: boolean;
 }
 
+export interface ApprovalGate {
+  name: string;
+  onUnapproved: "wait" | "fail";
+  minRole: "member" | "admin" | "owner";
+  /** Whether the asked sha is approved; null when no sha was asked about. */
+  approved: boolean | null;
+}
+export interface GateApprovalRow {
+  gate: string;
+  sha: string;
+  approvedBy: string;
+  approvedAt: string;
+  revokedAt: string | null;
+}
+
 export interface TurntableApi {
   readonly capabilities: ApiCapabilities;
   listOrgs(): Promise<Org[]>;
@@ -258,6 +273,29 @@ export interface TurntableApi {
     project: string;
     egress: "none" | "allowlist" | "open";
   }): Promise<{ egress: "none" | "allowlist" | "open"; warnings: string[] }>;
+  /** The project's approval gates and their recent approvals (`approval_gates`). */
+  listApprovalGates(args: {
+    project: string;
+    sha?: string;
+  }): Promise<{ gates: ApprovalGate[]; approvals: GateApprovalRow[] }>;
+  /** Defines a gate (`set_approval_gate`, admin). */
+  setApprovalGate(args: {
+    project: string;
+    name: string;
+    onUnapproved: "wait" | "fail";
+    minRole: "member" | "admin" | "owner";
+    stepUp?: StepUpProof;
+  }): Promise<void>;
+  /** Deletes a gate and its approvals (`delete_approval_gate`, admin). */
+  deleteApprovalGate(args: { project: string; name: string; stepUp?: StepUpProof }): Promise<void>;
+  /** Approves or revokes one sha for a gate; always with the passkey `stepUp` for exactly these arguments. */
+  approveGate(args: {
+    project: string;
+    gate: string;
+    sha: string;
+    revoke?: boolean;
+    stepUp?: StepUpProof;
+  }): Promise<void>;
   /** The project's PR mode and trusted authors (`get_project_pr_policy`). */
   getProjectPrPolicy(args: { project: string }): Promise<PrPolicy>;
   /**
@@ -302,6 +340,10 @@ export interface TurntableApi {
       | "set_setting"
       | "set_approval_policy"
       | "change_project_pr_policy"
+      | "approve_gate"
+      | "revoke_gate"
+      | "set_approval_gate"
+      | "delete_approval_gate"
       | LaneAction
       | "instance_rotate_webhook_secret"
       | "instance_replace_app_private_key";

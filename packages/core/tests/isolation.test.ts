@@ -223,3 +223,11 @@ test("a non-local run with no class is refused on a container provider (fails cl
   expect((await runner(ctx("container", { plan: "{}", local: true }))).state).toBe("success");
   expect((await runner(ctx("gvisor", { plan: "{}", local: false }))).state).toBe("success");
 });
+
+test("a named approval gate never lowers the isolation of a held run's job", () => {
+  const held = run({ trust: decided("release"), approval: JSON.stringify({ by: "u", at: 1 }) });
+  expect(trustOf({ approvalKind: "untrusted_author" }, held)).toBe("untrusted");
+  expect(trustOf({ approvalKind: "gate" }, held)).toBe("untrusted");
+  // A gate on a run that was never held leaves the class decision alone.
+  expect(trustOf({ approvalKind: "gate" }, run({ trust: decided("protected") }))).toBe("trusted");
+});
