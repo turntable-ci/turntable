@@ -2005,6 +2005,12 @@
             "awaiting_approval"
           ]
         },
+        "cost_per_sandbox_minute": {
+          "description": "Price of one sandbox minute, to get `cost` (any currency; Turntable stores no prices). Without it cost is null.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1000000
+        },
         "bucket_start": {
           "description": "A bucket's start: also return the runs in it as `drilldown`.",
           "type": "string",
