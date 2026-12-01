@@ -100,7 +100,7 @@ export type WireJob = {
   matrix: Record<string, unknown> | null;
   /** Set on one shard of a job the operator splits across sandboxes; null otherwise. */
   shard: { job: string; index: number; total: number; steps: string[] } | null;
-  approval_kind: "untrusted_author" | "environment" | null;
+  approval_kind: "untrusted_author" | "environment" | "gate" | null;
   exit_code: number | null;
   started_at: string | null;
   finished_at: string | null;

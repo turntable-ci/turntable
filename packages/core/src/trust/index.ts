@@ -278,6 +278,7 @@ const TRUSTED_CLASSES: readonly string[] = ["protected", "release", "trusted_pr"
 export function isolationTrust(
   job: { approvalKind?: string | null | undefined; jobKey?: string; planned?: string | null },
   run: {
+    approval?: string | null;
     local?: boolean;
     event?: string;
     ref?: string;
@@ -286,6 +287,9 @@ export function isolationTrust(
   },
 ): "trusted" | "untrusted" {
   if (job.approvalKind === "untrusted_author") return "untrusted";
+  // A named gate (#816) relabels a job the hold had marked untrusted_author. A run that carries a
+  // hold approval was held, so a gate never lowers the isolation the hold required.
+  if (job.approvalKind === "gate" && run.approval) return "untrusted";
   if (run.local === true) return "trusted";
   const classes: unknown[] = [];
   let headCheckouts: string[] = [];

@@ -103,7 +103,7 @@ export type Job = {
    * Why the job is waiting when `state` is awaiting_approval: an untrusted-author gate
    * (an operator approves) or a release/environment gate (a human approves with a security key).
    */
-  approval: "untrusted_author" | "environment" | null;
+  approval: "untrusted_author" | "environment" | "gate" | null;
   exitCode: number | null;
   createdAt: number;
   startedAt: number | null;
