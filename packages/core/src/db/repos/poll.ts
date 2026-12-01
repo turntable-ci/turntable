@@ -760,6 +760,47 @@ export function listUnreportedSkips(
 }
 
 /**
+ * The runs the summary comment of a pull request shows (#735): the newest run of each workflow
+ * file, among the runs of the newest commit that has one. Runs of an older commit are left out.
+ * A run held for an untrusted author and not yet approved is left out whole: its job and workflow
+ * names come from a fork and must not be published under the App before a person approves.
+ */
+export function listPrSummaryRuns(
+  db: Db,
+  o: { orgId: string; projectId: string; repo: string; prNumber: number },
+): Promise<Run[]> {
+  return db.run(async (h) => {
+    const rows = await h.orm
+      .select()
+      .from(s.runs)
+      .where(
+        and(
+          eq(s.runs.orgId, o.orgId),
+          eq(s.runs.projectId, o.projectId),
+          eq(s.runs.repo, o.repo),
+          eq(s.runs.prNumber, o.prNumber),
+          eq(s.runs.local, false),
+          or(
+            isNotNull(s.runs.approval),
+            sql`NOT EXISTS (SELECT 1 FROM ${s.jobs} WHERE ${s.jobs.runId} = ${s.runs.id} AND ${s.jobs.approvalKind} = 'untrusted_author')`,
+          ),
+        ),
+      )
+      .orderBy(desc(s.runs.id));
+    const head = rows[0];
+    if (!head) return [];
+    const seen = new Set<string>();
+    const out: Run[] = [];
+    for (const r of rows) {
+      if (r.sha !== head.sha || seen.has(r.workflowPath)) continue;
+      seen.add(r.workflowPath);
+      out.push(r);
+    }
+    return out;
+  });
+}
+
+/**
  * True when a run has been superseded (#648): a job of it was cancelled by a newer run of its
  * concurrency group, or a newer run exists for the same repo, sha and workflow file (for example
  * the re-ingest after a draft PR is marked ready). Its skipped checks must not be posted: the

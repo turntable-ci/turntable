@@ -151,7 +151,7 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
     name: "TURNTABLE_NET_ALLOW_HOSTS",
     area: "Server",
     description:
-      "Comma-separated hostnames or IP literals the outbound HTTP client may reach even when they resolve to a private address (an audit webhook on a private network, a mock in tests). Everything else private is refused.",
+      "Comma-separated hostnames or IP literals the outbound HTTP client may reach even when they resolve to a private address (an audit webhook on a private network, a mock in tests). Everything else private is refused. Names resolve through c-ares with the hosts file and the resolv.conf search list, answers are cached by TTL (5 s to 5 min), and every address is checked and pinned.",
   },
   {
     name: "TURNTABLE_HOSTED",
