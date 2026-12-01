@@ -224,4 +224,107 @@ describe("skipped checks for a path-filtered workflow (#729)", () => {
       ["turntable / lint", "skipped"],
     ]);
   });
+
+  const BOTH = `name: CI
+on:
+  push:
+    paths: ['src/**']
+  pull_request:
+    paths: ['src/**']
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo build
+`;
+  const cfgOf = (over: Record<string, unknown>) =>
+    pollConfigSchema.parse({
+      allowUnauthenticated: true,
+      repos: [
+        {
+          repo: "acme/web",
+          org: "acme",
+          project: "app",
+          workflow: ".github/workflows/ci.yml",
+          defaultBranch: "main",
+          prBaseline: false,
+          authors: ["octocat"],
+          ...over,
+        },
+      ],
+    }).repos[0]!;
+  const run = (
+    gh: ReturnType<typeof makeGithub>,
+    rep: CheckReporter,
+    cfg: ReturnType<typeof cfgOf>,
+  ) =>
+    pollRepo(
+      {
+        db,
+        github: new GithubClient({ baseUrl: "https://api.github.test", fetch: gh.fetch }),
+        provider: "docker",
+        now: () => 1_800_000_000_000,
+        onPathFiltered: (info) => rep.postPathFiltered(info).then(() => {}),
+      },
+      cfg,
+    );
+
+  test("a skip for a docs-only push never covers a fork PR on the same sha that is held", async () => {
+    await setProjectChecksMode(db, world.scope, "live");
+    await optIn(true);
+    const { api, runs } = fakeApi();
+    const rep = new CheckReporter({ db, auth, api, sleep: async () => {} });
+    const gh = makeGithub();
+    gh.state.files.set("*", BOTH);
+    gh.state.history = [{ sha: SHA("a"), parents: [SHA("e")] }];
+    gh.state.events = [{ ref: "refs/heads/main", head: SHA("a"), before: SHA("e") }];
+    gh.state.compare.set(`${SHA("e")}...${SHA("a")}`, ["docs/a.md"]);
+    gh.state.pulls = [
+      { number: 9, user: "mallory", headSha: SHA("a"), baseRef: "release", headRepo: "evil/web" },
+    ];
+    gh.state.compare.set(`release...${SHA("a")}`, ["src/a.ts"]);
+    const res = await run(gh, rep, cfgOf({ prMode: "approval" }));
+    expect(res.created.length).toBeGreaterThan(0); // the fork PR is held, not skipped
+    expect([...runs.values()].filter((r) => r.conclusion === "skipped")).toHaveLength(0);
+  });
+
+  test("a skip for a capped PR's sha is not posted either", async () => {
+    await setProjectChecksMode(db, world.scope, "live");
+    await optIn(true);
+    const { api, runs } = fakeApi();
+    const rep = new CheckReporter({ db, auth, api, sleep: async () => {} });
+    const gh = makeGithub();
+    gh.state.files.set("*", BOTH);
+    gh.state.history = [{ sha: SHA("a"), parents: [SHA("e")] }];
+    gh.state.events = [{ ref: "refs/heads/main", head: SHA("a"), before: SHA("e") }];
+    gh.state.compare.set(`${SHA("e")}...${SHA("a")}`, ["docs/a.md"]);
+    gh.state.pulls = [{ number: 9, user: "octocat", headSha: SHA("a"), baseRef: "release" }];
+    gh.state.compare.set(`release...${SHA("a")}`, ["src/a.ts"]);
+    // An earlier run uses the one hourly slot, so the PR is refused and gets no check this poll.
+    const first = makeGithub();
+    first.state.files.set("*", BOTH);
+    first.state.head = { sha: SHA("f"), message: "feat: x", login: "octocat" };
+    first.state.compare.set(`${SHA("f")}...${SHA("f")}`, []);
+    const cfg = cfgOf({ prMode: "allowlist", maxRunsPerHour: 1 });
+    await run(first, rep, cfg);
+    expect(await listRuns(db, world.scope)).toHaveLength(1);
+    const res = await run(gh, rep, cfg);
+    expect(res.refused.some((r) => r.reason.includes("hourly run cap"))).toBe(true);
+    expect([...runs.values()].filter((r) => r.conclusion === "skipped")).toHaveLength(0);
+  });
+
+  test("a push branch at or behind the default branch posts no skipped check", async () => {
+    await setProjectChecksMode(db, world.scope, "live");
+    await optIn(true);
+    const { api, runs } = fakeApi();
+    const rep = new CheckReporter({ db, auth, api, sleep: async () => {} });
+    const gh = makeGithub();
+    gh.state.files.set("*", BOTH);
+    gh.state.branches.set("mq/1", SHA("c"));
+    gh.state.compare.set(`main...${SHA("c")}`, []); // an ancestor of main
+    await run(gh, rep, cfgOf({ prMode: "off", pushBranches: ["mq/**"] }));
+    expect(
+      [...runs.values()].filter((r) => r.conclusion === "skipped" && r.head_sha === SHA("c")),
+    ).toHaveLength(0);
+  });
 });

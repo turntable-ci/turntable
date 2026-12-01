@@ -1500,6 +1500,10 @@ async function pollRepoInner(
   let eventsMemo: Promise<{ ref: string; head: string; before: string }[]> | undefined;
   const pushEvents = () => (eventsMemo ??= deps.github.pushEvents(repo));
 
+  // Skipped path-filter checks wait until every candidate of the poll is judged: a check name
+  // carries no event or base, so a skip for one candidate would satisfy the required check of
+  // another candidate (held, capped, refused or running) on the same sha.
+  const pendingSkips: { c: Candidate; info: PathFilteredWorkflow }[] = [];
   for (const c of candidates) {
     const what = `${c.event} ${c.sha.slice(0, 7)}`;
     // A tag run is its own thing even at the default branch's head: it is keyed by the tag.
@@ -1570,6 +1574,8 @@ async function pollRepoInner(
         if (needsFiles) throw err;
       }
     }
+    // A branch at or behind the default branch compares empty: unknown, not "no file matches".
+    if (c.pushBranch !== undefined && allFiles?.length === 0) allFiles = undefined;
     const reportsChanged =
       c.event === "push" || c.event === "pull_request" || c.event === "merge_group";
     // A `before` taken from the first parent is only right for a one-commit push, so its list
@@ -1655,8 +1661,9 @@ async function pollRepoInner(
         !mayBeHeld &&
         c.beforeSource !== "first_parent"
       ) {
-        try {
-          await deps.onPathFiltered({
+        pendingSkips.push({
+          c,
+          info: {
             scope,
             repo,
             sha: c.sha,
@@ -1666,10 +1673,8 @@ async function pollRepoInner(
               name: n.name,
               matrix: n.matrix ? JSON.stringify(n.matrix) : null,
             })),
-          });
-        } catch (err) {
-          log(`poll ${repo}: path-filter checks not posted: ${String(err)}`);
-        }
+          },
+        });
       }
       // Deterministic for this sha: remember it so the compare call is not repeated.
       await markPollSkipped(deps.db, scope, { ...key, now });
@@ -1850,6 +1855,34 @@ async function pollRepoInner(
             : ""
         }`,
       );
+    }
+  }
+  if (pendingSkips.length > 0 && deps.onPathFiltered) {
+    const clean = new Set<Candidate>(pendingSkips.map((p) => p.c));
+    const cleanPrs = new Set(pendingSkips.flatMap((p) => (p.c.pr ? [p.c.pr.number] : [])));
+    let open: PullRequest[] | undefined;
+    for (const { c, info } of pendingSkips) {
+      // Any other candidate on this sha (held, capped, refused, matched or already seen) or open
+      // PR with this head that is not itself a posted-skip candidate blocks the skip.
+      let blocked = candidates.some((o) => o.sha === c.sha && !clean.has(o));
+      if (!blocked) {
+        try {
+          open ??= await openPulls();
+          blocked = open.some((p) => p.headSha === c.sha && !cleanPrs.has(p.number));
+        } catch (err) {
+          if (err instanceof RateLimited) throw err;
+          blocked = true;
+        }
+      }
+      if (blocked) {
+        log(`poll ${repo}: path-filter checks for ${c.sha.slice(0, 7)} not posted: shared sha`);
+        continue;
+      }
+      try {
+        await deps.onPathFiltered(info);
+      } catch (err) {
+        log(`poll ${repo}: path-filter checks not posted: ${String(err)}`);
+      }
     }
   }
   // Approval by label: only on an approval-mode repo whose project set a label. Runs after this
