@@ -47,26 +47,81 @@ export function sha256Hex(bytes: Uint8Array): string {
 
 const cache = new Map<ActArch, Uint8Array>();
 
-/** Downloads the pinned act release and verifies it against the committed sha256. */
-export async function fetchAct(arch: ActArch): Promise<ActTarball> {
+/** Injection points for tests. */
+export interface FetchDeps {
+  fetch?: typeof safeFetch;
+  sleep?: (ms: number) => Promise<void>;
+  env?: Record<string, string | undefined>;
+  /** Replaces the pinned sha256 and bypasses the process cache. Tests only. */
+  pinSha256?: string;
+}
+
+/** Attempts per download, and the wait before each retry (plus up to 1 s of jitter). */
+export const DOWNLOAD_ATTEMPTS = 3;
+const BACKOFF_MS = [1_000, 4_000, 10_000];
+
+/** A 5xx or 429 is transient; any other status is a definite answer. */
+const retryableStatus = (status: number): boolean => status === 429 || status >= 500;
+
+/**
+ * Downloads a url with retries on network errors and HTTP 5xx/429. An SsrfError is a policy
+ * failure and is never retried. The body is read inside the loop so a dropped connection retries.
+ */
+async function downloadWithRetry(
+  url: string,
+  maxBytes: number,
+  deps: FetchDeps,
+): Promise<Uint8Array> {
+  const doFetch = deps.fetch ?? safeFetch;
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  let last: Error = new InfraError(`cannot download ${url}`);
+  for (let attempt = 0; attempt < DOWNLOAD_ATTEMPTS; attempt++) {
+    if (attempt > 0) {
+      await sleep((BACKOFF_MS[attempt - 1] ?? 10_000) + Math.floor(Math.random() * 1_000));
+    }
+    try {
+      const res = await doFetch(url, { timeoutMs: 120_000, maxBytes });
+      if (res.ok) return await res.bytes();
+      last = new InfraError(`download ${url} failed: HTTP ${res.status}`);
+      if (!retryableStatus(res.status)) throw last;
+    } catch (e) {
+      if (e instanceof SsrfError) throw netError(e, `cannot download ${url}`);
+      if (e === last) throw e;
+      last = netError(e, `cannot download ${url}`);
+    }
+  }
+  throw last;
+}
+
+/**
+ * Returns the pinned act release, verified against the committed sha256. If TURNTABLE_ACT_TARBALL
+ * names an existing file it is used instead of downloading (CI restores it from a cache); it is
+ * checked against the same pin.
+ */
+export async function fetchAct(arch: ActArch, deps: FetchDeps = {}): Promise<ActTarball> {
   const rel = ACT_RELEASES[arch];
-  const hit = cache.get(arch);
-  if (hit) return { bytes: hit, sha256: rel.sha256 };
-  const url = `https://github.com/nektos/act/releases/download/${ACT_VERSION}/${rel.asset}`;
-  let res: Response;
-  try {
-    res = await safeFetch(url, { timeoutMs: 120_000, maxBytes: ACT_MAX_BYTES });
-  } catch (e) {
-    throw netError(e, `cannot download ${url}`);
+  const want = deps.pinSha256 ?? rel.sha256;
+  const hit = deps.pinSha256 ? undefined : cache.get(arch);
+  if (hit) return { bytes: hit, sha256: want };
+  const local = (deps.env ?? process.env).TURNTABLE_ACT_TARBALL;
+  let bytes: Uint8Array;
+  let source: string;
+  const file = local ? Bun.file(local) : undefined;
+  if (file && (await file.exists())) {
+    bytes = await file.bytes();
+    source = local ?? "";
+  } else {
+    source = `https://github.com/nektos/act/releases/download/${ACT_VERSION}/${rel.asset}`;
+    bytes = await downloadWithRetry(source, ACT_MAX_BYTES, deps);
   }
-  if (!res.ok) throw new InfraError(`download ${url} failed: HTTP ${res.status}`);
-  const bytes = await res.bytes();
   const got = sha256Hex(bytes);
-  if (got !== rel.sha256) {
-    throw new InfraError(`act checksum mismatch for ${rel.asset}: got ${got}, want ${rel.sha256}`);
+  if (got !== want) {
+    throw new InfraError(
+      `act checksum mismatch for ${rel.asset} (${source}): got ${got}, want ${want}`,
+    );
   }
-  cache.set(arch, bytes);
-  return { bytes, sha256: rel.sha256 };
+  if (!deps.pinSha256) cache.set(arch, bytes);
+  return { bytes, sha256: want };
 }
 
 /** Sandbox script. Args: tarball sha256 root. Verifies again inside the sandbox, then unpacks. */
@@ -84,19 +139,19 @@ tar xzf "$root/repo.tgz" --no-same-owner -C "$root/repo"
 /** Fetches the source tarball of an action at an exact commit sha (never a tag or branch). */
 export type ActionFetcher = (repo: string, sha: string) => Promise<Uint8Array>;
 
-export const fetchActionTarball: ActionFetcher = async (repo, sha) => {
-  if (!/^[0-9a-f]{40}$/.test(sha))
-    throw new InfraError(`refusing to fetch ${repo} by non-sha ${sha}`);
-  const url = `https://codeload.github.com/${repo}/tar.gz/${sha}`;
-  let res: Response;
-  try {
-    res = await safeFetch(url, { timeoutMs: 120_000, maxBytes: ACTION_MAX_BYTES });
-  } catch (e) {
-    throw netError(e, `cannot download ${url}`);
-  }
-  if (!res.ok) throw new InfraError(`download ${url} failed: HTTP ${res.status}`);
-  return res.bytes();
-};
+export function makeActionFetcher(deps: FetchDeps = {}): ActionFetcher {
+  return async (repo, sha) => {
+    if (!/^[0-9a-f]{40}$/.test(sha))
+      throw new InfraError(`refusing to fetch ${repo} by non-sha ${sha}`);
+    return downloadWithRetry(
+      `https://codeload.github.com/${repo}/tar.gz/${sha}`,
+      ACTION_MAX_BYTES,
+      deps,
+    );
+  };
+}
+
+export const fetchActionTarball: ActionFetcher = makeActionFetcher();
 
 /** Sandbox script. Args: tarball dir. Unpacks a GitHub source tarball (one top dir) into dir. */
 export const EXTRACT_ACTION_SH = `set -eu
