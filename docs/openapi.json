@@ -7449,7 +7449,7 @@
       "delete": {
         "operationId": "delete_secret",
         "summary": "Delete a secret and every version of it.",
-        "description": "Permanently deletes the secret under that exact name and scope, with all its versions. Irreversible. Needs release_operator or admin; audited by name and scope.\n\nRequired role: release_operator. Side effects: destructive; audited.",
+        "description": "Permanently deletes the secret under that exact name and scope, with all its versions. Irreversible. A person only: an agent token is refused whatever its role, a web session needs a fresh passkey step-up bound to this exact request (the value by its digest), and it is not available over MCP. Needs release_operator or admin; audited by name and scope.\n\nRequired role: release_operator. Side effects: destructive; audited.",
         "parameters": [],
         "requestBody": {
           "required": true,
@@ -14503,7 +14503,7 @@
       "post": {
         "operationId": "session_step_up_challenge",
         "summary": "Start a passkey step-up for one sensitive action from a web session.",
-        "description": "Web sessions only. Names an action (create_api_token, invite_member for an admin or owner, set_setting to loosen a trust setting, provider_put, provider_test, provider_disable or provider_remove for an org's own compute provider, or, for an owner of the operator org, instance_rotate_webhook_secret or instance_replace_app_private_key) and the exact `input` the action will be called with (project scope included), and returns a single-use WebAuthn challenge. The signed-in person's own enrolled passkey signs `challenge`; the sensitive call then carries `step_up: {id, approver, signature}` (the assertion's credential_id, client_data_json, authenticator_data and signature). The step-up is bound to the action and to a hash of that exact input, so it authorizes no other action and no other parameters, can be used once, and lasts 5 minutes. Needs a passkey enrolled for this person in the org (an approver key under their GitHub login that satisfies the org's key policy). Issuing a challenge changes nothing else. Audited. Not an MCP tool.\n\nRequired role: viewer. Side effects: write; audited.",
+        "description": "Web sessions only. Names an action (create_api_token, invite_member for an admin or owner, set_setting to loosen a trust setting, provider_put, provider_test, provider_disable or provider_remove for an org's own compute provider, set_secret, rotate_secret or delete_secret for the secrets vault (send `value_sha256` in place of `value`), or, for an owner of the operator org, instance_rotate_webhook_secret or instance_replace_app_private_key) and the exact `input` the action will be called with (project scope included), and returns a single-use WebAuthn challenge. The signed-in person's own enrolled passkey signs `challenge`; the sensitive call then carries `step_up: {id, approver, signature}` (the assertion's credential_id, client_data_json, authenticator_data and signature). The step-up is bound to the action and to a hash of that exact input, so it authorizes no other action and no other parameters, can be used once, and lasts 5 minutes. Needs a passkey enrolled for this person in the org (an approver key under their GitHub login that satisfies the org's key policy). Issuing a challenge changes nothing else. Audited. Not an MCP tool.\n\nRequired role: viewer. Side effects: write; audited.",
         "parameters": [],
         "requestBody": {
           "required": true,

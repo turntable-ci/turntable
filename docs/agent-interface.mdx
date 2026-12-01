@@ -147,7 +147,7 @@ Every operation in the registry, as it is wired today. REST is the route under `
 | `accept_action_move` | `POST /api/v1/action-pins/accept-move` | no |  | write | operator | token | Accept a moved action tag: re-pin it to the commit it now points at. |
 | `set_secret` | `POST /api/v1/secrets` | no | `turntable secret set` | write | release_operator | token | Store a scoped secret value (new, or a new version of an existing scope). |
 | `rotate_secret` | `POST /api/v1/secrets/rotate` | no | `turntable secret rotate` | write | release_operator | token | Give an existing secret a new value; keep the old one usable for an overlap window. |
-| `delete_secret` | `DELETE /api/v1/secrets` | yes | `turntable secret delete` | destructive | release_operator | token | Delete a secret and every version of it. |
+| `delete_secret` | `DELETE /api/v1/secrets` | no | `turntable secret delete` | destructive | release_operator | token | Delete a secret and every version of it. |
 | `set_proxy_rule` | `POST /api/v1/proxy-rules` | no |  | write | release_operator | token | Allow the secrets proxy to inject a secret into requests to one host (create or replace). |
 | `list_proxy_rules` | `GET /api/v1/proxy-rules` | yes |  | read | release_operator | token | List a project's secrets-proxy rules. |
 | `delete_proxy_rule` | `DELETE /api/v1/proxy-rules` | yes |  | destructive | release_operator | token | Delete a secrets-proxy rule. |
