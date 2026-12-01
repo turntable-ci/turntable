@@ -456,7 +456,7 @@ export function gitRepoSource(
     keepMax: cfg.keepMax,
     keepMaxBytes: cfg.keepMaxBytes,
     // Prefetches leave the other slots to jobs that are already claimed.
-    maxPrefetch: Math.max(1, Math.floor(cfg.concurrency / 2)),
+    maxPrefetch: Math.floor(cfg.concurrency / 2),
   });
   return {
     checkout: shared,
@@ -654,10 +654,10 @@ export function sharedCheckout(
       })();
     };
   };
-  const maxPrefetch = Math.max(1, o.maxPrefetch ?? 1);
+  const maxPrefetch = Math.max(0, o.maxPrefetch ?? 1);
   const prefetch: NonNullable<RepoSource["prefetch"]> = (run, bound, opts) => {
     try {
-      if (run.sha === null || keepMax <= 0) return;
+      if (run.sha === null || keepMax <= 0 || keepMaxBytes <= 0 || maxPrefetch <= 0) return;
       trim();
       const key = keyOf(run, bound, { limits: opts.limits, keep: opts.keep });
       if (entries.has(key)) return;

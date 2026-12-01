@@ -134,6 +134,12 @@ describe("prefetch", () => {
     const off = sharedCheckout(none.inner, { keepMax: 0 });
     off.prefetch(a, bound, { keep: async () => true });
     expect(none.calls.length).toBe(0);
+    const zero = slowInner(30);
+    const noBytes = sharedCheckout(zero.inner, { keepMaxBytes: 0 });
+    noBytes.prefetch(a, bound, { keep: async () => true });
+    const noSlot = sharedCheckout(zero.inner, { maxPrefetch: 0 });
+    noSlot.prefetch(a, bound, { keep: async () => true });
+    expect(zero.calls.length).toBe(0);
   });
 
   test("a failed prefetch is not kept and a job fetches afresh", async () => {
