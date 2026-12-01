@@ -14,6 +14,7 @@ import {
   updateAttempt,
 } from "./index";
 import { getEnvPolicy, plannedEnvironment } from "./approvals";
+import { getGate, isGateApproved } from "./gates";
 import { supersedeOlderRuns } from "./poll";
 import { effectiveStates } from "./readiness";
 import { type Scope, scoped } from "./scope";
@@ -123,6 +124,26 @@ export function approveRun(
             ),
           );
         continue;
+      }
+      // A named approval gate (#816) is a second, separate approval: approving the hold never
+      // stands in for it. The job keeps waiting, now for the gate, until its sha is approved.
+      if (environment !== undefined) {
+        // The caller's scope may be org-wide; a gate belongs to the run's project.
+        const gateScope: Scope = { orgId: scope.orgId, projectId: run.projectId };
+        const gate = await getGate(tx, gateScope, environment);
+        if (gate && !(await isGateApproved(tx, gateScope, gate.name, run.sha))) {
+          await tx.orm
+            .update(s.jobs)
+            .set({ approvalKind: "gate" })
+            .where(
+              scoped(
+                scope,
+                { orgId: s.jobs.orgId, projectId: s.jobs.projectId },
+                eq(s.jobs.id, job.id),
+              ),
+            );
+          continue;
+        }
       }
       await transitionJob(tx, scope, job.id, "queued");
       const waiting = (await listAttempts(tx, scope, job.id)).findLast(

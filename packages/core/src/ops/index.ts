@@ -84,6 +84,13 @@ import {
   getProjectPrPolicy,
   setProjectPrPolicy,
 } from "./definitions/pr-policy";
+import {
+  approvalGates,
+  approveGate,
+  deleteApprovalGate,
+  revokeGate,
+  setApprovalGate,
+} from "./definitions/approval-gates";
 import { registerSandboxImage } from "./definitions/sandbox-images";
 import { createApiToken } from "./definitions/create-api-token";
 import { listApiTokensOp } from "./definitions/list-api-tokens";
@@ -372,6 +379,11 @@ export const registry = createRegistry([
   getProjectPrPolicy,
   changeProjectPrPolicy,
   setProjectPrPolicy,
+  approvalGates,
+  setApprovalGate,
+  deleteApprovalGate,
+  approveGate,
+  revokeGate,
   createProjectOp,
   createWebhookOp,
   webhookEndpointsOp,

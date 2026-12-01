@@ -1,5 +1,31 @@
 [
   {
+    "name": "approval_gates",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sha": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{40,64}$",
+          "description": "The full commit sha (40 or 64 hex characters). An abbreviation is refused."
+        },
+        "org": {
+          "description": "Org slug. Defaults to the caller's org; a token can only name its own.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "project": {
+          "description": "Project slug. Required unless the token is scoped to one project.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "approval_status",
     "inputSchema": {
       "type": "object",

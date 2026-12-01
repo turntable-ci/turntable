@@ -27,6 +27,7 @@ export * from "./log-migrate";
 export * from "./settings";
 export * from "./project-settings";
 export * from "./approvals";
+export * from "./gates";
 export * from "./proxy-rules";
 export * from "./github";
 export * from "./incident";

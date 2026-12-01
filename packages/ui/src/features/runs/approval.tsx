@@ -22,10 +22,23 @@ export function ApprovalNotice({ run, jobs }: { run: Run; jobs: Job[] }) {
   const waiting = jobs.filter((j) => j.state === "awaiting_approval");
   const author = waiting.filter((j) => j.approval === "untrusted_author");
   const env = waiting.filter((j) => j.approval === "environment");
-  if (author.length === 0 && env.length === 0) return null;
+  const gate = waiting.filter((j) => j.approval === "gate");
+  if (author.length === 0 && env.length === 0 && gate.length === 0) return null;
   return (
     <div className="mt-5 flex flex-col gap-3">
       {author.length > 0 ? <UntrustedGate run={run} /> : null}
+      {gate.length > 0 ? (
+        <div
+          role="note"
+          className="flex items-center gap-3 rounded-lg border border-st-approval/40 bg-st-approval-bg p-3.5 text-sm"
+        >
+          <KeyRound className="size-4 shrink-0 text-st-approval" aria-hidden="true" />
+          <p className="text-foreground">
+            Approval required: an approval gate must be approved for this commit.
+            <span className="ml-1 text-dim">Waiting: {gate.map((j) => j.name).join(", ")}.</span>
+          </p>
+        </div>
+      ) : null}
       {env.length > 0 ? (
         <div
           role="note"
