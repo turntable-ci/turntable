@@ -386,8 +386,32 @@ export async function recentCreateDurations(
 }
 
 /**
- * Sandbox use of the runs one token started (#739), over the 24 hours before `now`: the attempts
- * of runs whose `actor` is `token:<id>` (what `run_dispatch` stores). `resetAt(capMinutes)` is
+ * The token and every token it minted, directly or not, revoked ones included (#739). A token's
+ * budget covers its whole subtree: a child inherits the cap but counts on its own actor, so
+ * minting, using and revoking children must not shed the usage.
+ */
+export async function tokenSubtreeIds(db: Db, orgId: string, tokenId: string): Promise<string[]> {
+  const rows = await db.run((h) =>
+    h.orm
+      .select({ id: s.apiTokens.id, createdBy: s.apiTokens.createdBy })
+      .from(s.apiTokens)
+      .where(eq(s.apiTokens.orgId, orgId)),
+  );
+  const kids = new Map<string, string[]>();
+  for (const r of rows) {
+    if (!r.createdBy.startsWith("token:")) continue;
+    const parent = r.createdBy.slice("token:".length);
+    kids.set(parent, [...(kids.get(parent) ?? []), r.id]);
+  }
+  const out = [tokenId];
+  for (let i = 0; i < out.length; i++) out.push(...(kids.get(out[i]!) ?? []));
+  return [...new Set(out)];
+}
+
+/**
+ * Sandbox use of the runs one token and its descendants started (#739), over the 24 hours before
+ * `now`: the attempts of runs whose `actor` is `token:<id>` (what `run_dispatch` stores), for the
+ * token and every token below it. `resetAt(capMinutes)` is
  * the first moment the rolling-day usage is under the cap again if nothing new starts: usage
  * falls as old sandbox time leaves the window, at one second per second for each sandbox that
  * entered it then (swept piecewise between span starts and ends).
@@ -399,24 +423,38 @@ export async function tokenSandboxUsage(
   now: number,
 ): Promise<{ minutes: number; resetAt: (capMinutes: number) => number }> {
   const w = { from: now - DAY_MS, to: now, now };
-  const jobIds = await db.run(async (h) => {
-    const rows = await h.orm
-      .select({ id: s.jobs.id })
-      .from(s.jobs)
+  const actors = (await tokenSubtreeIds(db, scope.orgId, tokenId)).map((id) => `token:${id}`);
+  const rows = await db.run((h) =>
+    h.orm
+      .select({
+        created: s.jobAttempts.sandboxCreatedAt,
+        destroyed: s.jobAttempts.sandboxDestroyedAt,
+        finished: s.jobAttempts.finishedAt,
+        state: s.jobAttempts.state,
+        ttl: s.jobAttempts.sandboxTtlSeconds,
+        orgId: s.jobAttempts.orgId,
+        projectId: s.jobAttempts.projectId,
+        jobId: s.jobAttempts.jobId,
+        errorClass: s.jobAttempts.errorClass,
+      })
+      .from(s.jobAttempts)
+      .innerJoin(s.jobs, eq(s.jobs.id, s.jobAttempts.jobId))
       .innerJoin(s.runs, eq(s.runs.id, s.jobs.runId))
-      .where(
-        and(
-          eq(s.runs.orgId, scope.orgId),
-          eq(s.runs.actor, `token:${tokenId}`),
-          gte(s.runs.createdAt, w.from - MAX_SPAN_MS),
-        ),
-      );
-    return new Set(rows.map((r) => r.id));
+      .where(and(spanWhere({ orgId: scope.orgId }, w), inArray(s.runs.actor, actors))),
+  );
+  const spans: Span[] = rows.map((r) => {
+    const begin = r.created as number;
+    const { end, live } = sandboxEnd(r, now);
+    return {
+      orgId: r.orgId,
+      projectId: r.projectId,
+      jobId: r.jobId,
+      preempted: r.errorClass === PREEMPTED,
+      start: begin,
+      end: Math.max(begin, end),
+      confirmed: !live,
+    };
   });
-  const spans =
-    jobIds.size === 0
-      ? []
-      : (await sandboxSpans(db, { orgId: scope.orgId }, w)).filter((sp) => jobIds.has(sp.jobId));
   return {
     minutes: spanMs(spans, w.from, w.to) / 60_000,
     resetAt(capMinutes) {

@@ -156,6 +156,69 @@ describe("org-wide and child tokens", () => {
   });
 });
 
+describe("child churn", () => {
+  const as = (secret: string, op: string, input: Record<string, unknown>) =>
+    dispatch(env(), { kind: "bearer", token: secret }, op, input);
+
+  test("minting, using and revoking children cannot exceed the parent's runs per hour", async () => {
+    const parent = await mint({ maxRunsPerHour: 1 });
+    expect((await go(parent.secret)).ok).toBe(true);
+    // The parent is at its cap; every child it mints inherits 1 run per hour on its own row.
+    for (let i = 0; i < 5; i++) {
+      const c = await as(parent.secret, "create_api_token", {
+        name: `c${i}`,
+        role: "release_operator",
+      });
+      if (!c.ok) throw new Error(c.error.message);
+      const out = c.output as { id: string; token: string };
+      const r = await go(out.token);
+      expect(r.ok).toBe(false);
+      await as(parent.secret, "revoke_api_token", { token_id: out.id, reason: "churn" });
+    }
+    expect(calls).toBe(1);
+  });
+
+  test("a refused child charge leaves the parent's count alone, and a failed dispatch refunds both", async () => {
+    const parent = await mint({ maxRunsPerHour: 2 });
+    const c = await as(parent.secret, "create_api_token", {
+      name: "c",
+      role: "release_operator",
+      max_runs_per_hour: 1,
+    });
+    if (!c.ok) throw new Error(c.error.message);
+    const child = (c.output as { token: string }).token;
+    fail = true;
+    expect((await go(child)).ok).toBe(false);
+    fail = false;
+    expect((await go(child)).ok).toBe(true);
+    // The child is at its cap: refused, and the parent keeps its second run.
+    expect((await go(child)).ok).toBe(false);
+    expect((await go(parent.secret)).ok).toBe(true);
+    expect((await go(parent.secret)).ok).toBe(false);
+  });
+
+  test("minutes used by a revoked child still count against the parent", async () => {
+    const parent = await mint({ maxSandboxMinutesPerDay: 10 });
+    const c = await as(parent.secret, "create_api_token", { name: "c", role: "release_operator" });
+    if (!c.ok) throw new Error(c.error.message);
+    const out = c.output as { id: string; token: string };
+    const first = await go(out.token);
+    if (!first.ok) throw new Error("child start refused");
+    const runId = (first.output as { run_id: string }).run_id;
+    const job = (await createJob(db, scope, { runId, jobKey: "b", name: "b" }))!;
+    const att = (await createAttempt(db, scope, { jobId: job.id, provider: "test" }))!;
+    const start = now - 30 * 60_000;
+    await updateAttempt(db, scope, att.id, {
+      sandboxCreatedAt: start,
+      sandboxDestroyedAt: start + 12 * 60_000,
+    });
+    await as(parent.secret, "revoke_api_token", { token_id: out.id, reason: "churn" });
+    const r = await go(parent.secret);
+    if (r.ok) throw new Error("expected a refusal");
+    expect(r.error.code).toBe("rate_limited");
+  });
+});
+
 describe("refund window", () => {
   test("a refund after the window rolled over does not give the new window a run back", async () => {
     const t = await mint({ maxRunsPerHour: 1 });
