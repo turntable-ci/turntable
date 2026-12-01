@@ -5,9 +5,18 @@ const WINDOW_MS = 60 * 60_000;
 
 type Sample = { at: number; timedOut: boolean };
 
-/** True when a create failure's reason reads as a timeout (the provider's request or its start wait). */
+/**
+ * True when a create failure's reason is a timeout of the create itself (#829): the POST /sandbox
+ * request timing out, or the sandbox not starting in time. A capacity check (GET /sandbox, usage)
+ * that timed out is not one, and nor is a 4xx body that merely mentions a timeout.
+ */
 export function isCreateTimeout(reason: string | undefined): boolean {
-  return /timeout|timed out|did not start within/i.test(reason ?? "");
+  const r = reason ?? "";
+  return (
+    /^Daytona request timed out \(POST \/sandbox\)/i.test(r) ||
+    /^Daytona request failed: POST \/sandbox \((TimeoutError|AbortError)\)/.test(r) ||
+    /^Daytona sandbox did not start within /.test(r)
+  );
 }
 
 /** True for Daytona's "failed to resolve container IP ... Is the Sandbox started?" (#814). */
@@ -48,3 +57,27 @@ export class CreateStats {
 }
 
 export const processCreateStats = new CreateStats();
+
+/** A create is slow when it took this many times the median of recent creates (#829). */
+export const SLOW_CREATE_FACTOR = 3;
+const SLOW_CREATE_MIN_SAMPLES = 5;
+const SLOW_CREATE_MIN_MS = 30_000;
+
+/**
+ * Whether `createMs` is a slow create against `recentMs` (the durations of recent creates, own
+ * included or not). Needs a few samples and a floor, so a fast provider's jitter is never flagged.
+ */
+export function slowCreate(
+  createMs: number,
+  recentMs: readonly number[],
+): { medianMs: number; factor: number } | null {
+  if (recentMs.length < SLOW_CREATE_MIN_SAMPLES) return null;
+  const sorted = recentMs.toSorted((a, b) => a - b);
+  const mid = sorted.length >> 1;
+  const medianMs = sorted.length % 2 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
+  if (medianMs <= 0 || createMs < SLOW_CREATE_MIN_MS) return null;
+  const factor = createMs / medianMs;
+  return factor >= SLOW_CREATE_FACTOR
+    ? { medianMs: Math.round(medianMs), factor: Math.round(factor * 10) / 10 }
+    : null;
+}

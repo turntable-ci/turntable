@@ -1599,6 +1599,38 @@ export function createTimeoutWaitSpent(
 }
 
 /**
+ * Whether an attempt ran nothing in its sandbox (#829): no exec recorded and no started step.
+ * `requeuePreSandbox` re-checks this inside its transaction; this read lets a caller decide before
+ * it waits.
+ */
+export async function attemptRanNothing(db: Db, scope: Scope, attemptId: string): Promise<boolean> {
+  const [cur] = await db.orm
+    .select({ execId: s.jobAttempts.execId })
+    .from(s.jobAttempts)
+    .where(
+      scoped(
+        scope,
+        { orgId: s.jobAttempts.orgId, projectId: s.jobAttempts.projectId },
+        eq(s.jobAttempts.id, attemptId),
+      ),
+    )
+    .limit(1);
+  if (!cur || cur.execId !== null) return false;
+  const [started] = await db.orm
+    .select({ stepKey: s.attemptSteps.stepKey })
+    .from(s.attemptSteps)
+    .where(
+      scoped(
+        scope,
+        { orgId: s.attemptSteps.orgId, projectId: s.attemptSteps.projectId },
+        and(eq(s.attemptSteps.attemptId, attemptId), isNotNull(s.attemptSteps.startedAt)),
+      ),
+    )
+    .limit(1);
+  return !started;
+}
+
+/**
  * Requeues an attempt that failed BEFORE its sandbox existed because the network is degraded
  * (#698). The failed attempt ends `infra_error` with no infra kind, so it does NOT spend the job's
  * one automatic retry (`earlierInfraReason` counts only attempts with a kind), and the job goes
@@ -1622,6 +1654,11 @@ export async function requeuePreSandbox(
     /** Default `network`. `create_timeout` is bounded by `maxWaitMs` from the chain's first attempt. */
     cause?: RequeueCause;
     maxWaitMs?: number;
+    /**
+     * A sandbox was recorded but lost before act started (#829). Still needs no exec and no
+     * started step, so nothing ran: only the sandbox itself is allowed.
+     */
+    allowSandbox?: boolean;
   },
 ): Promise<boolean> {
   const cause = input.cause ?? "network";
@@ -1646,7 +1683,7 @@ export async function requeuePreSandbox(
     if (input.requireExpired && (cur.leaseExpiresAt === null || cur.leaseExpiresAt >= input.now)) {
       return false;
     }
-    if (cur.sandboxId !== null || cur.execId !== null) return false;
+    if ((cur.sandboxId !== null && !input.allowSandbox) || cur.execId !== null) return false;
     const [started] = await tx.orm
       .select({ stepKey: s.attemptSteps.stepKey })
       .from(s.attemptSteps)

@@ -19,6 +19,7 @@ import {
   CREATE_TIMEOUT_REQUEUE,
   NETWORK_REQUEUE,
   sinceLastRerun,
+  attemptRanNothing,
   requeuePreSandbox,
   CONTROLLER_LOST,
   finishAttempt,
@@ -663,7 +664,13 @@ export class Scheduler {
     claim: Claim,
     reason: string,
     signal: AbortSignal,
+    allowSandbox = false,
   ): Promise<"requeued" | "exhausted" | "no"> {
+    // A sandbox lost after something ran is not ours to requeue: leave it to the normal infra
+    // retry, before any wait or "exhausted" wording.
+    if (allowSandbox && !(await attemptRanNothing(this.#o.db, claim.scope, claim.attempt.id))) {
+      return "no";
+    }
     const all = await listAttempts(this.#o.db, claim.scope, claim.job.id);
     const earlier = sinceLastRerun(all).filter((a) =>
       a.errorClass?.startsWith(CREATE_TIMEOUT_REQUEUE),
@@ -692,6 +699,7 @@ export class Scheduler {
       now: this.#o.now(),
       cause: "create_timeout",
       maxWaitMs: this.#o.createTimeoutMaxWaitMs,
+      ...(allowSandbox ? { allowSandbox: true } : {}),
     });
     return ok ? "requeued" : earlier > 0 ? "exhausted" : "no";
   }
@@ -886,8 +894,11 @@ export class Scheduler {
       // `infra_error` with a reason that says so.
       if (
         outcome.state === "infra_error" &&
-        outcome.infraKind === "sandbox_create_failed" &&
-        (isCreateTimeout(outcome.reason) || isSandboxLostMessage(outcome.reason)) &&
+        // A sandbox lost mid-run, before act started (#829), is requeued the same way, whatever
+        // kind the runner gave it (an InfraError from the upload has none): the requeue itself
+        // refuses an attempt that has an exec or a started step.
+        ((outcome.infraKind === "sandbox_create_failed" && isCreateTimeout(outcome.reason)) ||
+          isSandboxLostMessage(outcome.reason)) &&
         !controller.signal.aborted &&
         !this.#cutting.has(attempt.id)
       ) {
@@ -895,6 +906,7 @@ export class Scheduler {
           claim,
           outcome.reason,
           controller.signal,
+          outcome.infraKind !== "sandbox_create_failed",
         ).catch((err) => {
           this.#o.log(`could not requeue ${attempt.id} for a create timeout: ${String(err)}`);
           return "no" as const;
@@ -908,7 +920,9 @@ export class Scheduler {
           outcome = {
             ...outcome,
             infraKind: "other",
-            reason: `the sandbox could not be created after repeated timeouts (waited out ${fmtWait(this.#o.createTimeoutMaxWaitMs)}): ${outcome.reason}`,
+            reason: isCreateTimeout(outcome.reason)
+              ? `the sandbox could not be created after repeated timeouts (waited out ${fmtWait(this.#o.createTimeoutMaxWaitMs)}): ${outcome.reason}`
+              : `the sandbox could not be created or kept after repeated failures, the last one not a timeout (waited out ${fmtWait(this.#o.createTimeoutMaxWaitMs)}): ${outcome.reason}`,
           };
         }
       }
