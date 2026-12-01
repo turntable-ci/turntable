@@ -27,7 +27,7 @@ import {
   schema,
 } from "../src/db";
 import { registrationKey } from "../src/auth/mcp-oauth";
-import { rotateOauthRefresh, UNUSED_CLIENT_MS } from "../src/db/repos/oauth";
+import { MAX_OAUTH_CLIENTS, rotateOauthRefresh, UNUSED_CLIENT_MS } from "../src/db/repos/oauth";
 import { testDb } from "../src/db/dialect";
 import { openPostgres } from "../src/db/pg";
 import { createMcpHttp } from "../src/mcp/http";
@@ -842,6 +842,36 @@ describe.each(dialects)("MCP OAuth (%s)", (_name, open) => {
     ).map((r) => r.id);
     expect(left).not.toContain(idle);
     expect(left).toContain("ttc_granted0");
+  });
+
+  test("a full registry evicts the oldest idle client instead of locking out other callers", async () => {
+    const h = await harness();
+    const p = await h.person("admin");
+    const used = await h.getCode(p);
+    expect((await h.exchange(used)).status).toBe(200);
+    // One address has filled the rest of the registry with fresh idle clients.
+    const fill = MAX_OAUTH_CLIENTS - 1;
+    await h.db.run(async (d) => {
+      for (let i = 0; i < fill; i += 50) {
+        const rows = Array.from({ length: Math.min(50, fill - i) }, (_, j) => ({
+          id: `ttc_flood${String(i + j).padStart(5, "0")}`,
+          name: "flood",
+          redirectUris: "[]",
+          createdAt: T0 + i + j,
+        }));
+        await d.orm.insert(schema.oauthClients).values(rows);
+      }
+    });
+    const res = await h.register(undefined, {}, "198.51.100.9");
+    expect(res.res.status).toBe(201);
+    const left = (
+      await h.db.run((d) => d.orm.select({ id: schema.oauthClients.id }).from(schema.oauthClients))
+    ).map((r) => r.id);
+    expect(left.length).toBe(MAX_OAUTH_CLIENTS);
+    expect(left).toContain(used.clientId);
+    expect(left).toContain(res.body.client_id as string);
+    expect(left).not.toContain("ttc_flood00000");
+    expect(left).toContain(`ttc_flood${String(fill - 1).padStart(5, "0")}`);
   });
 
   test("an IPv6 host counts by its /64, not by address", async () => {

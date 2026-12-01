@@ -1,7 +1,7 @@
 // MCP OAuth (#795): registered clients, authorization codes and grants. Like the other repo
 // modules this is part of the only code that names tenant tables. Secrets (codes, refresh
 // tokens, access tokens) arrive here as hashes: nothing in this file can read one back.
-import { and, count, eq, gt, inArray, isNotNull, isNull, lt, notExists } from "drizzle-orm";
+import { and, asc, count, eq, gt, inArray, isNotNull, isNull, lt, notExists } from "drizzle-orm";
 import type { Db } from "..";
 import * as s from "../schema";
 import type { AgentRole } from "../schema";
@@ -57,7 +57,29 @@ export function registerOauthClient(
       await h.orm.delete(s.oauthClients).where(eq(s.oauthClients.id, c.id));
     }
     const [n] = await h.orm.select({ n: count() }).from(s.oauthClients);
-    if ((n?.n ?? 0) >= MAX_OAUTH_CLIENTS) return undefined;
+    if ((n?.n ?? 0) >= MAX_OAUTH_CLIENTS) {
+      // Full: make room by dropping the oldest clients that never completed an exchange, so one
+      // address that fills the registry cannot keep everyone else out. Clients with a grant stay.
+      const room = (n?.n ?? 0) - MAX_OAUTH_CLIENTS + 1;
+      const idle = await h.orm
+        .select({ id: s.oauthClients.id })
+        .from(s.oauthClients)
+        .where(
+          notExists(
+            h.orm
+              .select({ one: s.oauthGrants.id })
+              .from(s.oauthGrants)
+              .where(eq(s.oauthGrants.clientId, s.oauthClients.id)),
+          ),
+        )
+        .orderBy(asc(s.oauthClients.createdAt), asc(s.oauthClients.id))
+        .limit(room);
+      if (idle.length < room) return undefined;
+      for (const c of idle) {
+        await h.orm.delete(s.oauthCodes).where(eq(s.oauthCodes.clientId, c.id));
+        await h.orm.delete(s.oauthClients).where(eq(s.oauthClients.id, c.id));
+      }
+    }
     const row = {
       id: `ttc_${ulid().toLowerCase()}`,
       name: input.name,
