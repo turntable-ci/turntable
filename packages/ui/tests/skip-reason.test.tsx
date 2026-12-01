@@ -58,3 +58,14 @@ describe("skip reason on the run page (#669)", () => {
     expect(skipReasonLabel({ state: "success", skipReason: null })).toBeNull();
   });
 });
+
+describe("new skip reasons (#669)", () => {
+  test("if_error and unknown have their own labels", () => {
+    expect(skipReasonLabel({ state: "skipped", skipReason: "if_error" })).toBe(
+      "its if: could not be evaluated",
+    );
+    expect(skipReasonLabel({ state: "skipped", skipReason: "unknown" })).toBe(
+      "reason not recorded",
+    );
+  });
+});

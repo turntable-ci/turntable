@@ -86,7 +86,7 @@ const jobSchema = z.object({
     .enum(SKIP_REASONS)
     .nullable()
     .describe(
-      "Why the job did not run, null when it ran. `if_false` and `path_filter` are the job's own skip and count as satisfied; `needs_failed` (a need failed or hit an infra_error), `needs_skipped`, `needs_cancelled`, `cancelled` and `superseded` mean it never ran and is not green.",
+      "Why the job did not run, null when it ran. `if_false` and `path_filter` are the job's own skip and count as satisfied; `needs_failed` (a need failed, hit an infra_error or does not exist), `needs_skipped` (a need skipped), `needs_cancelled`, `cancelled`, `superseded`, `if_error` (the `if:` could not be evaluated) and `unknown` mean it never ran and is not green.",
     ),
   approval_kind: z
     .enum(APPROVAL_KINDS)

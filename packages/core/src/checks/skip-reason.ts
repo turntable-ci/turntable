@@ -3,16 +3,19 @@ import { REPLACED_BY_PENDING_RUN, SUPERSEDED_BY_RUN } from "../db/repos";
 /**
  * Why a job did not run (#669), normalised so a client never parses attempt error classes.
  * `if_false` and `path_filter` are the job's own choice and count as satisfied, as on GitHub; the
- * `needs_*` reasons mean a job it needs did not pass and must read as not green.
+ * `needs_*` reasons mean a job it needs did not pass and must read as not green. `if_error` (the expression could not be evaluated) and `unknown` (no
+ * recorded cause) are not a deliberate skip and are not satisfied.
  */
 export const SKIP_REASONS = [
   "if_false",
+  "if_error",
   "path_filter",
   "needs_failed",
   "needs_skipped",
   "needs_cancelled",
   "cancelled",
   "superseded",
+  "unknown",
 ] as const;
 export type SkipReason = (typeof SKIP_REASONS)[number];
 
@@ -34,9 +37,13 @@ export function skipReasonOf(state: string, errorClass: string | null): SkipReas
   if (ec.startsWith("dependency:")) {
     const need = ec.slice("dependency:".length);
     if (need === "cancelled") return "needs_cancelled";
-    if (need === "skipped" || need === "missing") return "needs_skipped";
+    if (need === "skipped") return "needs_skipped";
     return "needs_failed";
   }
   if (ec.startsWith("skipped: no shard paths changed")) return "path_filter";
-  return "if_false";
+  // The default success() is false with no failed culprit only when a need skipped itself.
+  if (ec === "skipped: if: success() is false") return "needs_skipped";
+  if (ec.startsWith("skipped: cannot evaluate if:")) return "if_error";
+  if (ec.startsWith("skipped: if:")) return "if_false";
+  return "unknown";
 }

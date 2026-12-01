@@ -80,12 +80,14 @@ export type Run = {
 
 export type SkipReason =
   | "if_false"
+  | "if_error"
   | "path_filter"
   | "needs_failed"
   | "needs_skipped"
   | "needs_cancelled"
   | "cancelled"
-  | "superseded";
+  | "superseded"
+  | "unknown";
 
 export type JobShard = { job: string; index: number; total: number; steps: string[] };
 
