@@ -1,8 +1,8 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "cce9cb68-be9e-4f04-8ed2-1a6caa1bef3f",
-  "prevId": "833634a5-96c8-4f1b-8f54-a2b6e1be0c18",
+  "id": "b5d771bd-9ae8-44b1-be14-a1d920be8a07",
+  "prevId": "d1ae933d-34b5-4a2f-9e0d-1e826a77e57f",
   "tables": {
     "action_pins": {
       "name": "action_pins",

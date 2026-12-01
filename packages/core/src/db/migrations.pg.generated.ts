@@ -446,14 +446,13 @@ export const migrations: Migration[] = [
   },
   {
     "tag": "0038_mcp_oauth",
-    "when": 1796092102814,
+    "when": 1796092144202,
     "statements": [
       "CREATE TABLE \"oauth_clients\" (\n\t\"id\" text PRIMARY KEY NOT NULL,\n\t\"name\" text NOT NULL,\n\t\"redirect_uris\" text NOT NULL,\n\t\"created_at\" bigint DEFAULT ((extract(epoch from now()) * 1000)::bigint) NOT NULL\n);",
       "CREATE TABLE \"oauth_codes\" (\n\t\"id\" text PRIMARY KEY NOT NULL,\n\t\"org_id\" text NOT NULL,\n\t\"project_id\" text,\n\t\"client_id\" text NOT NULL,\n\t\"user_id\" text NOT NULL,\n\t\"role\" text NOT NULL,\n\t\"redirect_uri\" text NOT NULL,\n\t\"code_challenge\" text NOT NULL,\n\t\"created_at\" bigint DEFAULT ((extract(epoch from now()) * 1000)::bigint) NOT NULL,\n\t\"expires_at\" bigint NOT NULL,\n\t\"used_at\" bigint,\n\tCONSTRAINT \"oauth_codes_role_check\" CHECK (role IN ('reader', 'operator', 'release_operator'))\n);",
       "CREATE TABLE \"oauth_grant_tokens\" (\n\t\"token_id\" text PRIMARY KEY NOT NULL,\n\t\"grant_id\" text NOT NULL,\n\t\"org_id\" text NOT NULL\n);",
       "CREATE TABLE \"oauth_grants\" (\n\t\"id\" text PRIMARY KEY NOT NULL,\n\t\"org_id\" text NOT NULL,\n\t\"client_id\" text NOT NULL,\n\t\"user_id\" text NOT NULL,\n\t\"role\" text NOT NULL,\n\t\"code_id\" text NOT NULL,\n\t\"token_id\" text NOT NULL,\n\t\"refresh_hash\" text NOT NULL,\n\t\"created_at\" bigint DEFAULT ((extract(epoch from now()) * 1000)::bigint) NOT NULL,\n\t\"expires_at\" bigint NOT NULL,\n\t\"revoked_at\" bigint,\n\tCONSTRAINT \"oauth_grants_refresh_unique\" UNIQUE(\"refresh_hash\"),\n\tCONSTRAINT \"oauth_grants_code_unique\" UNIQUE(\"code_id\"),\n\tCONSTRAINT \"oauth_grants_role_check\" CHECK (role IN ('reader', 'operator', 'release_operator'))\n);",
       "CREATE TABLE \"oauth_spent_refresh\" (\n\t\"hash\" text PRIMARY KEY NOT NULL,\n\t\"grant_id\" text NOT NULL,\n\t\"org_id\" text NOT NULL\n);",
-      "ALTER TABLE \"attempt_steps\" ADD COLUMN \"retries\" integer DEFAULT 0 NOT NULL;",
       "ALTER TABLE \"oauth_codes\" ADD CONSTRAINT \"oauth_codes_org_id_orgs_id_fk\" FOREIGN KEY (\"org_id\") REFERENCES \"orgs\"(\"id\") ON DELETE no action ON UPDATE no action;",
       "ALTER TABLE \"oauth_codes\" ADD CONSTRAINT \"oauth_codes_client_id_oauth_clients_id_fk\" FOREIGN KEY (\"client_id\") REFERENCES \"oauth_clients\"(\"id\") ON DELETE no action ON UPDATE no action;",
       "ALTER TABLE \"oauth_codes\" ADD CONSTRAINT \"oauth_codes_user_id_users_id_fk\" FOREIGN KEY (\"user_id\") REFERENCES \"users\"(\"id\") ON DELETE no action ON UPDATE no action;",

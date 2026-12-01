@@ -62,5 +62,4 @@ CREATE TABLE `oauth_spent_refresh` (
 	FOREIGN KEY (`org_id`) REFERENCES `orgs`(`id`) ON UPDATE no action ON DELETE no action
 );
 --> statement-breakpoint
-CREATE INDEX `oauth_spent_refresh_grant_idx` ON `oauth_spent_refresh` (`grant_id`);--> statement-breakpoint
-ALTER TABLE `attempt_steps` ADD `retries` integer DEFAULT 0 NOT NULL;
+CREATE INDEX `oauth_spent_refresh_grant_idx` ON `oauth_spent_refresh` (`grant_id`);
