@@ -260,6 +260,10 @@
     {
       "tag": "0065_job_usage",
       "sha256": "27a2a5543876bc8ebff716a8cc472c0a23c21809c5bd4e00f0071cc170d96cf5"
+    },
+    {
+      "tag": "0066_attempt_steps_retries",
+      "sha256": "3bc58f85f823da3d885112eab6a443096885e3d9c025937d6b28075855ec294c"
     }
   ],
   "pg": [
@@ -406,6 +410,10 @@
     {
       "tag": "0036_job_usage",
       "sha256": "82bb4f617a432f0c4e4d414711fb6be7d3964fe11781157f0b5ca460893f9938"
+    },
+    {
+      "tag": "0037_attempt_steps_retries",
+      "sha256": "f34dc265f824120424230b288c4a8cddb1515913ca3006131f655b292c09a167"
     }
   ]
 }

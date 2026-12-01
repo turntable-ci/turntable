@@ -691,5 +691,12 @@ export const migrations: Migration[] = [
       "ALTER TABLE `job_attempts` ADD `sandbox_disk_gb` integer;",
       "ALTER TABLE `job_attempts` ADD `sandbox_ready_at` integer;"
     ]
+  },
+  {
+    "tag": "0066_attempt_steps_retries",
+    "when": 1796084893474,
+    "statements": [
+      "ALTER TABLE `attempt_steps` ADD `retries` integer DEFAULT 0 NOT NULL;"
+    ]
   }
 ];

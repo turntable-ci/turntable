@@ -436,5 +436,12 @@ export const migrations: Migration[] = [
       "CREATE INDEX \"job_usage_org_day_idx\" ON \"job_usage\" USING btree (\"org_id\",\"day\",\"provider\");",
       "CREATE INDEX \"job_usage_provider_day_idx\" ON \"job_usage\" USING btree (\"provider\",\"day\");"
     ]
+  },
+  {
+    "tag": "0037_attempt_steps_retries",
+    "when": 1796084894166,
+    "statements": [
+      "ALTER TABLE \"attempt_steps\" ADD COLUMN \"retries\" integer DEFAULT 0 NOT NULL;"
+    ]
   }
 ];
