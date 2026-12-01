@@ -75,7 +75,6 @@ export const pkceChallenge = (verifier: string): string =>
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "[::1]", "localhost"]);
 
-/** A redirect URI a client may register: https, or http on a loopback host. Never a fragment. */
 /**
  * The key the per-caller registration cap counts. An IPv6 host usually owns a whole /64, so it is
  * keyed on that prefix; otherwise one host could change address on every call. IPv4 and
@@ -104,6 +103,7 @@ export function registrationKey(addr: string): string {
     .join(":")}::/64`;
 }
 
+/** A redirect URI a client may register: https, or http on a loopback host. Never a fragment. */
 export function validRedirectUri(raw: unknown): string | undefined {
   if (typeof raw !== "string" || raw.length === 0 || raw.length > 2048) return undefined;
   // biome-ignore lint/suspicious/noControlCharactersInRegex: rejecting them is the point
