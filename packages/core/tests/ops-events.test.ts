@@ -108,8 +108,9 @@ test("events: tenant and project scoping", async () => {
 test("events: long-poll returns as soon as an event lands, and times out empty", async () => {
   const cursor = (await run("events")).next_after;
 
+  // The wait is far longer than the test timeout: only the append wake-up can end it in time.
   const started = Date.now();
-  const waiting = run("events", { after: cursor, wait_ms: 5000 });
+  const waiting = run("events", { after: cursor, wait_ms: 30_000 });
   await Bun.sleep(80);
   expect(waitingCount()).toBe(1);
   await transitionJob(db, a.scope, a.jobId, "running");
@@ -123,7 +124,7 @@ test("events: long-poll returns as soon as an event lands, and times out empty",
   expect(empty).toEqual({ events: [], next_after: got.next_after });
   expect(Date.now() - t0).toBeGreaterThanOrEqual(180);
   expect(waitingCount()).toBe(0);
-});
+}, 10_000);
 
 test("events: another org's events and non-matching types do not end the wait", async () => {
   const cursor = (await run("events")).next_after;
@@ -167,7 +168,15 @@ test("events: the number of concurrent waiters is capped", async () => {
   for (let i = 0; i < 400 && waitingCount() < waiterLimits.global; i++) await Bun.sleep(25);
   expect(waitingCount()).toBe(waiterLimits.global);
   const t0 = Date.now();
-  const over = await run("events", { after: cursor, wait_ms: 15000 });
+  const overCall = run("events", { after: cursor, wait_ms: 15000 });
+  // A refused waiter settles at once; an uncapped one would park past the 3 s waiters.
+  const first = await Promise.race([
+    overCall.then(() => "over"),
+    Promise.all(waiters).then(() => "waiters"),
+  ]);
+  expect(first).toBe("over");
+  expect(waitingCount()).toBeLessThanOrEqual(waiterLimits.global);
+  const over = await overCall;
   expect(over.events).toEqual([]);
   within(Date.now() - t0, 10_000); // returned at once instead of waiting 15 s
   await Promise.all(waiters);
