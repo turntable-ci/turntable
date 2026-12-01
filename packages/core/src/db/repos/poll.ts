@@ -11,6 +11,7 @@ import {
   like,
   lt,
   max,
+  notLike,
   or,
   sql,
   type SQL,
@@ -213,6 +214,15 @@ export function createLocalRun(
   );
 }
 
+/** A patch try run's per-principal cap was reached; `oldest` is when the earliest start leaves the window. */
+export class TryLimitReached extends Error {
+  readonly oldest: number;
+  constructor(oldest: number) {
+    super("patch try limit reached");
+    this.oldest = oldest;
+  }
+}
+
 /**
  * Creates the run, its jobs and a queued attempt per job for something the poller found, once
  * per (repo, workflow, event, sha): a second call for the same key returns `undefined` and
@@ -240,6 +250,12 @@ export function createPolledRun(
      * `tag:<name>` so a tag at the same commit as the default branch head is still its own run.
      */
     seenEvent?: string | undefined;
+    /**
+     * A patch try run's per-principal cap (#737), counted inside the creating transaction so
+     * parallel starts cannot all read the same count. Over it nothing is created and the result
+     * throws TryLimitReached.
+     */
+    tryLimit?: { actor: string; since: number; max: number } | undefined;
   },
 ): Promise<{ run: Run; superseded: Superseded } | undefined> {
   const invalid = validateJobGraph(input.jobs);
@@ -266,6 +282,25 @@ export function createPolledRun(
         ),
       );
     if (Number(seen?.n ?? 0) > 0) return undefined;
+    if (input.tryLimit) {
+      const used = await tx.orm
+        .select({ createdAt: s.pollSeen.createdAt })
+        .from(s.pollSeen)
+        .innerJoin(s.runs, and(eq(s.runs.id, s.pollSeen.runId), eq(s.runs.orgId, s.pollSeen.orgId)))
+        .where(
+          and(
+            eq(s.pollSeen.orgId, scope.orgId),
+            gte(s.pollSeen.createdAt, input.tryLimit.since),
+            eq(s.runs.actor, input.tryLimit.actor),
+            like(s.runs.plan, `${TRY_PLAN_PREFIX}%`),
+          ),
+        )
+        .orderBy(s.pollSeen.createdAt)
+        .limit(input.tryLimit.max);
+      if (used.length >= input.tryLimit.max) {
+        throw new TryLimitReached(used[0]?.createdAt ?? input.tryLimit.since);
+      }
+    }
     const run = await insertPlannedRun(tx, scope, {
       ...input,
       run: { ...input.run, repo: input.repo },
@@ -340,33 +375,11 @@ export function countPolledSince(
 }
 
 /**
- * Patch try runs (#737) one actor started since `since` (epoch ms): the rate limit of the op
- * counts these, and `oldest` is when the earliest of them leaves the window.
+ * A patch try run (#737) posts nothing, so it never owns a check name and never supersedes a real
+ * run that shares its repo, sha and workflow. Every supersede query leaves try runs out.
  */
-export function countTryRunsSince(
-  db: Db,
-  scope: Scope,
-  actor: string,
-  since: number,
-): Promise<{ n: number; oldest: number | undefined }> {
-  return db.run(async (h) => {
-    // The marker's time (the op's clock, as the hourly cap uses), the run's actor and plan.
-    const rows = await h.orm
-      .select({ createdAt: s.pollSeen.createdAt })
-      .from(s.pollSeen)
-      .innerJoin(s.runs, and(eq(s.runs.id, s.pollSeen.runId), eq(s.runs.orgId, s.pollSeen.orgId)))
-      .where(
-        and(
-          scoped(scope, SEEN_COLS, gte(s.pollSeen.createdAt, since)),
-          eq(s.runs.actor, actor),
-          like(s.runs.plan, `${TRY_PLAN_PREFIX}%`),
-        ),
-      )
-      .orderBy(s.pollSeen.createdAt)
-      .limit(1000);
-    return { n: rows.length, oldest: rows[0]?.createdAt };
-  });
-}
+const notTryRun = (): SQL =>
+  or(isNull(s.runs.plan), notLike(s.runs.plan, `${TRY_PLAN_PREFIX}%`)) as SQL;
 
 /** Matches runs of the same repo as `run` (a run with no repo matches only runs with none). */
 const sameRepoAs = (run: Run) =>
@@ -858,6 +871,7 @@ export function isRunSuperseded(db: Db, run: Run): Promise<boolean> {
           run.sha === null ? isNull(s.runs.sha) : eq(s.runs.sha, run.sha),
           sql`${s.runs.id} > ${run.id}`,
           eq(s.runs.local, false),
+          notTryRun(),
         ),
       )
       .limit(1);
@@ -901,6 +915,7 @@ export async function supersedeKind(db: Db, run: Run): Promise<"none" | "same_sh
           run.sha === null ? isNull(s.runs.sha) : eq(s.runs.sha, run.sha),
           sql`${s.runs.id} > ${run.id}`,
           eq(s.runs.local, false),
+          notTryRun(),
         ),
       )
       .limit(1);
@@ -970,6 +985,7 @@ export function listNewerCheckedJobs(
           run.sha === null ? isNull(s.runs.sha) : eq(s.runs.sha, run.sha),
           sql`${s.runs.id} > ${run.id}`,
           sql`${s.jobAttempts.checkRunId} is not null`,
+          notTryRun(),
         ),
       )
       .then((rows) =>

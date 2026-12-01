@@ -58,17 +58,6 @@ export const isTryRun = (plan: string | null | undefined): boolean => tryPlanOf(
 export const isApprovalExemptTryRun = (plan: string | null | undefined): boolean =>
   tryPlanOf(plan)?.approvalExempt === true;
 
-/**
- * Whether a try run is held for approval, from the project's `untrusted_run_approval` and who
- * started it: `human` holds every run, `no_agents` holds an agent token's, `any` holds none.
- * Anything else holds (fail closed). The same rule an untrusted pull request follows.
- */
-export function tryRunHeld(approval: string, byAgent: boolean): boolean {
-  if (approval === "any") return false;
-  if (approval === "no_agents") return byAgent;
-  return true;
-}
-
 /** The job-env field for a try run's patch, or nothing for any other run. */
 export function patchOf(
   plan: string | null | undefined,
@@ -80,12 +69,22 @@ export function patchOf(
 const HEADER = /^(?:---|\+\+\+) (.+)$/;
 const GIT_HEADER = /^diff --git a\/(.+) b\/(.+)$/;
 
-/** A path a patch may name: relative, inside the tree, not `.git`, not a workflow. */
+/**
+ * A path a patch may name: relative, inside the tree, not `.git`, not a workflow. A C-quoted name
+ * (git writes one for a name with a quote, a control character or non-ASCII bytes) is refused:
+ * the checks below read plain names, and a quoted `".github/..."` must never slip past them.
+ */
 function pathProblem(raw: string): string | undefined {
   // A header may carry a tab and a timestamp after the name.
   const p = raw.split("\t")[0]?.trim() ?? "";
   if (p === "/dev/null" || p === "") return undefined;
-  const path = p.replace(/^[ab]\//, "");
+  if (p.includes('"')) return "quoted paths are not accepted in a patch";
+  // `a/./.github//workflows/x` names the same file as `a/.github/workflows/x`.
+  const path = p
+    .replace(/^[ab]\//, "")
+    .split("/")
+    .filter((seg, i, all) => seg !== "." && !(seg === "" && i > 0 && i < all.length))
+    .join("/");
   if (path.startsWith("/") || path.includes("\\") || /(^|\/)\.\.(\/|$)/.test(path)) {
     return `path ${path} leaves the repository`;
   }
@@ -123,6 +122,13 @@ export function patchProblem(patch: string): string | undefined {
     if (/^(?:old|new) mode 120000/.test(line) || line.startsWith("new file mode 120000")) {
       return "symbolic links are not accepted";
     }
+    if (line.startsWith("diff --git ") && line.includes('"')) {
+      return "quoted paths are not accepted in a patch";
+    }
+    // Retargeting an existing symlink: `index <a>..<b> 120000`.
+    if (/^index [0-9a-f]+\.\.[0-9a-f]+ 120000\b/.test(line)) {
+      return "symbolic links are not accepted";
+    }
     const g = GIT_HEADER.exec(line);
     if (g) {
       files.add(g[2] ?? "");
@@ -148,6 +154,56 @@ export function patchProblem(patch: string): string | undefined {
     !/^(?:rename from|new mode|old mode|deleted file mode|new file mode)/m.test(patch)
   ) {
     return "not a unified diff (no hunks)";
+  }
+  return undefined;
+}
+
+/** Every path a (checked) patch names, without the a/ and b/ prefixes. */
+export function patchPaths(patch: string): string[] {
+  const out = new Set<string>();
+  const add = (raw: string) => {
+    const p = raw.split("\t")[0]?.trim() ?? "";
+    if (p === "" || p === "/dev/null") return;
+    out.add(
+      p
+        .replace(/^[ab]\//, "")
+        .split("/")
+        .filter((seg) => seg !== "." && seg !== "")
+        .join("/"),
+    );
+  };
+  for (const line of patch.split("\n")) {
+    const g = GIT_HEADER.exec(line);
+    if (g) {
+      add(`a/${g[1] ?? ""}`);
+      add(`b/${g[2] ?? ""}`);
+      continue;
+    }
+    const h = HEADER.exec(line) ?? /^(?:rename|copy) (?:from|to) (.+)$/.exec(line);
+    if (h) add(h[1] ?? "");
+  }
+  return [...out];
+}
+
+/**
+ * Why a patch may not touch these files, or undefined: the workflow itself and the `action.yml`
+ * of every local action it uses are read at the base commit, so a patch must never change what
+ * decides what runs (act would otherwise run the patched copy of an action it did not pin).
+ */
+export function patchTouchesPlan(
+  patch: string,
+  workflowPath: string,
+  localActionFiles: Iterable<string>,
+): string | undefined {
+  const guarded = new Set<string>([workflowPath, ...localActionFiles]);
+  const dirs = new Set<string>();
+  for (const f of guarded) dirs.add(f.includes("/") ? f.slice(0, f.lastIndexOf("/")) : "");
+  for (const path of patchPaths(patch)) {
+    const dir = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+    const base = path.slice(path.lastIndexOf("/") + 1);
+    if (guarded.has(path) || (dirs.has(dir) && /^action\.ya?ml$/.test(base))) {
+      return `path ${path} is part of what the run executes; a try run uses it as at the base commit`;
+    }
   }
   return undefined;
 }

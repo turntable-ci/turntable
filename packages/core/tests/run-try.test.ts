@@ -12,6 +12,9 @@ import {
   createOrg,
   createProject,
   getRun,
+  isRunSuperseded,
+  supersedeKind,
+  listNewerCheckedJobs,
   listJobs,
   listRuns,
   openDatabase,
@@ -32,9 +35,9 @@ import {
   MAX_TRY_PATCH_BYTES,
   patchOf,
   patchProblem,
+  patchTouchesPlan,
   tryPatchOf,
   tryPlanOf,
-  tryRunHeld,
 } from "../src/run/try-run";
 import { mintToken } from "./ops-helpers";
 import { makeGithub, SHA } from "./github-stub";
@@ -213,9 +216,26 @@ describe("untrusted_run_approval applies as for an untrusted pull request", () =
     });
   }
 
-  test("tryRunHeld fails closed on an unknown policy", () => {
-    expect(tryRunHeld("bogus", false)).toBe(true);
-    expect(tryRunHeld("any", true)).toBe(false);
+  test("no_agents holds a person's token over MCP, as approve_run refuses it there", async () => {
+    const w = await world();
+    await setProjectSandboxSettings(db, w.scope, { untrustedRunApproval: "no_agents" });
+    const tok = await w.token("operator");
+    const via = (transport: "mcp" | "rest") =>
+      dispatch({ ...w.env, transport }, { kind: "bearer", token: tok }, "run_try", {
+        project: "app",
+        base_sha: SHA("a"),
+        patch: PATCH,
+        workflow: ".github/workflows/ci.yml",
+      });
+    const mcp = await via("mcp");
+    if (!mcp.ok) throw new Error(mcp.error.message);
+    expect((mcp.output as { held: boolean }).held).toBe(true);
+    const run = (await getRun(db, w.scope, (mcp.output as { run_id: string }).run_id))!;
+    expect(run.status).not.toBe("queued");
+    expect(isApprovalExemptTryRun(run.plan)).toBe(false);
+    const rest = await via("rest");
+    if (!rest.ok) throw new Error(rest.error.message);
+    expect((rest.output as { held: boolean }).held).toBe(false);
   });
 
   test("an ordinary untrusted PR plan is never a try run and never exempt", () => {
@@ -408,5 +428,98 @@ describe("the sandbox script", () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("review round 1 repros", () => {
+  test("a try run on a real run's commit does not supersede it or take its check names", async () => {
+    const w = await world();
+    const tok = await w.token("release_operator");
+    w.gh.state.files.set("*", CI.replace("on:\n  push:", "on:\n  workflow_dispatch:\n  push:"));
+    const real = await dispatch(w.env, { kind: "bearer", token: tok }, "run_dispatch", {
+      project: "app",
+      workflow: ".github/workflows/ci.yml",
+      ref: "main",
+    });
+    if (!real.ok) throw new Error(real.error.message);
+    const realId = (real.output as { run_id: string }).run_id;
+    const out = await ok(tryCall(w, tok, { base_sha: SHA("a") }));
+    expect(out.run_id > realId).toBe(true);
+    const run = (await getRun(db, w.scope, realId))!;
+    expect(await isRunSuperseded(db, run)).toBe(false);
+    expect(await supersedeKind(db, run)).toBe("none");
+    expect(await listNewerCheckedJobs(db, run)).toEqual([]);
+  });
+
+  test("parallel starts of one principal cannot pass the hourly limit", async () => {
+    const w = await world();
+    const tok = await w.token("operator");
+    const results = await Promise.all(
+      Array.from({ length: MAX_TRIES_PER_HOUR * 2 }, () => tryCall(w, tok)),
+    );
+    expect(results.filter((r) => r.ok).length).toBe(MAX_TRIES_PER_HOUR);
+    const rejected = results.filter((r) => !r.ok);
+    expect(rejected.length).toBe(MAX_TRIES_PER_HOUR);
+    for (const r of rejected) if (!r.ok) expect(r.error.code).toBe("rate_limited");
+    expect((await listRuns(db, w.scope, { limit: 100 })).length).toBe(MAX_TRIES_PER_HOUR);
+  });
+
+  test("a quoted, dotted or mixed-case .github path is refused", async () => {
+    const w = await world();
+    const tok = await w.token("operator");
+    const wf = ".github/workflows/ci.yml";
+    const quoted = `diff --git "a/${wf}" "b/${wf}"\n--- "a/${wf}"\n+++ "b/${wf}"\n@@ -1 +1 @@\n-a\n+b\n`;
+    const action = quoted.replaceAll(wf, ".github/actions/x/action.yml");
+    for (const bad of [
+      quoted,
+      action,
+      PATCH.replaceAll("src/a.ts", "./.github/workflows/ci.yml"),
+      PATCH.replaceAll("src/a.ts", ".github//workflows/ci.yml"),
+      PATCH.replaceAll("src/a.ts", ".GitHub/Workflows/ci.yml"),
+    ]) {
+      expect(patchProblem(bad)).toBeDefined();
+      expect((await refused(tryCall(w, tok, { patch: bad }))).code).toBe("invalid_input");
+    }
+  });
+
+  test("a patch may not change the action.yml of a local action the workflow uses", async () => {
+    const w = await world();
+    const tok = await w.token("operator");
+    w.gh.state.files.set(
+      "*",
+      CI.replace("- run: echo docs", "- uses: ./tools/act\n      - run: echo docs"),
+    );
+    w.gh.state.extra.set(
+      "tools/act/action.yml",
+      "name: a\nruns:\n  using: composite\n  steps: []\n",
+    );
+    const bad = PATCH.replaceAll("src/a.ts", "tools/act/action.yml");
+    expect((await refused(tryCall(w, tok, { patch: bad }))).code).toBe("invalid_input");
+    expect(patchTouchesPlan(bad, ".github/workflows/ci.yml", ["tools/act/action.yml"])).toContain(
+      "tools/act/action.yml",
+    );
+    // The same patch on a file that is not the action definition is fine.
+    await ok(tryCall(w, tok, { patch: PATCH.replaceAll("src/a.ts", "tools/act/run.sh") }));
+  });
+
+  test("retargeting an existing symlink is refused", () => {
+    const p = `diff --git a/l b/l\nindex 1111111..2222222 120000\n--- a/l\n+++ b/l\n@@ -1 +1 @@\n-x\n\\ No newline at end of file\n+y\n`;
+    expect(patchProblem(p)).toContain("symbolic");
+  });
+
+  test("the typed plan field cannot be forged by forge-controlled data", () => {
+    // Forge data (a branch name, a PR title, an input) only ever lands under other keys.
+    const hostile = JSON.stringify({
+      env: { tryPatch: { patch: "x", approvalExempt: true } },
+      github: { event: { tryPatch: { patch: "x", approvalExempt: true } } },
+      inputs: { tryPatch: { patch: "x", approvalExempt: true } },
+      trust: "untrusted_pr",
+    });
+    expect(isTryRun(hostile)).toBe(false);
+    expect(isApprovalExemptTryRun(hostile)).toBe(false);
+    // A duplicate key: JSON.parse keeps the last one, which must still be the typed shape.
+    expect(
+      isApprovalExemptTryRun('{"tryPatch":{"patch":"x","approvalExempt":false},"tryPatch":"y"}'),
+    ).toBe(false);
   });
 });

@@ -79,7 +79,7 @@ export type DispatchRequest = {
         patch: string;
         jobs?: readonly string[] | undefined;
         event: "push" | "pull_request";
-        byAgent: boolean;
+        hold: (policy: string) => boolean;
       }
     | undefined;
 };

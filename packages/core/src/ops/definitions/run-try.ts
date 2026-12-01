@@ -5,6 +5,8 @@ import { refundTokenRuns } from "../../db/repos";
 import { MAX_TRIES_PER_HOUR, MAX_TRY_PATCH_BYTES, MAX_TRY_PATCH_FILES } from "../../run/try-run";
 import { defineOp } from "../define";
 import { OpError } from "../errors";
+import { approvalRefusal } from "../approval-policy";
+import type { UntrustedRunApproval } from "../../db/schema";
 import { principalLabel } from "../principal";
 import { effectiveRunDispatchAgents } from "../setting-guard";
 import { chargeTokenBudgets } from "../token-budget";
@@ -28,8 +30,9 @@ export const runTry = defineOp({
     `job with that reason. At most ${MAX_TRIES_PER_HOUR} starts per principal per hour (refused ` +
     "with the reset time), and a token's own run budgets (#739) apply. An agent token is refused " +
     "when the project's run_dispatch_agents policy is none. The run follows the project's " +
-    "untrusted_run_approval as an untrusted pull request does: under no_agents (the default) an " +
-    "agent token's run is held for a human's approval and a person's token's is not, under human " +
+    "untrusted_run_approval as an untrusted pull request does: under no_agents (the default) a " +
+    "run started with an agent token, or over MCP, is held for a human's approval (the callers " +
+    "approve_run refuses) and a person's token over REST is not, under human " +
     "every run is held, under any none is (`held` in the result says which). Only a repo this project ingests, and " +
     "only when ingest is on. Needs operator or higher. The patch is stored with the run and " +
     "never written to the audit log. Writes and is audited.",
@@ -106,11 +109,15 @@ export const runTry = defineOp({
           patch: input.patch,
           jobs: input.jobs,
           event: input.event,
-          // Fail closed: only a person's own token, or a member, is not an agent.
-          byAgent: !(
-            ctx.principal.kind === "member" ||
-            (ctx.principal.kind === "token" && ctx.principal.tokenKind === "person")
-          ),
+          // The one rule approve_run uses: a caller refused as an approver is held. This
+          // includes a person's token over MCP under no_agents.
+          hold: (policy) =>
+            // An unknown policy holds (fail closed).
+            !["human", "no_agents", "any"].includes(policy) ||
+            approvalRefusal(policy as UntrustedRunApproval, {
+              principal: ctx.principal,
+              transport: ctx.transport,
+            }) !== undefined,
         },
       });
       return {

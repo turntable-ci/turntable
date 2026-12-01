@@ -22,15 +22,15 @@ import {
 } from "@turntable/act-runner";
 import { createHash, randomUUID } from "node:crypto";
 import {
-  countTryRunsSince,
   countWaitingRuns,
   createPolledRun,
   type PolledJob,
   type Scope,
+  TryLimitReached,
   validateJobGraph,
 } from "../db/repos";
 import { assertRepoRelative } from "../run/safe-read";
-import { MAX_TRIES_PER_HOUR, patchProblem, tryPlanOf, tryRunHeld } from "../run/try-run";
+import { MAX_TRIES_PER_HOUR, patchProblem, patchTouchesPlan, tryPlanOf } from "../run/try-run";
 import type { TrustDecision } from "../trust";
 import { checkScopeFor } from "../checks/mapping";
 import type { PollRepoConfig } from "./config";
@@ -42,6 +42,22 @@ import {
 } from "./dispatch";
 import { describeWorkflow, fetchLocalActions, type IngestDeps } from "./ingest";
 import { effectiveApproval } from "../ops/setting-guard";
+
+// Starts of one principal run one at a time in this process, so the count inside the creating
+// transaction (createPolledRun's tryLimit) is not raced by parallel calls even on a database
+// whose transactions do not serialise.
+const tryLocks = new Map<string, Promise<unknown>>();
+async function withTryLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = tryLocks.get(key) ?? Promise.resolve();
+  const run = prev.catch(() => undefined).then(fn);
+  const tail = run.catch(() => undefined);
+  tryLocks.set(key, tail);
+  try {
+    return await run;
+  } finally {
+    if (tryLocks.get(key) === tail) tryLocks.delete(key);
+  }
+}
 
 const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
@@ -55,8 +71,12 @@ export type TryRequest = Pick<DispatchRequest, "workflow" | "actor" | "role"> & 
   jobs?: readonly string[] | undefined;
   /** The event the workflow sees. Its trigger filters are not applied: the caller chose to run it. */
   event: "push" | "pull_request";
-  /** True when the caller is an agent token (a person's token, session or member is false). */
-  byAgent: boolean;
+  /**
+   * Whether `untrusted_run_approval` holds this caller's run. The op supplies it from
+   * `approvalRefusal`, the rule `approve_run` uses, so a try run follows exactly the policy an
+   * untrusted pull request does: a caller that may not approve one is held.
+   */
+  hold: (policy: string) => boolean;
 };
 
 export async function tryPatchRun(
@@ -81,19 +101,9 @@ export async function tryPatchRun(
   if (bad) throw new DispatchError("invalid_input", bad);
 
   const scopeOnly = { orgId: scope.orgId, projectId: scope.projectId };
-  // The rate limit, before any forge call.
   const hour = 3_600_000;
-  const recent = await countTryRunsSince(deps.db, scopeOnly, req.actor, now - hour);
-  if (recent.n >= MAX_TRIES_PER_HOUR) {
-    const resets = new Date((recent.oldest ?? now) + hour).toISOString();
-    throw new DispatchError(
-      "rate_limited",
-      `patch try limit reached: ${MAX_TRIES_PER_HOUR} per hour; resets at ${resets}`,
-    );
-  }
-
   const policy = await effectiveApproval(undefined, deps.db, scope.orgId, scope.projectId);
-  const hold = tryRunHeld(policy, req.byAgent);
+  const hold = req.hold(policy);
   if (hold && (await countWaitingRuns(deps.db, scopeOnly, repo)) >= cfg.maxWaitingRuns) {
     throw new DispatchError("rate_limited", "too many runs are waiting for approval");
   }
@@ -123,6 +133,8 @@ export async function tryPatchRun(
     const localFiles = /uses:\s*['"]?\.\.?\//.test(yaml)
       ? await fetchLocalActions(deps.github, repo, baseSha, yaml)
       : new Map<string, string>();
+    const touched = patchTouchesPlan(req.patch, req.workflow, localFiles.keys());
+    if (touched) throw new DispatchError("invalid_input", touched);
     wp = planWorkflow(yaml, event, {
       readFile: (p) => {
         assertRepoRelative(p);
@@ -185,38 +197,49 @@ export async function tryPatchRun(
     workflowHash: createHash("sha256").update(yaml).digest("hex"),
     decidedAt: now,
   };
-  const created = await createPolledRun(deps.db, scopeOnly, {
-    repo,
-    provider: deps.provider,
-    now,
-    jobs,
-    // Held by the project's policy, as an untrusted pull request is.
-    hold,
-    seenEvent: `try:${randomUUID()}`,
-    cancelInProgress: false,
-    run: {
-      workflowPath: req.workflow,
-      event: req.event,
-      ref,
-      sha: baseSha,
-      workflowName: workflowName ?? wp.name ?? undefined,
-      runName: wp.runName,
-      actor: req.actor,
-      headBranch: "turntable-try",
-      // `tryPatch` FIRST (SQL's coarse filter, run/try-run.ts); the typed field is what decides.
-      plan: JSON.stringify({
-        tryPatch: { patch: req.patch, approvalExempt: !hold },
-        env: wp.env,
-        github: githubContext(event, githubExtra),
-        vars: cfg.vars ?? {},
-        inputs: {},
-        ...(wp.splitNotices.length > 0 ? { splitNotices: wp.splitNotices } : {}),
-        trust: "untrusted_pr",
-        egress: cfg.untrustedEgress,
-        ...(scopeName ? { checkScope: scopeName } : {}),
-      }),
-      trust: JSON.stringify(decision),
-    },
+  const created = await withTryLock(req.actor, () =>
+    createPolledRun(deps.db, scopeOnly, {
+      repo,
+      provider: deps.provider,
+      now,
+      jobs,
+      // Held by the project's policy, as an untrusted pull request is.
+      hold,
+      tryLimit: { actor: req.actor, since: now - hour, max: MAX_TRIES_PER_HOUR },
+      seenEvent: `try:${randomUUID()}`,
+      cancelInProgress: false,
+      run: {
+        workflowPath: req.workflow,
+        event: req.event,
+        ref,
+        sha: baseSha,
+        workflowName: workflowName ?? wp.name ?? undefined,
+        runName: wp.runName,
+        actor: req.actor,
+        headBranch: "turntable-try",
+        // `tryPatch` FIRST (SQL's coarse filter, run/try-run.ts); the typed field is what decides.
+        plan: JSON.stringify({
+          tryPatch: { patch: req.patch, approvalExempt: !hold },
+          env: wp.env,
+          github: githubContext(event, githubExtra),
+          vars: cfg.vars ?? {},
+          inputs: {},
+          ...(wp.splitNotices.length > 0 ? { splitNotices: wp.splitNotices } : {}),
+          trust: "untrusted_pr",
+          egress: cfg.untrustedEgress,
+          ...(scopeName ? { checkScope: scopeName } : {}),
+        }),
+        trust: JSON.stringify(decision),
+      },
+    }),
+  ).catch((err: unknown) => {
+    if (err instanceof TryLimitReached) {
+      throw new DispatchError(
+        "rate_limited",
+        `patch try limit reached: ${MAX_TRIES_PER_HOUR} per hour; resets at ${new Date(err.oldest + hour).toISOString()}`,
+      );
+    }
+    throw err;
   });
   if (!created) throw new DispatchError("conflict", "the run could not be created");
   if (tryPlanOf(created.run.plan)?.approvalExempt !== !hold) {
