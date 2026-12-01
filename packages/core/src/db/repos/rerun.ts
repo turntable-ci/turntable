@@ -225,7 +225,11 @@ export function rerunJobs(
     for (const job of selected) {
       // Approval is per attempt: a gated job waits for a human again, never straight to queued.
       // A gate (#816) is bound to the sha, so a rerun at an approved sha needs no new approval.
+      // A gate job on a held run (#816) is different: the hold's own per-attempt approval is still
+      // owed, so it goes back to the hold and `approveRun` re-applies the gate afterwards.
+      const heldGate = job.approvalKind === "gate" && run.approval !== null;
       const gateOpen =
+        !heldGate &&
         job.approvalKind === "gate" &&
         run.sha !== null &&
         (await isGateApproved(h, evScope, plannedEnvironment(job.planned) ?? "", run.sha));
@@ -233,7 +237,13 @@ export function rerunJobs(
         job.approvalKind === null || gateOpen ? "queued" : "awaiting_approval";
       const rows = await h.orm
         .update(s.jobs)
-        .set({ state: target, exitCode: null, startedAt: null, finishedAt: null })
+        .set({
+          state: target,
+          exitCode: null,
+          startedAt: null,
+          finishedAt: null,
+          ...(heldGate ? { approvalKind: "untrusted_author" } : {}),
+        })
         .where(
           scoped(
             scope,
@@ -277,7 +287,7 @@ export function rerunJobs(
           runId: run.id,
           jobId: job.id,
           attemptId: attempt?.id,
-          payload: { approval_kind: job.approvalKind, rerun: true },
+          payload: { approval_kind: heldGate ? "untrusted_author" : job.approvalKind, rerun: true },
         });
       }
       reruns.push({

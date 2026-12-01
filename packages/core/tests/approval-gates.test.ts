@@ -1,6 +1,7 @@
 // Named approval gates (#816): a job bound to a gate waits, or fails, until a person approves the
 // run's exact sha; a new sha needs a new approval; only a person with the role approves.
 import { beforeEach, describe, expect, test } from "bun:test";
+import { eq } from "drizzle-orm";
 import {
   claimNextAttempt,
   createOrg,
@@ -11,9 +12,11 @@ import {
   listAttempts,
   listJobs,
   openDatabase,
+  schema,
   type Scope,
 } from "../src/db";
 import { approveRun } from "../src/db/repos/approve";
+import { rerunJobs } from "../src/db/repos/rerun";
 import { dispatch, type DispatchEnv, registry, type Principal } from "../src/ops";
 import { mintToken } from "./ops-helpers";
 
@@ -239,6 +242,42 @@ describe("review fixes", () => {
     // The gate's own approval then releases them.
     const r = await ok(admin, "approve_gate", { gate: "migration-approval", sha: SHA_A });
     expect(r.released).toBe(2);
+  });
+
+  test("rerunning a held run's gate job waits for the hold again, then for the gate", async () => {
+    t += 1000;
+    const made = (await createPolledRun(db, scope, {
+      repo: "acme/app",
+      provider: "test",
+      now: t,
+      run: {
+        workflowPath: `.github/workflows/held-${t}.yml`,
+        event: "pull_request",
+        ref: "refs/pull/2/merge",
+        sha: SHA_A,
+        actor: "octo",
+        trust: JSON.stringify({ class: "untrusted_pr", workflowHash: "h".repeat(8) }),
+      },
+      jobs: [
+        { key: "migrate", name: "migrate", needs: [], planned: planned("migration-approval") },
+      ],
+      hold: true,
+    }))!;
+    const runId = made.run.id;
+    const hold = { headSha: SHA_A, workflowHash: "h".repeat(8), by: "label" };
+    await approveRun(db, scope, runId, hold);
+    await ok(admin, "approve_gate", { gate: "migration-approval", sha: SHA_A });
+    expect((await jobOf(runId)).state).toBe("queued");
+    await db.orm
+      .update(schema.jobs)
+      .set({ state: "failure" } as never)
+      .where(eq(schema.jobs.id, (await jobOf(runId)).id));
+    const r = await rerunJobs(db, scope, { runId, jobs: ["migrate"], reason: "again" });
+    expect(r?.reruns[0]?.state).toBe("awaiting_approval");
+    expect((await jobOf(runId)).approvalKind).toBe("untrusted_author");
+    // The hold's approval comes first, then the gate (already approved at this sha).
+    await approveRun(db, scope, runId, hold);
+    expect((await jobOf(runId)).state).toBe("queued");
   });
 
   test("a web session needs a step-up to define or delete a gate", async () => {

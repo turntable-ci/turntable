@@ -11,7 +11,7 @@ An admin defines a gate in the project's settings page, or with `set_approval_ga
 
 | Field | Meaning |
 | --- | --- |
-| `name` | The `environment:` a job declares to be bound to the gate. `production` and `release` are protected environments with their own signed quorum and cannot be gates. |
+| `name` | The `environment:` a job declares to be bound to the gate. `production` and `release` are protected environments with their own signed quorum and cannot be gates. A name that matches an environment with an approval policy never applies as a gate, because the environment quorum wins. |
 | `on_unapproved` | `wait` (default) holds the job until approved. `fail` fails it at once. |
 | `min_role` | The lowest org role that may approve or revoke: `member`, `admin` (default) or `owner`. |
 
