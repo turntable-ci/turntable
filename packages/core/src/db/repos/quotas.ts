@@ -53,6 +53,7 @@ export async function trialOrgQuotas(
   db: Db,
   trial: TrialCaps | undefined,
   now: number,
+  onlyOrg?: string,
 ): Promise<TrialOrgs> {
   const out: TrialOrgs = { capped: new Map(), expired: new Set() };
   if (!trial || trial.days <= 0) return out;
@@ -60,7 +61,13 @@ export async function trialOrgQuotas(
     h.orm
       .select({ id: s.orgs.id, createdAt: s.orgs.createdAt })
       .from(s.orgs)
-      .where(and(isNull(s.orgs.verifiedAt), ne(s.orgs.slug, SYSTEM_ORG_SLUG))),
+      .where(
+        and(
+          isNull(s.orgs.verifiedAt),
+          ne(s.orgs.slug, SYSTEM_ORG_SLUG),
+          ...(onlyOrg ? [eq(s.orgs.id, onlyOrg)] : []),
+        ),
+      ),
   );
   for (const r of rows) {
     if (r.createdAt < now - trial.days * DAY_MS) {
@@ -113,7 +120,7 @@ export async function trialStateOf(
   now: number,
 ): Promise<{ caps: OrgQuotas; expired: boolean } | undefined> {
   if (!trial || trial.days <= 0) return undefined;
-  const r = await trialOrgQuotas(db, trial, now);
+  const r = await trialOrgQuotas(db, trial, now, orgId);
   if (r.capped.has(orgId)) return { caps: r.capped.get(orgId)!, expired: false };
   if (r.expired.has(orgId)) return { caps: trialQuotasOf(trial), expired: true };
   return undefined;

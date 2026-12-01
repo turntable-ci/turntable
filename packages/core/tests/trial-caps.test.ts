@@ -18,7 +18,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createOrg } from "../src/db";
 import { quotasCommand } from "../src/quotas/cli";
-import { quotaView } from "../src/ops/definitions/quotas";
+import { getQuotas, quotaView } from "../src/ops/definitions/quotas";
+import { WAIT_REASONS } from "../src/db/repos/waiting";
+import { trialOrgQuotas } from "../src/db/repos/quotas";
 import { createSettingsRuntime } from "../src/settings/resolve";
 import { DrainState, Scheduler, type AttemptRunner } from "../src/scheduler";
 import { NetworkHealth } from "../src/network";
@@ -109,7 +111,7 @@ describe("trial caps (#746)", () => {
     expect(await claim(true)).toBeDefined();
   });
 
-  test("an org that existed at the migration is never held, whatever its age or quota row", async () => {
+  test("the migration backfill verifies an unverified org, so it is never held", async () => {
     await age(a, 400);
     await queued(a, "p1");
     // An org created after the deploy and idle past the window is held ...
@@ -127,6 +129,31 @@ describe("trial caps (#746)", () => {
     expect(await claim(true)).toBeDefined();
     const [row] = await db.run((h) => h.orm.select().from(s.orgs).where(eq(s.orgs.id, b.orgId)));
     expect(row!.verifiedAt).not.toBeNull();
+  });
+
+  test("an org created verified (operator, bootstrap) never goes on the trial", async () => {
+    const op = await createOrg(db, { slug: "ops-made", name: "Ops" }, { verified: true });
+    expect(op.verifiedAt).not.toBeNull();
+    const self = await createOrg(db, { slug: "self-serve", name: "Self" });
+    expect(self.verifiedAt).toBeNull();
+    const t = { days: 14, maxConcurrent: 1, maxRunsPerHour: 1, maxSandboxMinutesPerDay: 1 };
+    const r = await trialOrgQuotas(db, t, NOW + 400 * 86_400_000);
+    expect(r.expired.has(op.id)).toBe(false);
+    expect(r.capped.has(op.id)).toBe(false);
+    expect(r.expired.has(self.id)).toBe(true);
+  });
+
+  test("trialStateOf answers for one org only", async () => {
+    const t = { days: 14, maxConcurrent: 1, maxRunsPerHour: 1, maxSandboxMinutesPerDay: 1 };
+    await age(a, 1);
+    const r = await trialOrgQuotas(db, t, NOW, a.orgId);
+    expect([...r.capped.keys(), ...r.expired]).toEqual([a.orgId]);
+  });
+
+  test("trial_expired is a known waiting reason and get_quotas does not claim a quota verifies", () => {
+    expect(WAIT_REASONS).toContain("trial_expired");
+    expect(getQuotas.description).not.toContain("setting any quota");
+    expect(getQuotas.description).toContain("verify_org");
   });
 
   test("with trial days 0 (off) nothing is capped", async () => {

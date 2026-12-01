@@ -101,9 +101,10 @@ export const getQuotas = defineOp({
     "log bytes, stored artifact and cache bytes), the percent used, and for a limit that is reached the " +
     "reason new work is held. A held limit stops new claims; running attempts finish. Events " +
     "(`quota.warning` at 80% and `quota.reached` at 100%) fire " +
-    "once per window. On an instance with trial caps (`trial_days`), an org with no stored quota row " +
-    "shows the trial caps as its limits and a `trial` field; setting any quota for the org verifies it " +
-    "and ends the trial. A limit stops new claims only: attempts already running finish, so sandbox " +
+    "once per window. On an instance with trial caps (`trial_days`), an org the instance operator has " +
+    "not verified shows the trial caps as its limits and a `trial` field; once the trial window ends " +
+    "its new work is held (`trial_expired`) until the operator verifies it (`verify_org`, or " +
+    "`turntable quotas verify`). Setting a quota does not verify an org. A limit stops new claims only: attempts already running finish, so sandbox " +
     "minutes can pass the cap by up to the running attempts' remaining time. Read-only. Needs an org-level token (a project-scoped one is refused). " +
     "Limits are set by the instance operator, on the host (`turntable quotas set`) or with an " +
     "instance token over REST (`set_quotas`), never by the org's own tokens: a tenant must not " +

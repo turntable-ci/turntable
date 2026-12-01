@@ -16,6 +16,7 @@ export const WAIT_REASONS = [
   "yield",
   "drain",
   "approval",
+  "trial_expired",
   "claimable",
 ] as const;
 export type WaitReason = (typeof WAIT_REASONS)[number] | `quota:${string}`;

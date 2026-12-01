@@ -207,7 +207,7 @@ export const verifyOrgOp = defineOp({
     "under the trial caps and, once the trial window ends, has its new work held (`trial_expired`) " +
     "until the instance operator verifies it. This is that step. Setting a quota (`set_quotas`) does " +
     "not verify an org. Orgs that existed before verification was added are already verified. " +
-    "Idempotent: an org already verified is left as it is. The change is audited in the system org's " +
+    "Verification cannot be undone (there is no unverify); to stop an abusive verified org, freeze it. Orgs the instance operator creates (`create_org`) are verified at creation. Idempotent: an org already verified is left as it is. The change is audited in the system org's " +
     "chain and in the target org's own. Only the instance administrator can call it. Not an MCP tool.",
   input: z.object({
     target_org: z.string().min(1).max(64).describe("Slug of the org to verify."),
@@ -323,7 +323,7 @@ export const createOrgOp = defineOp({
     if (i.slug === SYSTEM_ORG_SLUG || (await getOrgBySlug(ctx.db, i.slug))) {
       throw new OpError("conflict", "an org with that slug already exists");
     }
-    const org = await createOrg(ctx.db, { slug: i.slug, name: i.name });
+    const org = await createOrg(ctx.db, { slug: i.slug, name: i.name }, { verified: true });
     await appendAudit(
       ctx.db,
       { orgId: org.id },
@@ -1338,7 +1338,7 @@ export const instanceRunActivityOp = defineOp({
         queued_by_reason: z
           .record(z.string(), z.int())
           .describe(
-            "Queued attempts by why they wait (needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, claimable; unknown before a claim pass has looked), with jobs held for an approval counted as approval. Omits reasons with no attempt.",
+            "Queued attempts by why they wait (needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, trial_expired, claimable; unknown before a claim pass has looked), with jobs held for an approval counted as approval. Omits reasons with no attempt.",
           ),
       }),
     ),

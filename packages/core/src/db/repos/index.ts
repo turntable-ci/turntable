@@ -120,9 +120,22 @@ export function setApproveRunMinRole(db: Db, orgId: string, role: ApproveRunRole
   });
 }
 
-export function createOrg(db: Db, input: { slug: string; name: string }) {
+/**
+ * `verified` marks the org as vetted at creation (#746), so it never goes on the trial. Only the
+ * self-serve onboarding op leaves it off; an org the instance operator or the host creates is
+ * already trusted.
+ */
+export function createOrg(
+  db: Db,
+  input: { slug: string; name: string },
+  opts: { verified?: boolean } = {},
+) {
   return db.run(async (h) => {
-    const row = { id: ulid(), ...input };
+    const row = {
+      id: ulid(),
+      ...input,
+      ...(opts.verified ? { verifiedAt: Date.now() } : {}),
+    };
     await h.orm.insert(s.orgs).values(row);
     const [org] = await h.orm.select().from(s.orgs).where(eq(s.orgs.id, row.id)).limit(1);
     return org!;

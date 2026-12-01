@@ -818,7 +818,7 @@
                                   "description": "True when the stored log of this attempt is missing output that could not be retrieved (see job_cuts for where). The text also carries a `[turntable] ... could not be retrieved` line at each gap."
                                 },
                                 "waiting_reason": {
-                                  "description": "While queued: why it is not running (needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, approval, claimable; provider_capacity while a running attempt waits inside the provider for room). Null once it started, or before a claim pass has looked at it.",
+                                  "description": "While queued: why it is not running (needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, approval, trial_expired, claimable; provider_capacity while a running attempt waits inside the provider for room). Null once it started, or before a claim pass has looked at it.",
                                   "type": ["string", "null"]
                                 },
                                 "queued_ms_by_reason": {
@@ -1383,7 +1383,7 @@
                       "description": "Attempt number; null when the job has no attempt yet."
                     },
                     "waiting_reason": {
-                      "description": "While queued: why it is not running (needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, approval, claimable; provider_capacity while a running attempt waits inside the provider for room). Null once it started, or before a claim pass has looked at it.",
+                      "description": "While queued: why it is not running (needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, approval, trial_expired, claimable; provider_capacity while a running attempt waits inside the provider for room). Null once it started, or before a claim pass has looked at it.",
                       "type": ["string", "null"]
                     },
                     "queued_ms_by_reason": {
@@ -6899,7 +6899,7 @@
       "get": {
         "operationId": "get_quotas",
         "summary": "The org's quotas, what is used against each, and why work is held.",
-        "description": "The limits of this org (null is no limit), the usage each is measured against (concurrent attempts now, runs started in the last hour, sandbox minutes in the last 24 hours, stored log bytes, stored artifact and cache bytes), the percent used, and for a limit that is reached the reason new work is held. A held limit stops new claims; running attempts finish. Events (`quota.warning` at 80% and `quota.reached` at 100%) fire once per window. On an instance with trial caps (`trial_days`), an org with no stored quota row shows the trial caps as its limits and a `trial` field; setting any quota for the org verifies it and ends the trial. A limit stops new claims only: attempts already running finish, so sandbox minutes can pass the cap by up to the running attempts' remaining time. Read-only. Needs an org-level token (a project-scoped one is refused). Limits are set by the instance operator, on the host (`turntable quotas set`) or with an instance token over REST (`set_quotas`), never by the org's own tokens: a tenant must not be able to raise its own.\n\nRequired role: reader. Read-only.",
+        "description": "The limits of this org (null is no limit), the usage each is measured against (concurrent attempts now, runs started in the last hour, sandbox minutes in the last 24 hours, stored log bytes, stored artifact and cache bytes), the percent used, and for a limit that is reached the reason new work is held. A held limit stops new claims; running attempts finish. Events (`quota.warning` at 80% and `quota.reached` at 100%) fire once per window. On an instance with trial caps (`trial_days`), an org the instance operator has not verified shows the trial caps as its limits and a `trial` field; once the trial window ends its new work is held (`trial_expired`) until the operator verifies it (`verify_org`, or `turntable quotas verify`). Setting a quota does not verify an org. A limit stops new claims only: attempts already running finish, so sandbox minutes can pass the cap by up to the running attempts' remaining time. Read-only. Needs an org-level token (a project-scoped one is refused). Limits are set by the instance operator, on the host (`turntable quotas set`) or with an instance token over REST (`set_quotas`), never by the org's own tokens: a tenant must not be able to raise its own.\n\nRequired role: reader. Read-only.",
         "parameters": [
           {
             "name": "org",
@@ -12189,7 +12189,7 @@
                                 "additionalProperties": {
                                   "type": "number"
                                 },
-                                "description": "Average per attempt, by why it waited: needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, approval, claimable, or unattributed (an attempt recorded before reasons existed)."
+                                "description": "Average per attempt, by why it waited: needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, approval, trial_expired, claimable, or unattributed (an attempt recorded before reasons existed)."
                               },
                               "create_ms": {
                                 "description": "Claimed to the provider's create returning.",
@@ -12395,7 +12395,7 @@
                               "additionalProperties": {
                                 "type": "number"
                               },
-                              "description": "Average per attempt, by why it waited: needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, approval, claimable, or unattributed (an attempt recorded before reasons existed)."
+                              "description": "Average per attempt, by why it waited: needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, approval, trial_expired, claimable, or unattributed (an attempt recorded before reasons existed)."
                             },
                             "create_ms": {
                               "description": "Claimed to the provider's create returning.",
@@ -18981,7 +18981,7 @@
                                   "description": "True when the stored log of this attempt is missing output that could not be retrieved (see job_cuts for where). The text also carries a `[turntable] ... could not be retrieved` line at each gap."
                                 },
                                 "waiting_reason": {
-                                  "description": "While queued: why it is not running (needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, approval, claimable; provider_capacity while a running attempt waits inside the provider for room). Null once it started, or before a claim pass has looked at it.",
+                                  "description": "While queued: why it is not running (needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, approval, trial_expired, claimable; provider_capacity while a running attempt waits inside the provider for room). Null once it started, or before a claim pass has looked at it.",
                                   "type": ["string", "null"]
                                 },
                                 "queued_ms_by_reason": {
@@ -20558,7 +20558,7 @@
                               "minimum": -9007199254740991,
                               "maximum": 9007199254740991
                             },
-                            "description": "Queued attempts by why they wait (needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, claimable; unknown before a claim pass has looked), with jobs held for an approval counted as approval. Omits reasons with no attempt."
+                            "description": "Queued attempts by why they wait (needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, trial_expired, claimable; unknown before a claim pass has looked), with jobs held for an approval counted as approval. Omits reasons with no attempt."
                           }
                         },
                         "required": [
@@ -23561,7 +23561,7 @@
       "post": {
         "operationId": "verify_org",
         "summary": "Verify an org so it leaves the trial caps (instance administrator only).",
-        "description": "On an instance with trial caps (`trial_days`), an org created after they were turned on runs under the trial caps and, once the trial window ends, has its new work held (`trial_expired`) until the instance operator verifies it. This is that step. Setting a quota (`set_quotas`) does not verify an org. Orgs that existed before verification was added are already verified. Idempotent: an org already verified is left as it is. The change is audited in the system org's chain and in the target org's own. Only the instance administrator can call it. Not an MCP tool.\n\nInstance administrator only: a `tti_` token minted on the host with `turntable token create --instance`. No org token of any role can call it. Not an MCP tool. Side effects: write; audited.",
+        "description": "On an instance with trial caps (`trial_days`), an org created after they were turned on runs under the trial caps and, once the trial window ends, has its new work held (`trial_expired`) until the instance operator verifies it. This is that step. Setting a quota (`set_quotas`) does not verify an org. Orgs that existed before verification was added are already verified. Verification cannot be undone (there is no unverify); to stop an abusive verified org, freeze it. Orgs the instance operator creates (`create_org`) are verified at creation. Idempotent: an org already verified is left as it is. The change is audited in the system org's chain and in the target org's own. Only the instance administrator can call it. Not an MCP tool.\n\nInstance administrator only: a `tti_` token minted on the host with `turntable token create --instance`. No org token of any role can call it. Not an MCP tool. Side effects: write; audited.",
         "parameters": [],
         "requestBody": {
           "required": true,
