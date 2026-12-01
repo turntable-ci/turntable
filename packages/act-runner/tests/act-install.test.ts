@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SsrfError } from "@turntable/net";
+import { ResponseTooLargeError, SsrfError, TooManyRedirectsError } from "@turntable/net";
 import { fetchAct, makeActionFetcher, sha256Hex } from "../src/act-install";
 import { PlanError } from "../src/plan";
 
@@ -41,6 +41,26 @@ describe("download retry", () => {
     const f = makeActionFetcher({ fetch: s.fetch, sleep: noSleep });
     await expect(f("o/r", sha)).rejects.toThrow(/HTTP 404/);
     expect(s.calls.length).toBe(1);
+  });
+  test("too large and too many redirects are not retried", async () => {
+    for (const e of [new ResponseTooLargeError(10), new TooManyRedirectsError(5)]) {
+      const s = seq(e);
+      const f = makeActionFetcher({ fetch: s.fetch, sleep: noSleep });
+      await expect(f("o/r", sha)).rejects.toThrow(/cannot download/);
+      expect(s.calls.length).toBe(1);
+    }
+  });
+  test("a 5xx body is cancelled before the retry", async () => {
+    let cancelled = false;
+    const body = new ReadableStream({
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const s = seq(new Response(body, { status: 503 }), new Response("ok"));
+    const f = makeActionFetcher({ fetch: s.fetch, sleep: noSleep });
+    await f("o/r", sha);
+    expect(cancelled).toBe(true);
   });
   test("SsrfError is not retried", async () => {
     const s = seq(new SsrfError("169.254.169.254", "blocked"));

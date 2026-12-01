@@ -1,4 +1,4 @@
-import { SsrfError, safeFetch } from "@turntable/net";
+import { ResponseTooLargeError, SsrfError, TooManyRedirectsError, safeFetch } from "@turntable/net";
 import { InfraError } from "@turntable/provider-sdk";
 import { PlanError } from "./plan";
 
@@ -84,8 +84,16 @@ async function downloadWithRetry(
       if (res.ok) return await res.bytes();
       last = new InfraError(`download ${url} failed: HTTP ${res.status}`);
       if (!retryableStatus(res.status)) throw last;
+      // Release the connection before waiting for the retry.
+      await res.body?.cancel().catch(() => undefined);
     } catch (e) {
-      if (e instanceof SsrfError) throw netError(e, `cannot download ${url}`);
+      if (
+        e instanceof SsrfError ||
+        e instanceof ResponseTooLargeError ||
+        e instanceof TooManyRedirectsError
+      ) {
+        throw netError(e, `cannot download ${url}`);
+      }
       if (e === last) throw e;
       last = netError(e, `cannot download ${url}`);
     }
