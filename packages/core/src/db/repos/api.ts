@@ -676,7 +676,7 @@ export function queryProjects(
 
 const RUN_WINDOW_MS = 3_600_000;
 
-export type TokenRunCharge = { ok: true } | { ok: false; resetAt: number };
+export type TokenRunCharge = { ok: true; windowStart: number } | { ok: false; resetAt: number };
 
 /**
  * Checks a token's runs-per-hour budget and charges one run in ONE conditional UPDATE (#739): the
@@ -699,7 +699,7 @@ export function chargeTokenRun(
       .from(t)
       .where(scoped(scope, TOKEN_COLS, eq(t.id, id)))
       .limit(1);
-    if (!row || row.max === null) return { ok: true } as const;
+    if (!row || row.max === null) return { ok: true, windowStart: 0 } as const;
     const updated = await h.orm
       .update(t)
       .set({
@@ -715,8 +715,8 @@ export function chargeTokenRun(
           sql`(${expired} or ${t.runsWindowCount} < ${t.maxRunsPerHour})`,
         ),
       )
-      .returning({ id: t.id });
-    if (updated.length > 0) return { ok: true } as const;
+      .returning({ id: t.id, start: t.runsWindowStart });
+    if (updated.length > 0) return { ok: true, windowStart: Number(updated[0]!.start) } as const;
     const [cur] = await h.orm
       .select({ start: t.runsWindowStart })
       .from(t)
@@ -727,12 +727,25 @@ export function chargeTokenRun(
 }
 
 /** Gives back a charge whose run never started (the dispatch was refused or failed). */
-export function refundTokenRun(db: Db, scope: Scope, id: string): Promise<void> {
+export function refundTokenRun(
+  db: Db,
+  scope: Scope,
+  id: string,
+  windowStart: number,
+): Promise<void> {
   return db.run(async (h) => {
     const t = s.apiTokens;
     await h.orm
       .update(t)
       .set({ runsWindowCount: sql`${t.runsWindowCount} - 1` })
-      .where(scoped(scope, TOKEN_COLS, eq(t.id, id), gt(t.runsWindowCount, 0)));
+      .where(
+        scoped(
+          scope,
+          TOKEN_COLS,
+          eq(t.id, id),
+          gt(t.runsWindowCount, 0),
+          eq(t.runsWindowStart, windowStart),
+        ),
+      );
   });
 }

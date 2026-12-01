@@ -118,6 +118,7 @@ export const runDispatch = defineOp({
     // single conditional update, so two starts at the cap cannot both pass.
     const budgetTokenId = ctx.principal.kind === "token" ? ctx.principal.id : undefined;
     let charged = false;
+    let chargedWindow = 0;
     if (budgetTokenId !== undefined) {
       const now = ctx.now();
       const tok = await findApiTokenById(ctx.db, budgetTokenId);
@@ -130,7 +131,9 @@ export const runDispatch = defineOp({
           );
         }
       }
-      const charge = await chargeTokenRun(ctx.db, ctx.scope, budgetTokenId, now);
+      // Org-scoped lookup: an org-wide token has no project, and the principal is already
+      // authenticated, so a project filter would skip the charge for it.
+      const charge = await chargeTokenRun(ctx.db, { orgId: ctx.scope.orgId }, budgetTokenId, now);
       if (!charge.ok) {
         const secs = Math.max(1, Math.ceil((charge.resetAt - now) / 1000));
         throw new OpError(
@@ -139,6 +142,7 @@ export const runDispatch = defineOp({
         );
       }
       charged = true;
+      chargedWindow = charge.windowStart;
     }
     try {
       const out = await ctx.runDispatcher(scope, input.repo, {
@@ -165,7 +169,7 @@ export const runDispatch = defineOp({
     } catch (err) {
       // The run never started: give the charge back.
       if (charged && budgetTokenId !== undefined) {
-        await refundTokenRun(ctx.db, ctx.scope, budgetTokenId);
+        await refundTokenRun(ctx.db, { orgId: ctx.scope.orgId }, budgetTokenId, chargedWindow);
       }
       if (err instanceof DispatchError) throw new OpError(err.code, err.message);
       if (err instanceof RateLimited)

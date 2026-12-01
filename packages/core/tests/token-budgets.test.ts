@@ -111,6 +111,65 @@ describe("runs per hour", () => {
   });
 });
 
+describe("org-wide and child tokens", () => {
+  test("an org-wide token is charged and refused at its cap", async () => {
+    const t = await mintToken(db, { orgId: scope.orgId }, "release_operator", {
+      kind: "person",
+      maxRunsPerHour: 2,
+    });
+    const results = await Promise.all(Array.from({ length: 6 }, () => go(t.secret)));
+    expect(results.filter((r) => r.ok).length).toBe(2);
+    expect(calls).toBe(2);
+  });
+
+  const mintChild = (secret: string, input: Record<string, unknown>) =>
+    dispatch(env(), { kind: "bearer", token: secret }, "create_api_token", {
+      name: "child",
+      role: "release_operator",
+      ...input,
+    });
+
+  test("a child inherits the parent's budget and cannot raise it", async () => {
+    const parent = await mint({ maxRunsPerHour: 2, maxSandboxMinutesPerDay: 30 });
+    const inherited = await mintChild(parent.secret, {});
+    if (!inherited.ok) throw new Error(inherited.error.message);
+    expect(inherited.output).toMatchObject({
+      max_runs_per_hour: 2,
+      max_sandbox_minutes_per_day: 30,
+    });
+    const tooMany = await mintChild(parent.secret, { max_runs_per_hour: 3 });
+    expect(tooMany.ok).toBe(false);
+    const tooLong = await mintChild(parent.secret, { max_sandbox_minutes_per_day: 31 });
+    expect(tooLong.ok).toBe(false);
+    const lower = await mintChild(parent.secret, { max_runs_per_hour: 1 });
+    expect(lower.ok).toBe(true);
+  });
+
+  test("an inherited child budget is enforced", async () => {
+    const parent = await mint({ maxRunsPerHour: 1 });
+    const c = await mintChild(parent.secret, {});
+    if (!c.ok) throw new Error(c.error.message);
+    const secret = (c.output as { token: string }).token;
+    expect((await go(secret)).ok).toBe(true);
+    expect((await go(secret)).ok).toBe(false);
+  });
+});
+
+describe("refund window", () => {
+  test("a refund after the window rolled over does not give the new window a run back", async () => {
+    const t = await mint({ maxRunsPerHour: 1 });
+    // The first dispatch fails slowly; the hour rolls over meanwhile and a second one charges.
+    fail = true;
+    const slow = go(t.secret);
+    await new Promise((r) => setTimeout(r, 1));
+    now = t0 + HOUR + 1;
+    fail = false;
+    expect((await go(t.secret)).ok).toBe(true);
+    await slow;
+    expect((await go(t.secret)).ok).toBe(false);
+  });
+});
+
 describe("sandbox minutes per day", () => {
   test("a token whose runs used its minutes is refused until usage rolls off", async () => {
     const t = await mint({ maxSandboxMinutesPerDay: 10 });
