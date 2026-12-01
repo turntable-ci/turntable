@@ -1072,6 +1072,7 @@ export function createHttpApi(options: HttpApiOptions): TurntableApi {
         queueMs: b.queue_ms,
         queueByReasonMs: b.queue_by_reason_ms,
         createMs: b.create_ms,
+        createCapacityMs: b.create_capacity_ms,
         setupMs: b.setup_ms,
         stepsMs: b.steps_ms,
         postMs: b.post_ms,

@@ -765,6 +765,8 @@ export type InsightsBreakdown = {
   /** Queue wait by reason (needs, project_cap, org_cap, instance_cap, quota:*, unattributed ...). */
   queueByReasonMs: Record<string, number>;
   createMs: number | null;
+  /** Of `createMs`, the wait for provider capacity or the CPU guard. */
+  createCapacityMs: number | null;
   setupMs: number | null;
   stepsMs: number | null;
   postMs: number | null;

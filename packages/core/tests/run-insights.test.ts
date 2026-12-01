@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { eq, sql } from "drizzle-orm";
 import {
+  compareAttemptsQuery,
   createAttempt,
   createJob,
   createRun,
@@ -132,8 +133,52 @@ describe("run_insights breakdown and sandbox cost", () => {
     expect(r.output.drilldown[0]).toMatchObject({ sandbox_minutes: 1, cost: 0.5 });
     // provider_capacity wait is inside create, so it is not also a queue reason.
     expect(bd.queue_by_reason_ms.provider_capacity).toBeUndefined();
+    // ... and it is reported as its own part of create.
+    expect(bd.create_capacity_ms).toBe(2000);
     expect((await call(a, w)).output.totals.sandbox.cost).toBeNull();
     expect((await call(b, w)).output.totals.breakdown.attempts).toBe(0);
+  });
+});
+
+describe("run_insights setup", () => {
+  test("checkout, toolchain and install steps in the main stage count as setup", async () => {
+    const id = await run(a, { at: D0 + 1000, secs: 70 });
+    const job = (await createJob(db, a.scope, { runId: id, jobKey: "c", name: "C" }))!;
+    const att = (await createAttempt(db, a.scope, { jobId: job.id, provider: "fake" }))!;
+    const at = D0 + 1000;
+    await db.orm
+      .update(s.jobAttempts)
+      .set({
+        createdAt: at,
+        startedAt: at + 1000,
+        sandboxCreatedAt: at + 2000,
+        sandboxDestroyedAt: at + 60_000,
+        finishedAt: at + 59_000,
+        state: "success",
+      })
+      .where(eq(s.jobAttempts.id, att.id));
+    const steps: [string, number, number][] = [
+      ["actions/checkout@abc", 3000, 5000],
+      ["oven-sh/setup-bun@abc", 5000, 6000],
+      ["bun install --frozen-lockfile", 6000, 12_000],
+      ["bun test", 12_000, 50_000],
+      ["bun install later", 50_000, 52_000],
+    ];
+    for (const [i, [name, st, fin]] of steps.entries()) {
+      await upsertStep(db, a.scope, {
+        attemptId: att.id,
+        stepKey: `m${i}`,
+        stage: "main",
+        index: i,
+        name,
+        startedAt: at + st,
+        finishedAt: at + fin,
+      });
+    }
+    const w = { from: new Date(D0).toISOString(), to: new Date(D0 + DAY).toISOString() };
+    const bd = (await call(a, w)).output.series[0].breakdown;
+    // Setup ends at the install; a later install is the job's own work.
+    expect(bd).toMatchObject({ create_ms: 1000, setup_ms: 10_000, steps_ms: 40_000 });
   });
 });
 
@@ -250,6 +295,12 @@ describe("run_insights", () => {
     });
     expect(r.output.truncated).toBe(false);
     expect(r.output.series.map((x: { partial: boolean }) => x.partial)).toEqual([false]);
+  });
+
+  test("the attempts query reaches attempts by job, never by org", async () => {
+    const text = await plan(compareAttemptsQuery(db.orm, ["j1", "j2"]));
+    expect(text).toContain("job_attempts_job_attempt_unique");
+    expect(text).not.toContain("job_attempts_sandbox_idx");
   });
 
   test("percentile is nearest-rank", () => {

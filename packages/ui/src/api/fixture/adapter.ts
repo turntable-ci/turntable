@@ -467,6 +467,7 @@ function fixtureInsights(q: InsightsQuery): RunInsights {
     queueMs: 9000 + (i % 5) * 1000,
     queueByReasonMs: { needs: 4000, project_cap: 2000 + (i % 5) * 1000, unattributed: 3000 },
     createMs: 3000,
+    createCapacityMs: 1000,
     setupMs: 8000 + (i % 3) * 1000,
     stepsMs: 40_000 + ((i * 7) % 20) * 1000,
     postMs: 3000,

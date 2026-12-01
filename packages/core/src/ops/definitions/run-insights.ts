@@ -53,11 +53,17 @@ const breakdownShape = z.object({
       "Average per attempt, by why it waited: needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, approval, claimable, or unattributed (an attempt recorded before reasons existed).",
     ),
   create_ms: z.number().nullable().describe("Claimed to the provider's create returning."),
+  create_capacity_ms: z
+    .number()
+    .nullable()
+    .describe(
+      "Of `create_ms`, the average time waited for provider capacity or the CPU guard (#830); it is part of create, not added to it.",
+    ),
   setup_ms: z
     .number()
     .nullable()
     .describe(
-      "Sandbox created to the end of the pre steps (checkout, toolchain), else the first step.",
+      "Sandbox created to the end of setup: the pre steps and the leading checkout, toolchain setup and install steps (told apart by name), else the first step.",
     ),
   steps_ms: z.number().nullable().describe("End of setup to the end of the main stage."),
   post_ms: z.number().nullable().describe("End of the main stage to the last post step's finish."),
@@ -83,7 +89,10 @@ type BAcc = {
   queue: number;
   qn: number;
   reasons: Record<string, number>;
-  parts: Record<"create" | "setup" | "steps" | "post" | "teardown", { ms: number; n: number }>;
+  parts: Record<
+    "create" | "capacity" | "setup" | "steps" | "post" | "teardown",
+    { ms: number; n: number }
+  >;
   sbMs: number;
   sbCpuMs: number;
   sbN: number;
@@ -96,6 +105,7 @@ const newB = (): BAcc => ({
   reasons: {},
   parts: {
     create: { ms: 0, n: 0 },
+    capacity: { ms: 0, n: 0 },
     setup: { ms: 0, n: 0 },
     steps: { ms: 0, n: 0 },
     post: { ms: 0, n: 0 },
@@ -149,10 +159,15 @@ function addAttempt(b: BAcc, a: CompareAttempt, now: number): void {
     b.parts[k].ms += v;
     b.parts[k].n++;
   };
-  part("create", dur(a.startedAt, a.sandboxCreatedAt));
-  // Setup runs to the end of the action `pre` steps (checkout, toolchain), else to the first step;
+  const create = dur(a.startedAt, a.sandboxCreatedAt);
+  part("create", create);
+  if (create !== null) {
+    const cap = parseWaited(a.waitedMs).provider_capacity;
+    part("capacity", Math.min(create, typeof cap === "number" && cap > 0 ? cap : 0));
+  }
+  // Setup runs to the end of the `pre` steps and the leading checkout/toolchain/install steps, else to the first step;
   // steps to the end of the `main` stage; post is the `post` stage.
-  const setupEnd = a.preEndAt ?? a.firstStepAt;
+  const setupEnd = a.setupEndAt ?? a.firstStepAt;
   const mainEnd = a.mainEndAt ?? a.lastStepAt;
   part("setup", dur(a.sandboxCreatedAt, setupEnd));
   part("steps", dur(setupEnd, mainEnd));
@@ -176,6 +191,7 @@ const toBreakdown = (b: BAcc) => ({
       .map(([k, v]) => [k, Math.round(v / b.qn)]),
   ),
   create_ms: avgMs(b.parts.create.ms, b.parts.create.n),
+  create_capacity_ms: avgMs(b.parts.capacity.ms, b.parts.capacity.n),
   setup_ms: avgMs(b.parts.setup.ms, b.parts.setup.n),
   steps_ms: avgMs(b.parts.steps.ms, b.parts.steps.n),
   post_ms: avgMs(b.parts.post.ms, b.parts.post.n),
@@ -279,7 +295,11 @@ export const runInsightsOp = defineOp({
           state: z.string(),
           created_at: z.string(),
           duration_ms: z.int().nullable(),
-          sandbox_minutes: z.number().describe("Sandbox time of all the run's attempts."),
+          sandbox_minutes: z
+            .number()
+            .describe(
+              "Sandbox time of the run's attempts that match the filters (all of them without a `job` filter).",
+            ),
           cost: z.number().nullable().describe("Null while `sandbox_cost_per_vcpu_minute` is 0."),
           path: z.string().describe("Web UI path of the run."),
         }),

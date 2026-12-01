@@ -527,6 +527,7 @@ export type WireInsightsBreakdown = {
   queue_ms: number | null;
   queue_by_reason_ms: Record<string, number>;
   create_ms: number | null;
+  create_capacity_ms: number | null;
   setup_ms: number | null;
   steps_ms: number | null;
   post_ms: number | null;

@@ -93,8 +93,11 @@ export function stackSegments(b: InsightsBreakdown): StackSegment[] {
     label: `queue (${k})`,
     ms,
   }));
+  const cap = Math.min(b.createCapacityMs ?? 0, b.createMs ?? 0);
   const rest: StackSegment[] = [
-    { key: "create", label: "sandbox create", ms: b.createMs ?? 0 },
+    // Provider capacity wait is part of create: draw it apart and keep the rest as create.
+    { key: "capacity", label: "provider capacity wait", ms: cap },
+    { key: "create", label: "sandbox create", ms: Math.max(0, (b.createMs ?? 0) - cap) },
     { key: "setup", label: "setup", ms: b.setupMs ?? 0 },
     { key: "steps", label: "steps", ms: b.stepsMs ?? 0 },
     { key: "post", label: "post steps", ms: b.postMs ?? 0 },
@@ -113,13 +116,25 @@ export function stackHeights(
 }
 
 const PHASE_COLOURS: Record<string, string> = {
+  capacity: "bg-st-approval/50",
   create: "bg-st-approval",
   setup: "bg-st-infra",
   steps: "bg-st-success",
   post: "bg-st-cancelled",
   teardown: "bg-st-skipped",
 };
-const QUEUE_COLOURS = ["bg-st-queued", "bg-st-running", "bg-st-failure"];
+// Three hues in three strengths: nine distinct queue reasons before a colour repeats.
+const QUEUE_COLOURS = [
+  "bg-st-queued",
+  "bg-st-running",
+  "bg-st-failure",
+  "bg-st-queued/60",
+  "bg-st-running/60",
+  "bg-st-failure/60",
+  "bg-st-queued/30",
+  "bg-st-running/30",
+  "bg-st-failure/30",
+];
 
 /** A colour class per segment: one per phase, and a distinct one per queue reason. */
 export function segmentColour(key: string, queueIndex: number): string {

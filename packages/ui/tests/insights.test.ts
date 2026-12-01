@@ -26,6 +26,7 @@ const bucket = (start: string, p50: number | null, p95: number | null): Insights
     queueMs: 3000,
     queueByReasonMs: { needs: 1000, org_cap: 2000 },
     createMs: 1000,
+    createCapacityMs: 400,
     setupMs: 2000,
     stepsMs: 4000,
     postMs: null,
@@ -88,7 +89,8 @@ test("stack segments split queue by reason and drop empty phases", () => {
   expect(stackSegments(b.breakdown).map((s) => [s.key, s.ms])).toEqual([
     ["queue:needs", 1000],
     ["queue:org_cap", 2000],
-    ["create", 1000],
+    ["capacity", 400],
+    ["create", 600],
     ["setup", 2000],
     ["steps", 4000],
   ]);

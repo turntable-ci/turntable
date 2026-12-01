@@ -11470,8 +11470,12 @@
                                 "description": "Claimed to the provider's create returning.",
                                 "type": ["number", "null"]
                               },
+                              "create_capacity_ms": {
+                                "description": "Of `create_ms`, the average time waited for provider capacity or the CPU guard (#830); it is part of create, not added to it.",
+                                "type": ["number", "null"]
+                              },
                               "setup_ms": {
-                                "description": "Sandbox created to the end of the pre steps (checkout, toolchain), else the first step.",
+                                "description": "Sandbox created to the end of setup: the pre steps and the leading checkout, toolchain setup and install steps (told apart by name), else the first step.",
                                 "type": ["number", "null"]
                               },
                               "steps_ms": {
@@ -11492,6 +11496,7 @@
                               "queue_ms",
                               "queue_by_reason_ms",
                               "create_ms",
+                              "create_capacity_ms",
                               "setup_ms",
                               "steps_ms",
                               "post_ms",
@@ -11671,8 +11676,12 @@
                               "description": "Claimed to the provider's create returning.",
                               "type": ["number", "null"]
                             },
+                            "create_capacity_ms": {
+                              "description": "Of `create_ms`, the average time waited for provider capacity or the CPU guard (#830); it is part of create, not added to it.",
+                              "type": ["number", "null"]
+                            },
                             "setup_ms": {
-                              "description": "Sandbox created to the end of the pre steps (checkout, toolchain), else the first step.",
+                              "description": "Sandbox created to the end of setup: the pre steps and the leading checkout, toolchain setup and install steps (told apart by name), else the first step.",
                               "type": ["number", "null"]
                             },
                             "steps_ms": {
@@ -11693,6 +11702,7 @@
                             "queue_ms",
                             "queue_by_reason_ms",
                             "create_ms",
+                            "create_capacity_ms",
                             "setup_ms",
                             "steps_ms",
                             "post_ms",
@@ -11768,7 +11778,7 @@
                           },
                           "sandbox_minutes": {
                             "type": "number",
-                            "description": "Sandbox time of all the run's attempts."
+                            "description": "Sandbox time of the run's attempts that match the filters (all of them without a `job` filter)."
                           },
                           "cost": {
                             "description": "Null while `sandbox_cost_per_vcpu_minute` is 0.",
