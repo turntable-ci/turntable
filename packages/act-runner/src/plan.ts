@@ -153,6 +153,12 @@ export interface JobPlan {
    */
   cacheUrl?: string;
   /**
+   * The v2 (twirp) cache service is on for this attempt (set at execution, never stored): the job
+   * gets ACTIONS_CACHE_SERVICE_V2, and the results URL and bearer token when `artifacts` does not
+   * already set them.
+   */
+  cacheV2?: { resultsUrl: string; token: string };
+  /**
    * The control-plane artifact service for this attempt (set at execution, never stored with the
    * plan): actions/upload-artifact@v4 and download-artifact@v4 read these as ACTIONS_RESULTS_URL
    * and ACTIONS_RUNTIME_TOKEN. Without it they have nowhere to go.
@@ -425,6 +431,15 @@ function withArgv(plan: JobPlan): JobPlan {
     ...(plan.githubRef ? ["--env", `GITHUB_REF=${plan.githubRef}`] : []),
     // The control-plane cache, when the job has one: act then starts no cache server of its own.
     ...(plan.cacheUrl ? ["--env", `ACTIONS_CACHE_URL=${plan.cacheUrl}`] : []),
+    ...(plan.cacheV2 ? ["--env", "ACTIONS_CACHE_SERVICE_V2=true"] : []),
+    ...(plan.cacheV2 && !plan.artifacts
+      ? [
+          "--env",
+          `ACTIONS_RESULTS_URL=${plan.cacheV2.resultsUrl}`,
+          "--env",
+          `ACTIONS_RUNTIME_TOKEN=${plan.cacheV2.token}`,
+        ]
+      : []),
     ...(plan.artifacts
       ? [
           "--env",

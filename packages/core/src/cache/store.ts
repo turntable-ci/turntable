@@ -186,7 +186,7 @@ export class FsCacheStore implements CacheBlobStore {
     try {
       const ids = new Set<number>();
       for (const f of await readdir(this.#dir)) {
-        const m = /^(\d{1,15})\.(blob|part|canon)$/.exec(f);
+        const m = /^(\d{1,15})\.(blob|part|canon)(\.b\d{1,6})?$/.exec(f);
         if (m) ids.add(Number(m[1]));
       }
       return [...ids];
@@ -195,6 +195,14 @@ export class FsCacheStore implements CacheBlobStore {
     }
   }
   async delete(id: number): Promise<void> {
+    // Spooled v2 blocks (`<id>.canon.b<n>`, see service.ts) go with the entry.
+    try {
+      const prefix = `${id}.canon.b`;
+      for (const f of await readdir(this.#dir))
+        if (f.startsWith(prefix)) await rm(join(this.#dir, f), { force: true });
+    } catch {
+      // no directory yet
+    }
     await rm(this.#part(id), { force: true });
     await rm(this.#canon(id), { force: true });
     await rm(this.#blob(id), { force: true });
