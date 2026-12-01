@@ -9,7 +9,7 @@ import type { JobState } from "../schema";
 import { appendEvent } from "./events";
 import { isGateApproved } from "./gates";
 import { plannedEnvironment } from "./approvals";
-import { DEPENDENCY_SKIP_PREFIX } from "./readiness";
+import { DEPENDENCY_SKIP_PREFIX, dependencyRoot } from "./readiness";
 import { listRunAttempts } from "./api";
 import {
   drainCutLabel,
@@ -84,7 +84,8 @@ export function isInfraCaused(a: {
   return (
     (a.state === "skipped" || a.state === "cancelled") &&
     a.startedAt === null &&
-    a.errorClass === `${DEPENDENCY_SKIP_PREFIX}infra_error`
+    a.errorClass !== null &&
+    dependencyRoot(a.errorClass) === `${DEPENDENCY_SKIP_PREFIX}infra_error`
   );
 }
 

@@ -1,4 +1,4 @@
-import { REPLACED_BY_PENDING_RUN, SUPERSEDED_BY_RUN } from "../db/repos";
+import { OWN_IF_FALSE_SUFFIX, REPLACED_BY_PENDING_RUN, SUPERSEDED_BY_RUN } from "../db/repos";
 
 /**
  * Why a job did not run (#669), normalised so a client never parses attempt error classes.
@@ -35,13 +35,16 @@ export function skipReasonOf(state: string, errorClass: string | null): SkipReas
   if (state !== "skipped") return null;
   const ec = errorClass ?? "";
   if (ec.startsWith("dependency:")) {
+    // A need did not succeed, but the job's own if: is false even when every need succeeds.
+    if (ec.endsWith(OWN_IF_FALSE_SUFFIX)) return "if_false";
     const need = ec.slice("dependency:".length);
     if (need === "cancelled") return "needs_cancelled";
     if (need === "skipped") return "needs_skipped";
     return "needs_failed";
   }
   if (ec.startsWith("skipped: no shard paths changed")) return "path_filter";
-  // The default success() is false with no failed culprit only when a need skipped itself.
+  // Readiness records this text when the if: is true once every need succeeds (#669) and no need
+  // failed or was cancelled, so a need skipped itself.
   if (ec === "skipped: if: success() is false") return "needs_skipped";
   if (ec.startsWith("skipped: cannot evaluate if:")) return "if_error";
   if (ec.startsWith("skipped: if:")) return "if_false";

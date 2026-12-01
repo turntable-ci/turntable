@@ -322,6 +322,10 @@ describe("mapping", () => {
     expect(skipReasonFor({ errorClass: "dependency:failure", needs })).toBe(
       "needs build was failure",
     );
+    // A failed need, but the job's own if: is false even when every need succeeds (#669).
+    expect(skipReasonFor({ errorClass: "dependency:failure;if_false", needs })).toBe(
+      "the if: expression was false",
+    );
     expect(skipReasonFor({ errorClass: "skipped: if: success() is false", needs })).toBe(
       "needs build was failure",
     );

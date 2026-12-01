@@ -1,6 +1,6 @@
 // What a check run says. Pure functions: the mode decides the name, the conclusion and the text.
 import { INFRA_KINDS, isInfraKind } from "@turntable/act-runner";
-import type { ChecksMode } from "../db/repos";
+import { OWN_IF_FALSE_SUFFIX, type ChecksMode } from "../db/repos";
 
 export type AttemptResult = "success" | "failure" | "skipped" | "infra_error" | "cancelled";
 export type Conclusion = "success" | "failure" | "neutral" | "cancelled" | "skipped";
@@ -124,6 +124,8 @@ export function skipReasonFor(i: SkipInput): string {
   const bad = (state?: string) =>
     i.needs.find((n) => (state ? n.state === state : n.state !== "success"));
   if (ec.startsWith("dependency:")) {
+    // The job's own if: is false even when every need succeeds (#669).
+    if (ec.endsWith(OWN_IF_FALSE_SUFFIX)) return "the if: expression was false";
     const n = bad(ec.slice("dependency:".length)) ?? bad();
     if (n) return needsWas(n);
   }

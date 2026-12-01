@@ -617,20 +617,3 @@ export function evaluateJobCondition(
   if (!hasStatusFunction(expr) && call("success", [], ctx) !== true) return false;
   return truthy(evaluate(expr, ctx));
 }
-
-/**
- * True when a job `if:` is false only because of its implicit `success() &&`: it names no status
- * function (or is a bare `success()`) and a need did not succeed. A caller uses it to report the needs as the cause rather
- * than the user's own expression.
- */
-export function blockedByImplicitSuccess(
-  cond: string | boolean | undefined,
-  ctx: ExprContext,
-): boolean {
-  if (call("success", [], ctx) === true) return false;
-  if (cond === undefined || typeof cond === "boolean") return true;
-  const expr = (wholeExpression(cond) ?? cond).trim();
-  // A bare success() is the same condition spelled out. Any other status function (for example
-  // `success() && x`) is ambiguous and stays the user's own expression.
-  return /^success\(\s*\)$/i.test(expr) || !hasStatusFunction(expr);
-}
