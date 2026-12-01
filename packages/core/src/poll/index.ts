@@ -19,6 +19,7 @@ export {
   gatePullRequestOpener,
   pollRepo,
   type IngestResult,
+  type PathFilteredWorkflow,
 } from "./ingest";
 export { backoffMs } from "./backoff";
 export { ingestStatus, resetIngestStatus, type RepoStatus } from "./status";

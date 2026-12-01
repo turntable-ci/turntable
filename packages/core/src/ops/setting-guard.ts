@@ -304,6 +304,22 @@ export async function effectivePrSummaryComment(
   return r.value === true;
 }
 
+/** Whether a project posts `skipped` checks for path-filtered workflows (#729; default off). */
+export async function effectiveChecksSkipPathFiltered(
+  rt: SettingsRuntime | undefined,
+  db: Db,
+  orgId: string,
+  projectId: string,
+): Promise<boolean> {
+  const r = await resolveSetting(
+    rt ?? createSettingsRuntime(settingsRegistry),
+    db,
+    "checks_skip_path_filtered",
+    await projectSubject(db, orgId, projectId),
+  );
+  return r.value === true;
+}
+
 /** How many pending runs a project's concurrency group queues (`concurrency_queue_max`; 0 = off). */
 export async function effectiveConcurrencyQueueMax(
   rt: SettingsRuntime | undefined,

@@ -311,6 +311,19 @@ const LANE_PATHS: Record<LaneAction, string> = {
   release_cosign_key_remove: "/release-lane/cosign-keys/delete",
 };
 
+type WirePrApprovalLabel = {
+  label: string;
+  source: "env" | "toml" | "db" | "default";
+  locked: boolean;
+  locked_by: string | null;
+};
+const mapPrApprovalLabel = (w: WirePrApprovalLabel) => ({
+  label: w.label,
+  source: w.source,
+  locked: w.locked,
+  lockedBy: w.locked_by,
+});
+
 export function createHttpApi(options: HttpApiOptions): TurntableApi {
   const doFetch = options.fetch ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
   const observe = options.observeVersion ?? observeServerVersion;
@@ -1042,6 +1055,23 @@ export function createHttpApi(options: HttpApiOptions): TurntableApi {
         pushBranches: w.to.push_branches,
         ingestEnabled: true,
       };
+    },
+
+    async getPrApprovalLabel({ project }) {
+      return mapPrApprovalLabel(
+        await call<WirePrApprovalLabel>("GET", "/pr-approval-label", { org: org(), project }),
+      );
+    },
+
+    async setPrApprovalLabel({ project, label, stepUp }) {
+      return mapPrApprovalLabel(
+        await call<WirePrApprovalLabel>(
+          "POST",
+          "/pr-approval-label",
+          { org: org(), project },
+          { label, ...(stepUp ? { step_up: stepUp } : {}) },
+        ),
+      );
     },
 
     async setApprovalPolicy({

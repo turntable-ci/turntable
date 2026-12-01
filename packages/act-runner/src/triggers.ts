@@ -21,6 +21,8 @@ export interface TriggerResult {
   reason: string;
   /** A path filter exists but changed files were not provided, so it was not applied. */
   pathsUnknown?: boolean;
+  /** Not matched only because a `paths` or `paths-ignore` filter excluded the change. */
+  pathFiltered?: boolean;
 }
 
 type Obj = Record<string, unknown>;
@@ -174,11 +176,16 @@ export function matchTrigger(on: unknown, event: WorkflowEvent): TriggerResult {
     if (paths) {
       const hit = files.some((f) => matchesPatterns(paths, f));
       if (!hit)
-        return { matched: false, reason: `no changed file matches paths ${paths.join(", ")}` };
+        return {
+          matched: false,
+          reason: `no changed file matches paths ${paths.join(", ")}`,
+          pathFiltered: true,
+        };
     } else if (ignore && files.length > 0 && files.every((f) => matchesPatterns(ignore, f))) {
       return {
         matched: false,
         reason: `every changed file matches paths-ignore ${ignore.join(", ")}`,
+        pathFiltered: true,
       };
     }
   }

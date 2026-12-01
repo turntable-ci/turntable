@@ -17,6 +17,7 @@ import {
   requestEnrolment,
   submitApproval,
 } from "./definitions/approvals";
+import { getPrApprovalLabelOp, setPrApprovalLabelOp } from "./definitions/pr-approval-label";
 import { getApprovalPolicyOp, setApprovalPolicyOp } from "./definitions/approval-policy";
 import { dbBackupOp } from "./definitions/db-backup";
 import { logStoreMigrateOp } from "./definitions/log-store-migrate";
@@ -325,6 +326,8 @@ export const registry = createRegistry([
   approveApprovalPolicy,
   getApprovalPolicyOp,
   setApprovalPolicyOp,
+  getPrApprovalLabelOp,
+  setPrApprovalLabelOp,
   requestEnrolment,
   submitApproval,
   approveEnvironment,

@@ -1363,6 +1363,31 @@ export function pollMarkerEvent(
   });
 }
 
+/** The `sha` of every marker of a repo and workflow whose event is exactly `event`. */
+export function listPollMarkerShas(
+  db: Db,
+  scope: Scope,
+  input: { repo: string; workflowPath: string; event: string },
+): Promise<string[]> {
+  return db.run(async (h) => {
+    const { projectId } = requireProject(scope);
+    const rows = await h.orm
+      .select({ sha: s.pollSeen.sha })
+      .from(s.pollSeen)
+      .where(
+        and(
+          eq(s.pollSeen.projectId, projectId),
+          eq(s.pollSeen.repo, input.repo.toLowerCase()),
+          eq(s.pollSeen.workflowPath, input.workflowPath),
+          eq(s.pollSeen.event, input.event),
+          eq(s.pollSeen.runId, "skipped"),
+        ),
+      )
+      .limit(50);
+    return rows.map((r) => r.sha);
+  });
+}
+
 /** Removes a marker written by `markPollSkipped` (only ones that are state, never ones that made a run). */
 export function clearPollMarker(
   db: Db,
