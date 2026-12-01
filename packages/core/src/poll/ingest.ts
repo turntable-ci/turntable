@@ -41,6 +41,7 @@ import {
   type Scope,
   validateJobGraph,
 } from "../db/repos";
+import { effectiveConcurrencyQueueMax } from "../ops/setting-guard";
 import { assertRepoRelative, MAX_REPO_FILE_BYTES } from "../run/safe-read";
 import { checkScopeFor } from "../checks/mapping";
 import {
@@ -1825,6 +1826,9 @@ async function pollRepoInner(
       hold,
       seenEvent,
       cancelInProgress: wp.concurrency?.cancelInProgress ?? false,
+      queueMax: group
+        ? await effectiveConcurrencyQueueMax(undefined, deps.db, scope.orgId, scope.projectId)
+        : 0,
       run: {
         workflowPath: cfg.workflow,
         event: c.event,

@@ -34,6 +34,7 @@ import {
   validateJobGraph,
 } from "../db/repos";
 import { assertRepoRelative } from "../run/safe-read";
+import { effectiveConcurrencyQueueMax } from "../ops/setting-guard";
 import type { RunDispatchAgents } from "../settings/definitions";
 import { classifyRun, decideRun, needsApproval, type TrustClass } from "../trust";
 import { checkScopeFor } from "../checks/mapping";
@@ -350,6 +351,9 @@ export async function dispatchWorkflow(
     // Every dispatch is its own run: the dedupe marker is unique to it.
     seenEvent: `dispatch:${randomUUID()}`,
     cancelInProgress: wp.concurrency?.cancelInProgress ?? false,
+    queueMax: group
+      ? await effectiveConcurrencyQueueMax(undefined, deps.db, scopeOnly.orgId, scopeOnly.projectId)
+      : 0,
     run: {
       workflowPath: req.workflow,
       event: "workflow_dispatch",

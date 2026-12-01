@@ -16,6 +16,7 @@ import {
 import { getEnvPolicy, plannedEnvironment } from "./approvals";
 import { getGate, isGateApproved } from "./gates";
 import { supersedeOlderRuns } from "./poll";
+import { effectiveConcurrencyQueueMax } from "../../ops/setting-guard";
 import { effectiveStates } from "./readiness";
 import { type Scope, scoped } from "./scope";
 import { releasedPatch } from "./waiting";
@@ -186,7 +187,13 @@ export function approveRun(
       if (real && released > 0) {
         const joined = await getRun(tx, scope, runId);
         if (joined)
-          await supersedeOlderRuns(tx, scope, joined, real.cancelInProgress ? "all" : "pending");
+          await supersedeOlderRuns(
+            tx,
+            scope,
+            joined,
+            real.cancelInProgress ? "all" : "pending",
+            await effectiveConcurrencyQueueMax(undefined, tx, run.orgId, run.projectId),
+          );
       }
     }
     const all = await listJobs(tx, scope, runId);

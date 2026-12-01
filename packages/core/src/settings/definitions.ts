@@ -460,6 +460,22 @@ export const stepRetrySetting = defineSetting({
   toml: "step_retry",
 });
 
+/** Queue pending runs of a concurrency group instead of replacing them (#730). Off unless a project opts in. */
+export const MAX_CONCURRENCY_QUEUE = 100;
+
+export const concurrencyQueueMaxSetting = defineSetting({
+  key: "concurrency_queue_max",
+  scope: "project",
+  type: z.int().min(0).max(MAX_CONCURRENCY_QUEUE),
+  default: 0,
+  role: "admin",
+  mcpEditable: false,
+  mcpReason: "it changes how many runs queue and use sandboxes, so only a person sets it",
+  description:
+    "How many pending runs one concurrency group (a workflow `concurrency:` without `cancel-in-progress`) keeps waiting, in order, instead of GitHub's rule that a newer pending run cancels the older one (0 to 100). 0 is off and matches GitHub: one running and one pending run. With a value of N, up to N runs wait behind the running one and start in the order they were created; when more would wait, the oldest waiting run is cancelled. A run that has started is never cancelled, and `cancel-in-progress: true` groups are unchanged.",
+  toml: "concurrency_queue_max",
+});
+
 /** How long after an org's last approver revocation `bootstrap_approver` stays refused. */
 export const DEFAULT_APPROVER_REBOOTSTRAP_DELAY_HOURS = 24;
 
@@ -1127,6 +1143,7 @@ export const settingsRegistry = createSettingsRegistry([
   prCodeScanningUploadSetting,
   prSummaryCommentSetting,
   stepRetrySetting,
+  concurrencyQueueMaxSetting,
   runDispatchAgentsSetting,
   cancelProtectedSetting,
   approvalPolicySetting,
