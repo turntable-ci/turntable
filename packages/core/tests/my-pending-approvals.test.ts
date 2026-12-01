@@ -10,6 +10,9 @@ import {
   createJob,
   createRun,
   createUser,
+  approveGateSha,
+  getRun,
+  upsertGate,
   type Db,
   insertApprover,
   insertEnrolment,
@@ -63,7 +66,7 @@ async function person(name: string, ghId: string, orgs: { t: Tenant; key: boolea
 
 async function gatedRun(
   t: Tenant,
-  o: { actor: string; environment?: string; kind?: "environment" | "untrusted_author" },
+  o: { actor: string; environment?: string; kind?: "environment" | "untrusted_author" | "gate" },
 ) {
   seq += 1;
   const run = await createRun(db, t.scope, {
@@ -115,6 +118,47 @@ beforeEach(async () => {
 });
 
 describe("my_pending_approvals", () => {
+  test("a job waiting on an approval gate shows to a person with the gate's role (#816)", async () => {
+    // No approver key and no GitHub identity: a gate needs the role, not a signing key.
+    const user = await createUser(db, { displayName: "Gwen" });
+    await addMember(db, { orgId: a.orgId }, { userId: user.id, role: "member" });
+    cookies["cookie-gwen-aaaaaaaaaaaaaaaaaaaaaaaa"] = { userId: user.id, hash: "hash-gwen" };
+    const gwen = "cookie-gwen-aaaaaaaaaaaaaaaaaaaaaaaa";
+    await upsertGate(db, a.scope, {
+      name: "migration-approval",
+      onUnapproved: "wait",
+      minRole: "member",
+      by: "t",
+    });
+    const runId = await gatedRun(a, {
+      actor: "mallory",
+      environment: "migration-approval",
+      kind: "gate",
+    });
+    const got = await items(gwen);
+    expect(got.map((i) => [i.kind, i.id, i.environment])).toEqual([
+      ["gate_approval", `${runId}:migration-approval`, "migration-approval"],
+    ]);
+    expect(got[0]!.link).toBe(approvalLink.run("org-a", a.projectSlug, runId));
+    // A gate that needs more than their role is not theirs; an approved sha leaves the list.
+    await upsertGate(db, a.scope, {
+      name: "migration-approval",
+      onUnapproved: "wait",
+      minRole: "admin",
+      by: "t",
+    });
+    expect(await items(gwen)).toEqual([]);
+    await upsertGate(db, a.scope, {
+      name: "migration-approval",
+      onUnapproved: "wait",
+      minRole: "member",
+      by: "t",
+    });
+    const sha = (await getRun(db, a.scope, runId))!.sha!;
+    await approveGateSha(db, a.scope, { gate: "migration-approval", sha, by: "t" });
+    expect(await items(gwen)).toEqual([]);
+  });
+
   test("returns only what this person can act on, across their orgs", async () => {
     const alice = await person("Alice", "1001", [
       { t: a, key: true },
