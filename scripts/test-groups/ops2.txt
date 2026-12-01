@@ -36,6 +36,7 @@ packages/core/tests/outbound-webhooks-slack.test.ts
 packages/core/tests/projects-add-remove.test.ts
 packages/core/tests/instance-prune-projects.test.ts
 packages/core/tests/checks-every-job-631.test.ts
+packages/core/tests/checks-queued-733.test.ts
 packages/core/tests/checks-backfill.test.ts
 packages/core/tests/skipped-superseded-648.test.ts
 packages/core/tests/checks-superseded-race-648.test.ts
@@ -45,3 +46,4 @@ packages/core/tests/dynamic-matrix-797.test.ts
 packages/core/tests/project-vars-ops.test.ts
 packages/core/tests/cancel-reason-888.test.ts
 packages/core/tests/cancel-protected.test.ts
+packages/core/tests/workflow-commands.test.ts

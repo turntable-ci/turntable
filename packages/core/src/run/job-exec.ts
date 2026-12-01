@@ -139,6 +139,11 @@ export interface JobOutcome {
   execStarted?: boolean;
 }
 
+/** Caps on `::add-mask::` values a job may register (untrusted step output). */
+const MAX_ADD_MASK_VALUES = 1000;
+const MAX_ADD_MASK_BYTES = 64 * 1024;
+const MAX_ADD_MASK_VALUE = 4096;
+
 const enc = new TextEncoder();
 
 /** Re-attach to an exec a dead controller started, instead of starting one. */
@@ -254,6 +259,9 @@ export async function executeJob(
    * `replay`: the event comes from output the stored log already holds (before the checkpoint).
    * It rebuilds the step map and the missing-tool watch, and writes nothing.
    */
+  let maskCount = 0;
+  let maskBytes = 0;
+  let maskCapped = false;
   const onAct = (e: ActEvent, replay = false): void => {
     // The generated output-export step is plumbing, not part of the user's job.
     if ((e.type === "step-start" || e.type === "step-end") && e.name === EXPORT_STEP_NAME) {
@@ -282,9 +290,33 @@ export async function executeJob(
         if (!replay) log.chain(() => env.store.recordStep(ids.attemptId, { ...rec }));
       }
     }
+    // act masks only a command's `msg`, and not its escaped form; learn `::add-mask::` values so
+    // the stored log and the annotations parsed from it never hold them.
+    // Bounded: step output is untrusted, and every value costs the redactor time on each push.
+    if (e.type === "command" && e.command === "add-mask" && e.arg) {
+      if (
+        !maskCapped &&
+        maskCount < MAX_ADD_MASK_VALUES &&
+        maskBytes + e.arg.length <= MAX_ADD_MASK_BYTES &&
+        e.arg.length <= MAX_ADD_MASK_VALUE
+      ) {
+        maskCount++;
+        maskBytes += e.arg.length;
+        env.registry.registerMasked(e.arg);
+      } else {
+        // Fail safe: act still masks the plain value in output, but stop storing command lines
+        // (their escaped forms are no longer covered) for the rest of the job.
+        if (!maskCapped && !replay) {
+          log.push(
+            "[turntable] ::add-mask:: values over the limit (count, size or total); workflow commands are no longer logged\n",
+          );
+        }
+        maskCapped = true;
+      }
+    }
     const tool = watch.see(e);
     if (replay) return;
-    log.push(renderEvent(e));
+    if (!(maskCapped && e.type === "command")) log.push(renderEvent(e));
     // A failed step whose output ends in a shell "not found" says which tool the image lacks. The
     // result is act's, unchanged.
     if (tool) log.push(missingToolNotice(tool));
@@ -368,32 +400,53 @@ export async function executeJob(
       }
       const ttlSeconds = (env.timeoutSeconds ?? 3600) + 900;
       creating = true;
-      const createCall = env.provider.create({
-        name: `tt-run-${ids.attemptId.toLowerCase()}`,
-        labels: {
-          "turntable.run": ids.runId,
-          "turntable.job": ids.jobId,
-          // The reaper (#863) finds the owning attempt by this label.
-          "turntable.attempt": ids.attemptId,
-          ...(env.instanceId ? { [INSTANCE_LABEL]: env.instanceId } : {}),
+      // A wait for capacity inside the provider is recorded on the attempt, in order, at its edges.
+      let capChain: Promise<void> = Promise.resolve();
+      const setWait = env.store.setCapacityWait?.bind(env.store);
+      const onCapacityWait = setWait
+        ? (event: "start" | "end"): void => {
+            const at = Date.now();
+            capChain = capChain
+              .then(() => setWait(ids.attemptId, event, at))
+              .catch((e) => env.out(`warning: could not record capacity wait: ${String(e)}\n`));
+          }
+        : undefined;
+      const createCall = env.provider.create(
+        {
+          name: `tt-run-${ids.attemptId.toLowerCase()}`,
+          labels: {
+            "turntable.run": ids.runId,
+            "turntable.job": ids.jobId,
+            // The reaper (#863) finds the owning attempt by this label.
+            "turntable.attempt": ids.attemptId,
+            ...(env.instanceId ? { [INSTANCE_LABEL]: env.instanceId } : {}),
+          },
+          // A realised class's image (the operator's, per provider) beats the runner's default image.
+          image: env.sandbox?.image ?? env.image,
+          ...(env.sandbox?.resources ? { resources: env.sandbox.resources } : {}),
+          // The project's snapshot (set by the instance operator) beats a size class's, which beats the provider's.
+          ...((env.snapshot ?? env.sandbox?.snapshot)
+            ? { snapshot: (env.snapshot ?? env.sandbox?.snapshot) as string }
+            : {}),
+          ttlSeconds,
+          network:
+            proxied && pick
+              ? { egress: pick, proxy: proxied.listen }
+              : { egress: env.egress ?? "none" },
         },
-        // A realised class's image (the operator's, per provider) beats the runner's default image.
-        image: env.sandbox?.image ?? env.image,
-        ...(env.sandbox?.resources ? { resources: env.sandbox.resources } : {}),
-        // The project's snapshot (set by the instance operator) beats a size class's, which beats the provider's.
-        ...((env.snapshot ?? env.sandbox?.snapshot)
-          ? { snapshot: (env.snapshot ?? env.sandbox?.snapshot) as string }
-          : {}),
-        ttlSeconds,
-        network:
-          proxied && pick
-            ? { egress: pick, proxy: proxied.listen }
-            : { egress: env.egress ?? "none" },
-      });
+        onCapacityWait ? { onCapacityWait } : undefined,
+      );
       // `provider.create` takes no signal and can run for minutes, so race it against the stop (a
       // drain cut, a cancel): the attempt settles at once and a sandbox that is created late is
       // destroyed by id, so it is not leaked and a drain does not wait for the create (#827).
-      const made = await Promise.race([createCall, aborted]);
+      let made: Awaited<typeof createCall> | "abort";
+      try {
+        made = await Promise.race([createCall, aborted]);
+      } finally {
+        // Edge writes land before the attempt can settle, so an `end` is never dropped as late,
+        // including when create throws (a capacity timeout).
+        await capChain;
+      }
       if (made === "abort") {
         creating = false;
         // The create settles later: record the sandbox where the sweep and the orphan reaper look
@@ -441,6 +494,7 @@ export async function executeJob(
         sb.id,
         Date.now(),
         cap === undefined ? undefined : Math.min(ttlSeconds, cap),
+        sb.imageIdentity,
       );
       // `provider.create` takes no signal, so a stop (a drain cut, a cancel) that landed while it
       // ran is seen only now: settle before anything is uploaded or act starts, so a cut attempt

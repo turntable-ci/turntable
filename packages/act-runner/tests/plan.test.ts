@@ -344,6 +344,47 @@ describe("the control-plane cache", () => {
   });
 });
 
+describe("the control-plane cache, v2", () => {
+  const base = plan("    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n");
+  const envs = (p: { argv: string[] }) =>
+    p.argv.flatMap((a, i, all) => (all[i - 1] === "--env" ? [a] : []));
+  test("without it no v2 variable is passed", () => {
+    expect(envs(rebuildArgv({ ...base, cacheUrl: "http://h/_cache/t/" })).join("\n")).not.toContain(
+      "ACTIONS_CACHE_SERVICE_V2",
+    );
+  });
+  test("with it the job gets the flag, the results URL and the token, and v1's URL stays", () => {
+    const e = envs(
+      rebuildArgv({
+        ...base,
+        cacheUrl: "http://h/_cache/t/",
+        cacheV2: { resultsUrl: "http://h/", token: "tok" },
+      }),
+    );
+    expect(e).toContain("ACTIONS_CACHE_SERVICE_V2=true");
+    expect(e).toContain("ACTIONS_RESULTS_URL=http://h/");
+    expect(e).toContain("ACTIONS_RUNTIME_TOKEN=tok");
+    expect(e).toContain("ACTIONS_CACHE_URL=http://h/_cache/t/");
+  });
+  test("with an artifact credential too, the artifact service's URL and token are the ones set", () => {
+    const e = envs(
+      rebuildArgv({
+        ...base,
+        cacheUrl: "http://h/_cache/t/",
+        cacheV2: { resultsUrl: "http://h/", token: "tok" },
+        artifacts: { resultsUrl: "http://a/", token: "a.b.c" },
+      }),
+    );
+    expect(e.filter((x) => x.startsWith("ACTIONS_RESULTS_URL="))).toEqual([
+      "ACTIONS_RESULTS_URL=http://a/",
+    ]);
+    expect(e.filter((x) => x.startsWith("ACTIONS_RUNTIME_TOKEN="))).toEqual([
+      "ACTIONS_RUNTIME_TOKEN=a.b.c",
+    ]);
+    expect(e).toContain("ACTIONS_CACHE_SERVICE_V2=true");
+  });
+});
+
 describe("the control-plane artifact service", () => {
   const base = plan("    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n");
   test("without one, no artifact env is passed", () => {

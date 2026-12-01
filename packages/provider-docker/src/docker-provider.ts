@@ -224,7 +224,38 @@ export class DockerProvider implements Provider {
     if (res.exitCode !== 0) this.fail("docker run", res);
     const id = dec.decode(res.stdout).trim().split("\n").pop() ?? "";
     if (!/^[0-9a-f]{64}$/.test(id)) throw new InfraError(`docker run: unexpected output`);
-    return { id, startedAt: now };
+    return { id, startedAt: now, ...(await this.imageIdentityOf(id)) };
+  }
+
+  /**
+   * The image the container actually ran: its first registry digest, else its image id (both
+   * immutable). Empty when it cannot be read, so the handle carries no identity.
+   */
+  private async imageIdentityOf(container: string): Promise<{ imageIdentity?: string }> {
+    try {
+      const c = await this.cli(["inspect", "--format", "{{.Image}}", "--", container]);
+      const imageId = dec.decode(c.stdout).trim();
+      if (c.exitCode !== 0 || !/^sha256:[0-9a-f]{64}$/.test(imageId)) return {};
+      const r = await this.cli([
+        "image",
+        "inspect",
+        "--format",
+        "{{range .RepoDigests}}{{println .}}{{end}}",
+        "--",
+        imageId,
+      ]);
+      const digest =
+        r.exitCode === 0
+          ? dec
+              .decode(r.stdout)
+              .split("\n")
+              .map((l) => l.trim())
+              .find((l) => /@sha256:[0-9a-f]{64}$/.test(l))
+          : undefined;
+      return { imageIdentity: digest ?? imageId };
+    } catch {
+      return {};
+    }
   }
 
   /**
@@ -294,6 +325,7 @@ export class DockerProvider implements Provider {
       return {
         id,
         startedAt: now,
+        ...(await this.imageIdentityOf(id)),
         proxy: { host: ip, port: RELAY_PORT },
         mustNotReach: [`${gateway}:${spec.network.proxy?.port ?? RELAY_PORT}`, `${gateway}:80`],
       };

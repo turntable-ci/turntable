@@ -5,9 +5,10 @@
 // runs to now. An estimated end (no confirmed destroy) never exceeds the attempt's recorded
 // sandbox TTL. The interval is clipped to the window. An attempt's own duration also covers
 // waiting for provider capacity, so it is not used.
-import { and, eq, gt, gte, inArray, isNotNull, isNull, lt, or } from "drizzle-orm";
+import { and, eq, gt, gte, inArray, isNotNull, isNull, lt, or, sql, type SQL } from "drizzle-orm";
 import type { Db, Orm } from "..";
 import * as s from "../schema";
+import { asBigint, greatestOf, leastOf } from "../sql-dialect";
 import { PREEMPTED } from "./lease";
 import { yieldProjects } from "./project-settings";
 import type { Scope } from "./scope";
@@ -84,24 +85,30 @@ export function spanRowsQuery(orm: Orm, scope: Partial<Scope>, w: SandboxUsageWi
       errorClass: s.jobAttempts.errorClass,
     })
     .from(s.jobAttempts)
-    .where(
-      and(
-        scope.orgId === undefined ? undefined : eq(s.jobAttempts.orgId, scope.orgId),
-        scope.projectId === undefined ? undefined : eq(s.jobAttempts.projectId, scope.projectId),
-        isNotNull(s.jobAttempts.sandboxCreatedAt),
-        lt(s.jobAttempts.sandboxCreatedAt, w.to),
-        gte(s.jobAttempts.sandboxCreatedAt, w.from - MAX_SPAN_MS),
-        // Alive during the window: a destroy after its start; or no destroy and a finish after
-        // it; or neither (still running, or lost).
-        or(
-          gt(s.jobAttempts.sandboxDestroyedAt, w.from),
-          and(
-            isNull(s.jobAttempts.sandboxDestroyedAt),
-            or(isNull(s.jobAttempts.finishedAt), gt(s.jobAttempts.finishedAt, w.from)),
-          ),
-        ),
-      ),
-    );
+    .where(spanWhere(scope, w));
+}
+
+/**
+ * Where an attempt's sandbox life ends: the confirmed destroy, else the finish, else now for a
+ * running attempt (`live`: an estimate), else its start (lost: counts 0). An estimate never
+ * outlives the recorded TTL.
+ */
+export function sandboxEnd(
+  r: {
+    created: number | null;
+    destroyed: number | null;
+    finished: number | null;
+    state: string;
+    ttl: number | null;
+  },
+  now: number,
+): { end: number; live: boolean } {
+  const begin = r.created as number;
+  if (r.destroyed !== null) return { end: r.destroyed, live: false };
+  const live = r.finished === null && r.state === "running";
+  let end = r.finished ?? (live ? now : begin);
+  if (r.ttl !== null && r.ttl > 0) end = Math.min(end, begin + r.ttl * 1000);
+  return { end, live };
 }
 
 /**
@@ -116,17 +123,8 @@ export async function sandboxSpans(
   const rows = await db.run((h) => spanRowsQuery(h.orm, scope, w));
   return rows.flatMap((r) => {
     const begin = r.created as number;
-    let end: number;
-    let live = false;
-    if (r.destroyed !== null) end = r.destroyed;
-    else {
-      live = r.finished === null && r.state === "running";
-      // A finished attempt ends at its finish; a running one at now; one that is neither (lost,
-      // never finished) has no known end and counts 0. An estimate never outlives the TTL.
-      end = r.finished ?? (live ? w.now : begin);
-      if (r.ttl !== null && r.ttl > 0) end = Math.min(end, begin + r.ttl * 1000);
-    }
-    end = Math.max(begin, end);
+    const { end: e, live } = sandboxEnd(r, w.now);
+    const end = Math.max(begin, e);
     return [
       {
         orgId: r.orgId,
@@ -261,20 +259,88 @@ export async function sandboxUsageByProject(
     .sort((a, b) => a.slug.localeCompare(b.slug));
 }
 
+/** The attempt-level `where` shared by the span rows and the SQL sum. */
+function spanWhere(scope: Partial<Scope>, w: SandboxUsageWindow): SQL | undefined {
+  return and(
+    scope.orgId === undefined ? undefined : eq(s.jobAttempts.orgId, scope.orgId),
+    scope.projectId === undefined ? undefined : eq(s.jobAttempts.projectId, scope.projectId),
+    isNotNull(s.jobAttempts.sandboxCreatedAt),
+    lt(s.jobAttempts.sandboxCreatedAt, w.to),
+    gte(s.jobAttempts.sandboxCreatedAt, w.from - MAX_SPAN_MS),
+    or(
+      gt(s.jobAttempts.sandboxDestroyedAt, w.from),
+      and(
+        isNull(s.jobAttempts.sandboxDestroyedAt),
+        or(isNull(s.jobAttempts.finishedAt), gt(s.jobAttempts.finishedAt, w.from)),
+      ),
+    ),
+  );
+}
+
+/**
+ * The same arithmetic as `sandboxSpans` plus `overlap`, in SQL: the end is the destroy, else the
+ * finish, else now for a running attempt (else the create time), capped by the TTL when there is
+ * no destroy, and never before the create time. Returns the overlap in ms and whether the span is
+ * an estimate (still running with no destroy).
+ */
+function overlapSql(w: SandboxUsageWindow): { ms: SQL; live: SQL } {
+  const c = s.jobAttempts.sandboxCreatedAt;
+  const est = sql`coalesce(${s.jobAttempts.finishedAt}, case when ${s.jobAttempts.state} = 'running' then ${asBigint(w.now)} else ${c} end)`;
+  const capped = sql`case when ${s.jobAttempts.sandboxTtlSeconds} > 0 then ${leastOf(est, sql`${c} + ${s.jobAttempts.sandboxTtlSeconds} * 1000`)} else ${est} end`;
+  const end = greatestOf(
+    sql`${c}`,
+    sql`case when ${s.jobAttempts.sandboxDestroyedAt} is not null then ${s.jobAttempts.sandboxDestroyedAt} else ${capped} end`,
+  );
+  const ms = greatestOf(
+    sql`cast(0 as bigint)`,
+    sql`${leastOf(end, asBigint(w.to))} - ${greatestOf(sql`${c}`, asBigint(w.from))}`,
+  );
+  const live = sql`${s.jobAttempts.sandboxDestroyedAt} is null and ${s.jobAttempts.finishedAt} is null and ${s.jobAttempts.state} = 'running'`;
+  return { ms, live };
+}
+
+/**
+ * Sandbox ms inside the window per (org, project), summed by the database: no attempt row reaches
+ * JS, so the claim and poll paths cost one aggregate however many attempts the window holds (#891).
+ * `estimated` counts the running spans that overlap it.
+ */
+export function sandboxMsQuery(orm: Orm, scope: Partial<Scope>, w: SandboxUsageWindow) {
+  const { ms, live } = overlapSql(w);
+  return orm
+    .select({
+      orgId: s.jobAttempts.orgId,
+      projectId: s.jobAttempts.projectId,
+      ms: sql<number>`coalesce(sum(${ms}), 0)`.mapWith(Number),
+      estimated:
+        sql<number>`coalesce(sum(case when ${live} and ${ms} > 0 then 1 else 0 end), 0)`.mapWith(
+          Number,
+        ),
+    })
+    .from(s.jobAttempts)
+    .where(spanWhere(scope, w))
+    .groupBy(s.jobAttempts.orgId, s.jobAttempts.projectId);
+}
+
+export async function sandboxMsByProject(
+  db: Db,
+  scope: Partial<Scope>,
+  w: SandboxUsageWindow,
+): Promise<{ orgId: string; projectId: string; ms: number; estimated: number }[]> {
+  return db.run((h) => sandboxMsQuery(h.orm, scope, w));
+}
+
 /** Total sandbox seconds in a window, for a quota that limits a rolling period. */
 export async function sandboxSeconds(
   db: Db,
   scope: Scope,
   w: SandboxUsageWindow,
 ): Promise<{ seconds: number; estimated: number }> {
-  const all = await sandboxSpans(db, scope, w);
+  const rows = await sandboxMsByProject(db, scope, w);
   let ms = 0;
   let estimated = 0;
-  for (const sp of all) {
-    const o = overlap(sp, w.from, w.to);
-    if (o === 0) continue;
-    ms += o;
-    if (!sp.confirmed) estimated += 1;
+  for (const r of rows) {
+    ms += r.ms;
+    estimated += r.estimated;
   }
   return { seconds: round3(ms / 1000), estimated };
 }

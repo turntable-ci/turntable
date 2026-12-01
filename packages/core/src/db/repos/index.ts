@@ -49,7 +49,9 @@ export * from "./project-delete";
 export * from "./dismissals";
 export * from "./readiness";
 export * from "./usage";
+export * from "./job-usage";
 export * from "./insights";
+export * from "./compare";
 export * from "./rerun";
 export * from "./web-auth";
 export * from "./pending-approvals";
@@ -708,6 +710,7 @@ export function updateAttempt(
     sandboxCreatedAt?: number | null;
     sandboxDestroyedAt?: number | null;
     sandboxTtlSeconds?: number | null;
+    sandboxImageIdentity?: string | null;
     /** Cleared and closed when the attempt starts (#775). */
     waitingReason?: string | null;
     waitingSince?: number | null;

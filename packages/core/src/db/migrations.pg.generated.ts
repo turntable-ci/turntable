@@ -399,5 +399,42 @@ export const migrations: Migration[] = [
       "ALTER TABLE \"runs\" ADD COLUMN \"tree\" text;",
       "CREATE INDEX \"runs_tree_idx\" ON \"runs\" USING btree (\"org_id\",\"project_id\",\"tree\");"
     ]
+  },
+  {
+    "tag": "0033_attempt_image_identity",
+    "when": 1796064061969,
+    "statements": [
+      "ALTER TABLE \"job_attempts\" ADD COLUMN \"sandbox_image_identity\" text;"
+    ]
+  },
+  {
+    "tag": "0034_cover_sandbox_usage_index",
+    "when": 1796067168111,
+    "statements": [
+      "DROP INDEX \"job_attempts_sandbox_idx\";",
+      "CREATE INDEX \"job_attempts_sandbox_idx\" ON \"job_attempts\" USING btree (\"org_id\",\"sandbox_created_at\",\"sandbox_destroyed_at\",\"finished_at\",\"state\",\"sandbox_ttl_seconds\",\"project_id\");"
+    ]
+  },
+  {
+    "tag": "0035_check_queued_at",
+    "when": 1796075488435,
+    "statements": [
+      "ALTER TABLE \"job_attempts\" ADD COLUMN \"check_queued_at\" bigint;",
+      "ALTER TABLE \"job_attempts\" ADD COLUMN \"check_queued_mode\" text;"
+    ]
+  },
+  {
+    "tag": "0036_job_usage",
+    "when": 1796081308593,
+    "statements": [
+      "CREATE TABLE \"job_usage\" (\n\t\"attempt_id\" text PRIMARY KEY NOT NULL,\n\t\"org_id\" text NOT NULL,\n\t\"project_id\" text NOT NULL,\n\t\"job_id\" text NOT NULL,\n\t\"provider\" text NOT NULL,\n\t\"container_type\" text,\n\t\"size_class\" text,\n\t\"cpus\" bigint,\n\t\"memory_mb\" bigint,\n\t\"disk_gb\" bigint,\n\t\"region\" text,\n\t\"day\" text NOT NULL,\n\t\"create_to_ready_ms\" bigint,\n\t\"wall_ms\" bigint NOT NULL,\n\t\"est_cost_micro_usd\" bigint,\n\t\"created_at\" bigint DEFAULT ((extract(epoch from now()) * 1000)::bigint) NOT NULL\n);",
+      "ALTER TABLE \"job_attempts\" ADD COLUMN \"sandbox_class\" text;",
+      "ALTER TABLE \"job_attempts\" ADD COLUMN \"sandbox_cpus\" bigint;",
+      "ALTER TABLE \"job_attempts\" ADD COLUMN \"sandbox_memory_mb\" bigint;",
+      "ALTER TABLE \"job_attempts\" ADD COLUMN \"sandbox_disk_gb\" bigint;",
+      "ALTER TABLE \"job_attempts\" ADD COLUMN \"sandbox_ready_at\" bigint;",
+      "CREATE INDEX \"job_usage_org_day_idx\" ON \"job_usage\" USING btree (\"org_id\",\"day\",\"provider\");",
+      "CREATE INDEX \"job_usage_provider_day_idx\" ON \"job_usage\" USING btree (\"provider\",\"day\");"
+    ]
   }
 ];

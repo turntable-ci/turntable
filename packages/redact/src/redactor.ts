@@ -325,7 +325,10 @@ export class Redactor {
 
   push(chunk: string | Uint8Array): string {
     if (this.#ended) throw new Error("redactor already ended");
-    this.#buf += typeof chunk === "string" ? chunk : this.#decoder.decode(chunk, { stream: true });
+    const text = typeof chunk === "string" ? chunk : this.#decoder.decode(chunk, { stream: true });
+    // Nothing new to scan: the next real push redacts the held text with the then-current forms.
+    if (text === "") return "";
+    this.#buf += text;
     return this.#drain("push");
   }
 

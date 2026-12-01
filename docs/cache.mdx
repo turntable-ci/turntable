@@ -12,6 +12,7 @@ Set `TURNTABLE_CACHE_URL` on the server to the base URL a sandbox uses to reach 
 | Variable | Meaning |
 | --- | --- |
 | `TURNTABLE_CACHE_URL` | Base URL the sandbox reaches the server at, no trailing slash. Enables the cache. |
+| `TURNTABLE_CACHE_V2` | Set to `1` to also serve the actions/cache v2 (twirp) protocol. See [The protocol](#the-protocol). |
 | `TURNTABLE_CACHE_DIR` | Absolute directory for the blobs (default `<data-dir>/cache`). See [Where blobs live](#where-blobs-live). |
 | `TURNTABLE_CACHE_QUOTA_GIB` | GiB an org may hold in total (default 10). Split between trust classes, see below. |
 | `TURNTABLE_CACHE_MAX_ENTRY_GIB` | Largest single entry (default 2). |
@@ -58,11 +59,33 @@ The quota is per org, so the worst case is `TURNTABLE_CACHE_QUOTA_GIB` times the
 
 ## The protocol
 
-The service speaks the actions/cache v1 REST protocol (`/_apis/artifactcache`: find, reserve, upload by `Content-Range`, commit, download, with ranged reads). That is the protocol act's own cache server speaks, and the one act v0.2.97 supports. The newer twirp cache service (v2) is not implemented.
+The service speaks the actions/cache v1 REST protocol (`/_apis/artifactcache`: find, reserve, upload by `Content-Range`, commit, download, with ranged reads). That is the protocol act's own cache server speaks, and the one act v0.2.97 supports. The newer twirp cache service (v2) is served too when `TURNTABLE_CACHE_V2=1`.
 
-Which `actions/cache` versions work: the action's client picks v1 unless the environment sets `ACTIONS_CACHE_SERVICE_V2` (GitHub-hosted runners set it; act does not) or the server URL is a GitHub Enterprise Server, which also forces v1. I read `getCacheServiceVersion` in the built `dist` of v3.4.3, v4.0.2, v4.1.2, v4.2.0, v4.2.4 and v4.3.0: every one of them uses v1 here. The CI end-to-end test pins v4.2.4 by commit (`0400d5f644dc74513175e3cd8d07132dd4860809`) and runs the real action under real act. A later version that makes v2 the default would need the twirp service, which is not built.
+### Which version a job uses
 
-act is told the URL as the job's `ACTIONS_CACHE_URL`, which makes it skip its own cache server.
+The action's client picks v1 unless the environment sets `ACTIONS_CACHE_SERVICE_V2` (GitHub-hosted runners set it; act does not) or the server URL is a GitHub Enterprise Server, which forces v1. Releases after v4.x (v5 and v6 at the time of writing) may default to v2, so a job on a recent `actions/cache` needs the v2 service. With `TURNTABLE_CACHE_V2=1` each job that has a cache gets:
+
+- `ACTIONS_CACHE_SERVICE_V2=true`, so a client that knows v2 uses it. A client that predates v2 ignores it and keeps using `ACTIONS_CACHE_URL`, which is still set, so v1 keeps working for every version.
+- `ACTIONS_RESULTS_URL` and `ACTIONS_RUNTIME_TOKEN`. When the job also has an artifact credential, that one's URL and token are used (the variables are shared with the artifact service) and the v2 service accepts it as the bearer for the same attempt. Otherwise the URL is `TURNTABLE_CACHE_URL` and the token is the job's cache credential.
+
+### The v2 protocol
+
+The client calls `CreateCacheEntry`, `FinalizeCacheEntryUpload` and `GetCacheEntryDownloadURL` under `/twirp/github.actions.results.api.v1.CacheService/` and moves the archive with Azure block-blob requests to the URL the reply names. The URLs are served by the instance at `/_cache/v2/blob?sig=<capability>` (the client masks a `sig` value in job logs), where the capability is a random value held in memory for one attempt and works only while the attempt runs. An upload expires after ten idle minutes, not ten minutes from create. Blocks upload concurrently, a staged block id is never replaced, and Put Blob, the block list and Finalize run alone. Nothing else differs from v1: the same namespaces and trust-class reads, the same quota and class shares, the same archive validation and canonical re-emission (`FinalizeCacheEntryUpload` runs the commit), and the same `401` for a bad token or an ended job.
+
+- **Create** answers `ok: false` when the key and version already exist in the job's namespace, which the client logs as a failed reservation.
+- **Reservation size.** The size is not known until the upload ends. A single Put Blob reserves its `Content-Length`. A block upload (archives over 128 MiB) reserves half of the class share, capped at the entry limit, and the commit charges the real size. Blocks are spooled in the cache directory and assembled in block list order.
+- **Download** looks up the key and the restore keys in the job's readable namespaces, in order, and answers with the matched key. With an S3 blob store the URL is the presigned bucket URL, as in v1.
+
+Tested versions:
+
+| `actions/cache` | Protocol | Commit |
+| --- | --- | --- |
+| v4.2.4 | v1 | `0400d5f644dc74513175e3cd8d07132dd4860809` |
+| v6.1.0 | v2 | `55cc8345863c7cc4c66a329aec7e433d2d1c52a9` (needs node24 in the sandbox image) |
+
+I read `getCacheServiceVersion` in the built `dist` of v3.4.3, v4.0.2, v4.1.2, v4.2.0, v4.2.4 and v4.3.0 (all v1 here) and in v6.1.0 (v2 when `ACTIONS_CACHE_SERVICE_V2` is set). The CI end-to-end test runs the real action under real act: v4.2.4 over v1 and v6.1.0 over v2.
+
+act is told the v1 URL as the job's `ACTIONS_CACHE_URL`, which makes it skip its own cache server.
 
 ## Who can read and write what
 
@@ -103,8 +126,8 @@ Uploads land in a staging file. Commit is refused while an upload is writing, up
 
 ## Limits and what is not done
 
-- Verified against real act and `actions/cache` only by the CI end-to-end test (`bun run test:cache-e2e`, Linux with Docker): save in one sandbox and restore in another, a trusted pull request that cannot restore another pull request's key, and an untrusted one that cannot read protected caches. The unit tests cover the protocol with a client that follows the actions/cache v1 flow.
-- The v2 twirp protocol, S3 storage (the store is an interface), and Daytona reachability are not built.
+- Verified against real act and `actions/cache` only by the CI end-to-end test (`bun run test:cache-e2e`, Linux with Docker): save in one sandbox and restore in another over v1 and v2, a trusted pull request that cannot restore another pull request's key, and an untrusted one that cannot read protected caches. The unit tests cover both protocols with clients that follow the actions/cache flows.
+- Daytona reachability is not built.
 - Cache keys are namespaced per org and per class.
 - **Encrypted at rest, per org, when the instance has a master key** (`TURNTABLE_MASTER_KEY_FILE`). A promoted blob is stored in 64 KiB chunks, each sealed with AES-256-GCM under a random per-blob data key; that key is itself sealed under the org's own key-encryption key (the per-org `cache` key, see [Secrets vault](/secrets-vault)), bound to the blob id, its size and the chunk size. A copy of the cache directory holds no cache contents, a blob read under another org's key (or another blob id) fails, and a flipped bit, a swapped, dropped or added chunk, or a truncated file fails closed (a 500, or an aborted stream). Range reads decrypt only the chunks they cover, and ranges are in plaintext offsets, so clients are unaffected. The quota counts plaintext bytes.
 - What stays plaintext, briefly: the upload being written and the canonical archive on its way to storage, because the service has to parse them. They are in the 0700 cache directory, removed when the entry is stored, and any left by a dead process are removed by the orphan sweep. Without a master key blobs are stored as before, and an instance that has one never serves an unencrypted blob (a miss, so the entry is rebuilt).

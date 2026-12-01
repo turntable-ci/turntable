@@ -59,6 +59,11 @@ import {
   instanceRotateWebhookSecretOp,
 } from "./definitions/instance-app-secrets";
 import { instanceRevokeOrgTokenOp } from "./definitions/instance-revoke-org-token";
+import {
+  cancelAttemptInstanceOp,
+  getRunInstanceOp,
+  rerunJobInstanceOp,
+} from "./definitions/instance-run-ops";
 import { githubAppStatus, instanceGithubAppStatus } from "./definitions/github-app-status";
 import { getQuotas } from "./definitions/quotas";
 import {
@@ -140,8 +145,10 @@ import {
 import { deleteSecretOp, listSecretsOp, rotateSecretOp, setSecretOp } from "./definitions/vault";
 import { getRun } from "./definitions/get-run";
 import { incidentFreeze, incidentStatus, incidentUnfreeze } from "./definitions/incident";
+import { instanceUsageReportOp, usageReportOp } from "./definitions/usage-report";
 import { sandboxUsageOp } from "./definitions/sandbox-usage";
 import { resultCacheReportOp } from "./definitions/result-cache-report";
+import { runComparePeriodsOp } from "./definitions/run-compare-periods";
 import { runInsightsOp } from "./definitions/run-insights";
 import { secretUsage } from "./definitions/secret-usage";
 import { addProject, removeProject } from "./definitions/projects";
@@ -239,6 +246,9 @@ export const registry = createRegistry([
   createOrgOp,
   createOrgTokenOp,
   instanceRevokeOrgTokenOp,
+  getRunInstanceOp,
+  cancelAttemptInstanceOp,
+  rerunJobInstanceOp,
   moveRepoBindingOp,
   instanceStartInstallationClaimOp,
   instanceBindInstallationOp,
@@ -306,7 +316,10 @@ export const registry = createRegistry([
   incidentStatus,
   secretUsage,
   sandboxUsageOp,
+  usageReportOp,
+  instanceUsageReportOp,
   runInsightsOp,
+  runComparePeriodsOp,
   resultCacheReportOp,
   requestReleaseOp,
   getReleaseRequestOp,

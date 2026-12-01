@@ -1,0 +1,2 @@
+DROP INDEX `job_attempts_sandbox_idx`;--> statement-breakpoint
+CREATE INDEX `job_attempts_sandbox_idx` ON `job_attempts` (`org_id`,`sandbox_created_at`,`sandbox_destroyed_at`,`finished_at`,`state`,`sandbox_ttl_seconds`,`project_id`);

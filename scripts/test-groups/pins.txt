@@ -3,3 +3,4 @@ packages/core/tests/cache.test.ts
 packages/core/tests/forge-token.test.ts
 packages/core/tests/cache-workspace-base.test.ts
 packages/core/tests/cache-quota-sweep.test.ts
+packages/core/tests/cache-v2.test.ts

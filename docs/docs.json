@@ -64,7 +64,8 @@
           "design/publish-targets",
           "design/microvm-provider",
           "design/postgres-rls",
-          "design/release-lane-hosted"
+          "design/release-lane-hosted",
+          "design/debug-sessions"
         ]
       }
     ]

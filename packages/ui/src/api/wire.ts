@@ -201,6 +201,14 @@ export type WireDigest = {
     result: "success" | "failure" | "skipped" | "cancelled" | null;
   } | null;
   basis: "failure_marker" | "annotation" | "error_pattern" | "tail" | null;
+  annotations: {
+    level: "error" | "warning" | "notice";
+    message: string;
+    file: string | null;
+    line: number | null;
+    end_line: number | null;
+    title: string | null;
+  }[];
   excerpt: string;
   truncated: boolean;
   infra_error_reason: string | null;

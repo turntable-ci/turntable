@@ -76,6 +76,11 @@ export function startMock(
   const snapshots = new Set<string>();
   /** The image each snapshot created through POST /snapshots was made from. */
   const snapshotImages = new Map<string, string>();
+  /** The id Daytona gave each snapshot created through POST /snapshots (a rebuild gets a new one). */
+  const snapshotIds = new Map<string, string>();
+  /** Test hook: runs inside POST /sandbox, after the sandbox exists and before the reply. */
+  const hooks: { afterCreate?: () => void } = {};
+  let snapSeq = 0;
 
   const server = Bun.serve({
     port: 0,
@@ -99,8 +104,14 @@ export function startMock(
       if (snap && req.method === "GET") {
         const name = decodeURIComponent(snap[1]!);
         const imageName = snapshotImages.get(name);
+        const snapId = snapshotIds.get(name);
         return snapshots.has(name)
-          ? Response.json({ name, state: "active", ...(imageName ? { imageName } : {}) })
+          ? Response.json({
+              name,
+              state: "active",
+              ...(snapId ? { id: snapId } : {}),
+              ...(imageName ? { imageName } : {}),
+            })
           : Response.json({ message: "no such snapshot" }, { status: 404 });
       }
       if (url.pathname === "/api/snapshots" && req.method === "POST") {
@@ -111,8 +122,9 @@ export function startMock(
           return Response.json({ message: "snapshot already exists" }, { status: 409 });
         snapshots.add(b.name);
         snapshotImages.set(b.name, b.imageName);
+        snapshotIds.set(b.name, `snap-${b.name}-${++snapSeq}`);
         return Response.json({
-          id: `snap-${b.name}`,
+          id: snapshotIds.get(b.name),
           name: b.name,
           imageName: b.imageName,
           state: "pending",
@@ -210,6 +222,7 @@ export function startMock(
             readyAt: Date.now() + (opts.startDelayMs ?? 0),
           };
           sandboxes.set(sid, sb);
+          hooks.afterCreate?.();
           return Response.json(view(sb, origin));
         }
         const sb = id ? sandboxes.get(id) : undefined;
@@ -313,6 +326,8 @@ export function startMock(
     usage,
     snapshots,
     snapshotImages,
+    snapshotIds,
+    hooks,
     stats,
     setHugeList(v: boolean) {
       hugeList = v;

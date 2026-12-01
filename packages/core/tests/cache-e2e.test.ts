@@ -27,16 +27,25 @@ import type { TrustClass } from "../src/trust";
 // way a container reaches the host: host.docker.internal on 0.0.0.0.
 //
 // actions/cache v4.2.4 (pinned by commit) uses the v1 REST protocol unless
-// ACTIONS_CACHE_SERVICE_V2 is set, which act does not set.
+// ACTIONS_CACHE_SERVICE_V2 is set, which act does not set. The v2 tests run actions/cache v6.1.0
+// (the latest major, pinned by commit; it runs on node24) with the service's v2 twirp protocol on:
+// the job gets ACTIONS_CACHE_SERVICE_V2, ACTIONS_RESULTS_URL and ACTIONS_RUNTIME_TOKEN.
 const enabled = process.env.TT_CACHE_E2E === "1";
 const IMAGE = process.env.TT_ACT_IMAGE ?? "node:22-bookworm";
-const CACHE_ACTION = "actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809";
+const CACHE_ACTION_V1 = "actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809";
+const CACHE_ACTION_V2 = "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9";
+const IMAGE_V2 = process.env.TT_ACT_IMAGE_V2 ?? "node:24-bookworm";
 const tmp = mkdtempSync(join(tmpdir(), "tt-cache-e2e-"));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 
 // `outside` caches a path under the home directory (#850): actions/cache then tars it with
 // `-P -C <workspace>` as a `../../..` path, which validation must resolve against the workspace.
-const WORKFLOW = (key: string, payload: string, outside = false): string => `name: cache-e2e
+const WORKFLOW = (
+  key: string,
+  payload: string,
+  outside = false,
+  CACHE_ACTION = CACHE_ACTION_V1,
+): string => `name: cache-e2e
 on: [push, pull_request]
 jobs:
   save:
@@ -90,6 +99,7 @@ describe.skipIf(!enabled)("job cache end to end (real act, real actions/cache, d
       db,
       store: new FsCacheStore(join(tmp, "blobs")),
       grants: new CacheGrants(),
+      v2: true,
       orgQuotaBytes: 512 * 1024 ** 2,
       maxEntryBytes: 128 * 1024 ** 2,
       // What a container uses to reach this process (the docker provider maps the name).
@@ -113,10 +123,11 @@ describe.skipIf(!enabled)("job cache end to end (real act, real actions/cache, d
     key: string,
     payload: string,
     outside = false,
+    v2 = false,
     home?: string,
   ): Promise<string> {
     const { db, svc, scope, repoTarball } = await setup;
-    const yaml = WORKFLOW(key, payload, outside);
+    const yaml = WORKFLOW(key, payload, outside, v2 ? CACHE_ACTION_V2 : CACHE_ACTION_V1);
     const planned = planJob(yaml, jobId, {
       workflowPath: ".github/workflows/cache.yml",
       readFile: () => undefined,
@@ -140,7 +151,11 @@ describe.skipIf(!enabled)("job cache end to end (real act, real actions/cache, d
       egress: "open",
     });
     if (!cache) throw new Error("no cache grant");
-    plan = rebuildArgv({ ...plan, cacheUrl: cache.url });
+    plan = rebuildArgv({
+      ...plan,
+      cacheUrl: cache.url,
+      ...(v2 && cache.v2 ? { cacheV2: cache.v2 } : {}),
+    });
     const docker = new DockerProvider();
     // A non-root job: every command the runner starts gets HOME set to a user's home, so the
     // runner's probe and act's `<home>/.cache/act` both see it.
@@ -161,7 +176,7 @@ describe.skipIf(!enabled)("job cache end to end (real act, real actions/cache, d
     const { id } = await provider.create({
       name: `tt-cache-e2e-${jobId}-${attempt}-${Date.now()}`,
       labels: { tt_cache_e2e: jobId },
-      image: IMAGE,
+      image: v2 ? IMAGE_V2 : IMAGE,
       ttlSeconds: 1800,
       network: { egress: "open" },
     });
@@ -220,9 +235,18 @@ describe.skipIf(!enabled)("job cache end to end (real act, real actions/cache, d
   test("a path under a non-root HOME is saved in one job and restored in another (#860)", async () => {
     const payload = `payload-${crypto.randomUUID()}`;
     const home = "/tmp/tt-nonroot-home";
-    const saved = await runAs("protected", push, "save", "e2e-nonroot", payload, true, home);
+    const saved = await runAs("protected", push, "save", "e2e-nonroot", payload, true, false, home);
     expect(saved).not.toContain("Failed to save");
-    const log = await runAs("protected", push, "restore", "e2e-nonroot", payload, true, home);
+    const log = await runAs(
+      "protected",
+      push,
+      "restore",
+      "e2e-nonroot",
+      payload,
+      true,
+      false,
+      home,
+    );
     expect(log).toContain(`restored-file=${payload}`);
   }, 900_000);
 
@@ -246,6 +270,28 @@ describe.skipIf(!enabled)("job cache end to end (real act, real actions/cache, d
       "restored-file=none",
     );
   }, 1_800_000);
+
+  // actions/cache v6.1.0 speaks v2 (twirp + block-blob uploads) to the same service.
+  test("v2: a job saves with the twirp protocol, another sandbox restores it, other trust classes do not", async () => {
+    const payload = `payload-${crypto.randomUUID()}`;
+    const saved = await runAs("protected", push, "save", "e2e-v2", payload, false, true);
+    expect(saved).not.toContain("Failed to save");
+    const log = await runAs("protected", push, "restore", "e2e-v2", payload, false, true);
+    expect(log).toContain(`restored-file=${payload}`);
+    expect(
+      await runAs("protected", push, "restore", "e2e-v2-none", payload, false, true),
+    ).toContain("restored-file=none");
+    expect(await runAs("untrusted_pr", pr(5), "restore", "e2e-v2", payload, false, true)).toContain(
+      "restored-file=none",
+    );
+  }, 1_800_000);
+
+  test("v2: a path outside the workspace is saved and restored", async () => {
+    const payload = `payload-${crypto.randomUUID()}`;
+    await runAs("protected", push, "save", "e2e-v2-outside", payload, true, true);
+    const log = await runAs("protected", push, "restore", "e2e-v2-outside", payload, true, true);
+    expect(log).toContain(`restored-file=${payload}`);
+  }, 900_000);
 
   afterAll(async () => {
     (await setup).server.stop(true);

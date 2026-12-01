@@ -643,6 +643,13 @@ export function createHttpApi(options: HttpApiOptions): TurntableApi {
           attempt: d.attempt,
           step: d.step,
           basis: d.basis,
+          annotations: d.annotations.map((a) => ({
+            level: a.level,
+            message: a.message,
+            file: a.file,
+            line: a.line,
+            title: a.title,
+          })),
           excerpt: d.excerpt,
           truncated: d.truncated,
           infraErrorReason: d.infra_error_reason,
@@ -868,12 +875,12 @@ export function createHttpApi(options: HttpApiOptions): TurntableApi {
       return { prMode: w.pr_mode, authors: w.authors, ingestEnabled: w.ingest_enabled };
     },
 
-    async changeProjectPrPolicy({ project, prMode, authors }) {
+    async changeProjectPrPolicy({ project, prMode, authors, stepUp }) {
       const w = await call<{ to: { pr_mode: PrMode; authors: string[] } }>(
         "POST",
         "/project-pr-policy",
         { org: org(), project },
-        { pr_mode: prMode, authors },
+        { pr_mode: prMode, authors, ...(stepUp ? { step_up: stepUp } : {}) },
       );
       return { prMode: w.to.pr_mode, authors: w.to.authors, ingestEnabled: true };
     },

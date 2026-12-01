@@ -61,9 +61,14 @@ export interface InsightRows {
   coveredFrom: number;
 }
 
-const jobMatch = (name: string): SQL => or(eq(s.jobs.name, name), eq(s.jobs.jobKey, name))!;
+export const jobMatch = (name: string): SQL => or(eq(s.jobs.name, name), eq(s.jobs.jobKey, name))!;
 
-const runWhere = (orm: Orm, scope: Required<Scope>, f: InsightsFilter, withJobExists = true): SQL =>
+export const runWhere = (
+  orm: Orm,
+  scope: Required<Scope>,
+  f: InsightsFilter,
+  withJobExists = true,
+): SQL =>
   and(
     eq(s.runs.orgId, scope.orgId),
     eq(s.runs.projectId, scope.projectId),

@@ -191,6 +191,23 @@ describe("create concurrency", () => {
     expect(bigDone).toBe(true);
   });
 
+  test("onCapacityWait fires once at each edge of a wait, never per poll, and not without a wait", async () => {
+    primed();
+    mock.usage.rows = [row(10)];
+    const p = make({ ownerCiPreflight: { cpuLimit: 12 }, capacityWaitMs: 30_000 });
+    const events: string[] = [];
+    const big = p.create(spec("big", 4), { onCapacityWait: (e) => events.push(e) });
+    await Bun.sleep(150); // many poll rounds
+    expect(events).toEqual(["start"]);
+    mock.usage.rows = [row(0)];
+    await big;
+    expect(events).toEqual(["start", "end"]);
+    // room from the start: the hook is never called
+    const quiet: string[] = [];
+    await p.create(spec("small", 1), { onCapacityWait: (e) => quiet.push(e) });
+    expect(quiet).toEqual([]);
+  });
+
   test("a create that waited past the starvation window is not passed by later ones", async () => {
     primed();
     mock.usage.rows = [row(10)];

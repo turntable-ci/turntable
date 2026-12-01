@@ -25,3 +25,4 @@ scripts/mcp-tools.test.ts
 scripts/build-version.test.ts
 scripts/ci-classify.test.ts
 scripts/ci-docs-only.test.ts
+scripts/pg-part.test.ts

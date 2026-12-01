@@ -18,6 +18,12 @@ export type JobCacheRequest = {
 
 export type JobCache = {
   url: string;
+  /**
+   * Set when the v2 service is on: the job also gets ACTIONS_CACHE_SERVICE_V2. `resultsUrl` and
+   * `token` become ACTIONS_RESULTS_URL and ACTIONS_RUNTIME_TOKEN only when the job has no artifact
+   * credential (which already sets both, and which the v2 service accepts as the bearer).
+   */
+  v2?: { resultsUrl: string; token: string };
   /** The credential inside the URL. The runner registers it for log redaction. */
   secret: string;
   /** The sandbox's `$HOME`: act's workspace is `<home>/.cache/act/<id>/hostexecutor`. */
@@ -48,6 +54,7 @@ export function jobCacheProvider(db: Db, service: CacheService): JobCacheProvide
     });
     return {
       url: service.urlFor(token),
+      ...(service.v2 ? { v2: { resultsUrl: service.resultsUrl, token } } : {}),
       secret: token,
       setHome: (home) =>
         service.grants.setWorkspace(

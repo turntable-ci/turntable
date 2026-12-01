@@ -256,6 +256,7 @@ Environment:
   TURNTABLE_CACHE_URL  base URL jobs reach the control-plane cache at (enables it; see docs/cache.mdx)
   TURNTABLE_ARTIFACTS_URL  base URL jobs reach the control plane at for upload/download-artifact (enables it; see docs/compatibility.mdx)
   TURNTABLE_ARTIFACT_MAX_GIB, TURNTABLE_ARTIFACT_RETENTION_DAYS  largest artifact (default 2) and how long blobs are kept (default 90)
+  TURNTABLE_CACHE_V2   set to 1 to serve the actions/cache v2 (twirp) protocol next to v1 (see docs/cache.mdx)
   TURNTABLE_CACHE_DIR  absolute directory for cache blobs (default <data-dir>/cache); disposable, may be unbacked-up
   TURNTABLE_CACHE_QUOTA_GIB, TURNTABLE_CACHE_MAX_ENTRY_GIB  per-org cache quota (default 10) and largest entry (default 2)
   TURNTABLE_PUBLIC_URL  default for --public-url: the server's public base URL, linked from check runs
@@ -1120,6 +1121,10 @@ async function serve(args: string[]): Promise<void> {
       // `TURNTABLE_BLOB_STORE=s3` the served blobs live in the bucket instead (cache/s3-store.ts).
       store: blobBucket ? new S3CacheStore(fsStore, blobBucket) : fsStore,
       grants: new CacheGrants(),
+      // The v2 twirp service (actions/cache v4.2 and later), off unless asked for. Its bearer is the
+      // job's ACTIONS_RUNTIME_TOKEN: the artifact credential when the job has one.
+      v2: process.env.TURNTABLE_CACHE_V2 === "1",
+      attemptOfRuntimeToken: (t) => artifacts?.grants.verify(t)?.attemptId,
       orgQuotaBytes: gib("TURNTABLE_CACHE_QUOTA_GIB", 10),
       maxEntryBytes: gib("TURNTABLE_CACHE_MAX_ENTRY_GIB", 2),
       baseUrl: cacheUrl,

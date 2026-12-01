@@ -654,5 +654,42 @@ export const migrations: Migration[] = [
       "ALTER TABLE `runs` ADD `tree` text;",
       "CREATE INDEX `runs_tree_idx` ON `runs` (`org_id`,`project_id`,`tree`);"
     ]
+  },
+  {
+    "tag": "0062_attempt_image_identity",
+    "when": 1796064061344,
+    "statements": [
+      "ALTER TABLE `job_attempts` ADD `sandbox_image_identity` text;"
+    ]
+  },
+  {
+    "tag": "0063_cover_sandbox_usage_index",
+    "when": 1796067167440,
+    "statements": [
+      "DROP INDEX `job_attempts_sandbox_idx`;",
+      "CREATE INDEX `job_attempts_sandbox_idx` ON `job_attempts` (`org_id`,`sandbox_created_at`,`sandbox_destroyed_at`,`finished_at`,`state`,`sandbox_ttl_seconds`,`project_id`);"
+    ]
+  },
+  {
+    "tag": "0064_check_queued_at",
+    "when": 1796075487734,
+    "statements": [
+      "ALTER TABLE `job_attempts` ADD `check_queued_at` integer;",
+      "ALTER TABLE `job_attempts` ADD `check_queued_mode` text;"
+    ]
+  },
+  {
+    "tag": "0065_job_usage",
+    "when": 1796081307944,
+    "statements": [
+      "CREATE TABLE `job_usage` (\n\t`attempt_id` text PRIMARY KEY NOT NULL,\n\t`org_id` text NOT NULL,\n\t`project_id` text NOT NULL,\n\t`job_id` text NOT NULL,\n\t`provider` text NOT NULL,\n\t`container_type` text,\n\t`size_class` text,\n\t`cpus` integer,\n\t`memory_mb` integer,\n\t`disk_gb` integer,\n\t`region` text,\n\t`day` text NOT NULL,\n\t`create_to_ready_ms` integer,\n\t`wall_ms` integer NOT NULL,\n\t`est_cost_micro_usd` integer,\n\t`created_at` integer DEFAULT (unixepoch() * 1000) NOT NULL\n);",
+      "CREATE INDEX `job_usage_org_day_idx` ON `job_usage` (`org_id`,`day`,`provider`);",
+      "CREATE INDEX `job_usage_provider_day_idx` ON `job_usage` (`provider`,`day`);",
+      "ALTER TABLE `job_attempts` ADD `sandbox_class` text;",
+      "ALTER TABLE `job_attempts` ADD `sandbox_cpus` integer;",
+      "ALTER TABLE `job_attempts` ADD `sandbox_memory_mb` integer;",
+      "ALTER TABLE `job_attempts` ADD `sandbox_disk_gb` integer;",
+      "ALTER TABLE `job_attempts` ADD `sandbox_ready_at` integer;"
+    ]
   }
 ];

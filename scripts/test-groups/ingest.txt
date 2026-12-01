@@ -13,3 +13,4 @@ packages/core/tests/pr-draft-transition.test.ts
 packages/core/tests/poll-label-approval.test.ts
 packages/core/tests/poll-cron.test.ts
 packages/core/tests/poll-schedule.test.ts
+packages/core/tests/pr-label-runs.test.ts

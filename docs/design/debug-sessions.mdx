@@ -1,0 +1,66 @@
+---
+title: "Design: debugging a failed job"
+description: Keep a failed trusted job's sandbox for a short time and allow exec into it, and why rerunning from a chosen step waits.
+---
+
+This is a design. Nothing here is built. It answers [#740](https://github.com/turntable-ci/turntable/issues/740): GitHub can only rerun whole jobs and has no way to debug inside a runner, so people reach for third-party tmate actions, which open an inbound path to the runner and hold whatever the job holds.
+
+## Decision
+
+- **Build a debug hold first**: keep the sandbox of a failed `trusted_pr` job (and a local run) for a short, capped time and allow `exec` and file reads into it over the API.
+- **Do not build a rerun from a chosen step yet.** It needs workspace snapshots at step boundaries and step skipping in the act runner. Its security shape is simple (a normal attempt), so it can follow once the hold shows what people need. A cheaper form is noted below.
+- **Never hold a sandbox for `untrusted_pr`, `protected` or `release` jobs.** The reasons are in the next section.
+
+## Who may be held
+
+| Class | Debug hold | Why |
+| --- | --- | --- |
+| `untrusted_pr` | never | The code is a stranger's. A held sandbox with exec is a long-lived box that attacker code already ran in, and the person who execs into it reads output the attacker shaped. The existing rule is a short life with egress `none`. |
+| `trusted_pr` | yes, opt in | No vault secrets and no write token by design. The attempt does hold short-lived credentials (see Secrets), which are revoked before the hold starts. |
+| `protected`, `release` | never | These may hold secrets, a proxy credential or a forge token. A hold would extend the window in which they exist and give an interactive path to them. A failed deploy is debugged by `job_log`, `failure_digest` and a rerun. |
+| local run | yes | The user's own checkout and machine. |
+
+The class is the one stored on the run at ingest. A missing, unknown or unparseable class is treated as untrusted, so no hold. A job demoted by the privileged-trigger rule is untrusted, so no hold. Approval never raises a class, so an approved fork run is still never held.
+
+## Behaviour
+
+1. **Opt in, per job.** A project setting `debugHold` (default off, instance and org may lock it off) and a per-run request: `rerun` takes `debug: true`, and a project may set `debugHold: on-failure` for `trusted_pr`. Without either, a failed attempt is destroyed as today.
+2. **Hold, do not leave running.** When a held attempt ends `failure`, the worker skips the destroy, records `debug_hold_until` on the attempt, and keeps the sandbox with its labels. The attempt state stays `failure`. The hold is not an attempt state and does not block the run's result, the check or the concurrency group.
+3. **Time and count caps.** Default 15 minutes, hard maximum 30 (the Daytona TTL ceiling already refuses more), no extension. At most 2 holds per project at once and a per-org cap, so held sandboxes cannot starve the fleet. A hold counts against `maxLive`. When the cap is full, the failing attempt is destroyed as today and says why in its reason.
+4. **Always destroyed.** The destroy is the existing sweep: a hold that passes its deadline, an explicit `end_debug_hold`, a new push superseding the run, a drain or a restart all destroy it. The provider TTL stays as the backstop. It is set at creation (job timeout plus 900 s, clamped to the provider cap) and is wall-clock, so it is never extended and the hold deadline is `min(requested hold, creation + provider TTL)`. On a provider with a 30 minute cap, a long job may leave a hold of zero, and then the attempt is destroyed as today with that reason. The hard maximum of 30 minutes caps the hold, not the sandbox's life. A held sandbox whose deadline passed while the controller was down is destroyed at the next boot by the same sweep that handles attempts with no confirmed destroy.
+5. **Exec over the API.** Two operations, `debug_exec` (command, timeout, bounded output, run through the provider's normal exec path) and `debug_read_file`. There is no inbound port, no SSH daemon and no tmate-style relay. The provider's exec channel is the only path, so the sandbox needs no new listener and no provider gains a capability beyond the `Provider` interface it already implements.
+
+## Security boundaries
+
+**Trust classes.** The gate is the class above, checked twice: when the hold is decided, and again on every `debug_exec`. A request for a run whose class is not held is refused with 403 before any provider call. The class is read from the stored run, never from the request.
+
+**Who may exec.** A person or a token with `operator` on the project, the same bar as `rerun`. An agent token may use it only if the project allows agent debugging (default off), because the output of a failed job is text an agent then reads: a prompt injection in a log line could steer an agent that holds exec. Tokens for agents get the output wrapped with the untrusted marker like every other job output, and the new ops are covered by the untrusted-marker and tenant-isolation guard tests. Every op is org scoped, and a hold is addressed by run and attempt, never by a bare sandbox id, so another org's hold cannot be reached.
+
+**Egress.** A held sandbox keeps the egress policy its attempt had and exec never loosens it. A job that ran at `deny-all-except-proxy` stays there, and the canary result recorded at start still describes the box. Nothing a debug session runs can reach a host the job could not. A hold is refused when the attempt's egress is `open` (a `trusted_pr` plan may use it). An operator shell with open internet for up to 30 minutes is not accepted, so such a failure is destroyed as today. Only `deny-all-except-proxy` and `none` attempts are held.
+
+**Secrets.** A `trusted_pr` attempt holds no vault secret, but it does hold credentials issued per attempt: a `GITHUB_TOKEN` delivered through the secrets proxy when an App installation exists (read scope, or `security_events: write`), a proxied artifact upload credential, and the cache and artifact grants (`ACTIONS_CACHE_URL`, `ACTIONS_RUNTIME_TOKEN`). Proxied `trusted_pr` attempts may be held, but only after all of these are revoked: the proxy credential and token are revoked, the grants are invalidated, and the sandbox environment is scrubbed of them. The hold starts only when every revoke is confirmed. If any is unconfirmed, the hold is refused and the sandbox is destroyed (fail closed). A `protected` or `release` attempt is never held, so the vault is never in scope. `debug_exec` environment is the allowlisted job environment, with no vault access added, and the exec command line and output are passed through the same log redaction as job logs. A session cannot read the vault, since the sandbox has none, and the revoked credentials no longer work if read from the checkout or process environment. The checkout may hold what the job wrote, so output is bounded and redacted, not trusted to be clean.
+
+**Audit.** Every hold, exec, file read and end is audited with the run, job, attempt, actor, command hash and bytes returned (the command text and output are not stored in the audit chain, only in the actor's response). The run page shows "debug hold until HH:MM". A denied request is audited too.
+
+**Provider view.** A provider already sees every command and file for a job. A hold adds time, not visibility. The conformance suite gets a probe that a held sandbox still enforces its egress policy after the attempt's process has exited.
+
+**Residual risk.** A trusted author's code runs longer, with an interactive operator inside. A compromised operator token gets a shell in a sandbox with no live credential and no open egress for at most 30 minutes, and every command is audited. That is the cost of the feature, and the default is off.
+
+## Rerun from a chosen step (deferred)
+
+GitHub's model is to rerun a whole job, and Turntable's `rerun` does the same. Rerunning from step N needs the workspace as step N saw it. Two ways to get it:
+
+- **Snapshot per step.** Tar the workspace at each step boundary and restore it into a fresh sandbox. It costs storage and time on every job, and a workspace written by step 1 may hold things (a build token in a `.npmrc`, a credential helper) that a snapshot would persist outside the sandbox's life. Snapshots would need the same class gate as the hold, plus a store that is wiped and tenant scoped.
+- **Reuse a held sandbox.** Rerun the remaining steps inside a held sandbox. It reuses the hold above and adds no storage, but the box is no longer a fresh, deterministic environment, which is the property a rerun is trusted for.
+
+The second form is the one to try first, only for a held `trusted_pr` sandbox, marked in the result as a debug rerun that cannot gate a merge (it must not report a required check as passing). It is deferred until the hold exists. A full restore-from-snapshot rerun is out of scope unless the hold proves too narrow.
+
+## Not changed
+
+Untrusted and protected behaviour, the trust classifier, the egress policies and the secrets proxy are untouched. The sandbox is still destroyed at the end of every other attempt.
+
+## Open questions for planning
+
+1. Should `trusted_pr` holds be on by default for local runs only, with hosted off until an org opts in? (Recommended: yes.)
+2. Is agent exec acceptable at all, or should it need a person's confirmation like `approve_run` under `human`? (Recommended: off by default, then decide.)
+3. Does a hold belong on the schema (`debug_hold_until` on the attempt) or in a side table, given that the schema is on the hold list? (Recommended: a column, in a separate PR.)

@@ -774,11 +774,12 @@ export function workerStore(ctx: AttemptContext): RunStore {
     recordLaunch: async () => {},
     finishRun: async () => {},
     finishJob: async () => {},
-    setSandbox: (_id, sandboxId, createdAt, ttlSeconds) =>
+    setSandbox: (_id, sandboxId, createdAt, ttlSeconds, imageIdentity) =>
       ctx.store.setExec({
         sandboxId,
         ...(createdAt === undefined ? {} : { sandboxCreatedAt: createdAt }),
         ...(ttlSeconds === undefined ? {} : { sandboxTtlSeconds: ttlSeconds }),
+        ...(imageIdentity === undefined ? {} : { sandboxImageIdentity: imageIdentity }),
       }),
     setSandboxDestroyed: (_id, at) => ctx.store.setExec({ sandboxDestroyedAt: at }),
     setExec: (_id, execId) => ctx.store.setExec({ execId }),
@@ -790,6 +791,12 @@ export function workerStore(ctx: AttemptContext): RunStore {
       ctx.store.setLateSandboxDestroyed
         ? ctx.store.setLateSandboxDestroyed(sandboxId, at)
         : ctx.store.setExec({ sandboxDestroyedAt: at }),
+    ...(ctx.store.setCapacityWait
+      ? {
+          setCapacityWait: (_id: string, event: "start" | "end", at: number) =>
+            ctx.store.setCapacityWait!(event, at),
+        }
+      : {}),
     resetOutput: () => ctx.store.reset(),
     ...(ctx.store.truncate
       ? { truncateOutput: (_id: string, logOffset: number) => ctx.store.truncate!(logOffset) }
@@ -1034,6 +1041,15 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
           klass: effectiveClass ?? ctx.attempt.trustClass,
         })
       : undefined;
+    if (size.class) {
+      const res = realised.sandbox?.resources ?? size.resources;
+      await ctx.store.setExec({
+        sandboxClass: size.class,
+        ...(res?.cpus === undefined ? {} : { sandboxCpus: res.cpus }),
+        ...(res?.memoryMb === undefined ? {} : { sandboxMemoryMb: res.memoryMb }),
+        ...(res?.diskGb === undefined ? {} : { sandboxDiskGb: res.diskGb }),
+      });
+    }
     // Past the last early exit: from here `executeJob` owns the sandbox and destroys it.
     handedOff.add(ctx.attempt.id);
     const res = await withShadow(shadow, () =>
@@ -1828,6 +1844,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
             ? rebuildArgv({
                 ...plan,
                 ...(jobCache ? { cacheUrl: jobCache.url } : {}),
+                ...(jobCache?.v2 ? { cacheV2: jobCache.v2 } : {}),
                 ...(jobArtifacts
                   ? {
                       artifacts: { resultsUrl: jobArtifacts.resultsUrl, token: jobArtifacts.token },

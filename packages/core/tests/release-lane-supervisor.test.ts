@@ -533,13 +533,23 @@ describe("supervision (fake child)", () => {
   test("a ready child that stops answering is 'unresponsive' (not 'starting'), then killed and the server told", async () => {
     const f = fakeSpawner();
     let answering = true;
+    let misses = 0;
+    // The third miss is held open: the state is "unresponsive" for as long as the test wants to
+    // look at it, instead of for the 20 ms or so between the first and third miss (a slow poll
+    // under load used to sleep through that window and see the killed child as "exited").
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
     const lost: string[] = [];
     const sup = new LaneSupervisor({
       prepared: prepared(),
       args: [],
       command: ["x"],
       spawn: f.spawn,
-      probe: async () => answering,
+      probe: async () => {
+        if (answering) return true;
+        if (++misses === 3) await held;
+        return false;
+      },
       onLaneLost: (w) => lost.push(w),
       log: () => {},
       readyPollMs: 10,
@@ -549,8 +559,11 @@ describe("supervision (fake child)", () => {
     sup.start();
     await until(() => sup.status().state === "ready");
     answering = false;
-    await until(() => sup.status().state === "unresponsive");
+    await until(() => misses === 3);
+    expect(sup.status().state).toBe("unresponsive");
     expect(sup.availability()).toMatchObject({ ok: false, state: "unresponsive" });
+    expect(f.procs[0]!.killed).toEqual([]);
+    release();
     await until(() => f.procs[0]!.killed.includes("SIGKILL"));
     await until(() => lost.length === 1);
     expect(f.procs).toHaveLength(1);

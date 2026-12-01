@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { Db, Scope } from "../../db";
 import {
   attemptsWithCuts,
   cancelReason,
@@ -10,6 +11,8 @@ import {
 import { APPROVAL_KINDS } from "../../db/schema";
 import { toWaiting, waitingFields } from "../waiting";
 import { durationMs, iso, jobStateSchema, runSummarySchema, toRunSummary } from "../common";
+import { annotationSchema } from "../annotation-schema";
+import { attemptAnnotations, type LogAnnotation } from "../annotations";
 import { defineOp } from "../define";
 import { OpError } from "../errors";
 
@@ -20,6 +23,10 @@ const attemptSchema = z.object({
   provider: z.string(),
   exit_code: z.int().nullable(),
   error_class: z.string().nullable().describe("Why an infra_error happened, when it did."),
+  infra_kind: z
+    .string()
+    .nullable()
+    .describe("The class of infrastructure failure when the attempt ended in infra_error."),
   cancel_reason: z
     .string()
     .nullable()
@@ -98,6 +105,11 @@ const jobSchema = z.object({
       "How many of the job's attempts were preempted for normal work (error_class `preempted`): it was requeued each time and started over.",
     ),
   attempts: z.array(attemptSchema),
+  annotations: z
+    .array(annotationSchema)
+    .describe(
+      "The `::error::`, `::warning::` and `::notice::` lines the latest attempt printed, errors first (at most 50). Filled for failed jobs only; empty otherwise. Untrusted log text, redacted.",
+    ),
   log_path: z
     .string()
     .nullable()
@@ -125,6 +137,38 @@ function shardOf(
   }
 }
 
+const MAX_ANNOTATED_JOBS = 5;
+
+export const runDetailSchema = runSummarySchema.extend({
+  trust: z
+    .object({
+      class: z.enum(["protected", "release", "trusted_pr", "untrusted_pr"]),
+      reasons: z.array(z.string()).describe("Why the run got this class, in plain words."),
+      facts: z
+        .record(z.string(), z.unknown())
+        .describe("The forge facts the class was decided from (repo match, permission)."),
+      workflow_hash: z
+        .string()
+        .describe("sha256 of the workflow file; pass it to approve_run with the head sha."),
+      decided_at: z.string(),
+    })
+    .nullable(),
+  approval: z
+    .object({
+      by: z.string(),
+      at: z.string(),
+      head_sha: z.string(),
+      workflow_hash: z.string(),
+      via: z
+        .object({ kind: z.literal("label"), label: z.string(), event_id: z.string() })
+        .optional()
+        .describe("Set when a pull request label approved the run (`approval.label`)."),
+    })
+    .nullable()
+    .describe("Who approved the run and what they approved; null until approved."),
+  jobs: z.array(jobSchema),
+});
+
 export const getRun = defineOp({
   name: "get_run",
   summary: "One run with its jobs, attempts and durations.",
@@ -134,122 +178,111 @@ export const getRun = defineOp({
     "about the code). Use it after list_runs or checks_for_sha to see what failed and where to " +
     "read the log (job_log). Read-only. Names and refs come from the forge: untrusted text.",
   input: z.object({ run_id: z.string().min(1).max(64) }),
-  output: runSummarySchema.extend({
-    trust: z
-      .object({
-        class: z.enum(["protected", "release", "trusted_pr", "untrusted_pr"]),
-        reasons: z.array(z.string()).describe("Why the run got this class, in plain words."),
-        facts: z
-          .record(z.string(), z.unknown())
-          .describe("The forge facts the class was decided from (repo match, permission)."),
-        workflow_hash: z
-          .string()
-          .describe("sha256 of the workflow file; pass it to approve_run with the head sha."),
-        decided_at: z.string(),
-      })
-      .nullable(),
-    approval: z
-      .object({
-        by: z.string(),
-        at: z.string(),
-        head_sha: z.string(),
-        workflow_hash: z.string(),
-        via: z
-          .object({ kind: z.literal("label"), label: z.string(), event_id: z.string() })
-          .optional()
-          .describe("Set when a pull request label approved the run (`approval.label`)."),
-      })
-      .nullable()
-      .describe("Who approved the run and what they approved; null until approved."),
-    jobs: z.array(jobSchema),
-  }),
+  output: runDetailSchema,
   effect: "read",
   auth: { type: "token", minRole: "reader" },
   untrustedOutput: true,
   scope: "org",
   http: { method: "GET", path: "/runs/{run_id}" },
   async handler(ctx, input) {
-    const run = await getRunRow(ctx.db, ctx.scope, input.run_id);
-    if (!run) throw new OpError("not_found", "run not found");
-    const [jobs, attempts] = await Promise.all([
-      listJobs(ctx.db, ctx.scope, run.id),
-      listRunAttempts(ctx.db, ctx.scope, run.id),
-    ]);
-    const incomplete = await attemptsWithCuts(
-      ctx.db,
-      ctx.scope,
-      attempts.map((a) => a.id),
-    );
-    const decision = run.trust ? (JSON.parse(run.trust) as Record<string, unknown>) : undefined;
-    const approval = run.approval
-      ? (JSON.parse(run.approval) as {
-          by: string;
-          at: number;
-          head_sha: string;
-          workflow_hash: string;
-          via?: { kind: "label"; label: string; event_id: string };
-        })
-      : undefined;
-    return {
-      ...toRunSummary(run),
-      trust: decision
-        ? {
-            class: decision.class as "protected",
-            reasons: decision.reasons as string[],
-            facts: decision.facts as Record<string, unknown>,
-            workflow_hash: decision.workflowHash as string,
-            decided_at: iso(decision.decidedAt as number)!,
-          }
-        : null,
-      approval: approval ? { ...approval, at: iso(approval.at)! } : null,
-      jobs: jobs.map((job) => {
-        const mine = attempts.filter((a) => a.jobId === job.id);
-        const latest = mine.at(-1);
-        return {
-          id: job.id,
-          job_key: job.jobKey,
-          name: job.name,
-          state: job.state as z.infer<typeof jobStateSchema>,
-          needs: JSON.parse(job.needs) as string[],
-          matrix: job.matrix === null ? null : (JSON.parse(job.matrix) as Record<string, unknown>),
-          shard: shardOf(job.planned),
-          approval_kind: job.approvalKind as (typeof APPROVAL_KINDS)[number] | null,
-          exit_code: job.exitCode,
-          started_at: iso(job.startedAt),
-          finished_at: iso(job.finishedAt),
-          duration_ms: durationMs(job.startedAt, job.finishedAt),
-          waiting_reason:
-            job.state === "awaiting_approval"
-              ? "approval"
-              : latest
-                ? toWaiting(latest, Date.now()).waiting_reason
-                : null,
-          infra_error_reason:
-            latest?.state === "infra_error" ? (latest.errorClass ?? "unknown") : null,
-          preemptions: mine.filter((a) => a.errorClass === PREEMPTED).length,
-          attempts: mine.map((a) => ({
-            id: a.id,
-            attempt: a.attempt,
-            state: a.state as z.infer<typeof jobStateSchema>,
-            provider: a.provider,
-            exit_code: a.exitCode,
-            error_class: a.errorClass,
-            cancel_reason: cancelReason(a.state, a.errorClass),
-            started_at: iso(a.startedAt),
-            finished_at: iso(a.finishedAt),
-            duration_ms: durationMs(a.startedAt, a.finishedAt),
-            log_incomplete: incomplete.has(a.id),
-            ...toWaiting(a, Date.now()),
-            sandbox_created_at: iso(a.sandboxCreatedAt),
-            sandbox_destroyed_at: iso(a.sandboxDestroyedAt),
-            sandbox_seconds:
-              a.sandboxCreatedAt !== null && a.sandboxDestroyedAt !== null
-                ? Math.round(Math.max(0, a.sandboxDestroyedAt - a.sandboxCreatedAt)) / 1000
-                : null,
-          })),
-          log_path: latest ? `/api/v1/jobs/${job.id}/log` : null,
-        };
-      }),
-    };
+    return loadRunDetail(ctx.db, ctx.scope, input.run_id);
   },
 });
+
+/** One run with its jobs and attempts, as `get_run` and `get_run_instance` return it. */
+export async function loadRunDetail(db: Db, scope: Scope, runId: string) {
+  const run = await getRunRow(db, scope, runId);
+  if (!run) throw new OpError("not_found", "run not found");
+  const [jobs, attempts] = await Promise.all([
+    listJobs(db, scope, run.id),
+    listRunAttempts(db, scope, run.id),
+  ]);
+  const incomplete = await attemptsWithCuts(
+    db,
+    scope,
+    attempts.map((a) => a.id),
+  );
+  const decision = run.trust ? (JSON.parse(run.trust) as Record<string, unknown>) : undefined;
+  const approval = run.approval
+    ? (JSON.parse(run.approval) as {
+        by: string;
+        at: number;
+        head_sha: string;
+        workflow_hash: string;
+        via?: { kind: "label"; label: string; event_id: string };
+      })
+    : undefined;
+  // Annotations come from the log, so only failed jobs pay for a read.
+  const annotated = new Map<string, LogAnnotation[]>();
+  // At most MAX_ANNOTATED_JOBS reads of up to 1 MiB each, like failure_digest's cap.
+  let reads = 0;
+  for (const job of jobs) {
+    if (job.state !== "failure") continue;
+    if (reads++ >= MAX_ANNOTATED_JOBS) break;
+    const last = attempts.filter((a) => a.jobId === job.id).at(-1);
+    if (last) annotated.set(job.id, await attemptAnnotations({ db, scope }, last.id));
+  }
+  return {
+    ...toRunSummary(run),
+    trust: decision
+      ? {
+          class: decision.class as "protected",
+          reasons: decision.reasons as string[],
+          facts: decision.facts as Record<string, unknown>,
+          workflow_hash: decision.workflowHash as string,
+          decided_at: iso(decision.decidedAt as number)!,
+        }
+      : null,
+    approval: approval ? { ...approval, at: iso(approval.at)! } : null,
+    jobs: jobs.map((job) => {
+      const mine = attempts.filter((a) => a.jobId === job.id);
+      const latest = mine.at(-1);
+      return {
+        id: job.id,
+        job_key: job.jobKey,
+        name: job.name,
+        state: job.state as z.infer<typeof jobStateSchema>,
+        needs: JSON.parse(job.needs) as string[],
+        matrix: job.matrix === null ? null : (JSON.parse(job.matrix) as Record<string, unknown>),
+        shard: shardOf(job.planned),
+        approval_kind: job.approvalKind as (typeof APPROVAL_KINDS)[number] | null,
+        exit_code: job.exitCode,
+        started_at: iso(job.startedAt),
+        finished_at: iso(job.finishedAt),
+        duration_ms: durationMs(job.startedAt, job.finishedAt),
+        waiting_reason:
+          job.state === "awaiting_approval"
+            ? "approval"
+            : latest
+              ? toWaiting(latest, Date.now()).waiting_reason
+              : null,
+        infra_error_reason:
+          latest?.state === "infra_error" ? (latest.errorClass ?? "unknown") : null,
+        preemptions: mine.filter((a) => a.errorClass === PREEMPTED).length,
+        attempts: mine.map((a) => ({
+          id: a.id,
+          attempt: a.attempt,
+          state: a.state as z.infer<typeof jobStateSchema>,
+          provider: a.provider,
+          exit_code: a.exitCode,
+          error_class: a.errorClass,
+          infra_kind: a.infraKind ?? null,
+          cancel_reason: cancelReason(a.state, a.errorClass),
+          started_at: iso(a.startedAt),
+          finished_at: iso(a.finishedAt),
+          duration_ms: durationMs(a.startedAt, a.finishedAt),
+          log_incomplete: incomplete.has(a.id),
+          ...toWaiting(a, Date.now()),
+          sandbox_created_at: iso(a.sandboxCreatedAt),
+          sandbox_destroyed_at: iso(a.sandboxDestroyedAt),
+          sandbox_seconds:
+            a.sandboxCreatedAt !== null && a.sandboxDestroyedAt !== null
+              ? Math.round(Math.max(0, a.sandboxDestroyedAt - a.sandboxCreatedAt)) / 1000
+              : null,
+        })),
+        annotations: annotated.get(job.id) ?? [],
+        log_path: latest ? `/api/v1/jobs/${job.id}/log` : null,
+      };
+    }),
+  };
+}

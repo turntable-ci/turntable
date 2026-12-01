@@ -29,6 +29,7 @@ import { createApiToken } from "./create-api-token";
 import { inviteMemberOp } from "./members";
 import { removeProject } from "./projects";
 import { setApprovalPolicyOp } from "./approval-policy";
+import { changeProjectPrPolicy } from "./pr-policy";
 import { setSettingOp } from "./settings";
 import {
   releaseCosignKeyRemove,
@@ -52,6 +53,7 @@ const SCHEMAS: Record<string, z.ZodObject> = {
   remove_project: removeProject.input,
   set_setting: setSettingOp.input,
   set_approval_policy: setApprovalPolicyOp.input,
+  change_project_pr_policy: changeProjectPrPolicy.input,
   instance_rotate_webhook_secret: instanceRotateWebhookSecretOp.input,
   instance_replace_app_private_key: instanceReplaceAppPrivateKeyOp.input,
 };

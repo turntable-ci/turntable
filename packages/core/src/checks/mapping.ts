@@ -165,6 +165,14 @@ export function titleFor(
 export const RUNNING_TITLE = (mode: Exclude<ChecksMode, "off">, runName?: string | null): string =>
   withRunName(`${mode === "shadow" ? "Shadow" : "Turntable"}: running`, runName);
 
+export const QUEUED_TITLE = (mode: Exclude<ChecksMode, "off">, runName?: string | null): string =>
+  withRunName(`${mode === "shadow" ? "Shadow" : "Turntable"}: queued`, runName);
+
+export const SUPERSEDED_TITLE = (
+  mode: Exclude<ChecksMode, "off">,
+  runName?: string | null,
+): string => withRunName(`${mode === "shadow" ? "Shadow" : "Turntable"}: superseded`, runName);
+
 /** A code fence longer than any fence in the text, so the text cannot close it. */
 export function fenced(text: string): string {
   const longest = Math.max(2, ...[...text.matchAll(/`+/g)].map((m) => m[0].length));

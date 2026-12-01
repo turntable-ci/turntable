@@ -35,13 +35,14 @@ export type CancelRunResult = {
  * Finished jobs are left alone. Idempotent. Running attempts are announced on the abort bus after
  * commit, so a worker in this process stops them at once; the lease is cleared so a worker
  * elsewhere finds it gone at its next heartbeat and its late result cannot overwrite the cancel.
+ * With `jobKeys` only the named jobs are cancelled; the others count as unchanged.
  * Returns undefined when the run is not in scope.
  */
 export function cancelRunJobs(
   db: Db,
   scope: Scope,
   runId: string,
-  opts: { errorClass?: string } = {},
+  opts: { errorClass?: string; jobKeys?: readonly string[] } = {},
 ): Promise<CancelRunResult | undefined> {
   return db.transaction(async (tx) => {
     const run = await getRun(tx, scope, runId);
@@ -49,7 +50,10 @@ export function cancelRunJobs(
     const runScope = { orgId: run.orgId, projectId: run.projectId };
     const out: CancelRunResult = { cancelled: 0, unchanged: 0, running: [], state: "queued" };
     for (const job of await listJobs(tx, runScope, run.id)) {
-      if (!CANCELLABLE.includes(job.state as JobState)) {
+      if (
+        (opts.jobKeys && !opts.jobKeys.includes(job.jobKey)) ||
+        !CANCELLABLE.includes(job.state as JobState)
+      ) {
         out.unchanged++;
         continue;
       }

@@ -22,6 +22,7 @@ import { retryableAfterSteps } from "@turntable/act-runner";
 import { DIALECT } from "../dialect";
 import type { Db } from "..";
 import { sanitizeInfraError } from "../../infra-error-text";
+import { recordJobUsage } from "./job-usage";
 import { announceCancelled } from "../abort-bus";
 import { aggregateRunStatus } from "../job-state";
 import * as s from "../schema";
@@ -29,6 +30,7 @@ import { externalLogStore, logStoreFor } from "../../logstore/registry";
 import {
   appendLog,
   createAttempt,
+  getAttempt,
   getJob,
   getRun,
   listAttempts,
@@ -128,6 +130,8 @@ export const DEFAULT_PREEMPT_LIMIT = { max: 0, windowMs: 60 * 60_000 } as const;
 // Keyed by the root handle `claimNextAttempt` was given. A transaction handle is new for every
 // claim, so keying on it (as this once did) never hit, and every claim re-ran the sandbox-span
 // query for every waiting org (#815).
+/** Counters for how often the claim path served the figure from the cache (#891). */
+export const usageCacheStats = { hit: 0, miss: 0 };
 const usageCache = new WeakMap<Db, Map<string, { at: number; usage: QuotaUsage }>>();
 export async function cachedUsage(
   db: Db,
@@ -142,7 +146,11 @@ export async function cachedUsage(
   const hit = m.get(orgId);
   // A limit set since the entry was cached needs the measured figure, not the skipped one.
   const measured = limits.maxLogBytes === null || hit?.usage.logBytes != null;
-  if (ttl > 0 && hit && measured && Math.abs(now - hit.at) < ttl) return hit.usage;
+  if (ttl > 0 && hit && measured && Math.abs(now - hit.at) < ttl) {
+    usageCacheStats.hit += 1;
+    return hit.usage;
+  }
+  usageCacheStats.miss += 1;
   const usage = await quotaUsage(db, orgId, now, limits, { noWait: true });
   m.set(orgId, { at: now, usage });
   return usage;
@@ -763,8 +771,16 @@ export function recordExec(
     sandboxCreatedAt?: number | undefined;
     /** The provider's effective TTL for the sandbox, in seconds. */
     sandboxTtlSeconds?: number | undefined;
+    /** The immutable identity of the sandbox's image, when the provider read one (#873). */
+    sandboxImageIdentity?: string | undefined;
     /** Epoch ms the provider confirmed the destroy. */
     sandboxDestroyedAt?: number | undefined;
+    /** The size class the sandbox was sized for (#743). */
+    sandboxClass?: string | undefined;
+    /** The realised size, for pricing (#743). */
+    sandboxCpus?: number | undefined;
+    sandboxMemoryMb?: number | undefined;
+    sandboxDiskGb?: number | undefined;
     /** Why another controller may not re-attach (#761); null: it may. */
     adoptBlock?: string | null | undefined;
     /** What another controller needs to rebuild the attempt's credentials (#787); never a secret. */
@@ -777,12 +793,23 @@ export function recordExec(
       .set({
         ...(where.sandboxId === undefined ? {} : { sandboxId: where.sandboxId }),
         ...(where.execId === undefined ? {} : { execId: where.execId }),
+        // The first exec is the moment the sandbox was ready (#743); a re-attach keeps it.
+        ...(where.execId === undefined
+          ? {}
+          : { sandboxReadyAt: sql`coalesce(${s.jobAttempts.sandboxReadyAt}, ${Date.now()})` }),
+        ...(where.sandboxClass === undefined ? {} : { sandboxClass: where.sandboxClass }),
+        ...(where.sandboxCpus === undefined ? {} : { sandboxCpus: where.sandboxCpus }),
+        ...(where.sandboxMemoryMb === undefined ? {} : { sandboxMemoryMb: where.sandboxMemoryMb }),
+        ...(where.sandboxDiskGb === undefined ? {} : { sandboxDiskGb: where.sandboxDiskGb }),
         ...(where.sandboxCreatedAt === undefined
           ? {}
           : { sandboxCreatedAt: where.sandboxCreatedAt }),
         ...(where.sandboxTtlSeconds === undefined
           ? {}
           : { sandboxTtlSeconds: where.sandboxTtlSeconds }),
+        ...(where.sandboxImageIdentity === undefined
+          ? {}
+          : { sandboxImageIdentity: where.sandboxImageIdentity }),
         ...(where.sandboxDestroyedAt === undefined
           ? {}
           : { sandboxDestroyedAt: where.sandboxDestroyedAt }),
@@ -890,6 +917,59 @@ export function recordTrustClass(
 }
 
 /**
+ * The provider began (`start`) or finished (`end`) waiting for capacity inside `create` (#806).
+ * Fenced by the lease owner and the running state; a lost lease drops the write. An `end` books
+ * the span to `provider_capacity` and clears the reason.
+ */
+export function recordCapacityWait(
+  db: Db,
+  scope: Scope,
+  attemptId: string,
+  owner: string,
+  event: "start" | "end",
+  at: number,
+): Promise<boolean> {
+  const REASON = "provider_capacity";
+  return db.run(async (h) => {
+    const [cur] = await h.orm
+      .select()
+      .from(s.jobAttempts)
+      .where(
+        scoped(
+          scope,
+          { orgId: s.jobAttempts.orgId, projectId: s.jobAttempts.projectId },
+          eq(s.jobAttempts.id, attemptId),
+        ),
+      )
+      .limit(1);
+    if (!cur) return false;
+    if (event === "end" && cur.waitingReason !== REASON) return false;
+    const set =
+      event === "start"
+        ? { waitingReason: REASON, waitingSince: at }
+        : {
+            waitingReason: null,
+            waitingSince: at,
+            waitedMs: closeWaiting(cur, at, REASON),
+          };
+    const rows = await h.orm
+      .update(s.jobAttempts)
+      .set(set)
+      .where(
+        scoped(
+          scope,
+          { orgId: s.jobAttempts.orgId, projectId: s.jobAttempts.projectId },
+          eq(s.jobAttempts.id, attemptId),
+          eq(s.jobAttempts.state, "running"),
+          eq(s.jobAttempts.leaseOwner, owner),
+        ),
+      )
+      .returning({ id: s.jobAttempts.id });
+    return rows.length > 0;
+  });
+}
+
+/**
  * Stores the attempt's resolved job plan (JSON) when it starts, so a restarted controller can
  * re-attach without fetching the repo. Fenced by the lease owner.
  */
@@ -976,6 +1056,8 @@ export function finishAttempt(db: Db, scope: Scope, input: FinishInput): Promise
       .update(s.jobAttempts)
       .set({ leaseOwner: null, leaseExpiresAt: null })
       .where(eq(s.jobAttempts.id, cur.id));
+    const after = await getAttempt(tx, scope, cur.id);
+    if (after) await recordJobUsage(tx.orm, after, Date.now());
     const job = await transitionJob(tx, scope, cur.jobId, input.state, {
       exitCode: input.exitCode ?? null,
     });
@@ -1100,7 +1182,7 @@ export const DRAIN_CUT_LABEL = "cancelled by deploy drain";
 export function drainCutLabel(errorClass: string | null | undefined): string | null {
   if (!errorClass) return null;
   return errorClass === DRAIN_CUT ||
-    errorClass.startsWith(`${CONTROLLER_LOST} (drain cancel)`) ||
+    errorClass.startsWith(`${CONTROLLER_LOST} (drain cancel`) ||
     errorClass === DRAIN_CUT_NOT_RETRIED
     ? DRAIN_CUT_LABEL
     : null;
@@ -1440,10 +1522,20 @@ export async function requeueInfraFailureOnce(
     });
     const next = await createAttempt(tx, scope, { jobId: cur.jobId, provider: cur.provider });
     if (next && cur.checkRunId) {
+      // The retry inherits the check, and its queued mark (#733): the old attempt must not close
+      // a check the retry now owns.
       await tx.orm
         .update(s.jobAttempts)
-        .set({ checkRunId: cur.checkRunId })
+        .set({
+          checkRunId: cur.checkRunId,
+          checkQueuedAt: cur.checkQueuedAt,
+          checkQueuedMode: cur.checkQueuedMode,
+        })
         .where(eq(s.jobAttempts.id, next.id));
+      await tx.orm
+        .update(s.jobAttempts)
+        .set({ checkQueuedAt: null, checkQueuedMode: null })
+        .where(eq(s.jobAttempts.id, cur.id));
     }
     if (job) {
       const states = effectiveStates(await listJobs(tx, scope, job.runId));
@@ -1606,10 +1698,20 @@ export async function requeuePreSandbox(
       sortLike: cur.id,
     });
     if (next && cur.checkRunId) {
+      // The retry inherits the check, and its queued mark (#733): the old attempt must not close
+      // a check the retry now owns.
       await tx.orm
         .update(s.jobAttempts)
-        .set({ checkRunId: cur.checkRunId })
+        .set({
+          checkRunId: cur.checkRunId,
+          checkQueuedAt: cur.checkQueuedAt,
+          checkQueuedMode: cur.checkQueuedMode,
+        })
         .where(eq(s.jobAttempts.id, next.id));
+      await tx.orm
+        .update(s.jobAttempts)
+        .set({ checkQueuedAt: null, checkQueuedMode: null })
+        .where(eq(s.jobAttempts.id, cur.id));
     }
     if (job) {
       const states = effectiveStates(await listJobs(tx, scope, job.runId));

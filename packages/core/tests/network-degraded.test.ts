@@ -24,6 +24,7 @@ import {
 import { systemOrgId } from "../src/audit/failures";
 import { auditNetworkGiveUp } from "../src/audit/network-give-up";
 import { DbLogStore } from "../src/logstore/db-store";
+import type { LogChunk, LogKey } from "../src/logstore/types";
 import { setLogStore } from "../src/logstore/registry";
 import { listAuditByOp } from "../src/db/repos";
 import { checkEgress } from "../src/doctor/checks";
@@ -656,7 +657,30 @@ describe("follow-ups (#785)", () => {
 
   test("requeuePreSandbox works with an external log store configured", async () => {
     const t = await setup();
-    setLogStore(new DbLogStore(t.db));
+    // An in-memory stand-in for a remote store: a store that reads the same database handle would
+    // wait on the transaction's single connection (PGlite) and never return.
+    class MemoryLogStore extends DbLogStore {
+      readonly chunks = new Map<string, { offset: number; bytes: Buffer }[]>();
+      override async append(key: LogKey, offset: number, bytes: Uint8Array): Promise<void> {
+        const list = this.chunks.get(key.attemptId) ?? [];
+        if (!list.some((c) => c.offset === offset))
+          list.push({ offset, bytes: Buffer.from(bytes) });
+        this.chunks.set(key.attemptId, list);
+      }
+      override async read(key: LogKey, from = 0): Promise<LogChunk[]> {
+        return (this.chunks.get(key.attemptId) ?? [])
+          .filter((c) => c.offset >= from)
+          .sort((a, b) => a.offset - b.offset);
+      }
+      override async stat(key: LogKey): Promise<{ chunks: number; size: number }> {
+        const list = this.chunks.get(key.attemptId) ?? [];
+        return {
+          chunks: list.length,
+          size: Math.max(0, ...list.map((c) => c.offset + c.bytes.length)),
+        };
+      }
+    }
+    setLogStore(new MemoryLogStore(t.db));
     try {
       const { job } = await t.mk("build");
       const claim = await claimNextAttempt(t.db, {
