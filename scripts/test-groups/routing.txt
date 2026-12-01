@@ -3,3 +3,4 @@ packages/core/tests/oidc-audiences.test.ts
 packages/core/tests/parity.test.ts
 packages/core/tests/push-branches.test.ts
 packages/core/tests/push-branch-check.test.ts
+packages/core/tests/ingest-push-branches.test.ts

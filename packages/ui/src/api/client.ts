@@ -73,6 +73,8 @@ export type PrMode = "off" | "allowlist" | "approval";
 export interface PrPolicy {
   prMode: PrMode;
   authors: string[];
+  /** Branch globs whose pushes become runs (an external merge queue's branches). */
+  pushBranches: string[];
   /** False when the project has no ingest settings, so there is nothing to change. */
   ingestEnabled: boolean;
 }

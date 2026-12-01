@@ -1008,22 +1008,40 @@ export function createHttpApi(options: HttpApiOptions): TurntableApi {
     },
 
     async getProjectPrPolicy({ project }) {
-      const w = await call<{ pr_mode: PrMode; authors: string[]; ingest_enabled: boolean }>(
-        "GET",
-        "/project-pr-policy",
-        { org: org(), project },
-      );
-      return { prMode: w.pr_mode, authors: w.authors, ingestEnabled: w.ingest_enabled };
+      const w = await call<{
+        pr_mode: PrMode;
+        authors: string[];
+        push_branches: string[];
+        ingest_enabled: boolean;
+      }>("GET", "/project-pr-policy", { org: org(), project });
+      return {
+        prMode: w.pr_mode,
+        authors: w.authors,
+        pushBranches: w.push_branches,
+        ingestEnabled: w.ingest_enabled,
+      };
     },
 
-    async changeProjectPrPolicy({ project, prMode, authors, stepUp }) {
-      const w = await call<{ to: { pr_mode: PrMode; authors: string[] } }>(
+    async changeProjectPrPolicy({ project, prMode, authors, pushBranches, stepUp }) {
+      const w = await call<{
+        to: { pr_mode: PrMode; authors: string[]; push_branches: string[] };
+      }>(
         "POST",
         "/project-pr-policy",
         { org: org(), project },
-        { pr_mode: prMode, authors, ...(stepUp ? { step_up: stepUp } : {}) },
+        {
+          pr_mode: prMode,
+          authors,
+          push_branches: pushBranches,
+          ...(stepUp ? { step_up: stepUp } : {}),
+        },
       );
-      return { prMode: w.to.pr_mode, authors: w.to.authors, ingestEnabled: true };
+      return {
+        prMode: w.to.pr_mode,
+        authors: w.to.authors,
+        pushBranches: w.to.push_branches,
+        ingestEnabled: true,
+      };
     },
 
     async setApprovalPolicy({

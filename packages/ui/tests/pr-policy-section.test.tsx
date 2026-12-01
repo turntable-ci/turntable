@@ -5,7 +5,12 @@ import { parseAuthors, PrPolicyPanel } from "../src/features/runs/pr-policy-sect
 const render = (canEdit: boolean, isOwner: boolean, ingestEnabled = true) =>
   renderToStaticMarkup(
     <PrPolicyPanel
-      current={{ prMode: "allowlist", authors: ["octocat", "app[bot]"], ingestEnabled }}
+      current={{
+        prMode: "allowlist",
+        authors: ["octocat", "app[bot]"],
+        pushBranches: [],
+        ingestEnabled,
+      }}
       canEdit={canEdit}
       isOwner={isOwner}
       busy={false}
