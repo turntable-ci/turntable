@@ -50,3 +50,4 @@ packages/core/tests/workflow-commands.test.ts
 packages/core/tests/step-retry-741.test.ts
 packages/core/tests/mcp-oauth.test.ts
 packages/core/tests/token-budgets.test.ts
+packages/core/tests/checks-progress-734.test.ts

@@ -94,7 +94,22 @@ export type CheckReporterOptions = {
   /** The longest one post waits for the network to recover before its own retries. Default 30 min. */
   networkWaitMs?: number;
   log?: (message: string) => void;
+  /** Least time between two step updates of one running job's check. Default 15 s (4 a minute). */
+  progressIntervalMs?: number;
 };
+
+/** One running attempt whose check is kept current (#734). */
+type ProgressEntry = {
+  claim: Claim;
+  nextAt: number;
+  delay: number;
+  /** The step list last posted, so an unchanged one is not posted again. */
+  sent: string | undefined;
+  busy: boolean;
+};
+
+export const PROGRESS_INTERVAL_MS = 15_000;
+const PROGRESS_MAX_DELAY_MS = 120_000;
 
 /** The digest excerpt in a summary is capped at this many bytes. */
 export const SUMMARY_EXCERPT_BYTES = 1024;
@@ -120,6 +135,9 @@ export class CheckReporter {
   readonly #o: CheckReporterOptions;
   readonly #chains = new Map<string, Promise<void>>();
   #sweeping = false;
+  /** Running attempts whose check shows the current step (#734), by attempt id. */
+  readonly #progress = new Map<string, ProgressEntry>();
+  #progressTimer: ReturnType<typeof setInterval> | undefined;
   /** A tick arrived during a sweep, which may have listed the skips before it: sweep again. */
   #resweep = false;
 
@@ -129,14 +147,117 @@ export class CheckReporter {
 
   /** Called when an attempt starts, or is re-attached after a restart. */
   started(claim: Claim): void {
+    // Tracked before the start post is queued, so a finished() that lands while it is queued or in
+    // flight always wins: it untracks, and no progress update can follow the completion.
+    this.#track(claim);
     this.#enqueue(chainKey(claim), () => this.#post(claim, undefined));
   }
 
   /** Called when an attempt has a result. */
   finished(claim: Claim, outcome: AttemptOutcome): void {
+    // Progress updates stop first; one already queued sees the attempt is gone and posts nothing.
+    this.#untrack(claim.attempt.id);
     // The time the job became terminal, so the log shows how long the check took to follow (#830).
     const terminalAt = (this.#o.now ?? Date.now)();
     this.#enqueue(chainKey(claim), () => this.#post(claim, outcome, terminalAt));
+  }
+
+  /** Starts progress updates for a running attempt. Shards share one check and are left alone. */
+  #track(claim: Claim): void {
+    if (shardGroup(claim.job.planned)) return;
+    const id = claim.attempt.id;
+    if (this.#progress.has(id)) return;
+    const every = this.#o.progressIntervalMs ?? PROGRESS_INTERVAL_MS;
+    this.#progress.set(id, {
+      claim,
+      nextAt: (this.#o.now ?? Date.now)() + every,
+      delay: every,
+      sent: undefined,
+      busy: false,
+    });
+    // A check every `every` ms at most, noticed within a fraction of that.
+    this.#progressTimer ??= setInterval(
+      () => void this.sweepProgress(),
+      Math.max(10, Math.min(every, 5_000)),
+    );
+    (this.#progressTimer as { unref?: () => void }).unref?.();
+  }
+
+  #untrack(attemptId: string): void {
+    this.#progress.delete(attemptId);
+    if (this.#progress.size === 0 && this.#progressTimer !== undefined) {
+      clearInterval(this.#progressTimer);
+      this.#progressTimer = undefined;
+    }
+  }
+
+  /**
+   * Posts the current step to the check of every running attempt that is due: at most one update
+   * per attempt per interval (4 a minute at the default), only when the step list changed, and
+   * the interval doubles after any failed update (a rate limit among them), up to two minutes.
+   * A failure is logged and never reaches the job.
+   */
+  async sweepProgress(): Promise<void> {
+    const now = (this.#o.now ?? Date.now)();
+    const due: Promise<void>[] = [];
+    for (const [id, e] of this.#progress) {
+      if (e.busy || now < e.nextAt) continue;
+      e.busy = true;
+      due.push(
+        this.#enqueue(chainKey(e.claim), async () => {
+          try {
+            if (this.#progress.get(id) === e) await this.#postProgress(e);
+          } catch (err) {
+            e.delay = Math.min(e.delay * 2, PROGRESS_MAX_DELAY_MS);
+            this.#log(`progress for ${id} not reported (${msg(err)}); next in ${e.delay}ms`);
+          } finally {
+            e.busy = false;
+            e.nextAt = (this.#o.now ?? Date.now)() + e.delay;
+          }
+        }),
+      );
+    }
+    await Promise.all(due);
+  }
+
+  async #postProgress(e: ProgressEntry): Promise<void> {
+    const { db } = this.#o;
+    const { scope, attempt } = e.claim;
+    // Only a running attempt gets progress: one requeued, retried or finished by another path
+    // (the scheduler does not always call finished()) stops here and is forgotten.
+    const current = (await listAttempts(db, scope, e.claim.job.id)).find(
+      (a) => a.id === attempt.id,
+    );
+    if (current?.state !== "running") {
+      if (this.#progress.get(attempt.id) === e) this.#untrack(attempt.id);
+      return;
+    }
+    const id = await getAttemptCheckRunId(db, scope, attempt.id);
+    if (id === null) return;
+    const steps = await listSteps(db, scope, attempt.id);
+    const now = (this.#o.now ?? Date.now)();
+    const view = progressView(steps, now);
+    if (!view) return;
+    const key = view.signature;
+    if (key === e.sent) return;
+    const target = await this.#target(e.claim);
+    if (!target) return;
+    const { mode, token, repo } = target;
+    const runUrl = await this.#runUrl(e.claim);
+    const body: CheckRunBody = {
+      status: "in_progress",
+      output: {
+        title: `${RUNNING_TITLE(mode, e.claim.run.runName)}: ${view.headline}`,
+        summary: [
+          summaryRunning(mode, runUrl, await this.#retryOf(e.claim), e.claim.run.runName),
+          view.list,
+        ].join("\n\n"),
+      },
+    };
+    // One try: a rate limit is not retried in place, it only lengthens the wait.
+    await this.#o.api.update(token, repo, id, body);
+    e.sent = key;
+    e.delay = this.#o.progressIntervalMs ?? PROGRESS_INTERVAL_MS;
   }
 
   /**
@@ -1123,6 +1244,49 @@ function summaryRunning(
   if (retry) lines.push(retry);
   if (runUrl) lines.push(`[Open the run in Turntable](${runUrl})`);
   return lines.join("\n\n");
+}
+
+type StepRow = {
+  name: string;
+  stage: string;
+  stepIndex: number;
+  result: string | null;
+  startedAt: number | null;
+};
+
+/** The headline, tick list and change key of a running attempt's steps; undefined with no steps. */
+export function progressView(
+  steps: readonly StepRow[],
+  now: number,
+): { headline: string; list: string; signature: string } | undefined {
+  if (steps.length === 0) return undefined;
+  const rows = steps.slice(0, 100);
+  let cur = rows.findIndex((r) => r.result === null && r.startedAt !== null);
+  if (cur < 0) cur = rows.findIndex((r) => r.result === null);
+  if (cur < 0) cur = rows.length - 1;
+  const mark = (r: StepRow, i: number): string =>
+    r.result === "success"
+      ? "✅"
+      : r.result === "failure"
+        ? "❌"
+        : r.result === "skipped" || r.result === "cancelled"
+          ? "⏭️"
+          : i === cur
+            ? "▶️"
+            : "⬜";
+  const label = (r: StepRow): string => plain(redactString(r.name), 80);
+  const here = rows[cur]!;
+  const elapsed =
+    here.startedAt === null ? "" : `, ${Math.max(0, Math.round((now - here.startedAt) / 1000))}s`;
+  const headline = `step ${cur + 1} of ${rows.length}`;
+  const list = [
+    `**Step ${cur + 1} of ${rows.length}:** ${label(here)}${elapsed}`,
+    ...rows.map((r, i) => `- ${mark(r, i)} ${label(r)}`),
+  ].join("\n");
+  const signature = rows
+    .map((r, i) => `${i === cur ? ">" : ""}${r.name}:${r.result ?? ""}`)
+    .join("|");
+  return { headline, list, signature };
 }
 
 type ShardState = {
