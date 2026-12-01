@@ -33,7 +33,7 @@ const CRED = `cred-${randomBytes(12).toString("hex")}`;
 
 const fake = (isolation: string = "container", egress: string[] = ["none"]): Provider =>
   ({
-    info: { name: "daytona", isolation, network: { egressPolicy: egress } },
+    info: { name: "daytona", os: ["linux"], isolation, network: { egressPolicy: egress } },
     healthcheck: async () => {},
   }) as unknown as Provider;
 
@@ -77,7 +77,7 @@ const registryOf = () => {
   reg.registerDefault(fake());
   return reg;
 };
-const setOrg = (t: Tenant, key: string, value: string) =>
+const setOrg = (t: Tenant, key: string, value: unknown) =>
   putStoredSetting(db, { kind: "org", id: t.orgId, orgId: t.orgId }, key, value, "t", Date.now());
 const setProject = (t: Tenant, key: string, value: string) =>
   putStoredSetting(
@@ -489,5 +489,85 @@ describe("security delta review fixes", () => {
       { name: "mine" },
     );
     expect(seen[0]).toMatchObject({ hosted: true });
+  });
+});
+
+describe("placement routing (#744)", () => {
+  const job = (cls: string, plan: string | null = null) =>
+    ({
+      job: { id: "j1", jobKey: "k", approvalKind: null },
+      run: { id: "r1", trust: JSON.stringify({ class: cls }), plan },
+    }) as never;
+  const withBuild = (byKey: Record<string, Provider>) => {
+    const reg = new ProviderRegistry({
+      db,
+      vault,
+      systemOrgId: () => systemOrgId(db),
+      settings: createSettingsRuntime(settingsRegistry),
+      build: (row) => byKey[row.name] ?? fake(),
+    });
+    reg.registerDefault(fake("container", ["none"]));
+    return reg;
+  };
+  const placements = async () =>
+    (await listAudit(db, { orgId: a.orgId })).filter((e) => e.op === "placement.choose");
+
+  beforeEach(async () => {
+    await instanceRow("default", "all");
+    await instanceRow("strong", "all");
+  });
+
+  test("off by default: the instance default is used and nothing is recorded", async () => {
+    const reg = withBuild({ strong: fake("microvm", ["none"]) });
+    expect(await reg.route(scopeOf(a), job("protected"))).toEqual({ ok: true, name: "default" });
+    expect(await placements()).toHaveLength(0);
+  });
+
+  test("on: a provider below the isolation floor is never chosen, and the record says why", async () => {
+    await setOrg(a, "placement_enabled", true);
+    const reg = withBuild({ strong: fake("gvisor", ["none"]) });
+    // Untrusted needs gVisor: `default` (container) is filtered, `strong` is chosen.
+    expect(await reg.route(scopeOf(a), job("untrusted_pr"))).toEqual({ ok: true, name: "strong" });
+    const rec = JSON.stringify(await placements());
+    expect(rec).toContain("isolation");
+    expect(rec).toContain("strong");
+  });
+
+  test("on: a tie keeps the instance default, not the alphabetically first row", async () => {
+    await instanceRow("aaa", "all");
+    await setOrg(a, "placement_enabled", true);
+    const reg = withBuild({ aaa: fake("microvm", ["none"]), strong: fake("microvm", ["none"]) });
+    expect(await reg.route(scopeOf(a), job("protected"))).toEqual({ ok: true, name: "default" });
+    expect(JSON.stringify(await placements())).toContain("instance default was kept");
+  });
+
+  test("on: a provider that cannot enforce the egress policy is never chosen", async () => {
+    await setOrg(a, "placement_enabled", true);
+    const reg = withBuild({ strong: fake("gvisor", ["none"]) });
+    const r = await reg.route(
+      scopeOf(a),
+      job("protected", JSON.stringify({ egress: "allowlist" })),
+    );
+    expect(r.ok).toBe(false);
+    expect(r.ok ? "" : r.reason).toContain("placement");
+    expect(JSON.stringify(await placements())).toContain("egress");
+  });
+
+  test("on: with no provider fit the job fails closed, never on a weaker one", async () => {
+    await setOrg(a, "placement_enabled", true);
+    const reg = withBuild({ strong: fake("container", ["none"]) });
+    const r = await reg.route(scopeOf(a), job("untrusted_pr"));
+    expect(r.ok).toBe(false);
+    // Even an audited isolation override does not lower the placement floor.
+    reg.allowWeakerIsolation();
+    expect((await reg.route(scopeOf(a), job("untrusted_pr"))).ok).toBe(false);
+  });
+
+  test("an explicit org choice is not placed", async () => {
+    await setOrg(a, "placement_enabled", true);
+    await setOrg(a, "org_provider", "strong");
+    const reg = withBuild({ strong: fake("container", ["none"]) });
+    expect(await reg.route(scopeOf(a), job("protected"))).toEqual({ ok: true, name: "strong" });
+    expect(await placements()).toHaveLength(0);
   });
 });

@@ -774,8 +774,23 @@ export const placementPolicySetting = defineSetting({
   mcpReason:
     "it decides which provider runs a tenant's jobs and so what they cost, so only a person changes it",
   description:
-    "How a job picks a provider when several are configured: `cost`, `latency`, `reliability`, or `balanced` (the three weighted equally). It only ranks the providers that pass the hard filters (OS, GPU, isolation for the trust class, region, ceilings, budget and egress enforcement), so no value can send a job to a provider that cannot enforce its egress policy. The choice and every candidate's score or rejection are recorded in the audit log.",
+    "How a job picks a provider when several are configured: `cost`, `latency`, `reliability`, or `balanced` (the three weighted equally). It only ranks the providers that pass the hard filters (today OS, isolation for the trust class and egress enforcement; GPU, region, ceilings and budget are not applied yet), so no value can send a job to a provider that cannot enforce its egress policy. The choice and every candidate's score or rejection are recorded in the audit log. No price, latency or reliability data is wired yet, so providers tie and the instance default (`default_provider`) is kept.",
   toml: "placement_policy",
+});
+
+/** Turns placement on for the org (#744). Off by default: routing stays as `org_provider` and the instance default say. */
+export const placementEnabledSetting = defineSetting({
+  key: "placement_enabled",
+  scope: "org",
+  type: z.boolean(),
+  default: false,
+  role: "owner",
+  mcpEditable: false,
+  mcpReason:
+    "it decides which provider runs a tenant's jobs and so what they cost, so only a person changes it",
+  description:
+    "When on, a job whose project and org name no provider (`project_provider` and `org_provider` empty) is placed over every active provider the org can use, by `placement_policy`, after the hard filters. A provider below the run's isolation floor or unable to enforce its egress policy is never chosen; with none left the job fails closed with a reason. Off by default: jobs go to the named provider, else the instance default.",
+  toml: "placement_enabled",
 });
 
 /** The cap a newly added project starts with (#659). Existing projects keep what they have. */
@@ -1167,5 +1182,6 @@ export const settingsRegistry = createSettingsRegistry([
   orgRunnerLabelsSetting,
   projectRunnerLabelsSetting,
   placementPolicySetting,
+  placementEnabledSetting,
   ...checkoutBudgetSettingList,
 ]);

@@ -178,3 +178,22 @@ test("a secret-bearing job never lands on an open-egress provider", () => {
   );
   expect(d.chosen).toBeNull();
 });
+
+test("a tie goes to the preferred provider, with a reason that says so", () => {
+  const d = placeJob([cand("aaa"), cand("default"), cand("zzz")], req, "cost", "default");
+  expect(d.chosen).toBe("default");
+  expect(d.reason).toContain("instance default was kept");
+});
+
+test("a tie without a fit preferred provider goes to the lowest name, and says so", () => {
+  const d = placeJob([cand("bbb"), cand("aaa")], req, "cost", "gone");
+  expect(d.chosen).toBe("aaa");
+  expect(d.reason).toContain("lowest name");
+  expect(d.reason).not.toContain("highest score");
+});
+
+test("the preferred provider does not beat a strictly better score", () => {
+  const d = placeJob([cand("a", { price: 1 }), cand("pref", { price: 5 })], req, "cost", "pref");
+  expect(d.chosen).toBe("a");
+  expect(d.reason).toContain("highest score");
+});

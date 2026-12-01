@@ -116,14 +116,16 @@ function normalise(values: (number | undefined)[], lowerIsBetter: boolean): numb
 
 /**
  * Chooses a provider. A provider that fails a hard filter is never chosen; among the rest the
- * highest score under `policy` wins, and a tie goes to the lower provider name so the choice is
- * the same every time. With no provider left, `chosen` is null and the job must fail, not fall
+ * highest score under `policy` wins, and a tie goes to `preferred`, else the lower provider name, so the
+ * choice is the same every time. With no provider left, `chosen` is null and the job must fail, not fall
  * back to a provider that was filtered out.
  */
 export function placeJob(
   candidates: readonly PlacementCandidate[],
   request: PlacementRequest,
   policy: PlacementPolicy,
+  /** The provider the non-placement route would use: it wins a tie at the top score. */
+  preferred?: string,
 ): PlacementDecision {
   // Two providers under one name cannot be told apart in the record or by a caller: refuse.
   if (new Set(candidates.map((c) => c.info.name)).size !== candidates.length) {
@@ -161,15 +163,24 @@ export function placeJob(
     name: c.info.name,
     score: w.cost * cost[i]! + w.latency * latency[i]! + w.reliability * reliability[i]!,
   }));
-  scored.sort((a, b) => b.score - a.score || (a.name < b.name ? -1 : 1));
+  // A tie at the top (including no data at all) goes to the preferred provider when it is among
+  // the tied, else to the lower name, so the choice is the same every time.
+  scored.sort(
+    (a, b) =>
+      b.score - a.score ||
+      Number(b.name === preferred) - Number(a.name === preferred) ||
+      (a.name < b.name ? -1 : 1),
+  );
   for (const s of scored) entries.push({ provider: s.name, score: s.score });
-  return {
-    policy,
-    chosen: scored[0]!.name,
-    candidates: entries,
-    reason:
-      scored.length === 1
-        ? "only provider that passed the filters"
-        : `highest score under the ${policy} policy`,
-  };
+  const top = scored[0]!;
+  const tied = scored.filter((s) => s.score === top.score);
+  let reason = `highest score under the ${policy} policy`;
+  if (scored.length === 1) reason = "only provider that passed the filters";
+  else if (tied.length > 1) {
+    reason =
+      top.name === preferred
+        ? "tie: no score difference; the instance default was kept"
+        : "tie: no score difference; the lowest name was chosen";
+  }
+  return { policy, chosen: top.name, candidates: entries, reason };
 }
