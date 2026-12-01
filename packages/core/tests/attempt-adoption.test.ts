@@ -338,6 +338,38 @@ test("a heartbeat in flight at the hand-off cannot push the lease past it (#783)
   expect((await row(o.job.id)).leaseExpiresAt).toBe(0);
 });
 
+test("a delayed heartbeat in flight at the hand-off cannot push the lease past it (#783)", async () => {
+  const o = await orphaned("5");
+  let armed = false;
+  let delayed = 0;
+  const slowDb = {
+    ...db,
+    run: async (fn: Parameters<Db["run"]>[0]) => {
+      if (armed && delayed === 0) {
+        delayed++;
+        await Bun.sleep(300);
+      }
+      return db.run(fn);
+    },
+  } as Db;
+  const a = new Scheduler({
+    db: slowDb,
+    owner: "controller-a",
+    providers: () => provider,
+    runner: createActRunner({ db, source, pollMs: 20 }),
+    leaseMs: 60_000,
+    heartbeatMs: 5,
+    drain: new DrainState(),
+  });
+  expect((await reconcile(a)).adopted).toHaveLength(1);
+  await until(async () => (await logOf(o.attempt.id)).includes("hello from act"));
+  armed = true;
+  await until(async () => delayed > 0);
+  expect(await a.handoff()).toBe(1);
+  await Bun.sleep(400);
+  expect((await row(o.job.id)).leaseExpiresAt).toBe(0);
+});
+
 test("a drain during the re-plan fetch never hands off a legacy attempt (#783)", async () => {
   const o = await orphaned("5", true);
   let release!: () => void;
