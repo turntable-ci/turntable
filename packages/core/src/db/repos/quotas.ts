@@ -1,7 +1,7 @@
 // Per-org quotas (#52): the limits, the usage they are measured against, and the 80% and 100%
 // notices. Instance-level reads (the claim loop asks about orgs before it has a scope), so these
 // take an org id; the ops that expose them are org-scoped.
-import { and, eq, gte, isNotNull, sql } from "drizzle-orm";
+import { and, eq, gte, isNotNull, isNull, sql } from "drizzle-orm";
 import type { Db } from "..";
 import * as s from "../schema";
 import { externalLogStore, logStoreFor } from "../../logstore/registry";
@@ -23,6 +23,43 @@ export const NO_QUOTAS: OrgQuotas = {
   maxLogBytes: null,
   maxStoredBytes: null,
 };
+
+/** The trial caps (#746), from the `trial_*` settings. `days` 0 means no trial. */
+export type TrialCaps = {
+  days: number;
+  maxConcurrent: number;
+  maxRunsPerHour: number;
+  maxSandboxMinutesPerDay: number;
+};
+
+/**
+ * Orgs on the trial: created within `days` and with no stored quota row (a stored row is the
+ * verification step and replaces the trial). Each gets the trial caps as its quotas.
+ */
+export async function trialOrgQuotas(
+  db: Db,
+  trial: TrialCaps | undefined,
+  now: number,
+): Promise<Map<string, OrgQuotas>> {
+  const out = new Map<string, OrgQuotas>();
+  if (!trial || trial.days <= 0) return out;
+  const rows = await db.run((h) =>
+    h.orm
+      .select({ id: s.orgs.id })
+      .from(s.orgs)
+      .leftJoin(s.orgQuotas, eq(s.orgQuotas.orgId, s.orgs.id))
+      .where(and(gte(s.orgs.createdAt, now - trial.days * DAY_MS), isNull(s.orgQuotas.orgId))),
+  );
+  for (const r of rows) {
+    out.set(r.id, {
+      ...NO_QUOTAS,
+      maxConcurrent: trial.maxConcurrent,
+      maxRunsPerHour: trial.maxRunsPerHour,
+      maxSandboxMinutesPerDay: trial.maxSandboxMinutesPerDay,
+    });
+  }
+  return out;
+}
 
 export const HOUR_MS = 3_600_000;
 export const DAY_MS = 86_400_000;
@@ -276,6 +313,7 @@ export async function emitQuotaNotices(
   orgId: string,
   statuses: readonly QuotaStatus[],
   now: number,
+  trial = false,
 ): Promise<void> {
   for (const st of statuses) {
     if (st.metric === "concurrent" || st.limit === null) continue;
@@ -318,6 +356,7 @@ export async function emitQuotaNotices(
               used: st.used,
               limit: st.limit,
               percent: pct,
+              ...(trial ? { trial: true } : {}),
             },
           },
         );

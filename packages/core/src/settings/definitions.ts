@@ -593,6 +593,60 @@ export const preemptWindowMinutesSetting = defineSetting({
   toml: "scheduler.preempt_window_minutes",
 });
 
+/**
+ * Trial caps (#746): an org younger than `trial_days` with no stored quota row runs under these
+ * limits. A stored row (`set_quotas`, `turntable quotas set`) is the verification step: it
+ * replaces the trial caps for that org. 0 days, the default, turns the trial off.
+ */
+function trialSetting(
+  key: string,
+  def: number,
+  max: number,
+  what: string,
+  min = 1,
+): ReturnType<typeof defineSetting<z.ZodInt>> {
+  return defineSetting({
+    key,
+    scope: "instance",
+    type: z.int().min(min).max(max),
+    default: def,
+    role: "instance_admin",
+    instanceAdminOnly: true,
+    mcpEditable: false,
+    mcpReason: "it bounds what a new tenant may spend, so only a person changes it",
+    description: what,
+    env: [`TURNTABLE_${key.toUpperCase()}`],
+    envParse: (raw) => (/^\d+$/.test(raw) ? Number(raw) : raw),
+    toml: `trial.${key.replace(/^trial_/, "")}`,
+  });
+}
+
+export const trialDaysSetting = trialSetting(
+  "trial_days",
+  0,
+  3650,
+  "How many days after its creation an org is on the trial caps (0 to 3650). 0, the default, turns trial caps off. An org with a stored quota row is treated as verified and is not capped by the trial. Refused work is held and audited as a `quota.reached` event with `trial: true`.",
+  0,
+);
+export const trialMaxConcurrentSetting = trialSetting(
+  "trial_max_concurrent",
+  2,
+  10_000,
+  "Most attempts a trial org may run at once (1 to 10000). Used only while `trial_days` is 1 or more.",
+);
+export const trialMaxRunsPerHourSetting = trialSetting(
+  "trial_max_runs_per_hour",
+  20,
+  100_000,
+  "Most runs a trial org may start per hour (1 to 100000). Used only while `trial_days` is 1 or more.",
+);
+export const trialMaxSandboxMinutesPerDaySetting = trialSetting(
+  "trial_max_sandbox_minutes_per_day",
+  120,
+  1_000_000,
+  "Most sandbox minutes a trial org may use per 24 hours (1 to 1000000). Used only while `trial_days` is 1 or more.",
+);
+
 /** Who may create an org for themselves from the web (`self_serve_orgs`). */
 export const SELF_SERVE_ORGS = ["off", "allowlist", "any"] as const;
 export type SelfServeOrgs = (typeof SELF_SERVE_ORGS)[number];
@@ -1188,6 +1242,10 @@ export const settingsRegistry = createSettingsRegistry([
   reservedSlotsNewRunsSetting,
   preemptMaxPerJobSetting,
   preemptWindowMinutesSetting,
+  trialDaysSetting,
+  trialMaxConcurrentSetting,
+  trialMaxRunsPerHourSetting,
+  trialMaxSandboxMinutesPerDaySetting,
   drainTimeoutSecondsSetting,
   schedulerGlobalCapSetting,
   schedulerOrgCapSetting,

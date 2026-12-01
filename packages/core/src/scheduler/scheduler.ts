@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { type InfraKind, isRetryableInfra, retryableAfterSteps } from "@turntable/act-runner";
-import { type Db, onAttemptsCancelled } from "../db";
+import { type Db, onAttemptsCancelled, type TrialCaps } from "../db";
 import { isCreateTimeout, isSandboxLostMessage } from "./create-stats";
 import {
   addCut,
@@ -59,6 +59,10 @@ import { effectiveChecksMode } from "../ops/setting-guard";
 import { ambientSettings } from "../settings/ambient";
 import {
   preemptMaxPerJobSetting,
+  trialDaysSetting,
+  trialMaxConcurrentSetting,
+  trialMaxRunsPerHourSetting,
+  trialMaxSandboxMinutesPerDaySetting,
   preemptWindowMinutesSetting,
   reservedSlotsNewRunsSetting,
 } from "../settings/definitions";
@@ -339,6 +343,23 @@ export class Scheduler {
     return value;
   }
 
+  #trial: { at: number; value: TrialCaps } | undefined;
+
+  /** The trial caps (#746) from the `trial_*` settings, kept a few seconds. */
+  async #trialCaps(now: number): Promise<TrialCaps> {
+    if (this.#trial && Math.abs(now - this.#trial.at) < 5_000) return this.#trial.value;
+    const rt = this.#o.settings ?? ambientSettings();
+    const get = async (k: string) => (await resolveSetting(rt, this.#o.db, k)).value as number;
+    const value = {
+      days: await get(trialDaysSetting.key),
+      maxConcurrent: await get(trialMaxConcurrentSetting.key),
+      maxRunsPerHour: await get(trialMaxRunsPerHourSetting.key),
+      maxSandboxMinutesPerDay: await get(trialMaxSandboxMinutesPerDaySetting.key),
+    };
+    this.#trial = { at: now, value };
+    return value;
+  }
+
   #reserve: { at: number; value: Map<string, number> } | undefined;
 
   /**
@@ -412,6 +433,7 @@ export class Scheduler {
         now,
         preemptLimit: await this.#preemptLimit(now),
         reserve: await this.#reserveSlots(now),
+        trial: await this.#trialCaps(now),
         globalCap: this.#o.globalCap ?? live.globalCap,
         perOrgCap: this.#o.perOrgCap ?? live.orgCap,
         quotaCacheMs: 5_000,
