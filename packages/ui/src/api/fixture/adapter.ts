@@ -246,6 +246,10 @@ export function createFixture(options: FixtureOptions = {}): Fixture {
     listSettings: (a) => delay(() => settings.list(a?.project)),
     setSetting: (a) => delay(() => settings.set(a)),
     getApprovalPolicy: () => delay(() => structuredClone(demoPolicy)),
+    listApprovalGates: () => delay(() => ({ gates: [], approvals: [] })),
+    setApprovalGate: () => delay(() => undefined),
+    deleteApprovalGate: () => delay(() => undefined),
+    approveGate: () => delay(() => undefined),
     getProjectPrPolicy: () => delay(() => structuredClone(demoPr)),
     changeProjectPrPolicy: ({ prMode, authors }) =>
       delay(() => {

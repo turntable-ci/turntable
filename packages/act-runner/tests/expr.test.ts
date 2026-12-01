@@ -73,6 +73,22 @@ describe("functions", () => {
     expect(evaluate("format('{0}-{1} {{x}}', 'a', 2)", ctx())).toBe("a-2 {x}");
     expect(evaluate("toJSON(fromJSON('{\"a\":1}'))", ctx())).toBe('{\n  "a": 1\n}');
   });
+  test("case() picks the first true predicate, else the default", () => {
+    const c = ctx({ github });
+    expect(
+      evaluate(
+        "case(github.ref == 'refs/heads/x', 'a', github.event_name == 'pull_request', 'b', 'c')",
+        c,
+      ),
+    ).toBe("b");
+    expect(evaluate("case(false, 'a', 'z')", c)).toBe("z");
+    expect(evaluate("case(true, 'a', true, 'b', 'z')", c)).toBe("a");
+    expect(evaluate("case(github.event.pull_request.draft, 1, 2)", c)).toBe(2);
+    expect(() => evaluate("case(github.event.pull_request.title, 1, 2)", c)).toThrow(ExprError);
+    expect(() => evaluate("case('false', 1, 2)", c)).toThrow(ExprError);
+    expect(() => evaluate("case(true, 'a')", c)).toThrow(ExprError);
+    expect(() => evaluate("case(true)", c)).toThrow(ExprError);
+  });
   test("fromJSON of bad input fails loudly", () => {
     expect(() => evaluate("fromJSON('{')", ctx())).toThrow(ExprError);
   });

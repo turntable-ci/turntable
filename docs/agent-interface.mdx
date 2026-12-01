@@ -224,6 +224,11 @@ Every operation in the registry, as it is wired today. REST is the route under `
 | `get_project_pr_policy` | `GET /api/v1/project-pr-policy` | yes |  | read | reader | token | A project's pull request mode and trusted authors. |
 | `change_project_pr_policy` | `POST /api/v1/project-pr-policy` | no |  | write | admin | token | Set a project's pull request mode and trusted authors (org owner or admin). |
 | `set_project_pr_policy` | none | no |  | write | admin | instance | Set any project's pull request mode and trusted authors (instance administrator only). |
+| `approval_gates` | `GET /api/v1/approval-gates` | yes |  | read | reader | token | A project's approval gates and the approvals recorded for them. |
+| `set_approval_gate` | `POST /api/v1/approval-gates` | no |  | write | admin | token | Create or change a project's approval gate (admin). |
+| `delete_approval_gate` | `POST /api/v1/approval-gates/delete` | no |  | write | admin | token | Delete a project's approval gate and its approvals (admin). |
+| `approve_gate` | `POST /api/v1/approval-gates/approve` | no |  | write | operator | token | Approve one commit sha for an approval gate (a person, with a passkey step-up). |
+| `revoke_gate` | `POST /api/v1/approval-gates/revoke` | no |  | write | operator | token | Revoke the approval of a commit sha for an approval gate (a person, with a passkey step-up). |
 | `create_project` | none | no |  | write | admin | instance | Create a project in an org (instance administrator only). |
 | `create_webhook` | `POST /api/v1/webhooks` | no |  | write | admin | token | Send this org's events to a URL, signed. |
 | `webhook_endpoints` | `GET /api/v1/webhooks` | no |  | read | admin | token | List this org's webhook endpoints. |

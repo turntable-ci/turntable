@@ -10,11 +10,13 @@ import {
   effectiveKeyPolicy,
   getApproveRunMinRole,
   getEnvPolicy,
+  getGate,
   getIdentityByUserId,
   getKeyPolicy,
   getOrgById,
   getProjectSigning,
   getRun,
+  isGateApproved,
   listApprovers,
   listAwaitingJobs,
   listEnrolmentRecords,
@@ -50,6 +52,7 @@ export const PENDING_KINDS = [
   "untrusted_run_approval",
   "enrolment_approval",
   "key_policy_approval",
+  "gate_approval",
 ] as const;
 export type PendingKind = (typeof PENDING_KINDS)[number];
 
@@ -98,14 +101,56 @@ export async function myPendingApprovals(
   },
 ): Promise<PendingItem[]> {
   const identity = await getIdentityByUserId(db, o.userId);
-  if (!identity) return [];
   const out: PendingItem[] = [];
   for (const m of o.memberships) {
-    out.push(...(await orgItems(db, m, identity.githubUserId, o.now, o.settings)));
+    // Without a GitHub identity there are no keys to sign with, but a gate may still be theirs.
+    out.push(
+      ...(identity
+        ? await orgItems(db, m, identity.githubUserId, o.now, o.settings)
+        : await gateWaits(db, m, (await getOrgById(db, m.orgId))?.slug ?? "")),
+    );
   }
   return out.toSorted(
     (a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id),
   );
+}
+
+/** Runs with a job held on a named approval gate (#816) that this role may approve, sha not yet approved. */
+async function gateWaits(
+  db: Db,
+  m: { orgId: string; role: MemberRole },
+  orgSlug: string,
+): Promise<PendingItem[]> {
+  const jobs = (await listAwaitingJobs(db, m.orgId)).filter((j) => j.approvalKind === "gate");
+  if (jobs.length === 0) return [];
+  const slugOf = await projectSlugs(db, m.orgId, [...new Set(jobs.map((j) => j.projectId))]);
+  const out: PendingItem[] = [];
+  const seen = new Set<string>();
+  if (orgSlug === "") return out;
+  for (const job of jobs) {
+    const project = slugOf.get(job.projectId);
+    const name = plannedEnvironment(job.planned);
+    if (!project || name === undefined) continue;
+    const id = `${job.runId}:${name.toLowerCase()}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const scope = { orgId: m.orgId, projectId: job.projectId };
+    const gate = await getGate(db, scope, name);
+    if (!gate || !roleSatisfies(m.role, gate.minRole as MemberRole)) continue;
+    const run = await getRun(db, { orgId: m.orgId }, job.runId);
+    if (!run || run.sha === null) continue;
+    if (await isGateApproved(db, scope, gate.name, run.sha)) continue;
+    out.push({
+      id,
+      kind: "gate_approval",
+      org: orgSlug,
+      project,
+      environment: gate.name,
+      created_at: iso(job.createdAt),
+      link: approvalLink.run(orgSlug, project, run.id),
+    });
+  }
+  return out;
 }
 
 async function orgItems(
@@ -117,11 +162,13 @@ async function orgItems(
 ): Promise<PendingItem[]> {
   const org = await getOrgById(db, m.orgId);
   if (!org) return [];
+  // A gate approval needs a person with the gate's role, not an enrolled approver key.
+  const gateItems = await gateWaits(db, m, org.slug);
   const mine = ownKeys(await listApprovers(db, m.orgId), githubUserId);
-  if (mine.length === 0) return [];
+  if (mine.length === 0) return gateItems;
   const orgPolicy = await getKeyPolicy(db, m.orgId);
   const scope = { orgId: m.orgId };
-  const items: PendingItem[] = [];
+  const items: PendingItem[] = [...gateItems];
   const jobs = await listAwaitingJobs(db, m.orgId);
   const slugOf = await projectSlugs(db, m.orgId, [...new Set(jobs.map((j) => j.projectId))]);
 

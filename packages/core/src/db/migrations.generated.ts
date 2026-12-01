@@ -741,5 +741,14 @@ export const migrations: Migration[] = [
       "ALTER TABLE `project_repos` ADD `repo_public` integer DEFAULT 0 NOT NULL;",
       "ALTER TABLE `projects` ADD `public_runs` integer DEFAULT 0 NOT NULL;"
     ]
+  },
+  {
+    "tag": "0071_approval_gates",
+    "when": 1796111370614,
+    "statements": [
+      "CREATE TABLE `approval_gates` (\n\t`org_id` text NOT NULL,\n\t`project_id` text NOT NULL,\n\t`name` text NOT NULL,\n\t`on_unapproved` text DEFAULT 'wait' NOT NULL,\n\t`min_role` text DEFAULT 'admin' NOT NULL,\n\t`updated_by` text NOT NULL,\n\t`updated_at` integer DEFAULT (unixepoch() * 1000) NOT NULL,\n\tPRIMARY KEY(`org_id`, `project_id`, `name`),\n\tFOREIGN KEY (`project_id`,`org_id`) REFERENCES `projects`(`id`,`org_id`) ON UPDATE no action ON DELETE no action,\n\tCONSTRAINT \"approval_gates_on_unapproved_check\" CHECK(on_unapproved IN ('wait', 'fail'))\n);",
+      "CREATE TABLE `gate_approvals` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`org_id` text NOT NULL,\n\t`project_id` text NOT NULL,\n\t`gate` text NOT NULL,\n\t`sha` text NOT NULL,\n\t`approved_by` text NOT NULL,\n\t`created_at` integer DEFAULT (unixepoch() * 1000) NOT NULL,\n\t`revoked_at` integer,\n\t`revoked_by` text,\n\tFOREIGN KEY (`project_id`,`org_id`) REFERENCES `projects`(`id`,`org_id`) ON UPDATE no action ON DELETE no action\n);",
+      "CREATE INDEX `gate_approvals_lookup_idx` ON `gate_approvals` (`org_id`,`project_id`,`gate`,`sha`);"
+    ]
   }
 ];

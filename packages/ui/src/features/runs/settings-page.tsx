@@ -4,6 +4,7 @@ import { SettingsSection } from "@/features/settings/settings-section";
 import { useScope } from "@/features/shell/scope";
 import { useWhoami } from "@/lib/directory";
 import { EgressSection } from "./egress-section";
+import { ApprovalGatesSection } from "./approval-gates-section";
 import { PrPolicySection } from "./pr-policy-section";
 import { ProjectVarsSection } from "./project-vars-section";
 import { ProjectSecretsSection } from "./project-secrets-section";
@@ -52,6 +53,13 @@ export function SettingsPage() {
       {scope.project ? (
         <PrPolicySection
           key={`pr-policy-${scope.project.id}`}
+          project={scope.project.slug}
+          role={who.data?.role ?? null}
+        />
+      ) : null}
+      {scope.project ? (
+        <ApprovalGatesSection
+          key={`gates-${scope.project.id}`}
           project={scope.project.slug}
           role={who.data?.role ?? null}
         />

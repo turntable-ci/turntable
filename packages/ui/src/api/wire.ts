@@ -100,7 +100,7 @@ export type WireJob = {
   matrix: Record<string, unknown> | null;
   /** Set on one shard of a job the operator splits across sandboxes; null otherwise. */
   shard: { job: string; index: number; total: number; steps: string[] } | null;
-  approval_kind: "untrusted_author" | "environment" | null;
+  approval_kind: "untrusted_author" | "environment" | "gate" | null;
   exit_code: number | null;
   started_at: string | null;
   finished_at: string | null;
@@ -287,7 +287,8 @@ export type WireMyPendingApprovals = {
       | "environment_approval"
       | "untrusted_run_approval"
       | "enrolment_approval"
-      | "key_policy_approval";
+      | "key_policy_approval"
+      | "gate_approval";
     org: string;
     project: string;
     environment?: string;
