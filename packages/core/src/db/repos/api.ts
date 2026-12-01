@@ -350,8 +350,11 @@ export type RunFilter = {
   limit: number;
 };
 
+const notTryRun = (): SQL =>
+  or(isNull(s.runs.plan), notLike(s.runs.plan, `${TRY_PLAN_PREFIX}%`)) as SQL;
+
 function tryRunsVisibleTo(viewer: string | undefined): SQL {
-  const notTry = or(isNull(s.runs.plan), notLike(s.runs.plan, `${TRY_PLAN_PREFIX}%`)) as SQL;
+  const notTry = notTryRun();
   return viewer === undefined ? notTry : (or(notTry, eq(s.runs.actor, viewer)) as SQL);
 }
 
@@ -403,7 +406,9 @@ export async function treeOfSha(db: Db, scope: Scope, sha: string): Promise<stri
     const [r] = await h.orm
       .select({ tree: s.runs.tree })
       .from(s.runs)
-      .where(scoped(scope, RUN_COLS, eq(s.runs.sha, sha), sql`${s.runs.tree} is not null`))
+      .where(
+        scoped(scope, RUN_COLS, eq(s.runs.sha, sha), sql`${s.runs.tree} is not null`, notTryRun()),
+      )
       .orderBy(desc(s.runs.id))
       .limit(1);
     return r?.tree ?? undefined;
@@ -416,7 +421,15 @@ export async function hasGreenTreeRun(db: Db, scope: Scope): Promise<boolean> {
     const [r] = await h.orm
       .select({ id: s.runs.id })
       .from(s.runs)
-      .where(scoped(scope, RUN_COLS, eq(s.runs.status, "success"), sql`${s.runs.tree} is not null`))
+      .where(
+        scoped(
+          scope,
+          RUN_COLS,
+          eq(s.runs.status, "success"),
+          sql`${s.runs.tree} is not null`,
+          notTryRun(),
+        ),
+      )
       .limit(1);
     return r !== undefined;
   });
@@ -445,6 +458,7 @@ export function greenRunsByTree(
           eq(s.runs.tree, tree),
           eq(s.runs.status, "success"),
           sql`${s.runs.sha} is not null and ${s.runs.sha} <> ${exceptSha}`,
+          notTryRun(),
         ),
       )
       .orderBy(desc(s.runs.id))

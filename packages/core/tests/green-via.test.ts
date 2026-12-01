@@ -175,3 +175,18 @@ test("the forge is not asked when the project has no green run with a tree", asy
   await checks(SHA("d"));
   expect(calls).toBe(1); // the second lookup is served from the cache
 });
+
+test("a try run's recorded tree never proves another sha green (#737)", async () => {
+  const plan = JSON.stringify({ tryPatch: { patch: "x", approvalExempt: false } });
+  const t = await createRun(db, a.scope, {
+    workflowPath: WF,
+    event: "push",
+    ref: "refs/heads/turntable-try",
+    sha: SHA("b"),
+    plan,
+  });
+  await setRunTree(db, a.scope, t.id, TREE("1"));
+  await setRunStatus(db, a.scope, t.id, "success");
+  treeAnswer = TREE("1");
+  expect((await checks(SHA("c"))).green_via).toBeNull();
+});
