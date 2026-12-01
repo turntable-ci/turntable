@@ -147,10 +147,10 @@ export class CheckReporter {
 
   /** Called when an attempt starts, or is re-attached after a restart. */
   started(claim: Claim): void {
-    this.#enqueue(chainKey(claim), async () => {
-      await this.#post(claim, undefined);
-      this.#track(claim);
-    });
+    // Tracked before the start post is queued, so a finished() that lands while it is queued or in
+    // flight always wins: it untracks, and no progress update can follow the completion.
+    this.#track(claim);
+    this.#enqueue(chainKey(claim), () => this.#post(claim, undefined));
   }
 
   /** Called when an attempt has a result. */
@@ -223,6 +223,15 @@ export class CheckReporter {
   async #postProgress(e: ProgressEntry): Promise<void> {
     const { db } = this.#o;
     const { scope, attempt } = e.claim;
+    // Only a running attempt gets progress: one requeued, retried or finished by another path
+    // (the scheduler does not always call finished()) stops here and is forgotten.
+    const current = (await listAttempts(db, scope, e.claim.job.id)).find(
+      (a) => a.id === attempt.id,
+    );
+    if (current?.state !== "running") {
+      if (this.#progress.get(attempt.id) === e) this.#untrack(attempt.id);
+      return;
+    }
     const id = await getAttemptCheckRunId(db, scope, attempt.id);
     if (id === null) return;
     const steps = await listSteps(db, scope, attempt.id);
@@ -239,9 +248,10 @@ export class CheckReporter {
       status: "in_progress",
       output: {
         title: `${RUNNING_TITLE(mode, e.claim.run.runName)}: ${view.headline}`,
-        summary: [summaryRunning(mode, runUrl, undefined, e.claim.run.runName), view.list].join(
-          "\n\n",
-        ),
+        summary: [
+          summaryRunning(mode, runUrl, await this.#retryOf(e.claim), e.claim.run.runName),
+          view.list,
+        ].join("\n\n"),
       },
     };
     // One try: a rate limit is not retried in place, it only lengthens the wait.

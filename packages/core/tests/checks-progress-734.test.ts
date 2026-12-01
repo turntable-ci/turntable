@@ -145,3 +145,50 @@ describe("#734 step progress on the check", () => {
     await r.idle();
   });
 });
+
+describe("#734 ordering", () => {
+  test("finished() while the start post is in flight is never followed by a progress update", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const { api, runs, updates } = fakeApi();
+    const create = api.create.bind(api);
+    api.create = async (...a) => {
+      await gate;
+      return create(...a);
+    };
+    let t = 0;
+    const r = new CheckReporter({ db: world.db, auth, api, now: () => t, sleep: async () => {} });
+    const c = await running();
+    r.started(c);
+    await step(c, 0, "Build");
+    r.finished(c, { state: "success", exitCode: 0, reason: "ok" });
+    release();
+    await r.idle();
+    t += 20_000;
+    await r.sweepProgress();
+    expect(updates.map((u) => u.status)).toEqual(["completed"]);
+    expect(runs.get("900")!.status).toBe("completed");
+  });
+
+  test("an attempt that is no longer running (requeued) is dropped, not updated", async () => {
+    const { api, updates } = fakeApi();
+    let t = 0;
+    const r = new CheckReporter({ db: world.db, auth, api, now: () => t, sleep: async () => {} });
+    const c = await running();
+    r.started(c);
+    await r.idle();
+    await step(c, 0, "Build");
+    await world.db.run((h) =>
+      h.orm
+        .update(s.jobAttempts)
+        .set({ state: "queued" })
+        .where(eq(s.jobAttempts.id, c.attempt.id)),
+    );
+    t += 20_000;
+    await r.sweepProgress();
+    expect(updates.length).toBe(0);
+    t += 200_000;
+    await r.sweepProgress();
+    expect(updates.length).toBe(0);
+  });
+});
