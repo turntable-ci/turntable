@@ -1234,6 +1234,7 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
  * markers between Turntable's own processes, and name prefixes.
  */
 export const NOT_CONFIGURATION: readonly string[] = [
+  "TURNTABLE_ACT_TARBALL", // a CI and test override for the act download: a local file checked against the pinned sha256
   "TURNTABLE_BUILD_VERSION", // replaced at compile time by scripts/build.ts
   "TURNTABLE_BUILD_TYPE", // a provenance constant
   "TURNTABLE_STEP_IO", // set by the step shim for the processes it starts

@@ -89,6 +89,10 @@ async function runExample(
         }
       },
     );
+    // A failed act or action download is an infrastructure problem, not a behaviour diff.
+    if (result.state === "infra_error" && /download|checksum mismatch/.test(result.reason ?? "")) {
+      throw new Error(`INFRA ERROR (download): ${result.reason}`);
+    }
     const log = events
       .filter((e) => e.kind === "log")
       .map((e) => new TextDecoder().decode(e.bytes))
