@@ -240,7 +240,6 @@ export class Poller {
         org: b.orgSlug,
         project: b.projectSlug,
         ...parsed.data,
-        pushBranches: [], // static poll entries only
         untrustedEgress: "none",
         maxNewPrsPerPoll: 5,
         maxWaitingRuns: 20,

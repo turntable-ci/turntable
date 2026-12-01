@@ -14846,11 +14846,17 @@
                         "type": "string"
                       }
                     },
+                    "push_branches": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
                     "ingest_enabled": {
                       "type": "boolean"
                     }
                   },
-                  "required": ["project", "pr_mode", "authors", "ingest_enabled"],
+                  "required": ["project", "pr_mode", "authors", "push_branches", "ingest_enabled"],
                   "additionalProperties": false
                 }
               }
@@ -24158,6 +24164,15 @@
                       "maxLength": 60
                     },
                     "description": "The full list of trusted logins; bot logins keep their `[bot]` suffix."
+                  },
+                  "push_branches": {
+                    "description": "The full list of branch globs whose pushes become runs (an external merge queue's branches, for example `longshore/queue/**`); at most 5. A glob that could match the default or a protected branch is refused. Adding one needs the owner role.",
+                    "maxItems": 5,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9._\\-/]{0,99}(\\*{1,2})?$"
+                    }
                   }
                 },
                 "required": ["target_org", "target_project"],
@@ -24194,9 +24209,15 @@
                           "items": {
                             "type": "string"
                           }
+                        },
+                        "push_branches": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
                         }
                       },
-                      "required": ["pr_mode", "authors"],
+                      "required": ["pr_mode", "authors", "push_branches"],
                       "additionalProperties": false
                     },
                     "to": {
@@ -24211,9 +24232,15 @@
                           "items": {
                             "type": "string"
                           }
+                        },
+                        "push_branches": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
                         }
                       },
-                      "required": ["pr_mode", "authors"],
+                      "required": ["pr_mode", "authors", "push_branches"],
                       "additionalProperties": false
                     },
                     "loosened": {

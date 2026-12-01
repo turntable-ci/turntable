@@ -34,7 +34,7 @@ export const tagRefsSchema = z
  * branch that is not protected is `trusted_pr` (no secrets, no write token). A glob that could
  * match the default branch, a protected ref or a release ref is refused when the config loads.
  */
-export const pushBranchesSchema = z
+export const pushBranchGlobsSchema = z
   .array(
     z
       .string()
@@ -46,8 +46,8 @@ export const pushBranchesSchema = z
   .refine((all) => all.every((p) => !p.split("/").some((s) => s === ".." || s === ".")), {
     message: "a branch glob has no . or .. segment",
   })
-  .max(5)
-  .default([]);
+  .max(5);
+export const pushBranchesSchema = pushBranchGlobsSchema.default([]);
 
 /** The merge queue's own branches are ingested through `mergeQueue`, with its commit checks. */
 const QUEUE_REFS = ["refs/heads/gh-readonly-queue/**"] as const;
@@ -366,8 +366,25 @@ export const ingestSettingsSchema = z
     vars: varsSchema.optional(),
     /** Jobs to run as several shards (set with `policy set --ingest on --splits-json`). */
     splits: splitsSchema.optional(),
+    /**
+     * Other branches whose pushes become `push` runs (see pushBranchesSchema), for an external
+     * merge queue. The same rules as a poll entry: a glob that could match the default branch or
+     * a protected or release ref is refused, and such a push never gets secrets.
+     */
+    pushBranches: pushBranchesSchema,
   })
-  .strict();
+  .strict()
+  .superRefine((r, ctx) => {
+    r.pushBranches.forEach((g, i) => {
+      const hit = pushBranchConflict(g, r);
+      if (hit)
+        ctx.addIssue({
+          code: "custom",
+          path: ["pushBranches", i],
+          message: `${g} could match ${hit}, a protected, release or default branch ref: a push-branch run never gets secrets, so such a glob is refused`,
+        });
+    });
+  });
 export type IngestSettings = z.infer<typeof ingestSettingsSchema>;
 
 export type PollConfig = z.infer<typeof pollConfigSchema>;

@@ -70,6 +70,7 @@ async function ownPolicy(args: string[]): Promise<void> {
       authors: { type: "string" },
       "merge-queue": { type: "boolean", default: false },
       "every-push": { type: "boolean", default: false },
+      "push-branches": { type: "string" },
       "cache-release-restore": { type: "string" },
       "tag-refs": { type: "string" },
       var: { type: "string", multiple: true },
@@ -181,6 +182,10 @@ async function ownPolicy(args: string[]): Promise<void> {
           .map((x) => x.trim())
           .filter(Boolean),
         everyPush: values["every-push"],
+        pushBranches: values["push-branches"]
+          ?.split(",")
+          .map((x) => x.trim())
+          .filter(Boolean),
         // Asked once, now; the token (optional, for private repos) comes from the environment.
         resolveDefaultBranch: (repo) =>
           new GithubClient({

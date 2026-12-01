@@ -61,6 +61,7 @@ export const POLICY_USAGE = `Usage:
       [--default-branch <name>] [--pr-mode <off|allowlist|approval>] [--authors a,b]
       [--splits-json '<json>']   (run jobs as shards, e.g. [{"job":"tests","shards":[{"steps":["A"]},{"steps":["B"]}]}]; a shard may add "paths":["src/**"] to run only when they change; replaces the stored ones)
       [--var NAME=value ...]   (non-secret vars.* for workflows, e.g. TURNTABLE_CI=true; replaces the stored ones)
+      [--push-branches 'queue/**,...']   (pushes to these branches become runs, never with secrets; at most 5 globs)
       [--merge-queue] [--data-dir ./data]
   turntable policy set --cache-release-restore <on|off> --org <slug> [--project <slug>] [--data-dir ./data]
   turntable policy set --oidc-audiences <aud,aud,...|any> --org <slug> [--project <slug>] [--data-dir ./data]
@@ -184,6 +185,8 @@ export async function setIngestPolicy(
     /** Job split rules (see splitsSchema). Replaces the stored ones. */
     splits?: unknown;
     everyPush?: boolean | undefined;
+    /** Branch globs whose pushes become runs (see pushBranchesSchema). */
+    pushBranches?: string[] | undefined;
     /** Asks GitHub for a repo's default branch, once, when `defaultBranch` is not given. */
     resolveDefaultBranch?: ((repo: string) => Promise<string>) | undefined;
   } = {},
@@ -220,6 +223,9 @@ export async function setIngestPolicy(
       ...(opts.vars && Object.keys(opts.vars).length > 0 ? { vars: opts.vars } : {}),
       ...(opts.splits !== undefined ? { splits: opts.splits } : {}),
       ...(opts.everyPush ? { everyPush: true } : {}),
+      ...(opts.pushBranches && opts.pushBranches.length > 0
+        ? { pushBranches: opts.pushBranches }
+        : {}),
     });
     if (!parsed.success) {
       throw new Error(

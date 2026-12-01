@@ -77,7 +77,12 @@ export function createFixture(options: FixtureOptions = {}): Fixture {
     );
 
   const settings = createFixtureSettings(() => options.role ?? "owner");
-  let demoPr: PrPolicy = { prMode: "allowlist", authors: ["octocat"], ingestEnabled: true };
+  let demoPr: PrPolicy = {
+    prMode: "allowlist",
+    authors: ["octocat"],
+    pushBranches: [],
+    ingestEnabled: true,
+  };
   let demoEgress: "none" | "allowlist" | "open" = "open";
   const demoPolicy: ApprovalPolicy = {
     environments: ["production", "release"].map((environment) => ({
@@ -251,9 +256,9 @@ export function createFixture(options: FixtureOptions = {}): Fixture {
     deleteApprovalGate: () => delay(() => undefined),
     approveGate: () => delay(() => undefined),
     getProjectPrPolicy: () => delay(() => structuredClone(demoPr)),
-    changeProjectPrPolicy: ({ prMode, authors }) =>
+    changeProjectPrPolicy: ({ prMode, authors, pushBranches }) =>
       delay(() => {
-        demoPr = { prMode, authors, ingestEnabled: true };
+        demoPr = { prMode, authors, pushBranches, ingestEnabled: true };
         return structuredClone(demoPr);
       }),
     getProjectEgress: () => delay(() => demoEgress),
