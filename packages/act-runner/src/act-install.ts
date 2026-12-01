@@ -152,7 +152,7 @@ tar xzf "$root/repo.tgz" --no-same-owner -C "$root/repo"
 export const APPLY_PATCH_SH = `set -eu
 cd "$1"
 export GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
-if ! git -c core.hooksPath=/dev/null apply --index --whitespace=nowarn -- "$2"; then
+if ! git -c core.hooksPath=/dev/null apply -p1 --index --whitespace=nowarn -- "$2"; then
   echo "the patch does not apply to the base commit" >&2
   exit 4
 fi

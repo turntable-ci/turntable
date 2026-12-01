@@ -34,11 +34,14 @@ import {
   MAX_TRIES_PER_HOUR,
   MAX_TRY_PATCH_BYTES,
   patchOf,
+  patchPaths,
   patchProblem,
   patchTouchesPlan,
   tryPatchOf,
   tryPlanOf,
 } from "../src/run/try-run";
+import { loadSettingsRuntime } from "../src/settings/boot";
+import { settingsRegistry } from "../src/settings/definitions";
 import { mintToken } from "./ops-helpers";
 import { makeGithub, SHA } from "./github-stub";
 
@@ -215,6 +218,24 @@ describe("untrusted_run_approval applies as for an untrusted pull request", () =
       }
     });
   }
+
+  test("an untrusted_run_approval set in turntable.toml holds a person's token", async () => {
+    const w = await world();
+    const settings = loadSettingsRuntime({
+      registry: settingsRegistry,
+      env: {},
+      config: "turntable.toml",
+      read: () => `[orgs.acme.projects.app]\nuntrusted_run_approval = "human"\n`,
+    });
+    const tok = await w.token("operator");
+    const res = await dispatch({ ...w.env, settings }, { kind: "bearer", token: tok }, "run_try", {
+      project: "app",
+      base_sha: SHA("a"),
+      patch: PATCH,
+      workflow: ".github/workflows/ci.yml",
+    });
+    expect(res.ok && res.output).toMatchObject({ held: true });
+  });
 
   test("no_agents holds a person's token over MCP, as approve_run refuses it there", async () => {
     const w = await world();
@@ -480,6 +501,34 @@ describe("review round 1 repros", () => {
       expect(patchProblem(bad)).toBeDefined();
       expect((await refused(tryCall(w, tok, { patch: bad }))).code).toBe("invalid_input");
     }
+  });
+
+  test("a patch with any other header prefix is refused (git apply -p1 strips it)", async () => {
+    const w = await world();
+    const tok = await w.token("operator");
+    w.gh.state.files.set(
+      "*",
+      CI.replace("- run: echo docs", "- uses: ./tools/act\n      - run: echo docs"),
+    );
+    w.gh.state.extra.set(
+      "tools/act/action.yml",
+      "name: a\nruns:\n  using: composite\n  steps: []\n",
+    );
+    const body = (f: string) => `--- x/${f}\n+++ y/${f}\n@@ -1 +1 @@\n-a\n+b\n`;
+    const bads = [
+      body(".github/actions/x/action.yml"),
+      body(".github/workflows/ci.yml"),
+      body("tools/act/action.yml"),
+      `diff --git x/tools/act/action.yml y/tools/act/action.yml\nold mode 100644\nnew mode 100755\n`,
+      `--- .github/workflows/ci.yml\n+++ .github/workflows/ci.yml\n@@ -1 +1 @@\n-a\n+b\n`,
+    ];
+    for (const bad of bads) {
+      expect(patchProblem(bad)).toBeDefined();
+      expect((await refused(tryCall(w, tok, { patch: bad }))).code).toBe("invalid_input");
+    }
+    // patchPaths agrees with git apply -p1 even on an unchecked patch.
+    expect(patchPaths(body("tools/act/action.yml"))).toEqual(["tools/act/action.yml"]);
+    expect(APPLY_PATCH_SH).toContain("apply -p1");
   });
 
   test("a patch may not change the action.yml of a local action the workflow uses", async () => {

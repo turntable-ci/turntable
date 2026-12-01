@@ -41,6 +41,7 @@ import { checkScopeFor } from "../checks/mapping";
 import type { PollRepoConfig } from "./config";
 import { validateDispatchInputs } from "./dispatch-inputs";
 import { describeWorkflow, fetchLocalActions, type IngestDeps } from "./ingest";
+import type { SettingsRuntime } from "../settings/resolve";
 import { tryPatchRun } from "./try-patch";
 
 export type DispatchErrorCode =
@@ -80,6 +81,7 @@ export type DispatchRequest = {
         jobs?: readonly string[] | undefined;
         event: "push" | "pull_request";
         hold: (policy: string) => boolean;
+        settings?: SettingsRuntime | undefined;
       }
     | undefined;
 };

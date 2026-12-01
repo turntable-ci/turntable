@@ -109,6 +109,7 @@ export const runTry = defineOp({
           patch: input.patch,
           jobs: input.jobs,
           event: input.event,
+          settings: ctx.settings,
           // The one rule approve_run uses: a caller refused as an approver is held. This
           // includes a person's token over MCP under no_agents.
           hold: (policy) =>

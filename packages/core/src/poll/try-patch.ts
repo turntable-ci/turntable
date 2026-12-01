@@ -42,6 +42,7 @@ import {
 } from "./dispatch";
 import { describeWorkflow, fetchLocalActions, type IngestDeps } from "./ingest";
 import { effectiveApproval } from "../ops/setting-guard";
+import type { SettingsRuntime } from "../settings/resolve";
 
 // Starts of one principal run one at a time in this process, so the count inside the creating
 // transaction (createPolledRun's tryLimit) is not raced by parallel calls even on a database
@@ -77,6 +78,8 @@ export type TryRequest = Pick<DispatchRequest, "workflow" | "actor" | "role"> & 
    * untrusted pull request does: a caller that may not approve one is held.
    */
   hold: (policy: string) => boolean;
+  /** The op's settings runtime, so TOML and env layers of `untrusted_run_approval` count. */
+  settings?: SettingsRuntime | undefined;
 };
 
 export async function tryPatchRun(
@@ -102,7 +105,7 @@ export async function tryPatchRun(
 
   const scopeOnly = { orgId: scope.orgId, projectId: scope.projectId };
   const hour = 3_600_000;
-  const policy = await effectiveApproval(undefined, deps.db, scope.orgId, scope.projectId);
+  const policy = await effectiveApproval(req.settings, deps.db, scope.orgId, scope.projectId);
   const hold = req.hold(policy);
   if (hold && (await countWaitingRuns(deps.db, scopeOnly, repo)) >= cfg.maxWaitingRuns) {
     throw new DispatchError("rate_limited", "too many runs are waiting for approval");

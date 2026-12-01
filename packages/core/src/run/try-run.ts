@@ -74,11 +74,14 @@ const GIT_HEADER = /^diff --git a\/(.+) b\/(.+)$/;
  * (git writes one for a name with a quote, a control character or non-ASCII bytes) is refused:
  * the checks below read plain names, and a quoted `".github/..."` must never slip past them.
  */
-function pathProblem(raw: string): string | undefined {
+function pathProblem(raw: string, prefixed = false): string | undefined {
   // A header may carry a tab and a timestamp after the name.
   const p = raw.split("\t")[0]?.trim() ?? "";
   if (p === "/dev/null" || p === "") return undefined;
   if (p.includes('"')) return "quoted paths are not accepted in a patch";
+  // `git apply -p1` strips any first component, so only the a/ and b/ it was written with may
+  // be stripped here; any other prefix would hide the real path from the checks below.
+  if (prefixed && !/^[ab]\//.test(p)) return "patch paths must start with a/ or b/";
   // `a/./.github//workflows/x` names the same file as `a/.github/workflows/x`.
   const path = p
     .replace(/^[ab]\//, "")
@@ -125,6 +128,9 @@ export function patchProblem(patch: string): string | undefined {
     if (line.startsWith("diff --git ") && line.includes('"')) {
       return "quoted paths are not accepted in a patch";
     }
+    if (line.startsWith("diff --git ") && !GIT_HEADER.test(line)) {
+      return "patch paths must start with a/ or b/";
+    }
     // Retargeting an existing symlink: `index <a>..<b> 120000`.
     if (/^index [0-9a-f]+\.\.[0-9a-f]+ 120000\b/.test(line)) {
       return "symbolic links are not accepted";
@@ -140,7 +146,7 @@ export function patchProblem(patch: string): string | undefined {
     }
     const h = HEADER.exec(line);
     if (h) {
-      const bad = pathProblem(h[1] ?? "");
+      const bad = pathProblem(h[1] ?? "", true);
       if (bad) return bad;
       files.add((h[1] ?? "").split("\t")[0] ?? "");
     }
@@ -161,12 +167,12 @@ export function patchProblem(patch: string): string | undefined {
 /** Every path a (checked) patch names, without the a/ and b/ prefixes. */
 export function patchPaths(patch: string): string[] {
   const out = new Set<string>();
-  const add = (raw: string) => {
+  const add = (raw: string, strip = false) => {
     const p = raw.split("\t")[0]?.trim() ?? "";
     if (p === "" || p === "/dev/null") return;
     out.add(
       p
-        .replace(/^[ab]\//, "")
+        .replace(strip ? /^[^/]+\// : /^[ab]\//, "")
         .split("/")
         .filter((seg) => seg !== "." && seg !== "")
         .join("/"),
@@ -179,8 +185,14 @@ export function patchPaths(patch: string): string[] {
       add(`b/${g[2] ?? ""}`);
       continue;
     }
-    const h = HEADER.exec(line) ?? /^(?:rename|copy) (?:from|to) (.+)$/.exec(line);
-    if (h) add(h[1] ?? "");
+    const h = HEADER.exec(line);
+    if (h) {
+      // `git apply -p1` strips whatever first component the header has.
+      add(h[1] ?? "", true);
+      continue;
+    }
+    const r = /^(?:rename|copy) (?:from|to) (.+)$/.exec(line);
+    if (r) add(r[1] ?? "");
   }
   return [...out];
 }
