@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { SandboxHandle, SandboxSpec } from "@turntable/provider-sdk";
 import { ClaimLatency } from "../src/scheduler/claim-latency";
+import { MAX_WARM_POOL_IDLE_SECONDS } from "../src/settings/definitions";
+import { UNKNOWN_GRACE_MS } from "../src/scheduler/sandbox-reaper";
 import { WarmPool, type WarmKey } from "../src/scheduler/warm-pool";
 
 const key: WarmKey = { snapshot: "snap", sizeClass: "m", egress: "none" };
@@ -197,6 +199,7 @@ describe("warm pool lifecycle", () => {
       (s) => ({ ...s, network: { egress: "none", proxy: { host: "h", port: 1 } as never } }),
       (s) => ({ ...s, network: { egress: "deny-all-except-proxy" } }),
       (s) => ({ ...s, labels: { "turntable.attempt": "a1" } }),
+      (s) => ({ ...s, labels: { "turntable.job": "j1" } }),
     ];
     for (const mutate of bad) {
       const pool = new WarmPool({
@@ -213,10 +216,62 @@ describe("warm pool lifecycle", () => {
           mutate({ name, labels: {}, ttlSeconds: 60, network: { egress: k.egress } }),
         onError: (what) => errors.push(what),
       });
-      await pool.refill(key, 1);
+      expect(await pool.refill(key, 1)).toBe(0);
       expect(pool.held(key)).toBe(0);
     }
     expect(created).toHaveLength(0);
-    expect(errors).toEqual(["spec", "spec", "spec"]);
+    expect(errors).toEqual(["spec", "spec", "spec", "spec"]);
+  });
+
+  test("the idle clock starts before the create", async () => {
+    let t = 0;
+    const pool = new WarmPool({
+      provider: {
+        create: async () => {
+          t += 100;
+          return { id: "x", startedAt: 0 };
+        },
+        destroy: async () => {},
+      },
+      size: () => 1,
+      idleMs: () => 150,
+      spec: (k, name) => ({ name, labels: {}, ttlSeconds: 60, network: { egress: k.egress } }),
+      now: () => t,
+    });
+    expect(await pool.refill(key, 1)).toBe(1);
+    t = 150;
+    expect(pool.take(key)).toBeUndefined();
+  });
+
+  test("a create slower than the idle TTL is destroyed at once, not pooled", async () => {
+    let t = 0;
+    const destroyed: string[] = [];
+    const errors: string[] = [];
+    let n = 0;
+    const pool = new WarmPool({
+      provider: {
+        create: async () => {
+          t += 40_000;
+          return { id: `sb${n++}`, startedAt: 0 };
+        },
+        destroy: async (id: string) => {
+          destroyed.push(id);
+        },
+      },
+      size: () => 1,
+      idleMs: () => 30_000,
+      spec: (k, name) => ({ name, labels: {}, ttlSeconds: 60, network: { egress: k.egress } }),
+      now: () => t,
+      onError: (what) => errors.push(what),
+    });
+    await pool.refill(key, 1);
+    expect(pool.held(key)).toBe(0);
+    expect(destroyed).toEqual(["sb0"]);
+    expect(errors).toEqual(["create"]);
+    expect(pool.take(key)).toBeUndefined();
+  });
+
+  test("the idle cap stays below the reaper's unknown-attempt grace", () => {
+    expect(MAX_WARM_POOL_IDLE_SECONDS * 1000).toBeLessThan(UNKNOWN_GRACE_MS);
   });
 });

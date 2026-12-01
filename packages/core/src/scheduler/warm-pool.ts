@@ -20,13 +20,16 @@ export const keyString = (k: WarmKey): string =>
 /** A label that marks a sandbox as pooled and not yet owned by an attempt. */
 export const WARM_LABEL = "turntable.warm";
 
+/** The only labels a pooled spec may carry: anything else could identify an attempt, run or job. */
+const POOLED_LABELS: ReadonlySet<string> = new Set([INSTANCE_LABEL, WARM_LABEL]);
+
 /** Why a spec may not be pooled, or undefined. A pooled sandbox holds no per-attempt data. */
 const unpoolable = (spec: SandboxSpec, key: WarmKey): string | undefined => {
   const net = spec.network;
   if (net.proxy) return "has a proxy endpoint";
   if (net.egress !== key.egress) return "egress differs from the key";
   for (const l of Object.keys(spec.labels ?? {}))
-    if (/attempt|run/i.test(l)) return `carries the label ${l}`;
+    if (!POOLED_LABELS.has(l)) return `carries the label ${l}`;
   return undefined;
 };
 
@@ -95,7 +98,7 @@ export class WarmPool {
 
   /**
    * Brings the key up to K while `queued` jobs wait: at most min(K, queued) are held or being made.
-   * With K of 0 or nothing queued it creates nothing. Returns how many creates it started.
+   * With K of 0 or nothing queued it creates nothing. Returns how many creates reached `provider.create`.
    */
   async refill(key: WarmKey, queued: number): Promise<number> {
     const k = keyString(key);
@@ -107,6 +110,7 @@ export class WarmPool {
     const n = Math.max(0, want - have);
     if (n === 0 || this.#closed) return 0;
     this.#inflight.set(k, (this.#inflight.get(k) ?? 0) + n);
+    let started = 0;
     const creates = Array.from({ length: n }, async () => {
       try {
         const name = `tt-warm-${this.#now().toString(36)}-${(this.#seq++).toString(36)}`;
@@ -116,6 +120,10 @@ export class WarmPool {
           this.#o.onError?.("spec", new Error(`warm pool spec rejected: ${bad}`));
           return;
         }
+        // The idle clock starts before the create, so it never runs behind the provider's
+        // `createdAt` that the reaper uses.
+        const createdAt = this.#now();
+        started++;
         const handle = await this.#o.provider.create(spec);
         // A create that lands after drain, or after K fell to 0, must not be pooled: nothing
         // would ever destroy it.
@@ -123,8 +131,15 @@ export class WarmPool {
           await this.#destroy(handle);
           return;
         }
+        // A create slower than the idle TTL lands already expired: pooling it would only bill
+        // for a sandbox no job can take, and the next refill would make another.
+        if (this.#now() - createdAt >= this.#o.idleMs()) {
+          this.#o.onError?.("create", new Error("warm pool create slower than the idle TTL"));
+          await this.#destroy(handle);
+          return;
+        }
         const list = this.#idle.get(k) ?? [];
-        list.push({ handle, at: this.#now() });
+        list.push({ handle, at: createdAt });
         this.#idle.set(k, list);
       } catch (e) {
         this.#o.onError?.("create", e);
@@ -137,7 +152,7 @@ export class WarmPool {
       void c.finally(() => this.#pending.delete(c));
     }
     await Promise.all(creates);
-    return n;
+    return started;
   }
 
   /** Destroys idle sandboxes past the idle TTL, and every one of a key beyond the current K. */
