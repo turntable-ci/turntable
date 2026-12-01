@@ -91,7 +91,7 @@ Railway mounts volumes owned by root, which a non-root process cannot write. The
 
 ## Trusted proxies
 
-Behind Railway's edge, the client address on a connection is the proxy's. `TURNTABLE_TRUSTED_PROXIES` is a comma-separated list of the addresses and CIDR ranges of the proxies in front of the service. Only a request that arrives from one of them has its `x-forwarded-for` chain believed, and the webhook failure limiter then keys on the client the chain reports, instead of lumping every caller behind one address.
+Behind Railway's edge, the client address on a connection is the proxy's. `TURNTABLE_TRUSTED_PROXIES` is a comma-separated list of the addresses and CIDR ranges of the proxies in front of the service. Only a request that arrives from one of them has its `x-forwarded-for` chain believed, and the webhook failure limiter and the OAuth client registration limiter (10 a minute per client) then key on the client the chain reports, instead of lumping every caller behind one address.
 
 - **Unset:** forwarded headers are ignored entirely. That is safe, and it means the limiter sees the proxy's address for everyone. A burst of bad webhook calls from one source can then throttle legitimate ones.
 - **Do not guess.** Use the ranges your platform documents for its edge, and leave it unset if you cannot find them. An entry that is too wide lets a caller spoof its address.

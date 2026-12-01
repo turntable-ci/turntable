@@ -246,7 +246,11 @@ export function startServer(options: ServeOptions) {
   });
   // The instance is its own OAuth server for MCP when web sign-in is on (#795).
   const mcpOauth = options.webAuth
-    ? createMcpOAuth({ db: options.db, sessions: options.webAuth.sessions })
+    ? createMcpOAuth({
+        db: options.db,
+        sessions: options.webAuth.sessions,
+        ...(options.trustedProxies ? { trustedProxies: options.trustedProxies } : {}),
+      })
     : undefined;
   const mcp = createMcpHttp(env, mcpOauth);
   const realtime = createRealtime({
@@ -288,7 +292,7 @@ export function startServer(options: ServeOptions) {
     if (claimed) return claimed;
     const signedIn = await options.webAuth?.handler.handle(req);
     if (signedIn) return signedIn;
-    const oauth = await mcpOauth?.handle(req);
+    const oauth = await mcpOauth?.handle(req, srv.requestIP(req)?.address);
     if (oauth) return oauth;
     const idp = await options.oidc?.handle(req);
     if (idp) return idp;

@@ -1,6 +1,7 @@
 // MCP OAuth (#795): discovery, registration, PKCE, consent, token, refresh rotation, replay and
 // revocation, against the real handler and database (SQLite and Postgres).
 import { afterAll, describe, expect, test } from "bun:test";
+import { eq, inArray } from "drizzle-orm";
 import { createHash, randomBytes } from "node:crypto";
 import {
   createMcpOAuth,
@@ -25,6 +26,8 @@ import {
   openDatabase,
   schema,
 } from "../src/db";
+import { registrationKey } from "../src/auth/mcp-oauth";
+import { MAX_OAUTH_CLIENTS, rotateOauthRefresh, UNUSED_CLIENT_MS } from "../src/db/repos/oauth";
 import { testDb } from "../src/db/dialect";
 import { openPostgres } from "../src/db/pg";
 import { createMcpHttp } from "../src/mcp/http";
@@ -111,13 +114,17 @@ describe.each(dialects)("MCP OAuth (%s)", (_name, open) => {
       });
       return { user, cookie: id };
     };
-    const call = async (path: string, init?: RequestInit): Promise<Response> =>
-      (await oauth.handle(new Request(`${ORIGIN}${path}`, init)))!;
-    const register = async (uris: unknown = [REDIRECT], extra: object = {}) => {
-      const res = (await call("/oauth/register", {
-        method: "POST",
-        body: JSON.stringify({ client_name: "Claude Code", redirect_uris: uris, ...extra }),
-      }))!;
+    const call = async (path: string, init?: RequestInit, peer?: string): Promise<Response> =>
+      (await oauth.handle(new Request(`${ORIGIN}${path}`, init), peer))!;
+    const register = async (uris: unknown = [REDIRECT], extra: object = {}, peer?: string) => {
+      const res = (await call(
+        "/oauth/register",
+        {
+          method: "POST",
+          body: JSON.stringify({ client_name: "Claude Code", redirect_uris: uris, ...extra }),
+        },
+        peer,
+      ))!;
       return { res, body: (await res.json()) as Record<string, unknown> };
     };
     const verifier = () => randomBytes(32).toString("base64url");
@@ -770,5 +777,225 @@ describe.each(dialects)("MCP OAuth (%s)", (_name, open) => {
     const odd = await h.token({ grant_type: "password", client_id: reg.body.client_id as string });
     expect(((await odd.json()) as { error: string }).error).toBe("unsupported_grant_type");
     expect((await h.call("/oauth/token")).status).toBe(405);
+  });
+
+  test("registration is limited per client address, so one caller cannot lock it for everyone", async () => {
+    const h = await harness();
+    let refused = 0;
+    for (let i = 0; i < 40; i += 1) {
+      if ((await h.register([REDIRECT], {}, "198.51.100.7")).res.status === 429) refused += 1;
+    }
+    expect(refused).toBeGreaterThan(0);
+    // The refused calls did not use up the instance's allowance: another address still registers.
+    expect((await h.register([REDIRECT], {}, "203.0.113.9")).res.status).toBe(201);
+    // And the window moves on.
+    h.advance(61_000);
+    expect((await h.register([REDIRECT], {}, "198.51.100.7")).res.status).toBe(201);
+  });
+
+  test("a client that never completes a code exchange expires within 24 h", async () => {
+    const h = await harness();
+    const p = await h.person("admin");
+    const idle = (await h.register()).body.client_id as string;
+    // One that got as far as a code, never exchanged it.
+    const coded = await h.getCode(p);
+    const used = await h.getCode(p);
+    expect((await h.exchange(used)).status).toBe(200);
+    h.advance(UNUSED_CLIENT_MS + 1000);
+    await h.register();
+    const left = (
+      await h.db.run((d) => d.orm.select({ id: schema.oauthClients.id }).from(schema.oauthClients))
+    ).map((r) => r.id);
+    expect(left).not.toContain(idle);
+    expect(left).not.toContain(coded.clientId);
+    expect(left).toContain(used.clientId);
+  });
+
+  test("idle clients are pruned even when more than a batch of old clients hold a grant", async () => {
+    const h = await harness();
+    const p = await h.person("admin");
+    const used = await h.getCode(p);
+    expect((await h.exchange(used)).status).toBe(200);
+    const [grant] = await h.db.run((d) => d.orm.select().from(schema.oauthGrants));
+    const old = 1;
+    // 250 old clients with a grant each (more than the prune batch), registered before the idle one.
+    await h.db.run(async (d) => {
+      for (let i = 0; i < 250; i += 1) {
+        const id = `ttc_granted${i}`;
+        await d.orm
+          .insert(schema.oauthClients)
+          .values({ id, name: "g", redirectUris: "[]", createdAt: old - 10_000 });
+        await d.orm.insert(schema.oauthGrants).values({
+          ...grant!,
+          id: `grant_x${i}`,
+          clientId: id,
+          codeId: `code_x${i}`,
+          refreshHash: `refresh_x${i}`,
+        });
+      }
+    });
+    const idle = (await h.register()).body.client_id as string;
+    h.advance(UNUSED_CLIENT_MS + 1000);
+    await h.register();
+    const left = (
+      await h.db.run((d) => d.orm.select({ id: schema.oauthClients.id }).from(schema.oauthClients))
+    ).map((r) => r.id);
+    expect(left).not.toContain(idle);
+    expect(left).toContain("ttc_granted0");
+  });
+
+  test("a full registry evicts the oldest idle client instead of locking out other callers", async () => {
+    const h = await harness();
+    const p = await h.person("admin");
+    const used = await h.getCode(p);
+    expect((await h.exchange(used)).status).toBe(200);
+    // One address has filled the rest of the registry with fresh idle clients.
+    const fill = MAX_OAUTH_CLIENTS - 1;
+    await h.db.run(async (d) => {
+      for (let i = 0; i < fill; i += 50) {
+        const rows = Array.from({ length: Math.min(50, fill - i) }, (_, j) => ({
+          id: `ttc_flood${String(i + j).padStart(5, "0")}`,
+          name: "flood",
+          redirectUris: "[]",
+          createdAt: T0 + i + j,
+        }));
+        await d.orm.insert(schema.oauthClients).values(rows);
+      }
+    });
+    const res = await h.register(undefined, {}, "198.51.100.9");
+    expect(res.res.status).toBe(201);
+    const left = (
+      await h.db.run((d) => d.orm.select({ id: schema.oauthClients.id }).from(schema.oauthClients))
+    ).map((r) => r.id);
+    expect(left.length).toBe(MAX_OAUTH_CLIENTS);
+    expect(left).toContain(used.clientId);
+    expect(left).toContain(res.body.client_id as string);
+    expect(left).not.toContain("ttc_flood00000");
+    expect(left).toContain(`ttc_flood${String(fill - 1).padStart(5, "0")}`);
+  });
+
+  test("an IPv6 host counts by its /64, not by address", async () => {
+    expect(registrationKey("2001:db8:1:2::1")).toBe(registrationKey("2001:DB8:1:2:ffff::9"));
+    expect(registrationKey("2001:db8:1:3::1")).not.toBe(registrationKey("2001:db8:1:2::1"));
+    expect(registrationKey("::ffff:203.0.113.9")).toBe("203.0.113.9");
+    expect(registrationKey("203.0.113.9")).toBe("203.0.113.9");
+    const h = await harness();
+    let ok = 0;
+    for (let i = 1; i <= 20; i += 1) {
+      if (
+        (await h.register([REDIRECT], {}, `2001:db8:1:2::${i.toString(16)}`)).res.status === 201
+      ) {
+        ok += 1;
+      }
+    }
+    expect(ok).toBe(10);
+    expect((await h.register([REDIRECT], {}, "203.0.113.9")).res.status).toBe(201);
+  });
+
+  test("a code exchange re-checks org membership: a removed member gets no token", async () => {
+    const h = await harness();
+    const p = await h.person("admin");
+    const g = await h.getCode(p);
+    expect(g.code).toBeDefined();
+    await h.db.run(async (d) => {
+      await d.orm.delete(schema.orgMembers).where(eq(schema.orgMembers.userId, p.user.id));
+    });
+    const r = await h.exchange(g);
+    expect(r.status).toBe(400);
+    const tokens = await h.db.run((d) =>
+      d.orm.select({ id: schema.oauthGrants.id }).from(schema.oauthGrants),
+    );
+    expect(tokens).toHaveLength(0);
+  });
+
+  test("expired grants lose their spent hashes, token map and revoked tokens", async () => {
+    const h = await harness();
+    const p = await h.person("admin");
+    const g = await h.getCode(p);
+    const t1 = (await (await h.exchange(g)).json()) as Record<string, string>;
+    const t2 = (await (await h.refresh(g.clientId, t1.refresh_token!)).json()) as Record<
+      string,
+      string
+    >;
+    const count = async () => ({
+      spent: (await h.db.run((d) => d.orm.select().from(schema.oauthSpentRefresh))).length,
+      map: (await h.db.run((d) => d.orm.select().from(schema.oauthGrantTokens))).length,
+    });
+    expect(await count()).toEqual({ spent: 1, map: 2 });
+    const mapped = (await h.db.run((d) => d.orm.select().from(schema.oauthGrantTokens))).map(
+      (r) => r.tokenId,
+    );
+    h.advance(31 * 86_400_000);
+    // The next exchange or refresh by anyone prunes.
+    const g2 = await h.getCode(await h.person("admin"));
+    expect((await h.exchange(g2)).status).toBe(200);
+    expect(await count()).toEqual({ spent: 0, map: 1 });
+    const rows = await h.db.run((d) =>
+      d.orm.select().from(schema.apiTokens).where(inArray(schema.apiTokens.id, mapped)),
+    );
+    // The revoked token from the rotation is gone.
+    expect(rows.filter((r) => r.revokedAt !== null)).toHaveLength(0);
+    // The expired grant stays unusable.
+    expect((await h.refresh(g.clientId, t2.refresh_token!)).status).toBe(400);
+  });
+
+  test("a lost refresh claim is a replay: the grant ends and no token is minted", async () => {
+    const h = await harness();
+    const p = await h.person("admin");
+    const g = await h.getCode(p);
+    const t1 = (await (await h.exchange(g)).json()) as Record<string, string>;
+    // Simulate the concurrent winner: just before this call's claim, another call moves the
+    // grant's refresh hash on.
+    let sabotaged = false;
+    const wrap = (d: Db): Db => ({
+      ...d,
+      orm: new Proxy(d.orm, {
+        get(t, k, r) {
+          if (k !== "update") return Reflect.get(t, k, r);
+          return (table: unknown) => {
+            const b = (t as Db["orm"]).update(table as typeof schema.oauthGrants);
+            if (table !== schema.oauthGrants || sabotaged) return b;
+            return {
+              set: (v: Record<string, unknown>) => {
+                const b2 = b.set(v as never);
+                if (!("refreshHash" in v)) return b2;
+                return {
+                  where: (c: never) => ({
+                    returning: async (...a: unknown[]) => {
+                      sabotaged = true;
+                      await (t as Db["orm"])
+                        .update(schema.oauthGrants)
+                        .set({ refreshHash: "someone-else" });
+                      return (b2.where(c) as { returning: (...x: unknown[]) => unknown }).returning(
+                        ...a,
+                      );
+                    },
+                  }),
+                };
+              },
+            };
+          };
+        },
+      }),
+      run: (fn) => d.run((x) => fn(wrap(x))),
+      transaction: (fn, o) => d.transaction((tx) => fn(wrap(tx)), o),
+    });
+    const r = await rotateOauthRefresh(wrap(h.db), {
+      refreshHash: createHash("sha256").update(t1.refresh_token!).digest("hex"),
+      clientId: g.clientId,
+      now: T0,
+      newRefreshHash: "new-hash",
+      roleOk: () => true,
+      accessHash: "access-hash",
+      accessExpiresAt: T0 + 1000,
+      tokenName: "x",
+    });
+    expect(sabotaged).toBe(true);
+    expect(r).toEqual({ ok: false, reason: "invalid_grant" });
+    const [grant] = await h.db.run((d) => d.orm.select().from(schema.oauthGrants));
+    expect(grant!.revokedAt).not.toBeNull();
+    expect(await h.usable(t1.access_token!)).toBe(false);
+    const spent = await h.db.run((d) => d.orm.select().from(schema.oauthSpentRefresh));
+    expect(spent).toHaveLength(0);
   });
 });
