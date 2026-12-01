@@ -167,6 +167,33 @@ describe("usage_report", () => {
     expect(days.map((d) => d.provider)).toEqual(["daytona"]);
   });
 
+  test("past usage keeps the kind it ran on after a kind change or a row removal (#906)", async () => {
+    await upsertBootProvider(db, "daytona", {});
+    const id = await job(a, "default", 2, 60, 1000);
+    const win = { fromDay: "2026-11-22", toDay: "2026-11-22" };
+    const read = async () =>
+      (await db.orm.select().from(s.jobUsage).where(eq(s.jobUsage.attemptId, id)))[0]!;
+    const before = await read();
+    expect(before.provider).toBe("daytona");
+    expect(before.estCostMicroUsd).not.toBeNull();
+    // A later boot with another kind on the default row must not reprice past usage.
+    await upsertBootProvider(db, "docker", {});
+    await usageByDay(db, a.scope, win, NOW);
+    expect(await read()).toMatchObject({
+      provider: "daytona",
+      estCostMicroUsd: before.estCostMicroUsd,
+    });
+    // Nor does removing the row.
+    await db.orm.delete(s.sandboxProviders).where(eq(s.sandboxProviders.name, "default"));
+    const days = await usageByDay(db, a.scope, win, NOW);
+    expect(await read()).toMatchObject({
+      provider: "daytona",
+      estCostMicroUsd: before.estCostMicroUsd,
+    });
+    expect(days.map((d) => d.provider)).toEqual(["daytona"]);
+    expect(days[0]!.estCostMicroUsd).toBe(before.estCostMicroUsd!);
+  });
+
   test("usage rows outlive the project that earned them", async () => {
     const id = await job(a, "daytona", 2, 10, 2000);
     expect(await deleteProjectCascade(db, a.scope, a.projectId)).toBe(true);

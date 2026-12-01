@@ -27,15 +27,18 @@ async function providerKinds(orm: Orm): Promise<ProviderKinds> {
 /**
  * The usage row an attempt with a sandbox maps to, or null without one. Pure; `now` ends a sandbox
  * not yet destroyed. An attempt's provider is a row name (#906); `kinds` maps it to its kind, and a
- * name with no row is already a kind (an attempt from before rows).
+ * name with no row is already a kind (an attempt from before rows). `recordedKind` is the kind the
+ * attempt's existing usage row already has: it wins, so past usage is priced by the kind it ran on,
+ * never by what a row (or the default provider) is now.
  */
 export function usageRowFor(
   a: Attempt,
   now: number,
   kinds: ProviderKinds = new Map(),
+  recordedKind: string | null = null,
 ): UsageValues | null {
   if (a.sandboxCreatedAt === null) return null;
-  const kind = kinds.get(a.provider) ?? a.provider;
+  const kind = recordedKind ?? kinds.get(a.provider) ?? a.provider;
   const end = a.sandboxDestroyedAt ?? a.finishedAt ?? now;
   const wallMs = Math.max(0, Math.round(end - a.sandboxCreatedAt));
   return {
@@ -76,7 +79,11 @@ const VOLATILE = [
  * is a function of the attempt, so a later destroy or late create only moves its figures.
  */
 export async function recordJobUsage(orm: Orm, a: Attempt, now: number): Promise<void> {
-  const v = usageRowFor(a, now, await providerKinds(orm));
+  const [prior] = await orm
+    .select({ provider: s.jobUsage.provider })
+    .from(s.jobUsage)
+    .where(eq(s.jobUsage.attemptId, a.id));
+  const v = usageRowFor(a, now, await providerKinds(orm), prior?.provider ?? null);
   if (!v) return;
   const { attemptId: _id, createdAt: _c, ...rest } = v;
   await orm
@@ -117,9 +124,9 @@ export function syncJobUsage(
       );
     const kinds = await providerKinds(h.orm);
     for (const { a, u } of rows) {
-      const v = usageRowFor(a, now, kinds);
+      const v = usageRowFor(a, now, kinds, u?.provider ?? null);
       if (!v) continue;
-      if (u && VOLATILE.every((k) => u[k] === v[k]) && u.provider === v.provider) continue;
+      if (u && VOLATILE.every((k) => u[k] === v[k])) continue;
       await recordJobUsage(h.orm, a, now);
     }
   });

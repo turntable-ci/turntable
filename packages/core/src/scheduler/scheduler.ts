@@ -79,13 +79,13 @@ export type SchedulerOptions = {
   db: Db;
   runner: AttemptRunner;
   providers: ProviderResolver;
+  /** Names the row an attempt's recorded provider belongs to (a pre-rows kind name is `default`). */
+  rowName?: (name: string) => string;
   /**
    * Picks the provider row a NEW attempt's sandbox is created on (#906). Absent: the name the
    * attempt carries. A refusal fails the attempt closed with its reason; a resumed attempt keeps
    * the row it started on.
    */
-  /** Names the row an attempt's recorded provider belongs to (a pre-rows kind name is `default`). */
-  rowName?: (name: string) => string;
   route?: (scope: {
     orgId: string;
     projectId: string;
