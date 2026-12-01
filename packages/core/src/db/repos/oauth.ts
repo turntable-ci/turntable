@@ -14,6 +14,7 @@ import {
   lt,
   notExists,
   or,
+  type SQLWrapper,
 } from "drizzle-orm";
 import type { Db } from "..";
 import * as s from "../schema";
@@ -41,31 +42,43 @@ const txRun = <T>(
     : never,
 ): Promise<T> => db.transaction((tx) => tx.run(fn));
 
+/**
+ * Deletes the bookkeeping of the grants `grantIds` selects: the revoked access tokens their map
+ * rows point at, the map rows and the spent refresh hashes. Every id set stays in SQL as a
+ * subquery: a grant collects one map row per refresh, and a materialised list of them would
+ * pass Postgres's 65535 bind parameter limit and fail the whole transaction.
+ */
+async function deleteGrantBookkeeping(h: Tx, grantIds: () => SQLWrapper): Promise<void> {
+  // The map is the only way to find the revoked access tokens refresh rotation and revocation
+  // left behind, so delete them before it goes.
+  await h.orm
+    .delete(s.apiTokens)
+    .where(
+      and(
+        isNotNull(s.apiTokens.revokedAt),
+        inArray(
+          s.apiTokens.id,
+          h.orm
+            .select({ id: s.oauthGrantTokens.tokenId })
+            .from(s.oauthGrantTokens)
+            .where(inArray(s.oauthGrantTokens.grantId, grantIds())),
+        ),
+      ),
+    );
+  await h.orm.delete(s.oauthSpentRefresh).where(inArray(s.oauthSpentRefresh.grantId, grantIds()));
+  await h.orm.delete(s.oauthGrantTokens).where(inArray(s.oauthGrantTokens.grantId, grantIds()));
+}
+
 /** Deletes clients with their codes and any ended grants (and the grant bookkeeping rows). */
 async function deleteClients(h: Tx, ids: string[]): Promise<void> {
   for (const id of ids) {
-    const grants = await h.orm
-      .select({ id: s.oauthGrants.id })
-      .from(s.oauthGrants)
-      .where(eq(s.oauthGrants.clientId, id));
-    const grantIds = grants.map((g) => g.id);
-    if (grantIds.length > 0) {
-      // The map is the only way to find the revoked access tokens refresh rotation and
-      // revocation left behind, so collect them before it goes.
-      const tokens = await h.orm
-        .select({ id: s.oauthGrantTokens.tokenId })
-        .from(s.oauthGrantTokens)
-        .where(inArray(s.oauthGrantTokens.grantId, grantIds));
-      await h.orm.delete(s.oauthSpentRefresh).where(inArray(s.oauthSpentRefresh.grantId, grantIds));
-      await h.orm.delete(s.oauthGrantTokens).where(inArray(s.oauthGrantTokens.grantId, grantIds));
-      const tokenIds = tokens.map((t) => t.id);
-      if (tokenIds.length > 0) {
-        await h.orm
-          .delete(s.apiTokens)
-          .where(and(inArray(s.apiTokens.id, tokenIds), isNotNull(s.apiTokens.revokedAt)));
-      }
-      await h.orm.delete(s.oauthGrants).where(inArray(s.oauthGrants.id, grantIds));
-    }
+    const ofClient = () =>
+      h.orm
+        .select({ id: s.oauthGrants.id })
+        .from(s.oauthGrants)
+        .where(eq(s.oauthGrants.clientId, id));
+    await deleteGrantBookkeeping(h, ofClient);
+    await h.orm.delete(s.oauthGrants).where(eq(s.oauthGrants.clientId, id));
     await h.orm.delete(s.oauthCodes).where(eq(s.oauthCodes.clientId, id));
     await h.orm.delete(s.oauthClients).where(eq(s.oauthClients.id, id));
   }
@@ -219,18 +232,12 @@ async function pruneExpiredGrants(h: Tx, now: number): Promise<void> {
     .limit(PRUNE_BATCH);
   const grantIds = rows.map((r) => r.id);
   if (grantIds.length === 0) return;
-  const tokens = await h.orm
-    .select({ id: s.oauthGrantTokens.tokenId })
-    .from(s.oauthGrantTokens)
-    .where(inArray(s.oauthGrantTokens.grantId, grantIds));
-  await h.orm.delete(s.oauthSpentRefresh).where(inArray(s.oauthSpentRefresh.grantId, grantIds));
-  await h.orm.delete(s.oauthGrantTokens).where(inArray(s.oauthGrantTokens.grantId, grantIds));
-  const ids = tokens.map((t) => t.id);
-  if (ids.length > 0) {
-    await h.orm
-      .delete(s.apiTokens)
-      .where(and(inArray(s.apiTokens.id, ids), isNotNull(s.apiTokens.revokedAt)));
-  }
+  await deleteGrantBookkeeping(h, () =>
+    h.orm
+      .select({ id: s.oauthGrants.id })
+      .from(s.oauthGrants)
+      .where(inArray(s.oauthGrants.id, grantIds)),
+  );
 }
 
 export type CodeExchange = { ok: true; grantId: string } | { ok: false; reason: "invalid_grant" };

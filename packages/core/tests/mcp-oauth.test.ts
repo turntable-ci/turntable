@@ -1061,6 +1061,104 @@ describe.each(dialects)("MCP OAuth (%s)", (_name, open) => {
     expect(await tokenRows()).toEqual([]);
   });
 
+  test("pruning a client whose grant has more than 65535 token rows still works", async () => {
+    // Postgres binds at most 65535 parameters: a materialised id list for such a grant used to
+    // fail the registration transaction, and the same stale client was picked again each time.
+    const { h, clientIds, grant } = await idleHarness();
+    const g = await grant({});
+    const [row] = await h.db.run((d) =>
+      d.orm
+        .select({ id: schema.oauthGrants.id, orgId: schema.oauthGrants.orgId })
+        .from(schema.oauthGrants)
+        .where(eq(schema.oauthGrants.clientId, g.clientId)),
+    );
+    const N = 70_000;
+    await h.db.run(async (d) => {
+      for (let i = 0; i < N; i += 1000) {
+        const n = Math.min(1000, N - i);
+        const ids = Array.from({ length: n }, (_, j) => `ttbulk${String(i + j).padStart(6, "0")}`);
+        await d.orm.insert(schema.apiTokens).values(
+          ids.map((id) => ({
+            id,
+            orgId: row!.orgId,
+            name: "bulk",
+            role: "reader" as const,
+            kind: "agent" as const,
+            tokenHash: `hash-${id}`,
+            createdBy: "oauth:test",
+            createdAt: T0,
+            revokedAt: T0,
+          })),
+        );
+        await d.orm
+          .insert(schema.oauthGrantTokens)
+          .values(ids.map((tokenId) => ({ tokenId, grantId: row!.id, orgId: row!.orgId })));
+      }
+      await d.orm
+        .update(schema.oauthGrants)
+        .set({ revokedAt: T0 + 1000 })
+        .where(eq(schema.oauthGrants.id, row!.id));
+    });
+    h.advance(UNUSED_CLIENT_MS + 10_000);
+    expect((await h.register()).res.status).toBe(201);
+    expect(await clientIds()).not.toContain(g.clientId);
+    const left = await h.db.run((d) =>
+      d.orm
+        .select({ id: schema.apiTokens.id })
+        .from(schema.apiTokens)
+        .where(eq(schema.apiTokens.name, "bulk")),
+    );
+    expect(left).toEqual([]);
+  }, 120_000);
+
+  test("pruning keeps the spent hashes of a live grant and the revoked tokens of other orgs", async () => {
+    const { h, p, clientIds, grant } = await idleHarness();
+    const live = await grant({});
+    const dead = await grant({ revokedAt: T0 + 1000 });
+    // Refresh once so the live grant has a spent hash that must survive the prune.
+    const t2 = (await (await h.refresh(live.clientId, live.t.refresh_token!)).json()) as Record<
+      string,
+      string
+    >;
+    const [row] = await h.db.run((d) =>
+      d.orm
+        .select({ orgId: schema.oauthGrants.orgId })
+        .from(schema.oauthGrants)
+        .where(eq(schema.oauthGrants.clientId, dead.clientId)),
+    );
+    const orgs = await h.db.run((d) => d.orm.select({ id: schema.orgs.id }).from(schema.orgs));
+    const otherOrg = orgs.find((o) => o.id !== row!.orgId)!.id;
+    await h.db.run((d) =>
+      d.orm.insert(schema.apiTokens).values({
+        id: "ttrevokedother",
+        orgId: otherOrg,
+        name: "unrelated",
+        role: "reader",
+        kind: "agent",
+        tokenHash: "hash-unrelated",
+        createdBy: p.user.id,
+        createdAt: T0,
+        revokedAt: T0,
+      }),
+    );
+    h.advance(UNUSED_CLIENT_MS + 10_000);
+    await h.register();
+    const left = await clientIds();
+    expect(left).not.toContain(dead.clientId);
+    expect(left).toContain(live.clientId);
+    // The unrelated revoked token is not an OAuth grant's: it stays.
+    const kept = await h.db.run((d) =>
+      d.orm
+        .select({ id: schema.apiTokens.id })
+        .from(schema.apiTokens)
+        .where(eq(schema.apiTokens.id, "ttrevokedother")),
+    );
+    expect(kept.length).toBe(1);
+    // Replaying the spent refresh token of the live grant still ends it.
+    expect((await h.refresh(live.clientId, live.t.refresh_token!)).status).toBe(400);
+    expect(await h.usable(t2.access_token!)).toBe(false);
+  });
+
   test("a full registry evicts a client whose grant expired, and keeps one with a live grant", async () => {
     const { h, clientIds, grant, mapRows } = await idleHarness();
     const live = await grant({ expiresAt: T0 + 50 * UNUSED_CLIENT_MS });
