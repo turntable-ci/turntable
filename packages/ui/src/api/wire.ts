@@ -145,7 +145,7 @@ export type WireCancel = {
 export type WireError = { error: { code: string; message: string; details?: unknown } };
 
 export type WireWhoami = {
-  kind: "token" | "member";
+  kind: "token" | "member" | "session";
   id: string;
   name: string | null;
   role: "reader" | "operator" | "release_operator" | "owner" | "admin" | "member" | "viewer";

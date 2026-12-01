@@ -107,6 +107,9 @@ export const SESSION_STEP_UP_OPS: ReadonlySet<string> = new Set([
   "set_pr_approval_label",
   // Only for widening a project's PR policy (#812); the handler requires it then and no other time.
   "change_project_pr_policy",
+  // Approving a run held for an untrusted author from the run page (#668): always, bound to the
+  // run, its head sha and its workflow hash by the input hash. The handler also requires it.
+  "approve_run",
   // Approving or revoking a gate for one sha (#816): always, a person with a passkey.
   // Defining or deleting a gate (#816): the handler requires it for a session.
   "set_approval_gate",
@@ -191,7 +194,12 @@ export async function stepUpKeys(
   };
 }
 
-export type VerifiedStepUp = { action: string; target: string | undefined };
+export type VerifiedStepUp = {
+  action: string;
+  target: string | undefined;
+  /** The approver key id whose passkey answered the step-up. */
+  approver: string;
+};
 
 /**
  * Verifies the step-up a session call carries, for exactly `action` and `target`, and spends it.
@@ -277,5 +285,5 @@ export async function verifyStepUp(
   });
   if (!spent) throw refuse("step_up_reused", "that step-up was already used");
   await setSignCount(o.db, o.orgId, key.id, signCount);
-  return { action: o.action, target: o.target };
+  return { action: o.action, target: o.target, approver: key.id };
 }

@@ -8,12 +8,17 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useScope } from "@/features/shell/scope";
+import { useWhoami } from "@/lib/directory";
+import { approveHeldRun, forgeDiffUrl, type HeldRunFacts, trustSummary } from "@/lib/held-run";
 import { useCanApprove } from "@/lib/permissions";
 import { toast } from "@/lib/toast";
+import { signWithPasskey } from "@/lib/webauthn";
+import { TrustChip } from "./trust";
 
 /**
  * Why a run is waiting for a human. Two gates, handled differently:
- * - untrusted author: an operator approves from the UI, bound to the head sha and workflow hash
+ * - untrusted author: an approver approves from the run page, bound to the head sha and workflow
+ *   hash; a web session confirms with a passkey step-up for exactly those (#668)
  * - release or environment: signed with a passkey on the approval page (#46); a statement bound to
  *   the commit and workflow, and a quorum of distinct people
  */
@@ -64,8 +69,55 @@ export function ApprovalNotice({ run, jobs }: { run: Run; jobs: Job[] }) {
   );
 }
 
+/**
+ * What is being approved: who wrote it, the exact commit with a link to its diff on the forge,
+ * the trust class, and what the run will and will not get once released. Every value is forge
+ * text and rendered as text; the links are built only from a well-formed repo and sha.
+ */
+export function HeldRunSummary({ run, repo }: { run: HeldRunFacts; repo: string | null }) {
+  const diff = forgeDiffUrl(repo, run.sha, run.prNumber);
+  const commit = forgeDiffUrl(repo, run.sha);
+  const t = trustSummary(run.trustClass);
+  return (
+    <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[13px]">
+      <dt className="text-dim">Author</dt>
+      <dd>{run.actor ? run.actor : "unknown"}</dd>
+      <dt className="text-dim">Head commit</dt>
+      <dd className="flex flex-wrap items-center gap-x-2">
+        {run.sha === null ? (
+          <span>not recorded</span>
+        ) : commit ? (
+          <a
+            href={commit}
+            target="_blank"
+            rel="noreferrer noopener"
+            className="font-mono underline"
+          >
+            {run.sha.slice(0, 12)}
+          </a>
+        ) : (
+          <span className="font-mono">{run.sha.slice(0, 12)}</span>
+        )}
+        {diff ? (
+          <a href={diff} target="_blank" rel="noreferrer noopener" className="underline">
+            View the diff
+          </a>
+        ) : null}
+      </dd>
+      <dt className="text-dim">Trust class</dt>
+      <dd>{run.trustClass ? <TrustChip klass={run.trustClass} /> : "not classified"}</dd>
+      <dt className="text-dim">Will get</dt>
+      <dd>{t.gets.join(" ")}</dd>
+      <dt className="text-dim">Will not get</dt>
+      <dd>{t.never.join(" ")}</dd>
+    </dl>
+  );
+}
+
 function UntrustedGate({ run }: { run: Run }) {
   const can = useCanApprove();
+  const scope = useScope();
+  const who = useWhoami();
   const [open, setOpen] = useState(false);
   const hash = run.trust?.workflowHash ?? null;
   const reasons = run.trust?.reasons ?? [];
@@ -88,6 +140,7 @@ function UntrustedGate({ run }: { run: Run }) {
           This run comes from an author outside the project, so nothing has started. Review the
           change, then approve it to run.
         </p>
+        <HeldRunSummary run={run} repo={scope.project?.repo ?? null} />
         {reasons.length > 0 ? (
           <ul className="mt-1.5 list-inside list-disc text-[13px] text-dim">
             {reasons.map((r) => (
@@ -115,6 +168,7 @@ function UntrustedGate({ run }: { run: Run }) {
           run={run}
           headSha={run.sha}
           workflowHash={hash}
+          session={who.data?.kind === "session"}
           onClose={() => setOpen(false)}
         />
       ) : null}
@@ -126,11 +180,14 @@ function ApproveDialog({
   run,
   headSha,
   workflowHash,
+  session,
   onClose,
 }: {
   run: Run;
   headSha: string;
   workflowHash: string;
+  /** A web session confirms with a passkey step-up bound to this run, sha and workflow. */
+  session: boolean;
   onClose: () => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -140,7 +197,11 @@ function ApproveDialog({
     setBusy(true);
     setError(null);
     try {
-      const r = await getBackend().api.approveRun({ runId: run.id, headSha, workflowHash });
+      const r = await approveHeldRun(
+        getBackend().api,
+        { runId: run.id, headSha, workflowHash, session },
+        signWithPasskey,
+      );
       toast(`Approved. ${r.releasedJobs} ${r.releasedJobs === 1 ? "job" : "jobs"} released.`);
       onClose();
     } catch (e) {
@@ -167,6 +228,7 @@ function ApproveDialog({
         <DialogDescription className="mt-1 text-sm text-dim">
           The approval covers exactly this commit and this workflow. If either changes, the run is
           held again and needs a new approval.
+          {session ? " You confirm it with your passkey." : ""}
         </DialogDescription>
         <dl className="mt-4 space-y-3 text-sm">
           <div>
@@ -197,7 +259,7 @@ function ApproveDialog({
             disabled={busy}
             aria-keyshortcuts="Meta+Enter Control+Enter"
           >
-            {busy ? "Approving" : "Approve and run"}
+            {busy ? "Approving" : session ? "Confirm with passkey" : "Approve and run"}
             <SubmitHint />
           </Button>
         </div>

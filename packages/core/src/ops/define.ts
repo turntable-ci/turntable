@@ -119,7 +119,14 @@ export type OpContext = {
    * Set by the dispatcher when a web session passed a fresh passkey step-up for exactly this
    * action and target (#430). Absent otherwise: a handler that opens a session path must require it.
    */
-  stepUp?: { action: string; target: string | undefined } | undefined;
+  stepUp?:
+    | {
+        action: string;
+        target: string | undefined;
+        /** The approver key id whose passkey answered it (absent in a hand-built context). */
+        approver?: string | undefined;
+      }
+    | undefined;
   /** The App's credential minter and secret store; absent without a master key. */
   appAuth?: AppAuth | undefined;
 };
