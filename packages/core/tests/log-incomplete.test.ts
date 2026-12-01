@@ -62,14 +62,23 @@ async function exited(p: Provider, id: string, execId: string): Promise<void> {
 }
 
 describe("a range the provider dropped is never a silent gap (#690)", () => {
-  test("output beyond the sandbox's caps, read late, gives the marker line, a cut and a byte count", async () => {
+  test("output beyond the sandbox's caps, acknowledged and re-read late, gives the marker line, a cut and a byte count", async () => {
     const p = world.provider();
     const { id } = await p.create(spec);
     const total = 400_000;
     const { execId } = await p.exec.start(id, {
-      argv: ["sh", "-c", `yes 0123456789abcdef | head -c ${total}`],
+      argv: ["sh", "-c", `yes 0123456789abcdef | head -c ${total}; sleep 2`],
       timeoutSeconds: 60,
     });
+    // A reader that kept up while it ran (acknowledging every byte), then restarts from zero:
+    // the acknowledged middle may be dropped at exit, and that is reported, not silent.
+    let off = 0;
+    for (let i = 0; off < total && i < 10_000; i += 1) {
+      off = (await p.exec.logs(id, execId, { fromOffset: off, maxBytes: 256 * 1024 })).nextOffset;
+      await Bun.sleep(10);
+    }
+    expect(off).toBe(total);
+    await p.exec.logs(id, execId, { fromOffset: total, maxBytes: 1 });
     await exited(p, id, execId);
     const { log, cuts, text } = pipe();
     await drain(watchExec(p, id, execId, { pollMs: 1 }), consume(log));
