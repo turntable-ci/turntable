@@ -2,17 +2,12 @@ import { z } from "zod";
 import { DispatchError } from "../../poll/dispatch";
 import { GithubError, RateLimited } from "../../poll/github";
 import { MAX_DISPATCH_INPUT_BYTES, MAX_DISPATCH_INPUTS } from "../../poll/dispatch-inputs";
-import {
-  chargeTokenRuns,
-  getRun,
-  refundTokenRuns,
-  tokenChainBudgets,
-  tokenSandboxUsage,
-} from "../../db/repos";
+import { getRun, refundTokenRuns } from "../../db/repos";
 import { defineOp } from "../define";
 import { OpError } from "../errors";
 import { principalLabel } from "../principal";
 import { effectiveRunDispatchAgents } from "../setting-guard";
+import { chargeTokenBudgets } from "../token-budget";
 
 /**
  * The lowest role that may dispatch. A dispatch starts a run of a chosen ref with chosen inputs,
@@ -114,36 +109,7 @@ export const runDispatch = defineOp({
     if (ctx.principal.kind === "account") {
       throw new OpError("forbidden", "not available to this principal");
     }
-    // A token's own budgets (#739): sandbox minutes are measured, then one run is charged in a
-    // single conditional update, so two starts at the cap cannot both pass.
-    const budgetTokenId = ctx.principal.kind === "token" ? ctx.principal.id : undefined;
-    let charges: { id: string; windowStart: number }[] = [];
-    if (budgetTokenId !== undefined) {
-      const now = ctx.now();
-      // The token and every token above it (a child counts against its creators' budgets too).
-      const chain = await tokenChainBudgets(ctx.db, ctx.scope.orgId, budgetTokenId);
-      for (const tok of chain) {
-        if (tok.maxSandboxMinutesPerDay === null) continue;
-        const used = await tokenSandboxUsage(ctx.db, ctx.scope, tok.id, now);
-        if (used.minutes >= tok.maxSandboxMinutesPerDay) {
-          throw new OpError(
-            "rate_limited",
-            `token budget reached: ${Math.floor(used.minutes)} of ${tok.maxSandboxMinutesPerDay} sandbox minutes used in the last 24 hours; resets at ${new Date(used.resetAt(tok.maxSandboxMinutesPerDay)).toISOString()}`,
-          );
-        }
-      }
-      // Org-scoped lookup: an org-wide token has no project, and the principal is already
-      // authenticated, so a project filter would skip the charge for it.
-      const charge = await chargeTokenRuns(ctx.db, { orgId: ctx.scope.orgId }, budgetTokenId, now);
-      if (!charge.ok) {
-        const secs = Math.max(1, Math.ceil((charge.resetAt - now) / 1000));
-        throw new OpError(
-          "rate_limited",
-          `token budget reached: ${charge.max} runs per hour; resets at ${new Date(charge.resetAt).toISOString()} (in ${secs}s)`,
-        );
-      }
-      charges = charge.charges;
-    }
+    const charges = await chargeTokenBudgets(ctx);
     try {
       const out = await ctx.runDispatcher(scope, input.repo, {
         workflow: input.workflow,

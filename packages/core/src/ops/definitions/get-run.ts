@@ -15,6 +15,8 @@ import { annotationSchema } from "../annotation-schema";
 import { attemptAnnotations, type LogAnnotation } from "../annotations";
 import { defineOp } from "../define";
 import { OpError } from "../errors";
+import { principalLabel } from "../principal";
+import { isTryRun } from "../../run/try-run";
 
 const attemptSchema = z.object({
   id: z.string(),
@@ -185,14 +187,19 @@ export const getRun = defineOp({
   scope: "org",
   http: { method: "GET", path: "/runs/{run_id}" },
   async handler(ctx, input) {
-    return loadRunDetail(ctx.db, ctx.scope, input.run_id);
+    return loadRunDetail(ctx.db, ctx.scope, input.run_id, principalLabel(ctx.principal));
   },
 });
 
 /** One run with its jobs and attempts, as `get_run` and `get_run_instance` return it. */
-export async function loadRunDetail(db: Db, scope: Scope, runId: string) {
+export async function loadRunDetail(db: Db, scope: Scope, runId: string, viewer?: string) {
   const run = await getRunRow(db, scope, runId);
   if (!run) throw new OpError("not_found", "run not found");
+  // A patch try run (#737) is visible only to the principal that started it. No viewer (the
+  // instance operator's own ops) sees everything.
+  if (viewer !== undefined && isTryRun(run.plan) && run.actor !== viewer) {
+    throw new OpError("not_found", "run not found");
+  }
   const [jobs, attempts] = await Promise.all([
     listJobs(db, scope, run.id),
     listRunAttempts(db, scope, run.id),

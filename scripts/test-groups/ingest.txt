@@ -16,3 +16,4 @@ packages/core/tests/poll-schedule.test.ts
 packages/core/tests/pr-label-runs.test.ts
 packages/core/tests/changed-files-ingest.test.ts
 packages/core/tests/yaml-compat.test.ts
+packages/core/tests/run-try.test.ts

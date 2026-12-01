@@ -51,6 +51,7 @@ import { SecretRegistry } from "@turntable/redact";
 import { DEFAULT_IMAGE, executeJob } from "../run/job-exec";
 import { prefixedOut } from "../run/prefixed-out";
 import { buildActEvent, storedChangedFiles } from "../run/act-event";
+import { isTryRun, patchOf } from "../run/try-run";
 import { assertCloneHost, isRepoPart } from "../run/checkout";
 import {
   CheckoutAuthError,
@@ -1240,6 +1241,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
           ...(ctx.track ? { track: ctx.track } : {}),
           ...(ctx.notices ? { notices: ctx.notices } : {}),
           ...(ctx.resume || !repoTarball ? {} : { image: o.image ?? DEFAULT_IMAGE, repoTarball }),
+          ...(ctx.resume ? {} : patchOf(ctx.run.plan)),
           // `none` unless this run's plan (from the project's config) or the runner says `open`.
           // `allowlist` has no provider support yet and is refused by withEgressPolicy first.
           egress: egressForRun(ctx.run.plan, o.egress) === "open" ? "open" : "none",
@@ -1588,7 +1590,9 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
       // approval op checks the same thing; this is the backstop for a run that got here some
       // other way (a bug, a hand-edited database), and for a workflow that is not the one read.
       const stored = parseTrust(dbRun);
-      if (stored?.class === "untrusted_pr") {
+      // A patch try run is the one exception: the authenticated op that made it is its approval,
+      // and the sha and workflow it runs are fixed at creation (see poll/try-patch.ts).
+      if (stored?.class === "untrusted_pr" && !isTryRun(dbRun.plan)) {
         const approval = dbRun.approval
           ? (JSON.parse(dbRun.approval) as { head_sha?: string; workflow_hash?: string })
           : undefined;

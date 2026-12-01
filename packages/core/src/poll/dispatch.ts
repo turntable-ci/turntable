@@ -41,6 +41,7 @@ import { checkScopeFor } from "../checks/mapping";
 import type { PollRepoConfig } from "./config";
 import { validateDispatchInputs } from "./dispatch-inputs";
 import { describeWorkflow, fetchLocalActions, type IngestDeps } from "./ingest";
+import { tryPatchRun } from "./try-patch";
 
 export type DispatchErrorCode =
   "invalid_input" | "not_found" | "conflict" | "rate_limited" | "unavailable" | "forbidden";
@@ -69,6 +70,13 @@ export type DispatchRequest = {
    * person's dispatch leaves it unset and is never limited by it).
    */
   agentPolicy?: RunDispatchAgents | undefined;
+  /**
+   * Set ONLY by `run_try` (#737): not a dispatch but a patch try run. `ref` is then the base
+   * commit sha, and the run is always untrusted_pr (see poll/try-patch.ts).
+   */
+  tryPatch?:
+    | { patch: string; jobs?: readonly string[] | undefined; event: "push" | "pull_request" }
+    | undefined;
 };
 
 const AGENT_NONE_REFUSAL =
@@ -108,6 +116,12 @@ function classOf(cfg: PollRepoConfig, ref: string, isTag: boolean): TrustClass {
  */
 export function refuseAgentByName(cfg: PollRepoConfig, req: DispatchRequest): void {
   if (req.agentPolicy === undefined) return;
+  if (req.tryPatch) {
+    // A try run is always untrusted_pr: only the `none` policy refuses an agent.
+    const why = agentRefusal(req, "untrusted_pr");
+    if (why) throw new DispatchError("forbidden", why);
+    return;
+  }
   const text = req.ref.trim();
   const asBranch = !text.startsWith("refs/tags/");
   const asTag = !text.startsWith("refs/heads/");
@@ -207,6 +221,15 @@ export async function dispatchWorkflow(
   scope: Required<Scope>,
   req: DispatchRequest,
 ): Promise<DispatchResult> {
+  if (req.tryPatch) {
+    return tryPatchRun(deps, cfg, scope, {
+      workflow: req.workflow,
+      actor: req.actor,
+      role: req.role,
+      baseSha: req.ref,
+      ...req.tryPatch,
+    });
+  }
   const now = (deps.now ?? Date.now)();
   const repo = cfg.repo;
   if (!WORKFLOW_PATH.test(req.workflow)) {

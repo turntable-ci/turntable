@@ -144,6 +144,21 @@ mkdir -p "$root/repo"
 tar xzf "$root/repo.tgz" --no-same-owner -C "$root/repo"
 `;
 
+/**
+ * Sandbox script for a patch try run. Args: repo dir, patch file. Applies the diff to the delivered
+ * repository and commits it, so the checkout stub (which checks out a commit, never the working
+ * tree) delivers the patched files. `git apply` refuses a path outside the tree or under `.git`.
+ */
+export const APPLY_PATCH_SH = `set -eu
+cd "$1"
+export GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+if ! git -c core.hooksPath=/dev/null apply --index --whitespace=nowarn -- "$2"; then
+  echo "the patch does not apply to the base commit" >&2
+  exit 4
+fi
+git -c core.hooksPath=/dev/null -c user.name=turntable -c user.email=turntable@localhost -c commit.gpgsign=false commit -q --no-verify --allow-empty -m "turntable try patch"
+`;
+
 /** Fetches the source tarball of an action at an exact commit sha (never a tag or branch). */
 export type ActionFetcher = (repo: string, sha: string) => Promise<Uint8Array>;
 

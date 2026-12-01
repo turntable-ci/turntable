@@ -15,6 +15,7 @@ import {
   sql,
   type SQL,
 } from "drizzle-orm";
+import { TRY_PLAN_PREFIX } from "../../run/try-run";
 import { SCHEDULE_BASELINE_EVENT } from "../../poll/schedule";
 import { DIALECT } from "../dialect";
 import type { Db } from "..";
@@ -335,6 +336,35 @@ export function countPolledSince(
         ),
       );
     return Number(row?.n ?? 0);
+  });
+}
+
+/**
+ * Patch try runs (#737) one actor started since `since` (epoch ms): the rate limit of the op
+ * counts these, and `oldest` is when the earliest of them leaves the window.
+ */
+export function countTryRunsSince(
+  db: Db,
+  scope: Scope,
+  actor: string,
+  since: number,
+): Promise<{ n: number; oldest: number | undefined }> {
+  return db.run(async (h) => {
+    // The marker's time (the op's clock, as the hourly cap uses), the run's actor and plan.
+    const rows = await h.orm
+      .select({ createdAt: s.pollSeen.createdAt })
+      .from(s.pollSeen)
+      .innerJoin(s.runs, and(eq(s.runs.id, s.pollSeen.runId), eq(s.runs.orgId, s.pollSeen.orgId)))
+      .where(
+        and(
+          scoped(scope, SEEN_COLS, gte(s.pollSeen.createdAt, since)),
+          eq(s.runs.actor, actor),
+          like(s.runs.plan, `${TRY_PLAN_PREFIX}%`),
+        ),
+      )
+      .orderBy(s.pollSeen.createdAt)
+      .limit(1000);
+    return { n: rows.length, oldest: rows[0]?.createdAt };
   });
 }
 

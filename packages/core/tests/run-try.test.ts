@@ -1,0 +1,349 @@
+// `run_try` (#737): a workflow on a base commit plus an uncommitted patch. Always untrusted_pr
+// whatever the role, posts nothing to the forge, visible only to its caller, and size and rate
+// limited. The forge is the fake GitHub of github-stub.ts.
+import { beforeEach, describe, expect, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { eq } from "drizzle-orm";
+import { APPLY_PATCH_SH } from "@turntable/act-runner";
+import {
+  bindRepo,
+  createOrg,
+  createProject,
+  getRun,
+  listJobs,
+  listRuns,
+  openDatabase,
+  setProjectChecksMode,
+  type Db,
+  type Scope,
+} from "../src/db";
+import * as s from "../src/db/schema";
+import { dispatch, registry } from "../src/ops";
+import { Poller, pollConfigSchema } from "../src/poll";
+import { CheckReporter, type TokenMinter } from "../src/checks/reporter";
+import type { CheckRunsApi } from "../src/checks/client";
+import {
+  isTryRun,
+  MAX_TRIES_PER_HOUR,
+  MAX_TRY_PATCH_BYTES,
+  patchOf,
+  patchProblem,
+  tryPatchOf,
+} from "../src/run/try-run";
+import { mintToken } from "./ops-helpers";
+import { makeGithub, SHA } from "./github-stub";
+
+const CI = `name: CI
+on:
+  push:
+    branches: [main]
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo lint
+  test:
+    needs: lint
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo test
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo docs
+`;
+
+const PATCH = `diff --git a/src/a.ts b/src/a.ts
+--- a/src/a.ts
++++ b/src/a.ts
+@@ -1 +1 @@
+-export const a = 1;
++export const a = 2;
+`;
+
+let db: Db;
+let now = 1_800_000_000_000;
+
+beforeEach(() => {
+  db = openDatabase(":memory:");
+  now = 1_800_000_000_000;
+});
+
+async function world() {
+  const o = await createOrg(db, { slug: "acme", name: "acme" });
+  const p = await createProject(db, { orgId: o.id }, { slug: "app", name: "App" });
+  const scope = { orgId: o.id, projectId: p.id } as Required<Scope>;
+  const gh = makeGithub("acme/web", ".github/workflows/ci.yml");
+  gh.state.files.set("*", CI);
+  const cfg = pollConfigSchema.parse({
+    allowUnauthenticated: true,
+    repos: [
+      {
+        repo: "acme/web",
+        org: "acme",
+        project: "app",
+        workflow: ".github/workflows/ci.yml",
+        defaultBranch: "main",
+      },
+    ],
+  });
+  await bindRepo(db, scope, {
+    forge: "github",
+    owner: "acme",
+    repo: "web",
+    installationId: "9001",
+  });
+  const poller = new Poller({ db, config: cfg, fetch: gh.fetch, now: () => now });
+  const env = {
+    registry,
+    db,
+    now: () => now,
+    runDispatcher: (
+      sc: Required<Scope>,
+      r: string | undefined,
+      q: Parameters<typeof poller.dispatch>[2],
+    ) => poller.dispatch(sc, r, q),
+  };
+  const token = (role: "reader" | "operator" | "release_operator") =>
+    mintToken(db, scope, role, { kind: "person" }).then((t) => t.secret);
+  return { scope, gh, env, token };
+}
+
+const tryCall = (
+  w: Awaited<ReturnType<typeof world>>,
+  tok: string,
+  input: Record<string, unknown> = {},
+) =>
+  dispatch(w.env, { kind: "bearer", token: tok }, "run_try", {
+    project: "app",
+    base_sha: SHA("a"),
+    patch: PATCH,
+    workflow: ".github/workflows/ci.yml",
+    ...input,
+  });
+
+const ok = async (r: ReturnType<typeof tryCall>) => {
+  const res = await r;
+  if (!res.ok) throw new Error(`${res.error.code}: ${res.error.message}`);
+  return res.output as { run_id: string; repo: string; sha: string; trust_class: string };
+};
+const refused = async (r: ReturnType<typeof tryCall>) => {
+  const res = await r;
+  if (res.ok) throw new Error("expected a refusal");
+  return res.error;
+};
+
+describe("class and approval", () => {
+  test("every role that may call it gets untrusted_pr, never held, never a secret-bearing class", async () => {
+    const w = await world();
+    for (const role of ["operator", "release_operator"] as const) {
+      const out = await ok(tryCall(w, await w.token(role)));
+      expect(out).toMatchObject({ trust_class: "untrusted_pr", sha: SHA("a") });
+      const run = (await getRun(db, w.scope, out.run_id))!;
+      expect(run.status).toBe("queued");
+      expect(JSON.parse(run.trust!).class).toBe("untrusted_pr");
+      expect(JSON.parse(run.plan!).trust).toBe("untrusted_pr");
+      expect(isTryRun(run.plan)).toBe(true);
+      expect(tryPatchOf(run.plan)).toBe(PATCH);
+      expect(patchOf(run.plan)).toEqual({ patch: PATCH });
+    }
+  });
+
+  test("a reader is refused and nothing is created", async () => {
+    const w = await world();
+    const err = await refused(tryCall(w, await w.token("reader")));
+    expect(err.code).toBe("forbidden");
+    expect(await listRuns(db, w.scope, { limit: 10 })).toEqual([]);
+  });
+
+  test("the trigger filter is not applied, and `jobs` brings the jobs they need", async () => {
+    const w = await world();
+    const out = await ok(tryCall(w, await w.token("operator"), { jobs: ["test"] }));
+    const keys = (await listJobs(db, w.scope, out.run_id)).map((j) => j.jobKey).sort();
+    expect(keys).toEqual(["lint", "test"]);
+    const all = await ok(tryCall(w, await w.token("operator")));
+    expect((await listJobs(db, w.scope, all.run_id)).map((j) => j.jobKey).sort()).toEqual([
+      "docs",
+      "lint",
+      "test",
+    ]);
+  });
+
+  test("an unknown job, a bad workflow path and an unknown base are refused", async () => {
+    const w = await world();
+    const tok = await w.token("operator");
+    expect((await refused(tryCall(w, tok, { jobs: ["nope"] }))).code).toBe("invalid_input");
+    expect((await refused(tryCall(w, tok, { workflow: "ci.yml" }))).code).toBe("invalid_input");
+    w.gh.state.files.delete("*");
+    expect((await refused(tryCall(w, tok))).code).toBe("not_found");
+  });
+});
+
+describe("posts nothing to the forge", () => {
+  test("the checks reporter makes no check for a try run, in live mode", async () => {
+    const w = await world();
+    await setProjectChecksMode(db, w.scope, "live");
+    const out = await ok(tryCall(w, await w.token("operator")));
+    const run = (await getRun(db, w.scope, out.run_id))!;
+    const [job] = await listJobs(db, w.scope, run.id);
+    const [attempt] = await db.orm
+      .select()
+      .from(s.jobAttempts)
+      .where(eq(s.jobAttempts.jobId, job!.id));
+    const calls: string[] = [];
+    const api: CheckRunsApi = {
+      create: async () => (calls.push("create"), "1"),
+      update: async () => void calls.push("update"),
+      findByExternalId: async () => (calls.push("find"), undefined),
+    };
+    const auth: TokenMinter = {
+      mint: async () => (calls.push("mint"), { token: "stub-installation-token" }),
+    };
+    const rep = new CheckReporter({
+      db,
+      auth,
+      api,
+      publicUrl: "https://ci.example.com",
+      sleep: async () => {},
+    });
+    const claim = { attempt: attempt!, job: job!, run, scope: w.scope };
+    rep.started(claim);
+    rep.finished(claim, { state: "success", reason: "ok" });
+    await rep.idle();
+    expect(calls).toEqual([]);
+  });
+
+  test("no forge write: only reads of the workflow file", async () => {
+    const w = await world();
+    const before = w.gh.state.calls.length;
+    await ok(tryCall(w, await w.token("operator")));
+    const made = w.gh.state.calls.slice(before);
+    expect(made.length).toBeGreaterThan(0);
+    for (const c of made) expect(JSON.stringify(c)).not.toMatch(/POST|PUT|PATCH|DELETE/);
+  });
+});
+
+describe("visible only to the caller", () => {
+  test("list_runs and get_run show a try run to its starter and to nobody else", async () => {
+    const w = await world();
+    const a = await w.token("operator");
+    const b = await w.token("operator");
+    const out = await ok(tryCall(w, a));
+    const listFor = async (tok: string) => {
+      const r = await dispatch(w.env, { kind: "bearer", token: tok }, "list_runs", {
+        project: "app",
+      });
+      if (!r.ok) throw new Error("list_runs failed");
+      return (r.output as { runs: { id: string }[] }).runs.map((x) => x.id);
+    };
+    expect(await listFor(a)).toContain(out.run_id);
+    expect(await listFor(b)).not.toContain(out.run_id);
+    const get = (tok: string) =>
+      dispatch(w.env, { kind: "bearer", token: tok }, "get_run", { run_id: out.run_id });
+    expect((await get(a)).ok).toBe(true);
+    const other = await get(b);
+    expect(other.ok).toBe(false);
+    if (!other.ok) expect(other.error.code).toBe("not_found");
+  });
+});
+
+describe("size and rate limits", () => {
+  test("a patch over the cap, with a bad path, or in the wrong form is refused", async () => {
+    const w = await world();
+    const tok = await w.token("operator");
+    const big = `${PATCH}${"+x\n".repeat(MAX_TRY_PATCH_BYTES)}`;
+    expect((await refused(tryCall(w, tok, { patch: big }))).code).toBe("invalid_input");
+    for (const bad of [
+      PATCH.replaceAll("src/a.ts", "../a.ts"),
+      PATCH.replaceAll("src/a.ts", ".git/config"),
+      PATCH.replaceAll("src/a.ts", ".github/workflows/ci.yml"),
+      "just some text\n",
+      `${PATCH}GIT binary patch\n`,
+    ]) {
+      expect((await refused(tryCall(w, tok, { patch: bad }))).code).toBe("invalid_input");
+    }
+    expect(await listRuns(db, w.scope, { limit: 10 })).toEqual([]);
+  });
+
+  test("a principal gets MAX_TRIES_PER_HOUR starts an hour, then the reset time; another is unaffected", async () => {
+    const w = await world();
+    const a = await w.token("operator");
+    for (let i = 0; i < MAX_TRIES_PER_HOUR; i++) await ok(tryCall(w, a));
+    const err = await refused(tryCall(w, a));
+    expect(err.code).toBe("rate_limited");
+    expect(err.message).toContain("resets at");
+    expect(await ok(tryCall(w, await w.token("operator")))).toMatchObject({
+      trust_class: "untrusted_pr",
+    });
+    now += 3_600_001;
+    await ok(tryCall(w, a));
+  });
+});
+
+describe("patchProblem", () => {
+  test("accepts an ordinary diff, a new file and a deletion", () => {
+    expect(patchProblem(PATCH)).toBeUndefined();
+    expect(
+      patchProblem(
+        "diff --git a/n.txt b/n.txt\nnew file mode 100644\n--- /dev/null\n+++ b/n.txt\n@@ -0,0 +1 @@\n+hi\n",
+      ),
+    ).toBeUndefined();
+    expect(
+      patchProblem(
+        "diff --git a/o.txt b/o.txt\ndeleted file mode 100644\n--- a/o.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-hi\n",
+      ),
+    ).toBeUndefined();
+  });
+  test("refuses a symlink, an absolute path and too many files", () => {
+    expect(patchProblem(PATCH.replace("+++", "new file mode 120000\n+++"))).toContain("symbolic");
+    expect(patchProblem(PATCH.replaceAll("src/a.ts", "/etc/passwd"))).toContain("leaves");
+    const many = Array.from(
+      { length: 201 },
+      (_, i) => `diff --git a/f${i} b/f${i}\n--- a/f${i}\n+++ b/f${i}\n@@ -1 +1 @@\n-a\n+b\n`,
+    ).join("");
+    expect(patchProblem(many)).toContain("files");
+  });
+});
+
+describe("the sandbox script", () => {
+  test("applies and commits a patch, and fails clearly when it does not apply", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "try-patch-"));
+    try {
+      const sh = async (cmd: string, args: string[]) => {
+        const p = Bun.spawn([cmd, ...args], { cwd: dir, stdout: "pipe", stderr: "pipe" });
+        const code = await p.exited;
+        return { code, err: await new Response(p.stderr).text() };
+      };
+      await sh("git", ["init", "-q"]);
+      await sh("mkdir", ["-p", "src"]);
+      await writeFile(join(dir, "src/a.ts"), "export const a = 1;\n");
+      await sh("git", ["add", "-A"]);
+      await sh("git", [
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@localhost",
+        "commit",
+        "-q",
+        "-m",
+        "base",
+      ]);
+      const patchFile = join(dir, "..", `p-${Date.now()}.patch`);
+      await writeFile(patchFile, PATCH);
+      const good = await sh("sh", ["-c", APPLY_PATCH_SH, "sh", dir, patchFile]);
+      expect(good.code).toBe(0);
+      expect(await Bun.file(join(dir, "src/a.ts")).text()).toBe("export const a = 2;\n");
+      // The patched files are in HEAD, which is what the checkout stub checks out.
+      const show = Bun.spawn(["git", "show", "HEAD:src/a.ts"], { cwd: dir, stdout: "pipe" });
+      expect(await new Response(show.stdout).text()).toBe("export const a = 2;\n");
+      const again = await sh("sh", ["-c", APPLY_PATCH_SH, "sh", dir, patchFile]);
+      expect(again.code).toBe(4);
+      expect(again.err).toContain("does not apply");
+      await rm(patchFile, { force: true });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
