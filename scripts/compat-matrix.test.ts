@@ -10,6 +10,7 @@ import {
   renderTable,
   ROWS,
   STAMP_RE,
+  unprovenRows,
 } from "./compat-matrix";
 
 const root = join(import.meta.dir, "..");
@@ -25,6 +26,21 @@ describe("compat matrix", () => {
         { area: "x", feature: "y", status: "supported", evidence: ["nope.ts"] },
       ]),
     ).toEqual(["nope.ts"]);
+  });
+  test("every row's evidence names the feature it backs", () => {
+    expect(unprovenRows(root)).toEqual([]);
+  });
+  test("a cited test that never mentions the feature is reported", () => {
+    const row = {
+      area: "x",
+      feature: "y",
+      status: "supported" as const,
+      evidence: ["scripts/compat-matrix.test.ts"],
+    };
+    expect(
+      unprovenRows(root, [{ ...row, proof: "zzz-not-in-this-file".replace("-", "_") + "q" }]),
+    ).toEqual(["y"]);
+    expect(unprovenRows(root, [{ ...row, proof: "unprovenRows" }])).toEqual([]);
   });
   test("a supported row has evidence", () => {
     expect(ROWS.filter((r) => r.status !== "unverified" && r.evidence.length === 0)).toEqual([]);

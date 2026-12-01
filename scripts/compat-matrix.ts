@@ -20,6 +20,8 @@ export interface Row {
   status: Status;
   /** Test and fixture files (repo-relative) that exercise the feature. Empty means no proof yet. */
   evidence: readonly string[];
+  /** Text that at least one evidence file must contain, so a cited test really names the feature. */
+  proof?: string;
 }
 
 const A = "packages/act-runner/tests";
@@ -40,7 +42,12 @@ export const ROWS: readonly Row[] = [
     area: "Triggers",
     feature: "workflow_dispatch (up to 25 inputs)",
     status: "supported",
-    evidence: [`${C}/run-dispatch.test.ts`, `${C}/ops-dispatch.test.ts`],
+    evidence: [
+      `${C}/yaml-compat.test.ts`,
+      `${C}/run-dispatch.test.ts`,
+      `${C}/ops-dispatch.test.ts`,
+    ],
+    proof: "25",
   },
   {
     area: "Triggers",
@@ -76,13 +83,15 @@ export const ROWS: readonly Row[] = [
     area: "Jobs",
     feature: "needs, if:, continue-on-error",
     status: "supported",
-    evidence: [`${A}/plan.test.ts`, `${A}/workflow-plan.test.ts`],
+    evidence: [`${A}/workflow-plan.test.ts`],
+    proof: "continue-on-error",
   },
   {
     area: "Jobs",
     feature: "matrix (include, exclude, fail-fast, max-parallel)",
     status: "supported",
-    evidence: [`${A}/plan.test.ts`, `${A}/vendored-ci-plan.test.ts`],
+    evidence: [`${A}/workflow-plan.test.ts`, `${A}/dynamic-matrix.test.ts`],
+    proof: "matrix",
   },
   {
     area: "Jobs",
@@ -94,13 +103,15 @@ export const ROWS: readonly Row[] = [
     area: "Jobs",
     feature: "job outputs",
     status: "supported",
-    evidence: [`${A}/plan.test.ts`, `${A}/expr-output-cap.test.ts`],
+    evidence: [`${A}/workflow-plan.test.ts`],
+    proof: "outputs",
   },
   {
     area: "Jobs",
     feature: "concurrency",
     status: "differences",
-    evidence: [`${C}/scheduler.test.ts`],
+    evidence: [`${C}/cancel-reason-888.test.ts`, `${C}/worker-workflow.test.ts`],
+    proof: "concurrency",
   },
   {
     area: "Jobs",
@@ -189,6 +200,20 @@ export function missingEvidence(root: string, rows: readonly Row[] = ROWS): stri
   return rows.flatMap((r) => r.evidence.filter((p) => !existsSync(join(root, p))));
 }
 
+/** Rows whose evidence files exist but none contains the row's `proof` text. */
+export function unprovenRows(root: string, rows: readonly Row[] = ROWS): string[] {
+  return rows
+    .filter((r) => r.proof)
+    .filter(
+      (r) =>
+        !r.evidence.some((p) => {
+          const f = join(root, p);
+          return existsSync(f) && readFileSync(f, "utf8").includes(r.proof ?? "");
+        }),
+    )
+    .map((r) => r.feature);
+}
+
 const stampRe = new RegExp(`^${STAMP} .*$`, "m");
 
 /** The doc with the matrix block replaced. `stamp` is the generated-from line to write. */
@@ -204,7 +229,10 @@ export function currentStamp(doc: string): string | undefined {
 }
 
 function newStamp(root: string): string {
-  const p = Bun.spawnSync(["git", "log", "-1", "--format=%h %cs"], { cwd: root });
+  // The merge base with origin/main, so a squash-merged lane stamps a commit that is on main.
+  const base = Bun.spawnSync(["git", "merge-base", "HEAD", "origin/main"], { cwd: root });
+  const ref = base.exitCode === 0 ? base.stdout.toString().trim() : "HEAD";
+  const p = Bun.spawnSync(["git", "log", "-1", "--format=%h %cs", ref], { cwd: root });
   const [sha, date] = p.stdout.toString().trim().split(" ");
   if (!sha || !date) throw new Error("git log failed: cannot stamp the matrix");
   return `${STAMP} \`${sha}\` on ${date}.`;
@@ -218,9 +246,12 @@ if (import.meta.main) {
   const doc = readFileSync(path, "utf8");
   if (process.argv.includes("--check")) {
     const stamp = currentStamp(doc);
-    const missing = missingEvidence(root);
+    const missing = [...missingEvidence(root), ...unprovenRows(root)];
     const stale = !stamp || !STAMP_RE.test(stamp) || applyMatrix(doc, stamp) !== doc;
-    if (missing.length) console.error(`compat matrix evidence not found: ${missing.join(", ")}`);
+    if (missing.length)
+      console.error(
+        `compat matrix evidence missing or not naming the feature: ${missing.join(", ")}`,
+      );
     if (stale)
       console.error(
         "docs/compatibility.mdx matrix is stale: run bun run scripts/compat-matrix.ts --write",
