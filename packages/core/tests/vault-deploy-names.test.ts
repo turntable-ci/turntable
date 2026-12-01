@@ -17,7 +17,7 @@ const VALUE = "v-" + randomBytes(8).toString("hex");
 beforeEach(async () => {
   ({ db, a } = await seedWorld());
   env = { registry, db, vault: new SecretVault({ db, masterKey: randomBytes(32) }) };
-  relop = (await mintToken(db, a.scope, "release_operator")).secret;
+  relop = (await mintToken(db, a.scope, "release_operator", { kind: "person" })).secret;
 });
 
 const call = (op: string, input: unknown) =>

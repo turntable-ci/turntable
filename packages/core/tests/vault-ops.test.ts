@@ -26,8 +26,9 @@ beforeEach(async () => {
     now: () => 1_800_000_000_000,
     vault: new SecretVault({ db, masterKey: randomBytes(32) }),
   };
-  relop = (await mintToken(db, a.scope, "release_operator")).secret;
-  operator = (await mintToken(db, a.scope, "operator")).secret;
+  // Secret writes are a person's (#660): an agent token is refused (secret-writes-human.test.ts).
+  relop = (await mintToken(db, a.scope, "release_operator", { kind: "person" })).secret;
+  operator = (await mintToken(db, a.scope, "operator", { kind: "person" })).secret;
   resetFailureThrottle();
   logged.length = 0;
   for (const m of ["log", "error", "warn"] as const) {
@@ -189,12 +190,12 @@ test("REST: list, rotate and delete round trip; no response carries a value", as
   expect(texts.join("\n")).not.toContain(SENTINEL);
 });
 
-test("MCP never lists value-bearing ops", () => {
+test("MCP lists no secret write: value-bearing or not (#660)", () => {
   const names = mcpTools(registry).map((t) => t.name);
   expect(names).not.toContain("set_secret");
   expect(names).not.toContain("rotate_secret");
+  expect(names).not.toContain("delete_secret");
   expect(names).toContain("list_secrets");
-  expect(names).toContain("delete_secret");
 });
 
 test("system secrets never show up and cannot be named", async () => {

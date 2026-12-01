@@ -49,6 +49,7 @@ import {
   releaseSecretSet,
   releaseSetProjectSigning,
 } from "./release-config";
+import { deleteSecretOp, rotateSecretOp, setSecretOp } from "./vault";
 import type { Op } from "../define";
 import { resolveLaneOrg, resolveLaneTarget, secretDigest } from "../lane-target";
 
@@ -89,6 +90,15 @@ for (const op of [
   LANE_OPS[op.name] = op;
   SCHEMAS[op.name] = op.input as z.ZodObject;
 }
+/**
+ * The ops whose secret fields the challenge takes as `<field>_sha256` only (the value never goes
+ * into a step-up): the lane ops above and the vault's writes (#660).
+ */
+const DIGEST_OPS: Record<string, Op> = { ...LANE_OPS };
+for (const op of [setSecretOp, rotateSecretOp, deleteSecretOp]) {
+  DIGEST_OPS[op.name] = op;
+  SCHEMAS[op.name] = op.input as z.ZodObject;
+}
 const SHA256 = /^[0-9a-f]{64}$/;
 
 export const sessionStepUpChallenge = defineOp({
@@ -96,7 +106,7 @@ export const sessionStepUpChallenge = defineOp({
   summary: "Start a passkey step-up for one sensitive action from a web session.",
   description:
     "Web sessions only. Names an action (create_api_token, invite_member for an admin or " +
-    "owner, set_setting to loosen a trust setting, provider_put, provider_test, provider_disable or provider_remove for an org's own compute provider, or, for an owner of the operator org, instance_rotate_webhook_secret or instance_replace_app_private_key) and the exact `input` the action will be called with (project scope included), and " +
+    "owner, set_setting to loosen a trust setting, provider_put, provider_test, provider_disable or provider_remove for an org's own compute provider, set_secret, rotate_secret or delete_secret for the secrets vault (send `value_sha256` in place of `value`), or, for an owner of the operator org, instance_rotate_webhook_secret or instance_replace_app_private_key) and the exact `input` the action will be called with (project scope included), and " +
     "returns a single-use WebAuthn challenge. The signed-in person's own enrolled passkey signs " +
     "`challenge`; the sensitive call then carries `step_up: {id, approver, signature}` (the " +
     "assertion's credential_id, client_data_json, authenticator_data and signature). The step-up " +
@@ -159,9 +169,10 @@ export const sessionStepUpChallenge = defineOp({
     }
     // A secret value is not here: its digest (`value_sha256`) is, and a placeholder stands in for
     // the value to judge the rest of the input as the op will.
+    const digested = DIGEST_OPS[i.action]?.secretInputFields ?? [];
     const given: Record<string, unknown> = { ...i.input };
     const digests: Record<string, string> = {};
-    for (const f of lane?.secretInputFields ?? []) {
+    for (const f of digested) {
       const d = given[`${f}_sha256`];
       if (f in given || typeof d !== "string" || !SHA256.test(d)) {
         throw new OpError(
@@ -183,7 +194,7 @@ export const sessionStepUpChallenge = defineOp({
     // Scope the way the dispatcher does: `org` and `project` leave the input and name the scope.
     const { org, project, ...restAll } = parsed.data as Record<string, unknown>;
     const rest = { ...restAll };
-    for (const f of lane?.secretInputFields ?? []) delete rest[f];
+    for (const f of digested) delete rest[f];
     for (const f of plainSecretFields) delete rest[f];
     // The target org and project must exist as a pair, as the op itself will resolve them.
     if (lane) {

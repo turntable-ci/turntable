@@ -119,6 +119,11 @@ export const SESSION_STEP_UP_OPS: ReadonlySet<string> = new Set([
   "provider_disable",
   "provider_remove",
   ...LANE_CONFIG_WRITE_OPS,
+  // The vault's writes (#660): a person only. A session always needs the step-up, bound to the
+  // name, the scope and the value's digest (`value_sha256` in the challenge, never the value).
+  "set_secret",
+  "rotate_secret",
+  "delete_secret",
   // The GitHub App's webhook secret and private key (#586): an owner of the operator org only.
   "instance_rotate_webhook_secret",
   "instance_replace_app_private_key",
