@@ -598,6 +598,25 @@ describe.each(dialects)("MCP OAuth (%s)", (_name, open) => {
     expect((await h.refresh(g.clientId, t3.refresh_token!)).status).toBe(400);
   });
 
+  test("two parallel refreshes with the same token end the grant", async () => {
+    const h = await harness();
+    const p = await h.person("admin");
+    const g = await h.getCode(p);
+    const t1 = (await (await h.exchange(g)).json()) as Record<string, string>;
+    const [a, b] = await Promise.all([
+      h.refresh(g.clientId, t1.refresh_token!),
+      h.refresh(g.clientId, t1.refresh_token!),
+    ]);
+    const winner = a.status === 200 ? a : b;
+    expect([a.status, b.status].filter((x) => x === 200).length).toBeLessThanOrEqual(1);
+    if (winner.status === 200) {
+      const t2 = (await winner.json()) as Record<string, string>;
+      // Whichever way the race fell, the loser was a replay and ended the grant.
+      expect(await h.usable(t2.access_token!)).toBe(false);
+      expect((await h.refresh(g.clientId, t2.refresh_token!)).status).toBe(400);
+    }
+  });
+
   test("revoking a stale access token in the UI still ends the grant after a refresh", async () => {
     const h = await harness();
     const admin = await h.person("admin");

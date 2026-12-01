@@ -303,7 +303,11 @@ export function rotateOauthRefresh(
       .set({ refreshHash: input.newRefreshHash })
       .where(and(eq(s.oauthGrants.id, g.id), eq(s.oauthGrants.refreshHash, input.refreshHash)))
       .returning({ id: s.oauthGrants.id });
-    if (claimed.length !== 1) return { ok: false, reason: "invalid_grant" };
+    if (claimed.length !== 1) {
+      // A concurrent presentation of the same token won the claim: that is a replay.
+      await revokeGrantRows(h, { grantId: g.id }, input.now);
+      return { ok: false, reason: "invalid_grant" };
+    }
     await h.orm
       .insert(s.oauthSpentRefresh)
       .values({ hash: input.refreshHash, grantId: g.id, orgId: g.orgId });
