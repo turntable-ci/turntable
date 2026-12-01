@@ -724,6 +724,8 @@ export function listUnreportedSkips(
 /**
  * The runs the summary comment of a pull request shows (#735): the newest run of each workflow
  * file, among the runs of the newest commit that has one. Runs of an older commit are left out.
+ * A run held for an untrusted author and not yet approved is left out whole: its job and workflow
+ * names come from a fork and must not be published under the App before a person approves.
  */
 export function listPrSummaryRuns(
   db: Db,
@@ -740,6 +742,10 @@ export function listPrSummaryRuns(
           eq(s.runs.repo, o.repo),
           eq(s.runs.prNumber, o.prNumber),
           eq(s.runs.local, false),
+          or(
+            isNotNull(s.runs.approval),
+            sql`NOT EXISTS (SELECT 1 FROM ${s.jobs} WHERE ${s.jobs.runId} = ${s.runs.id} AND ${s.jobs.approvalKind} = 'untrusted_author')`,
+          ),
         ),
       )
       .orderBy(desc(s.runs.id));

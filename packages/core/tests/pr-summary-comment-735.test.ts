@@ -168,6 +168,37 @@ describe("pr summary comment (#735)", () => {
     rb.started(c2!);
     await Promise.all([ra.idle(), rb.idle()]);
     expect(shared.size).toBe(1);
+    // The losing replica's update was written, not dropped.
+    const stored = [...shared.values()][0]!;
+    expect(stored).toContain("`build`");
+    expect(stored).toContain("`test`");
+  });
+
+  test("a run held for an unapproved author never reaches the comment", async () => {
+    await on();
+    const c = fakeComments();
+    const r = reporter(c);
+    const [ok] = await prRun(["build"], { sha: "a".repeat(40) });
+    const held = await createRun(db, world.scope, {
+      workflowPath: ".github/workflows/ci.yml",
+      event: "pull_request",
+      ref: "refs/pull/7/merge",
+      sha: "b".repeat(40),
+      repo: "acme/web",
+      prNumber: 7,
+    });
+    await createJob(db, world.scope, {
+      runId: held.id,
+      jobKey: "x",
+      name: "UNAPPROVED fork text",
+      approvalKind: "untrusted_author",
+    });
+    r.finished(ok!, { state: "success", reason: "" });
+    await r.idle();
+    const body = [...c.store.values()][0]!;
+    expect(body).toContain("`build`");
+    expect(body).not.toContain("UNAPPROVED");
+    expect(body).not.toContain("b".repeat(7));
   });
 
   test("two workflows share the table, labelled by workflow", async () => {
