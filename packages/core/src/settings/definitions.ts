@@ -478,12 +478,14 @@ export const egressAllowHostsSetting = defineSetting({
     }),
   default: [] as string[],
   role: "admin",
-  // It widens what a sandbox running untrusted code can reach: never from an agent's context.
+  // It widens what a sandbox running untrusted code can reach: never from an agent's context,
+  // and from a web session only with a fresh passkey step-up for the exact list.
+  stepUpToLoosen: true,
   mcpEditable: false,
   mcpReason:
     "it widens what sandboxes running untrusted code can reach, so only a person changes it",
   description:
-    "Hosts that runs of this project with `egress: allowlist` or `untrustedEgress: allowlist` may reach (at most 100): an exact host (`registry.npmjs.org`) or `*.` plus a host for exactly one label below it (`*.githubusercontent.com` matches `objects.githubusercontent.com`, not the bare name and not two labels down). IP literals, ports, schemes, paths, single-label names and internal suffixes (`.local`, `.internal`, `.localhost` and similar) are refused. The sandbox can reach only Turntable's egress proxy, which opens a plain TLS tunnel to a listed host on port 443 when the TLS server name the client sends is that same host; plain HTTP, other ports and every other host are refused, and a name that resolves to a private, loopback, link-local or metadata address is refused when it is dialled. A run that asks for `allowlist` while this list is empty, or on a provider or controller that cannot enforce it, is not started.",
+    "Hosts that runs of this project with `egress: allowlist` or `untrustedEgress: allowlist` may reach (at most 100): an exact host (`registry.npmjs.org`) or `*.` plus a host for exactly one label below it (`*.githubusercontent.com` matches `objects.githubusercontent.com`, not the bare name and not two labels down). IP literals, ports, schemes, paths, single-label names and internal suffixes (`.local`, `.internal`, `.localhost` and similar) are refused. The sandbox can reach only Turntable's egress proxy, which opens a plain TLS tunnel to a listed host on port 443 when the TLS server name the client sends is that same host; plain HTTP, other ports and every other host are refused, and a name that resolves to a private, loopback, link-local or metadata address is refused when it is dialled. An org admin or owner changes it; a web session that adds a host needs a fresh passkey step-up, removing hosts needs none, and every added host is audited as a loosening. A run that asks for `allowlist` while this list is empty, or on a provider or controller that cannot enforce it, is not started.",
   warning:
     "Each host is reachable from sandboxes that run untrusted pull request code. A shared host (a CDN, a cloud storage domain) also serves other people's content and accepts uploads.",
   loosens: (before, after) =>

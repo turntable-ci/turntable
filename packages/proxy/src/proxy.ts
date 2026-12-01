@@ -878,7 +878,6 @@ function leaksFragment(
   return false;
 }
 
-/** Reads the head of the CONNECT request: its line, headers, and any bytes after it. */
 /**
  * Reads the start of a tunnel until it holds a whole TLS ClientHello (or proves it is not one),
  * within `ms`. The bytes read are returned to be sent on unchanged; the socket is left paused.
@@ -920,6 +919,7 @@ function readClientHello(
   });
 }
 
+/** Reads the head of the CONNECT request: its line, headers, and any bytes after it. */
 function readConnectHead(
   raw: net.Socket,
 ): Promise<{ line: string; headers: Map<string, string>; rest: Buffer } | undefined> {

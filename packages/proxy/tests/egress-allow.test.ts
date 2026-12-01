@@ -468,6 +468,33 @@ describe("egress allowlist conformance", () => {
     expect(rs).toContain("not_tls");
   });
 
+  test("passthrough hosts keep their own rules: any-depth wildcards, their ports, no SNI check", async () => {
+    // Planning kept proxy_passthrough_hosts as they were (#704): the allowlist checks apply only
+    // to allowlist tunnels. A follow-up may add an SNI check on 443 for passthrough.
+    dialled = [];
+    const attemptId = `pass${++n}`;
+    const cred = registry.register({
+      attemptId,
+      orgId: "org",
+      projectId: "proj",
+      runId: "run",
+      jobId: "job",
+      rules: [],
+      passthroughHosts: [{ host: "*.mirror.example.com", ports: [443, 8443] }],
+      ttlMs: 60_000,
+    });
+    const auth = `Basic ${Buffer.from(`${cred.username}:${cred.password}`).toString("base64")}`;
+    for (const authority of ["a.b.mirror.example.com:8443", "a.mirror.example.com:443"]) {
+      const { raw, status } = await connect(proxy, auth, authority);
+      expect(status).toBe(200);
+      raw.write("not a ClientHello\r\n");
+      raw.destroy();
+    }
+    // Dialled at once, before any byte of the tunnel was read: no ClientHello is waited for.
+    expect(dialled).toEqual(["a.b.mirror.example.com", "a.mirror.example.com"]);
+    expect(reasonsFor(attemptId)).toEqual(["passthrough", "passthrough"]);
+  });
+
   test("an attempt without an allowlist gets no tunnel to the same host", async () => {
     const { attemptId, auth } = attempt([]);
     const { raw, status } = await connect(proxy, auth, `${ALLOWED}:443`);

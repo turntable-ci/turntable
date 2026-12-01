@@ -75,6 +75,13 @@ export type SettingSpec<T> = {
    * event, on every path that writes the value.
    */
   loosens?: (before: T, after: T) => string[];
+  /**
+   * A web session's change that `loosens` reports anything for needs a fresh passkey step-up
+   * bound to exactly that input, the same as loosening a trust setting. Who may make the change
+   * is still `role`; tokens are judged as before (and MCP by `mcpEditable`). For a setting whose
+   * value is a list where each added entry widens what a run may do (#704).
+   */
+  stepUpToLoosen?: boolean;
   /** Environment variables that set it. The first is the canonical name. */
   env?: readonly string[];
   /**
@@ -163,6 +170,12 @@ export function defineSetting<T>(spec: SettingSpec<T>): SettingDef {
     }
   } else if (spec.strictValue !== undefined) {
     throw new Error(`${k}: strictValue needs trust`);
+  }
+  if (spec.stepUpToLoosen) {
+    if (spec.scope === "instance") {
+      throw new Error(`${k}: stepUpToLoosen applies to org and project settings`);
+    }
+    if (!spec.loosens) throw new Error(`${k}: stepUpToLoosen needs loosens`);
   }
   const bad = spec.type.safeParse(spec.default);
   if (!bad.success) throw new Error(`${k}: the default does not satisfy its own type`);

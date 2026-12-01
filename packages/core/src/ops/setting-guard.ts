@@ -24,6 +24,7 @@ import { createSettingsRuntime, type SettingsRuntime } from "../settings/resolve
 import { ambientSettings } from "../settings/ambient";
 import { providerForOrg } from "../scheduler/provider-registry";
 import { OpError } from "./errors";
+import { settingLoosening } from "./setting-audit";
 import type { Principal } from "./principal";
 import { roleSatisfies } from "./roles";
 
@@ -86,6 +87,7 @@ export async function guardSettingChange(
   }
   if (unset) {
     if (oneWay && p) refuseLoosening(def, before, def.default, caller);
+    refuseSessionLoosening(def, before, def.default, caller);
     return { before, next: undefined };
   }
   const parsed = def.type.safeParse(i.value);
@@ -108,6 +110,7 @@ export async function guardSettingChange(
       );
   }
   if (oneWay && p) refuseLoosening(def, before, parsed.data, caller);
+  refuseSessionLoosening(def, before, parsed.data, caller);
   if (
     (def.key === orgProviderSetting.key || def.key === projectProviderSetting.key) &&
     typeof parsed.data === "string" &&
@@ -195,6 +198,27 @@ function refuseLoosening(
   throw new OpError(
     "forbidden",
     `only the instance administrator can loosen ${def.key} (current: ${String(before.value)})`,
+  );
+}
+
+/**
+ * A web session's loosening of a `stepUpToLoosen` setting needs a fresh passkey step-up verified
+ * for exactly this input (#704). `loosens` is the setting's own judgement (for a host list: any
+ * host not in the effective list before). Tokens, the instance administrator and the CLI are not
+ * judged here.
+ */
+function refuseSessionLoosening(
+  def: SettingDef,
+  before: Resolved,
+  next: unknown,
+  caller: SettingCaller,
+): void {
+  if (!def.stepUpToLoosen || caller.principal?.kind !== "session" || caller.stepUpVerified) return;
+  if (settingLoosening(def, before.value, next).length === 0) return;
+  throw new OpError(
+    "forbidden",
+    `widening ${def.key} needs a fresh passkey step-up (step_up_required): call session_step_up_challenge`,
+    { reason: "step_up_required" },
   );
 }
 
