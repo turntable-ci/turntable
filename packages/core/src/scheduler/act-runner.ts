@@ -1419,6 +1419,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
     }
   };
 
+  const RESUMED_NO_SPEC = "re-attached without an adoption record";
   const attemptRunner: AttemptRunner = async (ctx) => {
     // A job Turntable cannot run (macOS, Windows, arm without a capable provider, docker,
     // services, ...) fails with its reason. It is never `skipped`: branch protection counts a
@@ -1440,10 +1441,21 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
       // The release wrapper refuses an unusable spec before this; this is the backstop.
       if (invalidSpec(spec)) return { state: "infra_error", reason: CONTROLLER_LOST };
       // An older attempt (no spec recorded) re-attaches as before.
-      if (!spec) return run(ctx, plan, undefined);
+      // It may hold a proxy or token from before migrations 0056/0058 that no spec describes, so
+      // it is marked not adoptable (#783).
+      if (!spec) {
+        if (ctx.attempt.adoptBlock === null)
+          await ctx.store.setExec({ adoptBlock: RESUMED_NO_SPEC });
+        return run(ctx, plan, undefined);
+      }
       return adopted(ctx, plan, spec);
     }
 
+    // A legacy attempt with no stored plan is re-planned below, which takes a fetch. Mark it not
+    // adoptable first: a drain during that window would otherwise hand it off (#783).
+    if (ctx.resume && ctx.attempt.adoptBlock === null) {
+      await ctx.store.setExec({ adoptBlock: RESUMED_NO_SPEC });
+    }
     const { run: dbRun, job } = ctx;
     // A local run reads the working repo it was started from; the rest need a bound repo and sha.
     const repo = dbRun.local ? undefined : (await listRepos(o.db, ctx.scope))[0];
@@ -1776,7 +1788,8 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
       // Stored before anything runs: a re-attach after a restart then needs no repo.
       await ctx.store.setPlan(JSON.stringify(plan));
       if (ctx.resume) {
-        // A legacy attempt with no stored plan: it was just re-planned; replay its exec.
+        // A legacy attempt with no stored plan: it was just re-planned; replay its exec. Its
+        // adoption block was written before the fetch.
         return run(ctx, plan, undefined);
       }
       // The job's own GitHub token, minted now that the job is known and revoked however it ends.

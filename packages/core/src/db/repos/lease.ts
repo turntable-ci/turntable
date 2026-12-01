@@ -1966,6 +1966,8 @@ export function handOffAttempt(
           eq(s.jobAttempts.id, attemptId),
           eq(s.jobAttempts.state, "running"),
           eq(s.jobAttempts.leaseOwner, owner),
+          // A block written after the read that chose this attempt (a re-attach) wins.
+          isNull(s.jobAttempts.adoptBlock),
         ),
       )
       .returning({ id: s.jobAttempts.id });
