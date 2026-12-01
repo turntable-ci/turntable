@@ -7138,6 +7138,14 @@
                                 "type": "null"
                               }
                             ]
+                          },
+                          "deploy_shaped": {
+                            "type": "boolean",
+                            "description": "The name matches a deploy or publish pattern (setting deploy_name_patterns)."
+                          },
+                          "broad_scope": {
+                            "type": "boolean",
+                            "description": "A deploy-shaped secret that is usable by a non-protected class or without an environment: the opt-out."
                           }
                         },
                         "required": [
@@ -7152,7 +7160,9 @@
                           "versions",
                           "created_at",
                           "updated_at",
-                          "last_used_at"
+                          "last_used_at",
+                          "deploy_shaped",
+                          "broad_scope"
                         ],
                         "additionalProperties": false
                       }

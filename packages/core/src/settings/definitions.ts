@@ -17,6 +17,7 @@ import {
 import { PLACEMENT_POLICIES } from "../scheduler/placement";
 import { refuseLabelMap } from "../scheduler/sandbox-size";
 import { FULL_HISTORY_FACTOR } from "../run/git-fetch";
+import { DEFAULT_DEPLOY_NAME_PATTERNS } from "../secrets/deploy-patterns";
 import { createSettingsRegistry, defineSetting, type SettingDef } from "./define";
 
 /** How many backups `db_backup` keeps when nothing says otherwise. */
@@ -604,6 +605,33 @@ export const selfServeOrgLoginsSetting = defineSetting({
   toml: "auth.self_serve_org_logins",
 });
 
+/** Secret names that look like deploy or publish credentials (#657). */
+export const deployNamePatternsSetting = defineSetting({
+  key: "deploy_name_patterns",
+  scope: "instance",
+  type: z.array(z.string().regex(/^[A-Za-z0-9_*]{1,128}$/)).max(100),
+  default: [...DEFAULT_DEPLOY_NAME_PATTERNS],
+  role: "instance_admin",
+  instanceAdminOnly: true,
+  mcpEditable: false,
+  mcpReason: "it decides which secrets get the narrow default scope, so only a person changes it",
+  description:
+    "Name patterns (`*` matches any run of characters, case-insensitive, at most 100) for secrets that look like deploy or publish credentials, such as `NPM_TOKEN` or `*_DEPLOY_*`. Saving a matching secret stores it for the protected class only, requires a named environment and returns a warning, unless the caller passes `allow_broad_scope` (audited). In the environment, a comma-separated list.",
+  warning:
+    "Removing a pattern lets secrets with that name be saved for any class and without an environment.",
+  loosens: (before, after) =>
+    before
+      .filter((p) => !after.includes(p))
+      .map((p) => `secrets named like ${p} are no longer narrowed`),
+  env: ["TURNTABLE_DEPLOY_NAME_PATTERNS"],
+  envParse: (raw) =>
+    raw
+      .split(",")
+      .map((v) => v.trim())
+      .filter((v) => v !== ""),
+  toml: "vault.deploy_name_patterns",
+});
+
 /** Web sessions (#430): how long one may sit idle, and how long it lives at most. */
 export const DEFAULT_SESSION_IDLE_HOURS = 12;
 export const DEFAULT_SESSION_ABSOLUTE_DAYS = 7;
@@ -1040,6 +1068,7 @@ export const checkoutBudgetSettingList = CHECKOUT_BUDGETS.flatMap(checkoutBudget
 
 export const settingsRegistry = createSettingsRegistry([
   backupKeepSetting,
+  deployNamePatternsSetting,
   jobLogGrepScanBytesSetting,
   jobLogGrepDeadlineSetting,
   sandboxCostPerVcpuMinuteSetting,
