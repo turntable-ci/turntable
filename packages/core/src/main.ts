@@ -1350,7 +1350,13 @@ async function serve(args: string[]): Promise<void> {
   if (!statusOn) {
     // Time the page is off is not downtime: drop the last sample time so a later enable starts clean.
     statusStore.clearLast();
-    statusStore.flush();
+    try {
+      statusStore.flush();
+    } catch (e) {
+      console.warn(
+        `[turntable] status record write failed: ${e instanceof Error ? e.message : "error"}`,
+      );
+    }
   }
   if (statusOn) {
     statusCollector.start();

@@ -181,7 +181,13 @@ export function createWebhookHandler(o: WebhookOptions): WebhookHandler {
       const app = await getGithubApp(o.db);
       if (!app) return json(503, { error: "no GitHub App is configured" });
 
-      const raw = await readBody(req);
+      // A client that drops mid-body or sends a broken stream is a bad request, not a server error.
+      let raw: Uint8Array | "too-large";
+      try {
+        raw = await readBody(req);
+      } catch {
+        return json(400, { error: "unreadable request body" });
+      }
       if (raw === "too-large") return json(413, { error: "payload too large" });
 
       // Authenticate BEFORE parsing anything.

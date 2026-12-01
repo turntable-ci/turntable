@@ -258,7 +258,10 @@ export class StatusStore {
     for (const b of this.#fine.keys()) if (b < first) first = b;
     if (!(start >= first) || start < this.#now() - FINE_RETENTION_MS) return false;
     const w = this.window(start, end);
-    return COMPONENTS.some((k) => (w.c[k]?.[1] ?? 0) > 0);
+    // The api probe runs once a minute while the page is on (and missed minutes count as down), so
+    // a window with far fewer probes than minutes spans time the page was off: no behaviour.
+    const minutes = Math.max(1, (end - start) / 60_000);
+    return (w.c.api?.[1] ?? 0) >= Math.ceil(minutes / 2);
   }
 
   behaviourDuring(start: number, end: number): IncidentBehaviour {

@@ -49,8 +49,13 @@ export class StatusCollector {
     }
     const readers = runtimeHealth.snapshot().logReaders;
     if (readers.tracking > 0) store.observe("log_reads", readers.lagging.length === 0, now);
-    store.prune();
-    store.flush();
+    // The record is best effort: a full or unwritable disk must not take the server down.
+    try {
+      store.prune();
+      store.flush();
+    } catch (e) {
+      this.o.log?.(`status record write failed: ${e instanceof Error ? e.message : "error"}`);
+    }
   }
 
   start(): void {
@@ -58,14 +63,22 @@ export class StatusCollector {
     // Minutes since the last recorded sample are downtime, not missing data.
     const down = this.o.store.markDowntime((this.o.now ?? Date.now)(), SAMPLE_MS);
     if (down > 0) this.o.log?.(`status record: ${down} sample minutes missed while stopped`);
-    this.#timer = setInterval(() => void this.sample(), SAMPLE_MS);
+    this.#timer = setInterval(() => {
+      this.sample().catch((e: unknown) =>
+        this.o.log?.(`status sample failed: ${e instanceof Error ? e.message : "error"}`),
+      );
+    }, SAMPLE_MS);
     (this.#timer as { unref?: () => void }).unref?.();
   }
 
   stop(): void {
     if (this.#timer) clearInterval(this.#timer);
     this.#timer = undefined;
-    this.o.store.flush();
+    try {
+      this.o.store.flush();
+    } catch (e) {
+      this.o.log?.(`status record write failed: ${e instanceof Error ? e.message : "error"}`);
+    }
   }
 }
 

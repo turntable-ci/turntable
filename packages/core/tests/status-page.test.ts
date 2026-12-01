@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
+import { WEBHOOK_PATH, createWebhookHandler } from "../src/github/webhook";
+import { fakeFacts, setup } from "./github-helpers";
 import {
   createAttempt,
   createJob,
@@ -24,6 +26,13 @@ import { buildStatus } from "../src/status/view";
 import { settingsRegistry, statusPageSetting } from "../src/settings/definitions";
 import { guardSettingChange } from "../src/ops/setting-guard";
 import { createSettingsRuntime, resolveSettingBeforeDb } from "../src/settings/resolve";
+
+async function webhookHarness() {
+  const s = await setup();
+  const f = fakeFacts();
+  const handler = createWebhookHandler({ db: s.db, store: s.store, facts: f.facts, log: () => {} });
+  return { handler, store: new StatusStore({ now: () => Date.now() }) };
+}
 
 const T0 = Date.UTC(2026, 10, 20, 12, 0, 0);
 
@@ -86,6 +95,11 @@ describe("status record", () => {
   });
 });
 
+/** One api probe a minute, as the collector takes them while the page is on. */
+const minutely = (s: StatusStore, from: number, to: number): void => {
+  for (let t = from; t <= to; t += 60_000) s.observe("api", true, t);
+};
+
 const FEED = {
   incidents: [
     {
@@ -116,8 +130,7 @@ describe("github incident window", () => {
 
   test("an incident records what Turntable did inside the window", async () => {
     const s = new StatusStore({ now: () => T0 + 2 * 3_600_000 });
-    s.observe("api", true, T0 - 3_600_000); // the record started before the incident
-    s.observe("api", true, T0 + 300_000); // and has probes inside it
+    minutely(s, T0 - 3_600_000, T0 + 3_600_000); // the record started before the incident
     s.jobStarted(1000, T0 + 600_000);
     s.jobStarted(1000, T0 + 1_200_000);
     s.checkPosted(true, T0 + 1_200_000);
@@ -154,8 +167,7 @@ describe("github incident window", () => {
 
 describe("public routes", () => {
   const s = new StatusStore({ now: () => T0 });
-  s.observe("api", true, T0 - 3_600_000);
-  s.observe("api", true, T0);
+  minutely(s, T0 - 3_600_000, T0);
   s.jobStarted(300, T0);
   s.upsertIncident({
     id: "abc123",
@@ -291,15 +303,13 @@ describe("review fixes", () => {
 
   test("an incident from before the record has no behaviour, and is not frozen", () => {
     const s = new StatusStore({ now: () => T0 });
-    s.observe("api", true, T0 - 3_600_000);
+    minutely(s, T0 - 3_600_000, T0);
     const day = 86_400_000;
     expect(
       s.upsertIncident(incident(T0 - 30 * day, T0 - 30 * day + 3_600_000)).behaviour,
     ).toBeNull();
     // Starting before the first sample is not covered either.
     expect(s.upsertIncident(incident(T0 - 3 * day, T0 - 2 * day)).behaviour).toBeNull();
-    // A covered window with no samples in it is not covered.
-    expect(s.upsertIncident(incident(T0 - 1_800_000, T0 - 1_700_000)).behaviour).toBeNull();
     // A covered window with samples is recorded and frozen.
     const ok = s.upsertIncident(incident(T0 - 3_600_000, T0));
     expect(ok.behaviour).not.toBeNull();
@@ -307,10 +317,18 @@ describe("review fixes", () => {
     expect(s.upsertIncident(incident(T0 - 3_600_000, T0)).behaviour).toBe(ok.behaviour);
   });
 
+  test("an incident that spans time the page was off has no behaviour", () => {
+    const s = new StatusStore({ now: () => T0 });
+    // Probes for the first 10 minutes only: the page was off for the other 50.
+    minutely(s, T0 - 3_600_000, T0 - 3_000_000);
+    s.jobStarted(1, T0 - 3_500_000);
+    const r = s.upsertIncident(incident(T0 - 3_600_000, T0));
+    expect(r.behaviour).toBeNull();
+  });
+
   test("checks kept posting is null when none were attempted", () => {
     const s = new StatusStore({ now: () => T0 });
-    s.observe("api", true, T0 - 1_800_000);
-    s.observe("api", true, T0 - 900_000);
+    minutely(s, T0 - 1_800_000, T0);
     const b = s.upsertIncident(incident(T0 - 1_200_000, T0)).behaviour!;
     expect(b.checksAttempted).toBe(0);
     expect(b.checksKeptPosting).toBeNull();
@@ -442,6 +460,46 @@ describe("review fixes", () => {
       await h.handle(new Request("http://x/"));
     }
     expect(s.window(0, Date.now() + BUCKET_MS * 2).c.ingest).toEqual([1, 2]);
+  });
+
+  test("a body stream that errors is a 400 and does not move ingest", async () => {
+    const h = await webhookHarness();
+    const wrapped = observeIngest(h.handler, h.store);
+    for (let i = 0; i < 3; i++) {
+      const body = new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(new TextEncoder().encode("hello"));
+          c.error(new Error("client went away"));
+        },
+      });
+      const res = await wrapped.handle(
+        new Request(`http://x${WEBHOOK_PATH}`, {
+          method: "POST",
+          body,
+          duplex: "half",
+        } as RequestInit),
+      );
+      expect(res?.status).toBe(400);
+    }
+    expect(h.store.window(0, Date.now() + BUCKET_MS * 2).c.ingest).toBeUndefined();
+  });
+
+  test("a record write that fails does not reject sample() or the interval", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "status-flush-"));
+    try {
+      const file = join(dir, "blocked", "record.json");
+      writeFileSync(join(dir, "blocked"), "a file where the directory should be");
+      const s = new StatusStore({ file });
+      const logs: string[] = [];
+      const db = openDatabase(":memory:");
+      await ensureInstance(db);
+      const c = new StatusCollector({ db, store: s, log: (m) => logs.push(m) });
+      await c.sample();
+      expect(logs.some((l) => l.startsWith("status record write failed"))).toBe(true);
+      expect(() => c.stop()).not.toThrow();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("the status_page setting is boot-only: a database write is refused", async () => {
