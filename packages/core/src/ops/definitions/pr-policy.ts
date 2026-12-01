@@ -15,7 +15,12 @@ import {
   setProjectIngest,
 } from "../../db/repos";
 import { SYSTEM_ORG_SLUG } from "../../audit/failures";
-import { ingestSettingsSchema, type IngestSettings } from "../../poll/config";
+import {
+  ingestSettingsSchema,
+  pushBranchConflict,
+  pushBranchGlobsSchema,
+  type IngestSettings,
+} from "../../poll/config";
 import { defineOp, type OpContext } from "../define";
 import { OpError } from "../errors";
 import { orgRole } from "../principal";
@@ -34,20 +39,32 @@ const authorsInput = z
   .max(200)
   .describe("The full list of trusted logins; bot logins keep their `[bot]` suffix.");
 
+const PUSH_DOC =
+  "The full list of branch globs whose pushes become runs (an external merge queue's branches, for example `longshore/queue/**`); at most 5. A glob that could match the default or a protected branch is refused. Adding one needs the owner role.";
+
 const policyShape = z.object({
   project: z.string(),
   pr_mode: z.enum(PR_MODES),
   authors: z.array(z.string()),
+  push_branches: z.array(z.string()),
 });
 
 const changeShape = z.object({
   project: z.string(),
-  from: z.object({ pr_mode: z.enum(PR_MODES), authors: z.array(z.string()) }),
-  to: z.object({ pr_mode: z.enum(PR_MODES), authors: z.array(z.string()) }),
+  from: z.object({
+    pr_mode: z.enum(PR_MODES),
+    authors: z.array(z.string()),
+    push_branches: z.array(z.string()),
+  }),
+  to: z.object({
+    pr_mode: z.enum(PR_MODES),
+    authors: z.array(z.string()),
+    push_branches: z.array(z.string()),
+  }),
   loosened: z.boolean().describe("Whether the change trusts more PRs than before."),
 });
 
-type Policy = { pr_mode: PrMode; authors: string[] };
+type Policy = { pr_mode: PrMode; authors: string[]; push_branches: string[] };
 
 const lower = (s: string): string => s.toLowerCase();
 
@@ -65,14 +82,21 @@ async function loadIngest(
   return parsed;
 }
 
-const policyOf = (s: IngestSettings): Policy => ({ pr_mode: s.prMode, authors: [...s.authors] });
+const policyOf = (s: IngestSettings): Policy => ({
+  pr_mode: s.prMode,
+  authors: [...s.authors],
+  push_branches: [...s.pushBranches],
+});
 
 /** True when `to` runs PRs `from` would not: a looser mode, or an author added. */
 export function loosensPrPolicy(from: Policy, to: Policy): boolean {
   if (MODE_RANK[to.pr_mode] < MODE_RANK[from.pr_mode]) return true;
   // No short-circuit for "off": the merge-queue gate checks `authors` whatever the mode is.
   const had = new Set(from.authors.map(lower));
-  return to.authors.some((a) => !had.has(lower(a)));
+  if (to.authors.some((a) => !had.has(lower(a)))) return true;
+  // A new push-branch glob makes more branches into runs (trusted_pr, never with secrets).
+  const hadBranches = new Set(from.push_branches);
+  return to.push_branches.some((g) => !hadBranches.has(g));
 }
 
 function normalizeAuthors(list: readonly string[]): string[] {
@@ -98,11 +122,15 @@ async function changePolicy(
   orgId: string,
   projectId: string,
   target: { org: string; project: string },
-  i: { pr_mode?: PrMode | undefined; authors?: string[] | undefined },
+  i: {
+    pr_mode?: PrMode | undefined;
+    authors?: string[] | undefined;
+    push_branches?: string[] | undefined;
+  },
   requireOwnerToLoosen: boolean,
 ): Promise<z.infer<typeof changeShape>> {
-  if (i.pr_mode === undefined && i.authors === undefined)
-    throw new OpError("invalid_input", "name pr_mode or authors to set");
+  if (i.pr_mode === undefined && i.authors === undefined && i.push_branches === undefined)
+    throw new OpError("invalid_input", "name pr_mode, authors or push_branches to set");
   const scope = { orgId, projectId };
   // Read, write and audit commit together: a concurrent edit cannot lose an update between the
   // read and the write, and a change is never stored without its audit row.
@@ -112,7 +140,17 @@ async function changePolicy(
     const to: Policy = {
       pr_mode: i.pr_mode ?? from.pr_mode,
       authors: i.authors === undefined ? from.authors : normalizeAuthors(i.authors),
+      push_branches:
+        i.push_branches === undefined ? from.push_branches : [...new Set(i.push_branches)],
     };
+    for (const g of to.push_branches) {
+      const hit = pushBranchConflict(g, cur);
+      if (hit)
+        throw new OpError(
+          "invalid_input",
+          `${g} could match ${hit}, a protected, release or default branch ref: a push-branch run never gets secrets, so such a glob is refused`,
+        );
+    }
     const loosened = loosensPrPolicy(from, to);
     if (requireOwnerToLoosen && loosened && !roleSatisfies(orgRole(ctx.principal), "owner"))
       throw new OpError(
@@ -135,12 +173,15 @@ async function changePolicy(
     const changed =
       from.pr_mode !== to.pr_mode ||
       from.authors.length !== to.authors.length ||
-      from.authors.some((a, n) => a !== to.authors[n]);
+      from.authors.some((a, n) => a !== to.authors[n]) ||
+      from.push_branches.length !== to.push_branches.length ||
+      from.push_branches.some((g, n) => g !== to.push_branches[n]);
     if (changed) {
       const next = ingestSettingsSchema.parse({
         ...cur,
         prMode: to.pr_mode,
         authors: to.authors,
+        pushBranches: to.push_branches,
       });
       await setProjectIngest(tx, scope, JSON.stringify(next));
       await appendAudit(tx, scope, {
@@ -191,6 +232,7 @@ export const getProjectPrPolicy = defineOp({
       ingest_enabled: s !== undefined,
       pr_mode: s?.prMode ?? "off",
       authors: s ? [...s.authors] : [],
+      push_branches: s ? [...s.pushBranches] : [],
     };
   },
 });
@@ -206,7 +248,11 @@ export const changeProjectPrPolicy = defineOp({
     "value. From a web session, widening also needs a passkey step-up bound to this input " +
     "(`step_up_required` without one). Needs ingest turned on for the project, and changes nothing else about it. " +
     "Not an MCP tool: who is trusted is a person's decision. Pass the project.",
-  input: z.object({ pr_mode: z.enum(PR_MODES).optional(), authors: authorsInput.optional() }),
+  input: z.object({
+    pr_mode: z.enum(PR_MODES).optional(),
+    authors: authorsInput.optional(),
+    push_branches: pushBranchGlobsSchema.optional().describe(PUSH_DOC),
+  }),
   output: changeShape,
   effect: "write",
   auth: { type: "token", minRole: "admin" },
@@ -245,6 +291,7 @@ export const setProjectPrPolicy = defineOp({
     target_project: z.string().min(1).max(64).describe("Slug of the project."),
     pr_mode: z.enum(PR_MODES).optional(),
     authors: authorsInput.optional(),
+    push_branches: pushBranchGlobsSchema.optional().describe(PUSH_DOC),
   }),
   output: changeShape,
   effect: "write",

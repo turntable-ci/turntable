@@ -151,7 +151,7 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
     name: "TURNTABLE_NET_ALLOW_HOSTS",
     area: "Server",
     description:
-      "Comma-separated hostnames or IP literals the outbound HTTP client may reach even when they resolve to a private address (an audit webhook on a private network, a mock in tests). Everything else private is refused.",
+      "Comma-separated hostnames or IP literals the outbound HTTP client may reach even when they resolve to a private address (an audit webhook on a private network, a mock in tests). Everything else private is refused. Names resolve through c-ares with the hosts file and the resolv.conf search list, answers are cached by TTL (5 s to 5 min), and every address is checked and pinned.",
   },
   {
     name: "TURNTABLE_HOSTED",
@@ -909,6 +909,12 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
     default: "",
     description:
       "Comma-separated GitHub logins (at most 200, compared without regard to case) that may create an org when `self_serve_orgs` is `allowlist`. The environment name of the `self_serve_org_logins` setting, which `turntable.toml` also sets. See [the account principal](/security#the-account-principal-and-self-serve-orgs).",
+  },
+  {
+    name: "TURNTABLE_DEPLOY_NAME_PATTERNS",
+    area: "Server",
+    description:
+      "Comma-separated name patterns (`*` matches any run of characters) for secrets that look like deploy or publish credentials, such as `NPM_TOKEN` or `*_DEPLOY_*`. A matching secret is stored for the protected class only and needs an environment, unless the caller opts out. The environment name of the `deploy_name_patterns` setting, which `turntable.toml` also sets. See [Deploy-shaped names](/secrets-vault#deploy-shaped-names).",
   },
   {
     name: "TURNTABLE_APPROVAL_POLICY",

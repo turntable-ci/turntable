@@ -143,7 +143,9 @@ export function classifyPollError(
   }
   if (/stale/.test(text)) return "stale_binding";
   if (
-    /fetch failed|ECONN|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|timed? ?out|socket|network|abort/i.test(text)
+    /fetch failed|ECONN|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ESERVFAIL|EREFUSED|timed? ?out|socket|network|abort/i.test(
+      text,
+    )
   )
     return "network";
   return "unknown";

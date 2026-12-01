@@ -395,94 +395,94 @@ export const previewWorkflows = defineOp({
   untrustedOutput: true,
   scope: "project",
   http: { method: "GET", path: "/workflow-preview" },
-  async handler(ctx) {
-    if (!ctx.scope.projectId) throw new OpError("invalid_input", "a project is required");
-    const scope = { orgId: ctx.scope.orgId, projectId: ctx.scope.projectId };
-    const binding = (await listRepos(ctx.db, scope)).find(
-      (r) => r.forge === "github" && r.installationId,
-    );
-    if (!binding?.installationId) {
-      throw new OpError("invalid_input", "this project's repo is not bound to an installation");
-    }
-    if (!ctx.repoReader) throw new OpError("unavailable", "this server has no GitHub App");
-    const storedRaw = await getProjectIngest(ctx.db, scope);
-    const stored = storedRaw
-      ? ingestSettingsSchema.safeParse(JSON.parse(storedRaw)).data
-      : undefined;
-    try {
-      const reader = await ctx.repoReader(
-        binding.installationId,
-        `${binding.owner}/${binding.repo}`,
-      );
-      const branch = stored?.defaultBranch ?? (await reader.defaultBranch());
-      const sha = await reader.head(branch);
-      const files = (await reader.listWorkflows(sha))
-        .filter((f) => WORKFLOW_PATH.test(f.path))
-        .toSorted((a, b) => (a.path < b.path ? -1 : 1));
-      const ingestPath = stored?.workflow ?? DEFAULT_WORKFLOW_PATH;
-      const vars = { ...ONBOARD_VAR, ...stored?.vars };
-      // The project's snapshot, when it has one and its tools were recorded on a first use (#830).
-      const snap = (await getProjectSandboxSettings(ctx.db, scope)).sandboxSnapshot;
-      const snapshotTools = snap ? await getSnapshotTools(ctx.db, snap) : undefined;
-      const workflows: z.infer<typeof previewWorkflowsOutput>["workflows"] = [];
-      let bytes = 0;
-      for (const f of files.slice(0, PREVIEW_MAX_FILES)) {
-        const empty = {
-          path: f.path,
-          name: null,
-          triggers: [],
-          ingested: false,
-          dispatch_inputs: null,
-          jobs: [],
-        };
-        if (bytes + f.size > PREVIEW_MAX_BYTES) {
-          workflows.push({ ...empty, too_large: true });
-          continue;
-        }
-        bytes += f.size;
-        const yaml = await reader.fileAt(f.path, sha);
-        const p =
-          yaml === undefined
-            ? undefined
-            : previewWorkflow(yaml, {
-                defaultBranch: branch,
-                vars,
-                snapshotTools,
-                ...(ctx.containerJobs ? { containerJobs: ctx.containerJobs } : {}),
-              });
-        if (!p) {
-          workflows.push({ ...empty, too_large: false });
-          continue;
-        }
-        const ingested = p.hasIngestedTrigger && f.path === ingestPath;
-        workflows.push({
-          path: f.path,
-          name: p.name,
-          triggers: p.triggers,
-          ingested,
-          too_large: false,
-          dispatch_inputs: describeDispatchInputs(yaml!) ?? null,
-          jobs: p.jobs.map((j) => ({
-            ...j,
-            will_run: ingested && j.verdict === "run",
-            ...(ingested || j.reason !== undefined
-              ? {}
-              : { reason: "this workflow file is not ingested by Turntable" }),
-          })),
-        });
-      }
-      return {
-        sha,
-        truncated: files.length > PREVIEW_MAX_FILES,
-        default_branch: branch,
-        workflows,
-        needs_summary: secretsSummary(workflows),
-      };
-    } catch (err) {
-      return forgeError(err);
-    }
-  },
+  handler: (ctx) => buildWorkflowPreview(ctx),
 });
+
+/** The preview_workflows answer for ctx.scope.projectId. Shared with `get_setup_prompts`. */
+export async function buildWorkflowPreview(
+  ctx: OpContext,
+): Promise<z.infer<typeof previewWorkflowsOutput>> {
+  if (!ctx.scope.projectId) throw new OpError("invalid_input", "a project is required");
+  const scope = { orgId: ctx.scope.orgId, projectId: ctx.scope.projectId };
+  const binding = (await listRepos(ctx.db, scope)).find(
+    (r) => r.forge === "github" && r.installationId,
+  );
+  if (!binding?.installationId) {
+    throw new OpError("invalid_input", "this project's repo is not bound to an installation");
+  }
+  if (!ctx.repoReader) throw new OpError("unavailable", "this server has no GitHub App");
+  const storedRaw = await getProjectIngest(ctx.db, scope);
+  const stored = storedRaw ? ingestSettingsSchema.safeParse(JSON.parse(storedRaw)).data : undefined;
+  try {
+    const reader = await ctx.repoReader(binding.installationId, `${binding.owner}/${binding.repo}`);
+    const branch = stored?.defaultBranch ?? (await reader.defaultBranch());
+    const sha = await reader.head(branch);
+    const files = (await reader.listWorkflows(sha))
+      .filter((f) => WORKFLOW_PATH.test(f.path))
+      .toSorted((a, b) => (a.path < b.path ? -1 : 1));
+    const ingestPath = stored?.workflow ?? DEFAULT_WORKFLOW_PATH;
+    const vars = { ...ONBOARD_VAR, ...stored?.vars };
+    // The project's snapshot, when it has one and its tools were recorded on a first use (#830).
+    const snap = (await getProjectSandboxSettings(ctx.db, scope)).sandboxSnapshot;
+    const snapshotTools = snap ? await getSnapshotTools(ctx.db, snap) : undefined;
+    const workflows: z.infer<typeof previewWorkflowsOutput>["workflows"] = [];
+    let bytes = 0;
+    for (const f of files.slice(0, PREVIEW_MAX_FILES)) {
+      const empty = {
+        path: f.path,
+        name: null,
+        triggers: [],
+        ingested: false,
+        dispatch_inputs: null,
+        jobs: [],
+      };
+      if (bytes + f.size > PREVIEW_MAX_BYTES) {
+        workflows.push({ ...empty, too_large: true });
+        continue;
+      }
+      bytes += f.size;
+      const yaml = await reader.fileAt(f.path, sha);
+      const p =
+        yaml === undefined
+          ? undefined
+          : previewWorkflow(yaml, {
+              defaultBranch: branch,
+              vars,
+              snapshotTools,
+              ...(ctx.containerJobs ? { containerJobs: ctx.containerJobs } : {}),
+            });
+      if (!p) {
+        workflows.push({ ...empty, too_large: false });
+        continue;
+      }
+      const ingested = p.hasIngestedTrigger && f.path === ingestPath;
+      workflows.push({
+        path: f.path,
+        name: p.name,
+        triggers: p.triggers,
+        ingested,
+        too_large: false,
+        dispatch_inputs: describeDispatchInputs(yaml!) ?? null,
+        jobs: p.jobs.map((j) => ({
+          ...j,
+          will_run: ingested && j.verdict === "run",
+          ...(ingested || j.reason !== undefined
+            ? {}
+            : { reason: "this workflow file is not ingested by Turntable" }),
+        })),
+      });
+    }
+    return {
+      sha,
+      truncated: files.length > PREVIEW_MAX_FILES,
+      default_branch: branch,
+      workflows,
+      needs_summary: secretsSummary(workflows),
+    };
+  } catch (err) {
+    return forgeError(err);
+  }
+}
 
 // ---- run_default_branch ----
 

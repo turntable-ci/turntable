@@ -704,6 +704,10 @@ const UNREACHABLE: Record<string, string> = {
     "owner or admin web sessions only (every token of A and B is refused alike); project-pr-policy.test.ts covers the roles, the owner-only widening and the project scoping",
   tighten_project_egress:
     "owner web sessions only (every token of A and B is refused alike); project-egress.test.ts covers the role, the tighten-only rule and the project scoping",
+  get_pr_approval_label:
+    "owner role: no token holds it, so every token principal of A and B is refused alike; an owner session works in its own org alone, and pr-approval-label-web.test.ts covers the gate",
+  set_pr_approval_label:
+    "owner web sessions only (every token of A and B is refused alike), and setting a label needs a passkey step-up; pr-approval-label-web.test.ts covers the gate",
   set_approval_policy:
     "owner web sessions only (every token of A and B is refused alike), and a loosening needs a passkey step-up; approval-policy-web.test.ts covers the gate and the org scoping",
   approval_policy_challenge:
@@ -732,6 +736,8 @@ const UNREACHABLE: Record<string, string> = {
     "needs an admin (no token holds that role) and a configured GitHub App, so every token principal of A and B is refused alike; the installation scoping (another org's installation looks like none), the repo check and the audit are in projects-add-remove.test.ts",
   preview_workflows:
     "needs a configured GitHub App and a repo reader; org B is probed and finds no such project of its own, and the preview itself is in onboarding-repos.test.ts",
+  get_setup_prompts:
+    "reads the preview, so it needs a configured GitHub App and a repo reader like preview_workflows; org B is probed and finds no such project of its own, and the prompts are in onboarding-repos.test.ts",
   run_default_branch:
     "needs an admin (no token holds that role) and the poller; org B is probed and finds no such project or onboarding of its own, and the run, the onboarding row's org check and the refusals are in onboarding-repos.test.ts",
   release_pin_repo:

@@ -17,6 +17,7 @@ import {
 import { PLACEMENT_POLICIES } from "../scheduler/placement";
 import { refuseLabelMap } from "../scheduler/sandbox-size";
 import { FULL_HISTORY_FACTOR } from "../run/git-fetch";
+import { DEFAULT_DEPLOY_NAME_PATTERNS } from "../secrets/deploy-patterns";
 import { createSettingsRegistry, defineSetting, type SettingDef } from "./define";
 
 /** How many backups `db_backup` keeps when nothing says otherwise. */
@@ -413,6 +414,23 @@ export const prCodeScanningUploadSetting = defineSetting({
   toml: "pr_code_scanning_upload",
 });
 
+/** One summary comment per pull request, edited in place (#735). Off unless a project opts in. */
+export const prSummaryCommentSetting = defineSetting({
+  key: "pr_summary_comment",
+  scope: "project",
+  type: z.boolean(),
+  default: false,
+  role: "admin",
+  // It makes the App write to pull requests: a person decides, not an agent.
+  mcpEditable: false,
+  mcpReason: "it makes the GitHub App write comments on pull requests, so only a person opts in",
+  description:
+    "When on, Turntable keeps one comment on each pull request with a table of the run's jobs and their states and a link to the run, edited in place as the run progresses (never a second comment). It holds job names, states and one link, never log text. The comment is written whatever the project's `checks_mode` is: turning this on is the opt-in. Needs the GitHub App's `issues: write` permission. Off by default.",
+  warning:
+    "The GitHub App writes a comment on every pull request of the project's bound repos. Job names come from the workflow and are shown in the comment.",
+  toml: "pr_summary_comment",
+});
+
 /** Runs a step again once after a transient failure (#741). Off unless a project opts in. */
 export const stepRetrySetting = defineSetting({
   key: "step_retry",
@@ -585,6 +603,33 @@ export const selfServeOrgLoginsSetting = defineSetting({
       .map((v) => v.trim())
       .filter((v) => v !== ""),
   toml: "auth.self_serve_org_logins",
+});
+
+/** Secret names that look like deploy or publish credentials (#657). */
+export const deployNamePatternsSetting = defineSetting({
+  key: "deploy_name_patterns",
+  scope: "instance",
+  type: z.array(z.string().regex(/^[A-Za-z0-9_*]{1,128}$/)).max(100),
+  default: [...DEFAULT_DEPLOY_NAME_PATTERNS],
+  role: "instance_admin",
+  instanceAdminOnly: true,
+  mcpEditable: false,
+  mcpReason: "it decides which secrets get the narrow default scope, so only a person changes it",
+  description:
+    "Name patterns (`*` matches any run of characters, case-insensitive, at most 100) for secrets that look like deploy or publish credentials, such as `NPM_TOKEN` or `*_DEPLOY_*`. Saving a matching secret stores it for the protected class only, requires a named environment and returns a warning, unless the caller passes `allow_broad_scope` (audited). In the environment, a comma-separated list.",
+  warning:
+    "Removing a pattern lets secrets with that name be saved for any class and without an environment.",
+  loosens: (before, after) =>
+    before
+      .filter((p) => !after.includes(p))
+      .map((p) => `secrets named like ${p} are no longer narrowed`),
+  env: ["TURNTABLE_DEPLOY_NAME_PATTERNS"],
+  envParse: (raw) =>
+    raw
+      .split(",")
+      .map((v) => v.trim())
+      .filter((v) => v !== ""),
+  toml: "vault.deploy_name_patterns",
 });
 
 /** Web sessions (#430): how long one may sit idle, and how long it lives at most. */
@@ -1047,6 +1092,7 @@ export const checkoutBudgetSettingList = CHECKOUT_BUDGETS.flatMap(checkoutBudget
 
 export const settingsRegistry = createSettingsRegistry([
   backupKeepSetting,
+  deployNamePatternsSetting,
   jobLogGrepScanBytesSetting,
   jobLogGrepDeadlineSetting,
   sandboxCostPerVcpuMinuteSetting,
@@ -1064,6 +1110,7 @@ export const settingsRegistry = createSettingsRegistry([
   resultCacheUpliftSetting,
   resultCacheTtlDaysSetting,
   prCodeScanningUploadSetting,
+  prSummaryCommentSetting,
   stepRetrySetting,
   runDispatchAgentsSetting,
   cancelProtectedSetting,

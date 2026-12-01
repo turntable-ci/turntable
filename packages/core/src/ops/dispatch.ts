@@ -240,6 +240,8 @@ export const SESSION_WRITE_OPS: ReadonlySet<string> = new Set([
   // An owner's session edits `approval_policy` (#664): tightening needs no step-up, loosening does
   // (the handler enforces it, and a quorum of approvers when the org has two or more).
   "set_approval_policy",
+  // An owner session sets or clears its project's `pr_approval_label` (#684); setting needs a step-up.
+  "set_pr_approval_label",
   // An owner session tightens its project's egress (open, then allowlist, then none); widening
   // is the instance administrator's op and the handler refuses it here.
   "tighten_project_egress",

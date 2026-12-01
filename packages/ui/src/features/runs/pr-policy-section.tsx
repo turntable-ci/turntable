@@ -39,10 +39,11 @@ export function PrPolicyPanel({
   isOwner: boolean;
   busy: boolean;
   error: string | null;
-  onSave: (p: { prMode: PrMode; authors: string[] }) => void;
+  onSave: (p: { prMode: PrMode; authors: string[]; pushBranches: string[] }) => void;
 }) {
   const [mode, setMode] = useState<PrMode>(current.prMode);
   const [text, setText] = useState(current.authors.join("\n"));
+  const [branches, setBranches] = useState(current.pushBranches.join("\n"));
   return (
     <section data-section="pr-policy" className="mt-8">
       <h2 className="text-base font-semibold tracking-tight">Pull requests</h2>
@@ -63,7 +64,11 @@ export function PrPolicyPanel({
               className="mt-3 flex flex-col gap-3"
               onSubmit={(e) => {
                 e.preventDefault();
-                onSave({ prMode: mode, authors: parseAuthors(text) });
+                onSave({
+                  prMode: mode,
+                  authors: parseAuthors(text),
+                  pushBranches: parseAuthors(branches),
+                });
               }}
             >
               <label className="text-sm">
@@ -89,6 +94,19 @@ export function PrPolicyPanel({
                   onChange={(e) => setText(e.target.value)}
                 />
               </label>
+              <label className="text-sm">
+                Push branches
+                <span className="ml-2 text-[13px] text-dim">
+                  globs such as longshore/queue/**, one per line; a push to one runs without
+                  secrets. An owner adds them.
+                </span>
+                <textarea
+                  className="mt-1 block w-full max-w-md rounded border border-line bg-transparent px-2 py-1 font-mono text-[13px]"
+                  rows={3}
+                  value={branches}
+                  onChange={(e) => setBranches(e.target.value)}
+                />
+              </label>
               <div>
                 <Button type="submit" size="sm" variant="secondary" disabled={busy}>
                   Save
@@ -96,7 +114,13 @@ export function PrPolicyPanel({
               </div>
             </form>
           ) : (
-            <p className="mt-2 font-mono text-[13px]">{current.authors.join(", ") || "-"}</p>
+            <>
+              <p className="mt-2 font-mono text-[13px]">{current.authors.join(", ") || "-"}</p>
+              <p className="mt-1 text-[13px] text-dim">
+                Push branches:{" "}
+                <span className="font-mono">{current.pushBranches.join(", ") || "-"}</span>
+              </p>
+            </>
           )}
         </>
       )}
@@ -116,7 +140,7 @@ export function PrPolicySection({ project, role }: { project: string; role: Role
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   if (state.data === null) return state.error ? null : <Skeleton className="mt-8 h-16" />;
-  const save = async (p: { prMode: PrMode; authors: string[] }) => {
+  const save = async (p: { prMode: PrMode; authors: string[]; pushBranches: string[] }) => {
     setBusy(true);
     setError(null);
     try {
@@ -127,7 +151,12 @@ export function PrPolicySection({ project, role }: { project: string; role: Role
         if (!(e instanceof Error) || !e.message.includes("step_up_required")) throw e;
         const c = await api.stepUpChallenge({
           action: "change_project_pr_policy",
-          input: { project, pr_mode: p.prMode, authors: p.authors },
+          input: {
+            project,
+            pr_mode: p.prMode,
+            authors: p.authors,
+            push_branches: p.pushBranches,
+          },
         });
         const key = c.passkeys[0];
         if (!key) throw new Error("No passkey of yours is enrolled to confirm this.");

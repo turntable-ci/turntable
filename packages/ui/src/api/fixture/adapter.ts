@@ -1,4 +1,4 @@
-import type { PrPolicy, TurntableApi } from "../client";
+import type { PrApprovalLabel, PrPolicy, TurntableApi } from "../client";
 import type {
   ChangeEvent,
   ConnectionStatus,
@@ -77,7 +77,13 @@ export function createFixture(options: FixtureOptions = {}): Fixture {
     );
 
   const settings = createFixtureSettings(() => options.role ?? "owner");
-  let demoPr: PrPolicy = { prMode: "allowlist", authors: ["octocat"], ingestEnabled: true };
+  let demoLabel: PrApprovalLabel = { label: "", source: "default", locked: false, lockedBy: null };
+  let demoPr: PrPolicy = {
+    prMode: "allowlist",
+    authors: ["octocat"],
+    pushBranches: [],
+    ingestEnabled: true,
+  };
   let demoEgress: "none" | "allowlist" | "open" = "open";
   const demoPolicy: ApprovalPolicy = {
     environments: ["production", "release"].map((environment) => ({
@@ -250,10 +256,21 @@ export function createFixture(options: FixtureOptions = {}): Fixture {
     setApprovalGate: () => delay(() => undefined),
     deleteApprovalGate: () => delay(() => undefined),
     approveGate: () => delay(() => undefined),
-    getProjectPrPolicy: () => delay(() => structuredClone(demoPr)),
-    changeProjectPrPolicy: ({ prMode, authors }) =>
+    getPrApprovalLabel: () => delay(() => ({ ...demoLabel })),
+    setPrApprovalLabel: ({ label }) =>
       delay(() => {
-        demoPr = { prMode, authors, ingestEnabled: true };
+        demoLabel = {
+          label,
+          source: label === "" ? "default" : "db",
+          locked: false,
+          lockedBy: null,
+        };
+        return { ...demoLabel };
+      }),
+    getProjectPrPolicy: () => delay(() => structuredClone(demoPr)),
+    changeProjectPrPolicy: ({ prMode, authors, pushBranches }) =>
+      delay(() => {
+        demoPr = { prMode, authors, pushBranches, ingestEnabled: true };
         return structuredClone(demoPr);
       }),
     getProjectEgress: () => delay(() => demoEgress),

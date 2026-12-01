@@ -306,6 +306,22 @@ export async function effectivePrCodeScanningUpload(
   return r.value === true;
 }
 
+/** Whether a project keeps one summary comment per pull request (`pr_summary_comment`, #735; default off). */
+export async function effectivePrSummaryComment(
+  rt: SettingsRuntime | undefined,
+  db: Db,
+  orgId: string,
+  projectId: string,
+): Promise<boolean> {
+  const r = await resolveSetting(
+    rt ?? createSettingsRuntime(settingsRegistry),
+    db,
+    "pr_summary_comment",
+    await projectSubject(db, orgId, projectId),
+  );
+  return r.value === true;
+}
+
 /** Whether a project runs a step again after a transient failure (`step_retry`, #741; default off). */
 export async function effectiveStepRetry(
   rt: SettingsRuntime | undefined,

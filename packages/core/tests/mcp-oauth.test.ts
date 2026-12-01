@@ -874,6 +874,339 @@ describe.each(dialects)("MCP OAuth (%s)", (_name, open) => {
     expect(left).toContain(`ttc_flood${String(fill - 1).padStart(5, "0")}`);
   });
 
+  test("a client whose grants all ended is idle: pruned 24 h after the last one ends", async () => {
+    const h = await harness();
+    const p = await h.person("admin");
+    const live = await h.getCode(p);
+    const revoked = await h.getCode(p);
+    const expired = await h.getCode(p);
+    for (const g of [live, revoked, expired]) expect((await h.exchange(g)).status).toBe(200);
+    const grantOf = async (clientId: string) =>
+      (
+        await h.db.run((d) =>
+          d.orm.select().from(schema.oauthGrants).where(eq(schema.oauthGrants.clientId, clientId)),
+        )
+      )[0]!;
+    const end = T0 + 10 * UNUSED_CLIENT_MS;
+    await h.db.run(async (d) => {
+      await d.orm
+        .update(schema.oauthGrants)
+        .set({ revokedAt: T0 + 1000 })
+        .where(eq(schema.oauthGrants.clientId, revoked.clientId));
+      await d.orm
+        .update(schema.oauthGrants)
+        .set({ expiresAt: T0 + 2000 })
+        .where(eq(schema.oauthGrants.clientId, expired.clientId));
+      await d.orm
+        .update(schema.oauthGrants)
+        .set({ expiresAt: end })
+        .where(eq(schema.oauthGrants.clientId, live.clientId));
+    });
+    const ids = async () =>
+      (
+        await h.db.run((d) =>
+          d.orm.select({ id: schema.oauthClients.id }).from(schema.oauthClients),
+        )
+      ).map((r) => r.id);
+    // Inside the window after the grants ended: still held.
+    h.advance(UNUSED_CLIENT_MS - 5000);
+    await h.register();
+    expect(await ids()).toContain(revoked.clientId);
+    expect(await ids()).toContain(expired.clientId);
+    h.advance(10_000);
+    await h.register();
+    const left = await ids();
+    expect(left).not.toContain(revoked.clientId);
+    expect(left).not.toContain(expired.clientId);
+    expect(left).toContain(live.clientId);
+    // Its grant rows went with it.
+    expect(await grantOf(live.clientId)).toBeDefined();
+    const grants = await h.db.run((d) => d.orm.select().from(schema.oauthGrants));
+    expect(grants.map((g) => g.clientId)).toEqual([live.clientId]);
+  });
+
+  test("a full registry evicts a client whose grants ended, and keeps one with a live grant", async () => {
+    const h = await harness();
+    const p = await h.person("admin");
+    const live = await h.getCode(p);
+    const ended = await h.getCode(p);
+    for (const g of [live, ended]) expect((await h.exchange(g)).status).toBe(200);
+    await h.db.run(async (d) => {
+      await d.orm
+        .update(schema.oauthGrants)
+        .set({ revokedAt: T0 + 1 })
+        .where(eq(schema.oauthGrants.clientId, ended.clientId));
+      // Make both the oldest clients, so only the grant state decides.
+      await d.orm
+        .update(schema.oauthClients)
+        .set({ createdAt: T0 - 2 })
+        .where(eq(schema.oauthClients.id, live.clientId));
+      await d.orm
+        .update(schema.oauthClients)
+        .set({ createdAt: T0 - 1 })
+        .where(eq(schema.oauthClients.id, ended.clientId));
+      const fill = MAX_OAUTH_CLIENTS - 2;
+      for (let i = 0; i < fill; i += 50) {
+        const rows = Array.from({ length: Math.min(50, fill - i) }, (_, j) => ({
+          id: `ttc_flood${String(i + j).padStart(5, "0")}`,
+          name: "flood",
+          redirectUris: "[]",
+          createdAt: T0 + i + j,
+        }));
+        await d.orm.insert(schema.oauthClients).values(rows);
+      }
+    });
+    const res = await h.register(undefined, {}, "198.51.100.9");
+    expect(res.res.status).toBe(201);
+    const left = (
+      await h.db.run((d) => d.orm.select({ id: schema.oauthClients.id }).from(schema.oauthClients))
+    ).map((r) => r.id);
+    expect(left.length).toBe(MAX_OAUTH_CLIENTS);
+    expect(left).toContain(live.clientId);
+    expect(left).not.toContain(ended.clientId);
+    expect(left).toContain("ttc_flood00000");
+  });
+
+  /** Helpers for the idle-client tests: clients created long ago, grants that end later. */
+  async function idleHarness() {
+    const h = await harness();
+    const p = await h.person("admin");
+    const old = T0 - 100 * UNUSED_CLIENT_MS;
+    const clientIds = async () =>
+      (
+        await h.db.run((d) =>
+          d.orm.select({ id: schema.oauthClients.id }).from(schema.oauthClients),
+        )
+      ).map((r) => r.id);
+    const grant = async (over: { expiresAt?: number; revokedAt?: number }) => {
+      const g = await h.getCode(p);
+      const t = (await (await h.exchange(g)).json()) as Record<string, string>;
+      await h.db.run(async (d) => {
+        await d.orm
+          .update(schema.oauthClients)
+          .set({ createdAt: old })
+          .where(eq(schema.oauthClients.id, g.clientId));
+        if (Object.keys(over).length > 0)
+          await d.orm
+            .update(schema.oauthGrants)
+            .set(over)
+            .where(eq(schema.oauthGrants.clientId, g.clientId));
+      });
+      return { ...g, t };
+    };
+    const mapRows = (clientId: string) =>
+      h.db.run((d) =>
+        d.orm
+          .select({ tokenId: schema.oauthGrantTokens.tokenId })
+          .from(schema.oauthGrantTokens)
+          .innerJoin(schema.oauthGrants, eq(schema.oauthGrants.id, schema.oauthGrantTokens.grantId))
+          .where(eq(schema.oauthGrants.clientId, clientId)),
+      );
+    return { h, p, old, clientIds, grant, mapRows };
+  }
+
+  test("the 24 h window runs from the last grant's end, not from the client's creation", async () => {
+    const { h, clientIds, grant, mapRows } = await idleHarness();
+    // All three clients were created 100 windows ago, so only the grants' end times can hold them.
+    const revoked = await grant({ revokedAt: T0 + 1000 });
+    const expired = await grant({ expiresAt: T0 + 2000 });
+    const live = await grant({});
+    const before = (await mapRows(live.clientId)).map((r) => r.tokenId).sort();
+    expect(before.length).toBeGreaterThan(0);
+    h.advance(UNUSED_CLIENT_MS - 5000);
+    await h.register();
+    expect(await clientIds()).toContain(revoked.clientId);
+    expect(await clientIds()).toContain(expired.clientId);
+    h.advance(10_000);
+    await h.register();
+    const left = await clientIds();
+    expect(left).not.toContain(revoked.clientId);
+    expect(left).not.toContain(expired.clientId);
+    expect(left).toContain(live.clientId);
+    // The live grant's bookkeeping is untouched and it still refreshes.
+    expect((await mapRows(live.clientId)).map((r) => r.tokenId).sort()).toEqual(before);
+    const r = await h.refresh(live.clientId, live.t.refresh_token!);
+    expect(r.status).toBe(200);
+    expect(await h.usable(((await r.json()) as Record<string, string>).access_token!)).toBe(true);
+  });
+
+  test("deleting a client's ended grants also deletes their revoked access tokens", async () => {
+    const { h, clientIds, grant, mapRows } = await idleHarness();
+    const g = await grant({});
+    const r = await h.refresh(g.clientId, g.t.refresh_token!);
+    expect(r.status).toBe(200);
+    const ids = (await mapRows(g.clientId)).map((m) => m.tokenId);
+    expect(ids.length).toBe(2);
+    await h.db.run(async (d) => {
+      await d.orm
+        .update(schema.oauthGrants)
+        .set({ revokedAt: T0 + 1000 })
+        .where(eq(schema.oauthGrants.clientId, g.clientId));
+      await d.orm
+        .update(schema.apiTokens)
+        .set({ revokedAt: T0 + 1000 })
+        .where(inArray(schema.apiTokens.id, ids));
+    });
+    const tokenRows = () =>
+      h.db.run((d) =>
+        d.orm
+          .select({ id: schema.apiTokens.id })
+          .from(schema.apiTokens)
+          .where(inArray(schema.apiTokens.id, ids)),
+      );
+    expect((await tokenRows()).length).toBe(2);
+    h.advance(UNUSED_CLIENT_MS + 10_000);
+    await h.register();
+    expect(await clientIds()).not.toContain(g.clientId);
+    expect(await tokenRows()).toEqual([]);
+  });
+
+  test("pruning a client whose grant has more than 65535 token rows still works", async () => {
+    // Postgres binds at most 65535 parameters: a materialised id list for such a grant used to
+    // fail the registration transaction, and the same stale client was picked again each time.
+    const { h, clientIds, grant } = await idleHarness();
+    const g = await grant({});
+    const [row] = await h.db.run((d) =>
+      d.orm
+        .select({ id: schema.oauthGrants.id, orgId: schema.oauthGrants.orgId })
+        .from(schema.oauthGrants)
+        .where(eq(schema.oauthGrants.clientId, g.clientId)),
+    );
+    const N = 70_000;
+    await h.db.run(async (d) => {
+      for (let i = 0; i < N; i += 1000) {
+        const n = Math.min(1000, N - i);
+        const ids = Array.from({ length: n }, (_, j) => `ttbulk${String(i + j).padStart(6, "0")}`);
+        await d.orm.insert(schema.apiTokens).values(
+          ids.map((id) => ({
+            id,
+            orgId: row!.orgId,
+            name: "bulk",
+            role: "reader" as const,
+            kind: "agent" as const,
+            tokenHash: `hash-${id}`,
+            createdBy: "oauth:test",
+            createdAt: T0,
+            revokedAt: T0,
+          })),
+        );
+        await d.orm
+          .insert(schema.oauthGrantTokens)
+          .values(ids.map((tokenId) => ({ tokenId, grantId: row!.id, orgId: row!.orgId })));
+      }
+      await d.orm
+        .update(schema.oauthGrants)
+        .set({ revokedAt: T0 + 1000 })
+        .where(eq(schema.oauthGrants.id, row!.id));
+    });
+    h.advance(UNUSED_CLIENT_MS + 10_000);
+    expect((await h.register()).res.status).toBe(201);
+    expect(await clientIds()).not.toContain(g.clientId);
+    const left = await h.db.run((d) =>
+      d.orm
+        .select({ id: schema.apiTokens.id })
+        .from(schema.apiTokens)
+        .where(eq(schema.apiTokens.name, "bulk")),
+    );
+    expect(left).toEqual([]);
+  }, 120_000);
+
+  test("pruning keeps the spent hashes of a live grant and the revoked tokens of other orgs", async () => {
+    const { h, p, clientIds, grant } = await idleHarness();
+    const live = await grant({});
+    const dead = await grant({ revokedAt: T0 + 1000 });
+    // Refresh once so the live grant has a spent hash that must survive the prune.
+    const t2 = (await (await h.refresh(live.clientId, live.t.refresh_token!)).json()) as Record<
+      string,
+      string
+    >;
+    const [row] = await h.db.run((d) =>
+      d.orm
+        .select({ orgId: schema.oauthGrants.orgId })
+        .from(schema.oauthGrants)
+        .where(eq(schema.oauthGrants.clientId, dead.clientId)),
+    );
+    const orgs = await h.db.run((d) => d.orm.select({ id: schema.orgs.id }).from(schema.orgs));
+    const otherOrg = orgs.find((o) => o.id !== row!.orgId)!.id;
+    await h.db.run((d) =>
+      d.orm.insert(schema.apiTokens).values({
+        id: "ttrevokedother",
+        orgId: otherOrg,
+        name: "unrelated",
+        role: "reader",
+        kind: "agent",
+        tokenHash: "hash-unrelated",
+        createdBy: p.user.id,
+        createdAt: T0,
+        revokedAt: T0,
+      }),
+    );
+    h.advance(UNUSED_CLIENT_MS + 10_000);
+    await h.register();
+    const left = await clientIds();
+    expect(left).not.toContain(dead.clientId);
+    expect(left).toContain(live.clientId);
+    // The unrelated revoked token is not an OAuth grant's: it stays.
+    const kept = await h.db.run((d) =>
+      d.orm
+        .select({ id: schema.apiTokens.id })
+        .from(schema.apiTokens)
+        .where(eq(schema.apiTokens.id, "ttrevokedother")),
+    );
+    expect(kept.length).toBe(1);
+    // Replaying the spent refresh token of the live grant still ends it.
+    expect((await h.refresh(live.clientId, live.t.refresh_token!)).status).toBe(400);
+    expect(await h.usable(t2.access_token!)).toBe(false);
+  });
+
+  test("a full registry evicts a client whose grant expired, and keeps one with a live grant", async () => {
+    const { h, clientIds, grant, mapRows } = await idleHarness();
+    const live = await grant({ expiresAt: T0 + 50 * UNUSED_CLIENT_MS });
+    const expired = await grant({ expiresAt: T0 - 1 });
+    const before = (await mapRows(live.clientId)).map((r) => r.tokenId).sort();
+    await h.db.run(async (d) => {
+      await d.orm
+        .update(schema.oauthClients)
+        .set({ createdAt: T0 - 2 })
+        .where(eq(schema.oauthClients.id, live.clientId));
+      await d.orm
+        .update(schema.oauthClients)
+        .set({ createdAt: T0 - 1 })
+        .where(eq(schema.oauthClients.id, expired.clientId));
+      const fill = MAX_OAUTH_CLIENTS - 2;
+      for (let i = 0; i < fill; i += 50) {
+        const rows = Array.from({ length: Math.min(50, fill - i) }, (_, j) => ({
+          id: `ttc_flood${String(i + j).padStart(5, "0")}`,
+          name: "flood",
+          redirectUris: "[]",
+          createdAt: T0 + i + j,
+        }));
+        await d.orm.insert(schema.oauthClients).values(rows);
+      }
+    });
+    expect((await h.register(undefined, {}, "198.51.100.9")).res.status).toBe(201);
+    const left = await clientIds();
+    expect(left.length).toBe(MAX_OAUTH_CLIENTS);
+    expect(left).toContain(live.clientId);
+    expect(left).not.toContain(expired.clientId);
+    expect((await mapRows(live.clientId)).map((r) => r.tokenId).sort()).toEqual(before);
+    expect((await h.refresh(live.clientId, live.t.refresh_token!)).status).toBe(200);
+  });
+
+  test("an unexpired authorization code holds an otherwise idle client", async () => {
+    const { h, p, old, clientIds } = await idleHarness();
+    const g = await h.getCode(p);
+    await h.db.run((d) =>
+      d.orm
+        .update(schema.oauthClients)
+        .set({ createdAt: old })
+        .where(eq(schema.oauthClients.id, g.clientId)),
+    );
+    await h.register();
+    expect(await clientIds()).toContain(g.clientId);
+    expect((await h.exchange(g)).status).toBe(200);
+  });
+
   test("an IPv6 host counts by its /64, not by address", async () => {
     expect(registrationKey("2001:db8:1:2::1")).toBe(registrationKey("2001:DB8:1:2:ffff::9"));
     expect(registrationKey("2001:db8:1:3::1")).not.toBe(registrationKey("2001:db8:1:2::1"));

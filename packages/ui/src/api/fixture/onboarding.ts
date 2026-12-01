@@ -165,6 +165,33 @@ export function createFixtureOnboarding(): OnboardingApi {
       if (at < 0) throw new ApiError(400, "invalid_input", `${name} cannot be removed`);
       projectVars.splice(at, 1);
     },
+    async setupPrompts({ org, project }) {
+      const text = (what: string) =>
+        `${what} for org \`${org}\`, project \`${project}\`.\nNever print or paste secret values into chat; values go only into the Turntable form or the password manager.`;
+      return {
+        needed_names: [],
+        prompts: [
+          {
+            kind: "project_setup",
+            title: "Check what Turntable will run",
+            agent_prompt: text("Setup"),
+            checklist: ["Review the preview."],
+          },
+          {
+            kind: "secret_provider",
+            title: "Prepare a service account",
+            agent_prompt: text("Provider"),
+            checklist: ["Open Connect provider."],
+          },
+          {
+            kind: "secret_mapping",
+            title: "Create the secret items",
+            agent_prompt: text("Mapping"),
+            checklist: ["Paste each reference."],
+          },
+        ],
+      };
+    },
     async previewWorkflows() {
       return {
         sha: "0123456789abcdef0123456789abcdef01234567",

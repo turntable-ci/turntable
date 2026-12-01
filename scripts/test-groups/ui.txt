@@ -28,4 +28,6 @@ packages/ui/tests/pr-policy-section.test.tsx
 packages/ui/tests/project-vars.test.tsx
 packages/ui/tests/cancel-panel.test.tsx
 packages/ui/tests/api-tokens.test.ts
+packages/ui/tests/setup-prompts.test.tsx
 packages/ui/tests/approval-gates-section.test.tsx
+packages/ui/tests/pr-approval-label.test.tsx

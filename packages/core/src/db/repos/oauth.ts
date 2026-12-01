@@ -1,7 +1,21 @@
 // MCP OAuth (#795): registered clients, authorization codes and grants. Like the other repo
 // modules this is part of the only code that names tenant tables. Secrets (codes, refresh
 // tokens, access tokens) arrive here as hashes: nothing in this file can read one back.
-import { and, asc, count, eq, gt, inArray, isNotNull, isNull, lt, notExists } from "drizzle-orm";
+import {
+  and,
+  asc,
+  count,
+  eq,
+  gt,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  notExists,
+  or,
+  type SQLWrapper,
+} from "drizzle-orm";
 import type { Db } from "..";
 import * as s from "../schema";
 import type { AgentRole } from "../schema";
@@ -13,7 +27,7 @@ export type OauthGrant = typeof s.oauthGrants.$inferSelect;
 
 /** Registered clients an instance holds at most; unused ones are pruned first. */
 export const MAX_OAUTH_CLIENTS = 5000;
-/** A client that never completed a code exchange (no grant) is dropped after this long. */
+/** A client with no grant, or whose grants all ended (expired or revoked), is dropped after this long. */
 export const UNUSED_CLIENT_MS = 24 * 3_600_000;
 /** Grants whose bookkeeping rows one write prunes at most. */
 const PRUNE_BATCH = 100;
@@ -28,38 +42,102 @@ const txRun = <T>(
     : never,
 ): Promise<T> => db.transaction((tx) => tx.run(fn));
 
+/**
+ * Deletes the bookkeeping of the grants `grantIds` selects: the revoked access tokens their map
+ * rows point at, the map rows and the spent refresh hashes. Every id set stays in SQL as a
+ * subquery: a grant collects one map row per refresh, and a materialised list of them would
+ * pass Postgres's 65535 bind parameter limit and fail the whole transaction.
+ */
+async function deleteGrantBookkeeping(h: Tx, grantIds: () => SQLWrapper): Promise<void> {
+  // The map is the only way to find the revoked access tokens refresh rotation and revocation
+  // left behind, so delete them before it goes.
+  await h.orm
+    .delete(s.apiTokens)
+    .where(
+      and(
+        isNotNull(s.apiTokens.revokedAt),
+        inArray(
+          s.apiTokens.id,
+          h.orm
+            .select({ id: s.oauthGrantTokens.tokenId })
+            .from(s.oauthGrantTokens)
+            .where(inArray(s.oauthGrantTokens.grantId, grantIds())),
+        ),
+      ),
+    );
+  await h.orm.delete(s.oauthSpentRefresh).where(inArray(s.oauthSpentRefresh.grantId, grantIds()));
+  await h.orm.delete(s.oauthGrantTokens).where(inArray(s.oauthGrantTokens.grantId, grantIds()));
+}
+
+/** Deletes clients with their codes and any ended grants (and the grant bookkeeping rows). */
+async function deleteClients(h: Tx, ids: string[]): Promise<void> {
+  for (const id of ids) {
+    const ofClient = () =>
+      h.orm
+        .select({ id: s.oauthGrants.id })
+        .from(s.oauthGrants)
+        .where(eq(s.oauthGrants.clientId, id));
+    await deleteGrantBookkeeping(h, ofClient);
+    await h.orm.delete(s.oauthGrants).where(eq(s.oauthGrants.clientId, id));
+    await h.orm.delete(s.oauthCodes).where(eq(s.oauthCodes.clientId, id));
+    await h.orm.delete(s.oauthClients).where(eq(s.oauthClients.id, id));
+  }
+}
+
 /** Registers a public client, or returns undefined when the instance is at its cap. */
 export function registerOauthClient(
   db: Db,
   input: { name: string; redirectUris: string[]; now: number },
 ): Promise<OauthClient | undefined> {
   return txRun(db, async (h) => {
-    // Prune clients that never completed a code exchange: no grant, however many codes.
-    // The "no grant" filter runs in SQL before the limit, so clients that did exchange never crowd
-    // idle ones out of the batch.
+    // Prune idle clients: no grant at all and older than the window, or every grant ended
+    // (expired or revoked) more than the window ago. The filter runs in SQL before the limit, so
+    // clients in use never crowd idle ones out of the batch.
+    const cutoff = input.now - UNUSED_CLIENT_MS;
     const stale = await h.orm
       .select({ id: s.oauthClients.id })
       .from(s.oauthClients)
       .where(
         and(
-          lt(s.oauthClients.createdAt, input.now - UNUSED_CLIENT_MS),
+          lt(s.oauthClients.createdAt, cutoff),
+          // An unexpired authorization code is activity: the client is mid-consent.
+          notExists(
+            h.orm
+              .select({ one: s.oauthCodes.id })
+              .from(s.oauthCodes)
+              .where(
+                and(
+                  eq(s.oauthCodes.clientId, s.oauthClients.id),
+                  gt(s.oauthCodes.expiresAt, input.now),
+                ),
+              ),
+          ),
           notExists(
             h.orm
               .select({ one: s.oauthGrants.id })
               .from(s.oauthGrants)
-              .where(eq(s.oauthGrants.clientId, s.oauthClients.id)),
+              .where(
+                and(
+                  eq(s.oauthGrants.clientId, s.oauthClients.id),
+                  // A grant ended at the earlier of its expiry and its revocation. It still
+                  // blocks pruning when that moment is inside the window or ahead.
+                  gte(s.oauthGrants.expiresAt, cutoff),
+                  or(isNull(s.oauthGrants.revokedAt), gte(s.oauthGrants.revokedAt, cutoff)),
+                ),
+              ),
           ),
         ),
       )
       .limit(PRUNE_BATCH * 2);
-    for (const c of stale) {
-      await h.orm.delete(s.oauthCodes).where(eq(s.oauthCodes.clientId, c.id));
-      await h.orm.delete(s.oauthClients).where(eq(s.oauthClients.id, c.id));
-    }
+    await deleteClients(
+      h,
+      stale.map((c) => c.id),
+    );
     const [n] = await h.orm.select({ n: count() }).from(s.oauthClients);
     if ((n?.n ?? 0) >= MAX_OAUTH_CLIENTS) {
-      // Full: make room by dropping the oldest clients that never completed an exchange, so one
-      // address that fills the registry cannot keep everyone else out. Clients with a grant stay.
+      // Full: make room by dropping the oldest clients with no live grant, so one address that
+      // fills the registry (even with clients it consented to itself) cannot keep everyone else
+      // out. A client with a grant that is neither expired nor revoked stays.
       const room = (n?.n ?? 0) - MAX_OAUTH_CLIENTS + 1;
       const idle = await h.orm
         .select({ id: s.oauthClients.id })
@@ -69,16 +147,22 @@ export function registerOauthClient(
             h.orm
               .select({ one: s.oauthGrants.id })
               .from(s.oauthGrants)
-              .where(eq(s.oauthGrants.clientId, s.oauthClients.id)),
+              .where(
+                and(
+                  eq(s.oauthGrants.clientId, s.oauthClients.id),
+                  isNull(s.oauthGrants.revokedAt),
+                  gt(s.oauthGrants.expiresAt, input.now),
+                ),
+              ),
           ),
         )
         .orderBy(asc(s.oauthClients.createdAt), asc(s.oauthClients.id))
         .limit(room);
       if (idle.length < room) return undefined;
-      for (const c of idle) {
-        await h.orm.delete(s.oauthCodes).where(eq(s.oauthCodes.clientId, c.id));
-        await h.orm.delete(s.oauthClients).where(eq(s.oauthClients.id, c.id));
-      }
+      await deleteClients(
+        h,
+        idle.map((c) => c.id),
+      );
     }
     const row = {
       id: `ttc_${ulid().toLowerCase()}`,
@@ -148,18 +232,12 @@ async function pruneExpiredGrants(h: Tx, now: number): Promise<void> {
     .limit(PRUNE_BATCH);
   const grantIds = rows.map((r) => r.id);
   if (grantIds.length === 0) return;
-  const tokens = await h.orm
-    .select({ id: s.oauthGrantTokens.tokenId })
-    .from(s.oauthGrantTokens)
-    .where(inArray(s.oauthGrantTokens.grantId, grantIds));
-  await h.orm.delete(s.oauthSpentRefresh).where(inArray(s.oauthSpentRefresh.grantId, grantIds));
-  await h.orm.delete(s.oauthGrantTokens).where(inArray(s.oauthGrantTokens.grantId, grantIds));
-  const ids = tokens.map((t) => t.id);
-  if (ids.length > 0) {
-    await h.orm
-      .delete(s.apiTokens)
-      .where(and(inArray(s.apiTokens.id, ids), isNotNull(s.apiTokens.revokedAt)));
-  }
+  await deleteGrantBookkeeping(h, () =>
+    h.orm
+      .select({ id: s.oauthGrants.id })
+      .from(s.oauthGrants)
+      .where(inArray(s.oauthGrants.id, grantIds)),
+  );
 }
 
 export type CodeExchange = { ok: true; grantId: string } | { ok: false; reason: "invalid_grant" };

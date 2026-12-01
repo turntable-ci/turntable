@@ -103,6 +103,8 @@ export const SESSION_STEP_UP_OPS: ReadonlySet<string> = new Set([
   "set_setting",
   // Only for loosening the approval policy (#664); the handler requires it then and no other time.
   "set_approval_policy",
+  // Only for setting a label (#684); the handler requires it then and no other time.
+  "set_pr_approval_label",
   // Only for widening a project's PR policy (#812); the handler requires it then and no other time.
   "change_project_pr_policy",
   // Approving or revoking a gate for one sha (#816): always, a person with a passkey.
