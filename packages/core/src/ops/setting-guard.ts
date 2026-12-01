@@ -1,6 +1,7 @@
 // The refusals every path that changes a setting shares (#321): `set_setting`, and the ops and
 // CLI commands that alias a setting (`set_project_settings`, `turntable policy set`). One place,
 // so an alias can never be looser than the registry's own op.
+import { normaliseEgressHosts } from "@turntable/proxy";
 import type { Db } from "../db";
 import { allProjectRefs, getKeyPolicy, getOrgById, getProject, listApprovers } from "../db/repos";
 import { notCountingReason } from "../approvals/identity";
@@ -368,6 +369,28 @@ export async function effectiveStepRetry(
     await projectSubject(db, orgId, projectId),
   );
   return r.value === true;
+}
+
+/**
+ * The hosts a project's `allowlist` runs may reach (`egress_allow_hosts`, #704), lower-cased. A
+ * value that does not validate reads as an empty list (fail closed: nothing is reachable), though
+ * the resolver already refuses to use one.
+ */
+export async function effectiveEgressAllowHosts(
+  rt: SettingsRuntime | undefined,
+  db: Db,
+  orgId: string,
+  projectId: string,
+): Promise<string[]> {
+  const r = await resolveSetting(
+    rt ?? createSettingsRuntime(settingsRegistry),
+    db,
+    "egress_allow_hosts",
+    await projectSubject(db, orgId, projectId),
+  );
+  if (!Array.isArray(r.value)) return [];
+  const n = normaliseEgressHosts(r.value as string[]);
+  return n.ok ? n.hosts : [];
 }
 
 /**

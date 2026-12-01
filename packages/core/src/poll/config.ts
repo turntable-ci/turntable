@@ -254,12 +254,15 @@ export const pollConfigSchema = z
             pushBranches: pushBranchesSchema,
             /**
              * Sandbox egress for this repo's runs: `none`, `open` or `allowlist`. Unset: the
-             * project's setting (`projects.egress`), which defaults to `none`.
+             * project's setting (`projects.egress`), which defaults to `none`. `allowlist` reaches
+             * only the project's `egress_allow_hosts`, through the egress proxy (#704).
              */
             egress: z.enum(["none", "open", "allowlist"]).optional(),
             /**
              * Egress for runs classified untrusted_pr, whatever `egress` says: never `open`
              * (untrusted code with network is a mining and exfiltration vector). Default `none`.
+             * `allowlist` reaches only the project's `egress_allow_hosts`, through the egress
+             * proxy (#704); a run is not started when that list is empty.
              */
             untrustedEgress: z.enum(["none", "allowlist"]).default("none"),
             /**

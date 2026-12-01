@@ -1241,7 +1241,8 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
           ...(ctx.notices ? { notices: ctx.notices } : {}),
           ...(ctx.resume || !repoTarball ? {} : { image: o.image ?? DEFAULT_IMAGE, repoTarball }),
           // `none` unless this run's plan (from the project's config) or the runner says `open`.
-          // `allowlist` has no provider support yet and is refused by withEgressPolicy first.
+          // `allowlist` (#704) runs behind the egress proxy (`proxy` above), which sets the
+          // sandbox's network; withEgressPolicy refuses it first when there is no proxy.
           egress: egressForRun(ctx.run.plan, o.egress) === "open" ? "open" : "none",
           ...(o.canary ? { canary: true } : {}),
           ...(o.instanceId ? { instanceId: o.instanceId } : {}),
@@ -1816,8 +1817,9 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
       let issued: IssuedJobToken | undefined;
       let githubToken: string | undefined;
       const notices: string[] = [...(ctx.notices ?? [])];
-      // The proxy is used for the project's vault rules, or because a token needs holding.
-      let useProxy = ctx.proxy?.vaultRules === true;
+      // The proxy is used for the project's vault rules, for an egress allowlist (#704: it is the
+      // only way out), or because a token needs holding.
+      let useProxy = ctx.proxy?.vaultRules === true || ctx.proxy?.egressAllowlist === true;
       if (o.jobTokens && repo?.installationId && jobKlass) {
         const plannedJob = job.planned ? (JSON.parse(job.planned) as PlannedJob) : undefined;
         // Behind the proxy the job holds a placeholder. Without it the real token goes in the

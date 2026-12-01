@@ -2,7 +2,7 @@
 // for that host signed by the attempt's CA, then HTTP/1.1 requests read, checked against the
 // attempt's rules, given their credential, sent upstream through the validated client, and the
 // response scrubbed of every injected value before it is returned.
-import net from "node:net";
+import net, { isIP } from "node:net";
 import tls from "node:tls";
 import { type SafeFetch, createHttpClient } from "@turntable/net";
 import { SecretRegistry } from "@turntable/redact";
@@ -22,6 +22,12 @@ import {
   MIN_INJECTABLE,
 } from "./rules";
 import { scrubBytes, scrubText } from "./scrub";
+import {
+  type ClientHelloSni,
+  MAX_CLIENT_HELLO,
+  clientHelloSni,
+  egressAllowed,
+} from "./egress-allow";
 import type { AuditEvent, AuditSink, SecretSource } from "./types";
 
 export interface ProxyOptions {
@@ -363,16 +369,32 @@ export async function startProxy(o: ProxyOptions): Promise<RunningProxy> {
     const host = authority[1]!.toLowerCase();
     const port = Number(authority[2]);
     // A host with a rule is intercepted (injection). Any other host is refused, unless the
-    // attempt was registered with passthrough: then it is a plain tunnel, nothing is injected.
-    const passthrough = !hostAllowed(attempt.rules, host, port);
-    if (
-      passthrough &&
-      !(passthroughAllowed(attempt.spec.passthroughHosts, host, port) && dialTunnel)
-    ) {
-      await deny({ attemptId: id, host, port, reason: "no_rule_for_host" });
+    // attempt lists it for passthrough (a plain tunnel) or on its egress allowlist (#704: a plain
+    // tunnel to port 443 whose TLS server name must be the host).
+    const mode: "intercept" | "passthrough" | "allowlist" | undefined = hostAllowed(
+      attempt.rules,
+      host,
+      port,
+    )
+      ? "intercept"
+      : !dialTunnel
+        ? undefined
+        : passthroughAllowed(attempt.spec.passthroughHosts, host, port)
+          ? "passthrough"
+          : egressAllowed(attempt.spec.egressAllowHosts, host, port)
+            ? "allowlist"
+            : undefined;
+    if (mode === undefined) {
+      await deny({
+        attemptId: id,
+        host,
+        port,
+        reason: isIP(host) !== 0 ? "ip_literal" : "no_rule_for_host",
+      });
       raw.end(text(403, "Forbidden"));
       return;
     }
+    const passthrough = mode !== "intercept";
     // The slot is reserved here, with no await between the check and the reservation, so a burst of
     // CONNECTs cannot all pass the check while the audit write is pending.
     if (attempt.tunnels.size + (reserved.get(attempt) ?? 0) >= lim.tunnelsPerAttempt) {
@@ -384,27 +406,62 @@ export async function startProxy(o: ProxyOptions): Promise<RunningProxy> {
     const release = (): void => {
       reserved.set(attempt, (reserved.get(attempt) ?? 1) - 1);
     };
+    // An allowlisted host: the client's ClientHello is read before anything is dialled, and its
+    // server name must be the host it asked for. Without that a CONNECT to an allowed name could
+    // carry a TLS session for any other name served from the same address.
+    let hello: Buffer | undefined;
+    if (mode === "allowlist") {
+      raw.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      const got = await readClientHello(raw, head.rest, headDeadline);
+      const why =
+        got.sni.kind === "sni"
+          ? got.sni.name === host
+            ? undefined
+            : "sni_mismatch"
+          : got.sni.kind === "none"
+            ? "no_sni"
+            : got.sni.kind === "ech"
+              ? "ech"
+              : got.sni.kind === "more"
+                ? "no_client_hello"
+                : "not_tls";
+      if (why) {
+        release();
+        await deny({ attemptId: id, host, port, reason: why });
+        raw.destroy();
+        return;
+      }
+      hello = got.bytes;
+    }
     try {
       await record({
         kind: "tunnel",
         attemptId: id,
         host,
         port,
-        ...(passthrough ? { reason: "passthrough" } : {}),
+        ...(mode === "passthrough"
+          ? { reason: "passthrough" }
+          : mode === "allowlist"
+            ? { reason: "egress_allowlist" }
+            : {}),
       });
     } catch {
       release();
-      raw.end(text(502, "Bad Gateway"));
+      if (hello) raw.destroy();
+      else raw.end(text(502, "Bad Gateway"));
       return;
     }
     let upstreamSocket: net.Socket | undefined;
     if (passthrough) {
       try {
+        // Resolved here, every answer validated, and the socket pinned to a validated address: a
+        // name that resolves (or re-resolves) to a private or metadata address is refused.
         upstreamSocket = await dialTunnel!(host, port);
       } catch {
         release();
         await deny({ attemptId: id, host, port, reason: "upstream_blocked" });
-        raw.end(text(502, "Bad Gateway"));
+        if (hello) raw.destroy();
+        else raw.end(text(502, "Bad Gateway"));
         return;
       }
       upstreamSocket.on("error", () => upstreamSocket?.destroy());
@@ -431,10 +488,15 @@ export async function startProxy(o: ProxyOptions): Promise<RunningProxy> {
       up.on("close", end);
       raw.setTimeout(lim.idleMs, end);
       up.setTimeout(lim.idleMs, end);
-      raw.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-      if (head.rest.length > 0) up.write(head.rest);
+      if (hello) {
+        up.write(hello);
+      } else {
+        raw.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        if (head.rest.length > 0) up.write(head.rest);
+      }
       raw.pipe(up);
       up.pipe(raw);
+      raw.resume();
       return;
     }
     if (head.rest.length > 0) raw.unshift(head.rest);
@@ -817,6 +879,47 @@ function leaksFragment(
 }
 
 /** Reads the head of the CONNECT request: its line, headers, and any bytes after it. */
+/**
+ * Reads the start of a tunnel until it holds a whole TLS ClientHello (or proves it is not one),
+ * within `ms`. The bytes read are returned to be sent on unchanged; the socket is left paused.
+ */
+function readClientHello(
+  raw: net.Socket,
+  initial: Buffer,
+  ms: number,
+): Promise<{ bytes: Buffer; sni: ClientHelloSni }> {
+  return new Promise((resolve) => {
+    let buf: Buffer = Buffer.from(initial);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let settled = false;
+    const done = (sni: ClientHelloSni): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      raw.off("data", onData);
+      raw.off("close", onClose);
+      raw.pause();
+      resolve({ bytes: buf, sni });
+    };
+    const check = (): boolean => {
+      const r = clientHelloSni(buf);
+      if (r.kind !== "more") return (done(r), true);
+      if (buf.length > MAX_CLIENT_HELLO + 4096) return (done({ kind: "bad" }), true);
+      return false;
+    };
+    const onData = (c: Buffer): void => {
+      buf = Buffer.concat([buf, c]);
+      check();
+    };
+    const onClose = (): void => done({ kind: "more" });
+    if (check()) return;
+    timer = setTimeout(() => done({ kind: "more" }), ms);
+    raw.on("data", onData);
+    raw.on("close", onClose);
+    raw.resume();
+  });
+}
+
 function readConnectHead(
   raw: net.Socket,
 ): Promise<{ line: string; headers: Map<string, string>; rest: Buffer } | undefined> {
