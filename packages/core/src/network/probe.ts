@@ -1,5 +1,4 @@
-import { lookup } from "node:dns/promises";
-import { safeFetch, type SafeFetch } from "@turntable/net";
+import { resolveHostUncached, safeFetch, type SafeFetch } from "@turntable/net";
 import type { NetworkProbe, ProbeResult, TargetResult } from "./health";
 
 export type ProbeTarget = {
@@ -55,7 +54,7 @@ const codeOf = errorCode;
 export function egressProbe(o: EgressProbeOptions): NetworkProbe {
   const timeoutMs = o.timeoutMs ?? 5_000;
   const doFetch = o.fetch ?? safeFetch;
-  const resolve = o.lookup ?? ((h: string) => lookup(h));
+  const resolve = o.lookup ?? ((h: string) => resolveHostUncached(h));
   return async (): Promise<ProbeResult> => {
     const targets = await Promise.all(
       o.targets.map(async (t): Promise<TargetResult> => {

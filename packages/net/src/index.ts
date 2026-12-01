@@ -15,3 +15,4 @@ export {
   outboundWatchdog,
   type WatchdogSnapshot,
 } from "./watchdog";
+export { createCachedResolver, resolveHost, resolveHostUncached, type HostResolver } from "./dns";
