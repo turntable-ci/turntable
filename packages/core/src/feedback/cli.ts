@@ -16,6 +16,13 @@ import {
 import { readTokenFile } from "../mcp/stdio";
 import { resolveData } from "../release/lane-layout";
 
+// C0, DEL, C1, zero-width, bidi marks and overrides, BOM (as channel/format.ts strips).
+// stripping control characters is the point
+const UNSAFE_CHARS = new RegExp(
+  "[\\u0000-\\u001f\\u007f-\\u009f\\u200b-\\u200f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069\\ufeff]+",
+  "g",
+);
+
 export const FEEDBACK_USAGE = `Usage: turntable feedback send --url <https://host> --kind <${FEEDBACK_KINDS.join("|")}>
                               --text <text> [--run <id>] [--job <id>] [--org <slug>] [--token-file <path>]
        turntable feedback list [--status <${FEEDBACK_STATUSES.join("|")}>] [--kind <kind>] [--limit 20]
@@ -160,7 +167,7 @@ export async function feedbackCommand(args: string[]): Promise<number> {
     else {
       for (const r of rows) {
         // The text is untrusted: one line, control characters dropped.
-        const text = r.text.replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 200);
+        const text = r.text.replaceAll(UNSAFE_CHARS, " ").slice(0, 200);
         console.log(`${r.id} ${r.status.padEnd(9)} ${r.kind.padEnd(8)} ${r.orgSlug}  ${text}`);
       }
     }

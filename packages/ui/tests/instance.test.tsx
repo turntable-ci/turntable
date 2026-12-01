@@ -8,6 +8,7 @@ import {
   ProviderForm,
   ProviderRowList,
 } from "../src/features/instance/provider-rows";
+import { noteText } from "../src/features/instance/feedback-page";
 import { ProvidersView } from "../src/features/instance/providers-page";
 import { RotatedNotice } from "../src/features/instance/rotated-notice";
 import { EffectiveConcurrencyNote } from "../src/features/instance/settings-page";
@@ -193,6 +194,14 @@ describe("instance client", () => {
     const done = await api.triageFeedback({ id: "F1", status: "triaged" });
     expect(done.status).toBe("triaged");
     expect(calls[1]!.body).toEqual({ id: "F1", status: "triaged" });
+  });
+
+  test("a note keeps every line, whatever the line endings", () => {
+    expect(noteText("Step 1 failed\r\nThe cache key was wrong\r\nExpected a hit")).toBe(
+      "Step 1 failed\nThe cache key was wrong\nExpected a hit",
+    );
+    expect(noteText("hidden\rshown")).toBe("hidden\nshown");
+    expect(noteText("a\u001b[31mb")).not.toContain("\u001b");
   });
 
   test("a refusal is thrown with the server's words, unchanged", async () => {

@@ -6,6 +6,13 @@ import { sanitize } from "@/log/parser";
 import { Page, PageHeader, Refusal } from "./parts";
 import { useAction } from "./use-action";
 
+/** Multi-line untrusted text: `sanitize` keeps only what follows a carriage return, so each line is cleaned alone. */
+export const noteText = (text: string): string =>
+  text
+    .split(/\r\n?|\n/)
+    .map(sanitize)
+    .join("\n");
+
 const FILTERS: { value: FeedbackStatus | "all"; label: string }[] = [
   { value: "new", label: "New" },
   { value: "triaged", label: "Triaged" },
@@ -26,7 +33,7 @@ function Entry({ e, reload }: { e: FeedbackEntry; reload: () => void }) {
         <span className="ml-auto font-medium">{e.status}</span>
       </div>
       {/* Untrusted text from a token holder: shown as plain text, never as markup. */}
-      <p className="mt-2 whitespace-pre-wrap break-words text-sm">{sanitize(e.text)}</p>
+      <p className="mt-2 whitespace-pre-wrap break-words text-sm">{noteText(e.text)}</p>
       {e.runId ? (
         <p className="mt-1 font-mono text-xs text-dim">
           run {sanitize(e.runId)}

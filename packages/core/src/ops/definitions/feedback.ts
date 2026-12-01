@@ -17,6 +17,14 @@ export const feedbackSends = createReadLimiter(
   "feedback notes",
 );
 
+/** Notes one org may send per hour across all its tokens, so minting tokens is no way round the cap. */
+export const FEEDBACK_ORG_LIMIT = 100;
+export const feedbackOrgSends = createReadLimiter(
+  FEEDBACK_ORG_LIMIT,
+  FEEDBACK_WINDOW_MS,
+  "feedback notes for this org",
+);
+
 const kind = z.enum(FEEDBACK_KINDS);
 const status = z.enum(FEEDBACK_STATUSES);
 
@@ -46,21 +54,26 @@ export const feedbackSendOp = defineOp({
   http: { method: "POST", path: "/feedback" },
   logOmitFields: ["text"],
   async handler(ctx, i) {
-    feedbackSends.take(principalLabel(ctx.principal), ctx.now());
     // Ids are resolved inside the caller's own scope: another org's id is the same not_found as
     // no id at all.
     const miss = new OpError("not_found", "no such run or job");
     if (i.run_id !== undefined && !(await getRun(ctx.db, ctx.scope, i.run_id))) throw miss;
+    let runId = i.run_id;
     if (i.job_id !== undefined) {
       const job = await getJob(ctx.db, ctx.scope, i.job_id);
       if (!job || (i.run_id !== undefined && job.runId !== i.run_id)) throw miss;
+      runId = job.runId;
     }
+    // The slots are taken once the note is known to be valid, so a not_found costs nothing.
+    feedbackSends.take(principalLabel(ctx.principal), ctx.now());
+    feedbackOrgSends.take(`org:${ctx.scope.orgId}`, ctx.now());
     const row = await insertFeedback(ctx.db, ctx.scope, {
       principalKind: ctx.principal.kind,
       principalId: ctx.principal.id,
       kind: i.kind,
-      text: redactString(i.text),
-      runId: i.run_id,
+      // Line endings are normalized so a bare carriage return cannot hide text from a reader.
+      text: redactString(i.text).replace(/\r\n?/g, "\n"),
+      runId,
       jobId: i.job_id,
       now: ctx.now(),
     });

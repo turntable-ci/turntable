@@ -6,7 +6,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Db, schema } from "../src/db";
 import { dispatch, type DispatchEnv, registry } from "../src/ops";
-import { FEEDBACK_LIMIT, FEEDBACK_WINDOW_MS, feedbackSends } from "../src/ops/definitions/feedback";
+import {
+  FEEDBACK_LIMIT,
+  FEEDBACK_ORG_LIMIT,
+  FEEDBACK_WINDOW_MS,
+  feedbackSends,
+} from "../src/ops/definitions/feedback";
 import { createInstanceTokenFromCli } from "../src/ops/instance-token-cli";
 import { mcpTools } from "../src/ops/mcp";
 import { feedbackCommand } from "../src/feedback/cli";
@@ -71,6 +76,63 @@ describe("feedback_send", () => {
     t0 += FEEDBACK_WINDOW_MS + 1;
     expect((await send(t1)).ok, "the window passes").toBe(true);
     expect(feedbackSends).toBeDefined();
+  });
+
+  test("minting more tokens does not lift the per-org cap", async () => {
+    let sent = 0;
+    for (let n = 0; n < FEEDBACK_ORG_LIMIT / FEEDBACK_LIMIT; n++) {
+      const t = await tokenFor(a);
+      for (let k = 0; k < FEEDBACK_LIMIT; k++, sent++) {
+        const r = await dispatch(env, as(t), "feedback_send", { kind: "other", text: "x" });
+        expect(r.ok).toBe(true);
+      }
+    }
+    expect(sent).toBe(FEEDBACK_ORG_LIMIT);
+    const over = await dispatch(env, as(await tokenFor(a)), "feedback_send", {
+      kind: "other",
+      text: "x",
+    });
+    expect(over.ok).toBe(false);
+    if (!over.ok) expect(over.error.code).toBe("rate_limited");
+    const other = await dispatch(env, as(await tokenFor(b)), "feedback_send", {
+      kind: "other",
+      text: "x",
+    });
+    expect(other.ok, "another org is not limited").toBe(true);
+  });
+
+  test("a not_found does not use a rate-limit slot", async () => {
+    const t = await tokenFor(b);
+    for (let n = 0; n < FEEDBACK_LIMIT + 2; n++) {
+      const r = await dispatch(env, as(t), "feedback_send", {
+        kind: "idea",
+        text: "x",
+        run_id: a.runId,
+      });
+      if (!r.ok) expect(r.error.code).toBe("not_found");
+    }
+    const ok = await dispatch(env, as(t), "feedback_send", { kind: "idea", text: "x" });
+    expect(ok.ok).toBe(true);
+  });
+
+  test("carriage returns are normalized to newlines before storing", async () => {
+    await dispatch(env, as(await tokenFor(a)), "feedback_send", {
+      kind: "bug",
+      text: "one\r\ntwo\rthree",
+    });
+    const rows = await db.run((h) => h.orm.select().from(schema.feedback));
+    expect(rows[0]!.text).toBe("one\ntwo\nthree");
+  });
+
+  test("a job id alone stores the job's run", async () => {
+    const r = await dispatch(env, as(await tokenFor(a)), "feedback_send", {
+      kind: "bug",
+      text: "x",
+      job_id: a.jobId,
+    });
+    expect(r.ok, JSON.stringify(r)).toBe(true);
+    const rows = await db.run((h) => h.orm.select().from(schema.feedback));
+    expect(rows[0]).toMatchObject({ jobId: a.jobId, runId: a.runId });
   });
 
   test("it is an MCP tool", () => {
@@ -142,7 +204,7 @@ describe("turntable feedback list and triage", () => {
           principalKind: "token",
           principalId: "t",
           kind: "idea",
-          text: "line one\u001b[31m red",
+          text: "line one\u001b[31m red\u009b2J \u202eevil\u200b",
           now: 1,
         },
       );
@@ -160,6 +222,7 @@ describe("turntable feedback list and triage", () => {
       }
       expect(lines[0]).toContain("new");
       expect(lines[0]).not.toContain("\u001b");
+      expect(lines[0]).not.toMatch(/[\u0080-\u009f\u200b-\u200f\u202a-\u202e]/);
       expect(lines[1]).toBe(`${row.id} dismissed`);
     } finally {
       rmSync(dir, { recursive: true, force: true });
