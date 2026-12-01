@@ -146,3 +146,21 @@ Most hosted classes start from provider snapshots by name that are not registere
 A result may satisfy a job only under the artifact consume rule: the same trust class or a higher one. The one exception is `result_cache_uplift: merge_group_to_push`, which lets a merge group result stand in for the push to a protected ref with the same tree. It is off by default, never reaches release, and only an instance administrator or an owner with a fresh step-up can turn it on.
 
 The `result_cache_report` operation counts eligible jobs, would-hits, false hits, cancelled and infra_error would-hits, pending and stale rows, misses by reason and the sandbox minutes reuse would have saved.
+
+## Persistent volumes
+
+Issue [#749](https://github.com/turntable-ci/turntable/issues/749). The job cache moves archives through the control plane. A persistent volume is a warm disk the provider keeps between jobs, for things an archive handles badly: a package manager store, a build directory, a Docker layer cache. Sandboxes otherwise start cold.
+
+### Design
+
+- **Capability.** A provider declares `info.volumes`. The caller only sets `SandboxSpec.volume` for a provider that does, so any other provider starts cold, with no error. Docker declares it. Daytona does not yet (its volumes are a separate API and a FUSE mount, which needs its own review).
+- **Naming, by the server.** The volume name is `tt-vol-` plus a hash of the org, project, trust class and ref scope (the same scope the job cache uses: one per pull request, one for `protected`). A job never names a volume, and a provider never sees anything but the hash.
+- **Trust classes.** A job gets exactly one volume, its own. Nothing reads up or down, so a lower class never reads a volume a higher one wrote, and never writes one a higher one reads. This is stricter than the job cache: a trusted pull request does **not** read the `protected` volume, because a volume is writable and cannot be restored through a validated archive. The `release` class gets no volume and always starts cold.
+- **Orgs.** The org id is in the hash, so two orgs never share a volume.
+- **Mount.** Docker mounts it at `/tt-volume` with `--mount type=volume` (never a bind mount or `--volumes-from`), and labels it `turntable.managed=1` and `turntable.volume-class`. A job uses it by pointing a tool at that path, for example `npm config set cache /tt-volume/npm`.
+- **Concurrency.** Two jobs of one namespace share a volume at once. A tool that needs a lock must take it itself.
+- **Local runs** (`turntable run`) never get a volume.
+
+### Turning it on
+
+Set `TURNTABLE_VOLUMES=1` on the server. It is off by default. Nothing prunes volumes yet: list them with `docker volume ls --filter label=turntable.managed=1` and remove the ones you no longer want. A prune sweep is a follow-up.

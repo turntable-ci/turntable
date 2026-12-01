@@ -1,3 +1,4 @@
 packages/core/tests/cache-blob-encryption.test.ts
 packages/core/tests/blob-sigv4.test.ts
 packages/core/tests/blob-store-s3.test.ts
+packages/core/tests/volumes.test.ts

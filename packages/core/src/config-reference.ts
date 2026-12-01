@@ -987,6 +987,13 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
       "GiB an org may hold in the cache in total, split between trust classes. Applied at boot and every 5 minutes, so lowering it evicts down to the new limit without waiting for an upload. Size it times the number of orgs against the disk and backup limits.",
   },
   {
+    name: "TURNTABLE_VOLUMES",
+    area: "Job cache",
+    default: "unset (off)",
+    description:
+      "Set to `1` to mount a persistent volume in each sandbox of a provider that supports them (docker). One volume per org, project, trust class and ref scope: a lower class never reads one a higher class wrote, and a release job gets none. Nothing prunes them yet. See [Persistent volumes](/cache#persistent-volumes).",
+  },
+  {
     name: "TURNTABLE_CACHE_MAX_ENTRY_GIB",
     area: "Job cache",
     default: "2",
