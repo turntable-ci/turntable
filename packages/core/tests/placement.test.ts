@@ -26,7 +26,12 @@ const cand = (
   ...(o.maxLive !== undefined ? { maxLive: o.maxLive } : {}),
   ...(o.budgetRemaining !== undefined ? { budgetRemaining: o.budgetRemaining } : {}),
 });
-const req: PlacementRequest = { os: "linux", minIsolation: "container", egress: "none" };
+const req: PlacementRequest = {
+  os: "linux",
+  minIsolation: "container",
+  egress: "none",
+  secretBearing: false,
+};
 
 test("the decision records every candidate, its score, and why one was chosen", () => {
   const d = placeJob(
@@ -86,6 +91,7 @@ test("hard filters: os, gpu, isolation, region, ceiling, budget", () => {
       gpu: true,
       minIsolation: "gvisor",
       egress: "none",
+      secretBearing: false,
       region: "us",
       expectedCost: 5,
     },
@@ -116,4 +122,59 @@ test("org policy is a setting, default balanced, restricted to the known values"
   expect(placementPolicySetting.default).toBe("balanced");
   expect(placementPolicySetting.type.safeParse("cost").success).toBe(true);
   expect(placementPolicySetting.type.safeParse("cheapest-anywhere").success).toBe(false);
+});
+
+test("hard filters run before scoring: no price, latency or policy can outscore them", () => {
+  const rejected = [
+    cand("free-open", { price: -1e9, latencyMs: 0, reliability: 1, egress: ["open"] }),
+    cand("free-weak", { price: 0, latencyMs: 0, reliability: 1, isolation: "container" }),
+    cand("free-full", { price: 0, latencyMs: 0, reliability: 1, live: 1, maxLive: 1 }),
+    cand("free-broke", { price: 0, latencyMs: 0, reliability: 1, budgetRemaining: 0 }),
+  ];
+  const fit = cand("pricey", { price: 1e9, latencyMs: 1e9, reliability: 0 });
+  for (const policy of ["balanced", "cost", "latency", "reliability"] as const) {
+    const r = {
+      ...req,
+      minIsolation: "gvisor" as const,
+      secretBearing: true,
+      egress: "none" as const,
+    };
+    expect(placeJob([...rejected, fit], r, policy).chosen).toBe("pricey");
+    expect(placeJob(rejected, r, policy).chosen).toBeNull();
+  }
+});
+
+test("the ceiling and budget filters fail closed", () => {
+  const bad = [
+    cand("nan-budget", { budgetRemaining: Number.NaN }),
+    cand("nan-max", { maxLive: Number.NaN }),
+    cand("nan-live", { live: Number.NaN, maxLive: 3 }),
+    cand("exhausted", { budgetRemaining: 0 }),
+  ];
+  const d = placeJob(bad, req, "balanced");
+  expect(d.chosen).toBeNull();
+  expect(d.candidates.map((c) => c.rejected)).toEqual(["budget", "ceiling", "ceiling", "budget"]);
+});
+
+test("duplicate provider names are refused, an unknown required class matches nothing", () => {
+  const dup = placeJob([cand("x", { egress: ["open"] }), cand("x")], req, "balanced");
+  expect(dup).toMatchObject({ chosen: null, reason: "duplicate provider names" });
+  const bad = placeJob(
+    [cand("fc", { isolation: "firecracker" })],
+    {
+      ...req,
+      minIsolation: "micro-vm" as never,
+    },
+    "balanced",
+  );
+  expect(bad.chosen).toBeNull();
+});
+
+test("a secret-bearing job never lands on an open-egress provider", () => {
+  const d = placeJob(
+    [cand("o", { egress: ["open"] })],
+    { ...req, egress: "open", secretBearing: true },
+    "cost",
+  );
+  expect(d.chosen).toBeNull();
 });

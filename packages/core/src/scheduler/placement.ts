@@ -1,7 +1,12 @@
 // Placement (#744): which of the configured providers a job goes to. Hard filters first (a
 // provider that fails one is never chosen, whatever it scores), then a score by the org's policy,
 // then a record of every candidate and why it was kept or dropped. Pure: no clock, no database.
-import { isolationAtLeast, type IsolationClass, type ProviderInfo } from "@turntable/provider-sdk";
+import {
+  ISOLATION_ORDER,
+  isolationAtLeast,
+  type IsolationClass,
+  type ProviderInfo,
+} from "@turntable/provider-sdk";
 import { egressDecision, type Egress } from "./egress";
 
 /** The org's placement policy (the `placement_policy` setting). */
@@ -41,7 +46,8 @@ export interface PlacementRequest {
   gpu?: boolean;
   minIsolation: IsolationClass;
   egress: Egress;
-  secretBearing?: boolean;
+  /** Required: a caller that forgets it must not silently allow open egress for a secret job. */
+  secretBearing: boolean;
   /** A region the job must run in (any when absent). */
   region?: string;
   /** What the job is expected to cost, to check against a provider's budget. */
@@ -71,22 +77,26 @@ export interface PlacementDecision {
 function rejection(c: PlacementCandidate, r: PlacementRequest): PlacementRejection | undefined {
   if (!c.info.os.includes(r.os)) return "os";
   if (r.gpu === true && c.gpu !== true) return "gpu";
+  if (!ISOLATION_ORDER.includes(r.minIsolation)) return "isolation";
   if (!isolationAtLeast(c.info.isolation, r.minIsolation)) return "isolation";
   if (r.region !== undefined && c.region !== r.region) return "region";
   // Fail closed: a provider that cannot enforce the run's egress policy is never a candidate.
   const e = egressDecision({
     egress: r.egress,
-    secretBearing: r.secretBearing === true,
+    secretBearing: r.secretBearing,
     provider: c.info,
   });
   if (!e.ok) return "egress";
-  if (c.maxLive !== undefined && (c.live ?? 0) >= c.maxLive) return "ceiling";
-  if (
-    r.expectedCost !== undefined &&
-    c.budgetRemaining !== undefined &&
-    c.budgetRemaining < r.expectedCost
-  ) {
-    return "budget";
+  // The ceiling and the budget fail closed: a non-finite number or an exhausted budget drops it.
+  if (c.maxLive !== undefined) {
+    const live = c.live ?? 0;
+    if (!Number.isFinite(c.maxLive) || !Number.isFinite(live) || live >= c.maxLive) {
+      return "ceiling";
+    }
+  }
+  if (c.budgetRemaining !== undefined) {
+    if (!Number.isFinite(c.budgetRemaining) || c.budgetRemaining <= 0) return "budget";
+    if (r.expectedCost !== undefined && !(c.budgetRemaining >= r.expectedCost)) return "budget";
   }
   return undefined;
 }
@@ -115,6 +125,10 @@ export function placeJob(
   request: PlacementRequest,
   policy: PlacementPolicy,
 ): PlacementDecision {
+  // Two providers under one name cannot be told apart in the record or by a caller: refuse.
+  if (new Set(candidates.map((c) => c.info.name)).size !== candidates.length) {
+    return { policy, chosen: null, candidates: [], reason: "duplicate provider names" };
+  }
   const entries: PlacementEntry[] = [];
   const fit: PlacementCandidate[] = [];
   for (const c of candidates) {
@@ -148,9 +162,7 @@ export function placeJob(
     score: w.cost * cost[i]! + w.latency * latency[i]! + w.reliability * reliability[i]!,
   }));
   scored.sort((a, b) => b.score - a.score || (a.name < b.name ? -1 : 1));
-  for (const s of scored) {
-    entries.push({ provider: s.name, score: Math.round(s.score * 1000) / 1000 });
-  }
+  for (const s of scored) entries.push({ provider: s.name, score: s.score });
   return {
     policy,
     chosen: scored[0]!.name,
