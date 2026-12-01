@@ -7,9 +7,20 @@ const STEPS = new Set(["org", "repos", "preview", "run"]);
 const ORG = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const INSTALLATION = /^\d{1,20}$/;
 
+/** The query keys of an MCP OAuth authorization request (auth/mcp-oauth.ts), which sign-in resumes. */
+const OAUTH_KEYS = new Set([
+  "response_type",
+  "client_id",
+  "redirect_uri",
+  "code_challenge",
+  "code_challenge_method",
+  "state",
+  "resource",
+]);
+
 /** The path to redirect to, or undefined when `next` is not an allowed return target. */
 export function sanitizeReturnTarget(next: unknown): string | undefined {
-  if (typeof next !== "string" || next.length === 0 || next.length > 512) return undefined;
+  if (typeof next !== "string" || next.length === 0 || next.length > 2048) return undefined;
   if (!next.startsWith("/") || next.startsWith("//") || next.startsWith("/\\")) return undefined;
   // biome-ignore lint/suspicious/noControlCharactersInRegex: rejecting them is the point
   if (/[\u0000-\u001f\u007f\\]/.test(next)) return undefined;
@@ -20,7 +31,16 @@ export function sanitizeReturnTarget(next: unknown): string | undefined {
     return undefined;
   }
   if (u.origin !== "http://turntable.invalid" || u.hash !== "") return undefined;
-  if (u.pathname !== "/onboarding") return undefined;
+  if (u.pathname === "/oauth/authorize") {
+    // The consent page re-validates every parameter itself; here only the shape is held.
+    const q = new URLSearchParams();
+    for (const [k, v] of u.searchParams) {
+      if (!OAUTH_KEYS.has(k) || q.has(k) || v.length > 1024) return undefined;
+      q.set(k, v);
+    }
+    return `/oauth/authorize?${q.toString()}`;
+  }
+  if (u.pathname !== "/onboarding" || next.length > 512) return undefined;
   const out = new URLSearchParams();
   const seen = new Set<string>();
   for (const [k, v] of u.searchParams) {

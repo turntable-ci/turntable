@@ -135,6 +135,10 @@ export const createApiToken = defineOp({
       if (!parent || parent.revokedAt !== null || parent.orgId !== ctx.scope.orgId) {
         throw new OpError("forbidden", "the calling token is no longer valid");
       }
+      // An OAuth token (an MCP client's own) never mints: credentials are a human act (#795).
+      if (parent.createdBy.startsWith("oauth:")) {
+        throw new OpError("forbidden", "a token granted through OAuth cannot create tokens");
+      }
       const lineage = await tokenLineage(ctx.db, parent, ctx.now());
       if (lineage.tooDeep) {
         throw new OpError("conflict", "this token's mint chain is too deep to mint from");

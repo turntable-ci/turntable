@@ -260,6 +260,13 @@
       "when": 1796084894166,
       "tag": "0037_attempt_steps_retries",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1796092144202,
+      "tag": "0038_mcp_oauth",
+      "breakpoints": true
     }
   ]
 }

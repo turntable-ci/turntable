@@ -300,7 +300,22 @@ claude mcp add --transport http turntable https://ci.example.com/mcp \
   --header "Authorization: Bearer $(cat ~/.turntable-token)"
 ```
 
-**Authentication.** The MCP server authenticates with a bearer token in the `Authorization` header: a person, agent or user token. OAuth is not implemented yet. A client that runs OAuth discovery after a `401` (`/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `/register`, `/authorize`, `/token`) gets `404` with a JSON body, never the web app, so it can report that a bearer token is needed. A missing token gets `401` with `WWW-Authenticate: Bearer realm="turntable"`; a token that was sent and refused adds `error="invalid_token"`.
+**Connect an agent with OAuth.** On an instance with web sign-in turned on, an MCP client needs no token from an operator:
+
+```sh
+claude mcp add --transport http turntable https://ci.example.com/mcp
+```
+
+The first call gets `401` with a `WWW-Authenticate` header that points at `/.well-known/oauth-protected-resource`. The client finds the authorization server (`/.well-known/oauth-authorization-server`), registers itself (`POST /oauth/register`, dynamic client registration) and opens your browser at `/oauth/authorize`. Sign in with GitHub if you are not already, pick the org (or one project) and press Allow. The client then holds a token bound to you, that org and that role.
+
+- **Role.** OAuth grants are `reader` only for now (read, no cancel or rerun), and never above your own role in that org. A write role needs a passkey step-up that the consent page does not have yet; use an API token from the API tokens page for `operator`. The role is checked again at every refresh: a person who has been demoted or removed cannot refresh.
+- **Lifetime.** The access token lasts one hour. The refresh token rotates on every use and the grant ends 30 days after consent, whatever the client does.
+- **Revoke.** Each OAuth token is listed on the API tokens page (labelled OAuth). Revoke it there and the next MCP call gets `401` and the refresh token stops working. Members can revoke their own; org admins and owners can revoke any.
+- **No minting.** An OAuth token cannot call `create_api_token`.
+
+The protocol is OAuth 2.1 style: public clients only (no client secret), PKCE with `S256` only, an exact-match redirect URI check (a loopback URI may differ in port), and an `iss` parameter on the redirect. Registered redirect URIs must be `https`, or `http` on `127.0.0.1`, `[::1]` or `localhost`. Without web sign-in the endpoints are not served and the paths answer `404` with a JSON body, so a client reports that a bearer token is needed.
+
+**Static bearer tokens.** The MCP server also takes a bearer token in the `Authorization` header: a person, agent or user token, made on the [API tokens page](#api-tokens-page), by `create_api_token` or from the command line. Use one for CI and scripts. A missing token gets `401` with `WWW-Authenticate: Bearer realm="turntable"` and the `resource_metadata` URL; a token that was sent and refused adds `error="invalid_token"`.
 
 A client config with a static header:
 
@@ -347,6 +362,14 @@ The first token comes from the command line, because creating one over the netwo
 ```sh
 turntable token create --org <slug> [--project <slug>] --role <reader|operator|release_operator> [--kind <agent|person>] --name <name> [--expires-days 90] [--data-dir ./data]
 ```
+
+### API tokens page
+
+Signed-in admins and owners manage tokens in the web UI under **API tokens**: list (active first, with role, kind, scope, last use and expiry, never a secret), create, copy once and revoke. Creating takes a name, a role (`reader` or `operator`, at most your own), a kind, an optional project and an expiry of 1 to 365 days, and needs a passkey tap for exactly that request (the same `create_api_token` operation, so REST and the page behave alike). The secret is shown once in the page and cannot be read again by anyone: reload and it is gone. Revoking takes effect at once.
+
+### Operator bootstrap
+
+`create_org_token` (instance administrator only, REST) stays the way to give an org with no members its first token, and `turntable token create` is the host-side equivalent. Once the org has a member who can sign in, use OAuth for agents and the page for CI tokens. See [Instance administration](/instance-admin).
 
 Local access to the data directory is the trust root. The command writes through the same repos, audits the creation, prints the secret alone on stdout (so `TOKEN=$(turntable token create ...)` works) and the details on stderr. `turntable token list` and `turntable token revoke <id>` manage them. 
 **Delegated minting.** A bearer token of role `operator` or above can call `POST /api/v1/tokens` (`create_api_token`) in its own org, so a tenant can rotate or narrow tokens without a shell or a web sign-in. It can never escalate:

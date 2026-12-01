@@ -22,7 +22,15 @@ function failure(err: OpError, extra: Record<string, string> = {}): Response {
 }
 
 /** Handler for `/mcp`; resolves to undefined for any other path. */
-export function createMcpHttp(env: DispatchEnv): (req: Request) => Promise<Response | undefined> {
+export function createMcpHttp(
+  env: DispatchEnv,
+  /** Set when this instance is its own OAuth server (#795): clients find it from a 401. */
+  oauth?: { resourceMetadataUrl: string },
+): (req: Request) => Promise<Response | undefined> {
+  const challenge = (extra = ""): string =>
+    `Bearer realm="turntable"${extra}${
+      oauth ? `, resource_metadata="${oauth.resourceMetadataUrl}"` : ""
+    }`;
   return async (req) => {
     if (new URL(req.url).pathname !== MCP_PATH) return undefined;
     // Stateless: no server-initiated stream and no session to delete.
@@ -33,7 +41,7 @@ export function createMcpHttp(env: DispatchEnv): (req: Request) => Promise<Respo
     const bearer = /^Bearer +(\S+)$/i.exec(req.headers.get("authorization") ?? "");
     if (!bearer) {
       return failure(new OpError("unauthenticated", "missing bearer token"), {
-        "www-authenticate": 'Bearer realm="turntable"',
+        "www-authenticate": challenge(),
       });
     }
     const token = bearer[1]!;
@@ -46,8 +54,8 @@ export function createMcpHttp(env: DispatchEnv): (req: Request) => Promise<Respo
         return failure(
           err,
           err.code === "unauthenticated"
-            ? { "www-authenticate": 'Bearer realm="turntable", error="invalid_token"' }
-            : { "www-authenticate": 'Bearer realm="turntable"' },
+            ? { "www-authenticate": challenge(', error="invalid_token"') }
+            : { "www-authenticate": challenge() },
         );
       }
       throw err;

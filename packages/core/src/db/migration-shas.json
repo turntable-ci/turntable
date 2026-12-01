@@ -264,6 +264,10 @@
     {
       "tag": "0066_attempt_steps_retries",
       "sha256": "3bc58f85f823da3d885112eab6a443096885e3d9c025937d6b28075855ec294c"
+    },
+    {
+      "tag": "0067_mcp_oauth",
+      "sha256": "71211b56c25b4c51e98c3f69c1f234c49c24ad8ef226e5c8a43a2e8df38336ab"
     }
   ],
   "pg": [
@@ -414,6 +418,10 @@
     {
       "tag": "0037_attempt_steps_retries",
       "sha256": "f34dc265f824120424230b288c4a8cddb1515913ca3006131f655b292c09a167"
+    },
+    {
+      "tag": "0038_mcp_oauth",
+      "sha256": "443ff08ae7be5fe66165225c00cfe4cb52d5c27a0dbe489f7cd92d0518db929f"
     }
   ]
 }

@@ -275,6 +275,37 @@ export function createFixture(options: FixtureOptions = {}): Fixture {
         else demoPolicy.environments.push(row);
         return structuredClone(demoPolicy);
       }),
+    listApiTokens: () =>
+      delay(() => [
+        {
+          id: "01DEMOTOKEN000000000000001",
+          name: "CI deploy script",
+          role: "operator" as const,
+          kind: "agent" as const,
+          projectId: null,
+          createdAt: "2026-11-01T10:00:00.000Z",
+          createdBy: "session:demo",
+          lastUsedAt: "2026-11-29T08:00:00.000Z",
+          expiresAt: "2027-01-30T10:00:00.000Z",
+          revokedAt: null,
+          status: "active" as const,
+        },
+        {
+          id: "01DEMOTOKEN000000000000002",
+          name: "OAuth: Claude Code",
+          role: "reader" as const,
+          kind: "agent" as const,
+          projectId: null,
+          createdAt: "2026-11-30T09:00:00.000Z",
+          createdBy: "oauth:demo",
+          lastUsedAt: null,
+          expiresAt: "2026-11-30T10:00:00.000Z",
+          revokedAt: null,
+          status: "active" as const,
+        },
+      ]),
+    createApiToken: () => Promise.reject(new Error("The demo cannot mint tokens.")),
+    revokeApiToken: () => Promise.reject(new Error("The demo has no tokens.")),
     stepUpChallenge: () => Promise.reject(new Error("The demo has no passkeys to confirm with.")),
     laneWrite: () => Promise.reject(new Error("The demo has no release lane to configure.")),
     laneConfig: () => Promise.reject(new Error("The demo has no release lane to configure.")),

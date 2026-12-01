@@ -40,6 +40,7 @@ const NO_ORG_ID = new Set([
   "users", // global identity; membership is org_members
   "instance_tokens", // the instance administrator: holds no org grant by design (#205)
   "github_identities", // a GitHub account linked to a global user (#430)
+  "oauth_clients", // a DCR-registered public client, before any org consents (#795)
   "login_states", // a sign-in attempt in flight, before anyone is known (#430)
   "web_sessions", // a signed-in user's session; its orgs come from org_members (#430)
   "github_installation_installers", // recorded before any org claims the installation; read only by the ownership check, keyed by installation id

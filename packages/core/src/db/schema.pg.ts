@@ -1872,6 +1872,118 @@ export const memberInvites = pgTable(
   ],
 );
 
+// ---- MCP OAuth (#795) ----
+
+/**
+ * A client registered through Dynamic Client Registration (RFC 7591). Public clients only (no
+ * secret): PKCE is what binds a code to its client. Not tenant-owned: it exists before anyone
+ * consents, and a grant names the org.
+ */
+export const oauthClients = pgTable("oauth_clients", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  /** JSON array of the exact redirect URIs the client registered. */
+  redirectUris: text("redirect_uris").notNull(),
+  createdAt: createdAt(),
+});
+
+/** A single-use authorization code. Only its SHA-256 is stored. Short-lived. */
+export const oauthCodes = pgTable(
+  "oauth_codes",
+  {
+    /** sha256 hex of the code. */
+    id: text("id").primaryKey(),
+    orgId: text("org_id")
+      .notNull()
+      .references(() => orgs.id),
+    projectId: text("project_id"),
+    clientId: text("client_id")
+      .notNull()
+      .references(() => oauthClients.id),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id),
+    role: text("role").notNull(),
+    redirectUri: text("redirect_uri").notNull(),
+    codeChallenge: text("code_challenge").notNull(),
+    createdAt: createdAt(),
+    expiresAt: bigint("expires_at", { mode: "number" }).notNull(),
+    usedAt: bigint("used_at", { mode: "number" }),
+  },
+  (t) => [
+    foreignKey({ columns: [t.projectId, t.orgId], foreignColumns: [projects.id, projects.orgId] }),
+    check("oauth_codes_role_check", inList("role", AGENT_ROLES)),
+  ],
+);
+
+/**
+ * A consent: one client, one user, one org (and maybe one project), at one role. It owns the
+ * current access token (an `api_tokens` row) and the current refresh token's hash. A refresh
+ * rotates both; a used refresh token shown again revokes the grant (replay).
+ */
+export const oauthGrants = pgTable(
+  "oauth_grants",
+  {
+    id: text("id").primaryKey(),
+    orgId: text("org_id")
+      .notNull()
+      .references(() => orgs.id),
+    clientId: text("client_id")
+      .notNull()
+      .references(() => oauthClients.id),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id),
+    role: text("role").notNull(),
+    /** The authorization code this grant came from: replaying the code revokes the grant. */
+    codeId: text("code_id").notNull(),
+    /** The live access token's `api_tokens.id`. Every token it ever issued is in `oauth_grant_tokens`. */
+    tokenId: text("token_id").notNull(),
+    /** sha256 hex of the current refresh token. Spent ones live in `oauth_spent_refresh`. */
+    refreshHash: text("refresh_hash").notNull(),
+    createdAt: createdAt(),
+    /** The absolute end of the grant: a refresh never extends it. */
+    expiresAt: bigint("expires_at", { mode: "number" }).notNull(),
+    revokedAt: bigint("revoked_at", { mode: "number" }),
+  },
+  (t) => [
+    unique("oauth_grants_refresh_unique").on(t.refreshHash),
+    unique("oauth_grants_code_unique").on(t.codeId),
+    index("oauth_grants_org_idx").on(t.orgId),
+    check("oauth_grants_role_check", inList("role", AGENT_ROLES)),
+  ],
+);
+
+/** Every access token a grant has issued, so revoking any of them (even a stale one) ends the grant. */
+export const oauthGrantTokens = pgTable(
+  "oauth_grant_tokens",
+  {
+    tokenId: text("token_id").primaryKey(),
+    grantId: text("grant_id")
+      .notNull()
+      .references(() => oauthGrants.id),
+    orgId: text("org_id")
+      .notNull()
+      .references(() => orgs.id),
+  },
+  (t) => [index("oauth_grant_tokens_grant_idx").on(t.grantId)],
+);
+
+/** Every refresh token a grant has spent. Presenting one again is a replay: the grant is revoked. */
+export const oauthSpentRefresh = pgTable(
+  "oauth_spent_refresh",
+  {
+    hash: text("hash").primaryKey(),
+    grantId: text("grant_id")
+      .notNull()
+      .references(() => oauthGrants.id),
+    orgId: text("org_id")
+      .notNull()
+      .references(() => orgs.id),
+  },
+  (t) => [index("oauth_spent_refresh_grant_idx").on(t.grantId)],
+);
+
 // ---- job result cache (#870) ----
 
 /**

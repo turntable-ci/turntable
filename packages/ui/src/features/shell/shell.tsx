@@ -1,6 +1,7 @@
 import { Link, Outlet, useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
 import {
   Activity,
+  KeyRound,
   LayoutDashboard,
   Menu,
   Moon,
@@ -176,6 +177,15 @@ function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
           {...(onNavigate ? { onNavigate } : {})}
         >
           Org settings
+        </NavLink>
+        <NavLink
+          to="/$org/-/tokens"
+          params={{ org: orgSlug }}
+          icon={<KeyRound />}
+          active={path === `${base}/-/tokens`}
+          {...(onNavigate ? { onNavigate } : {})}
+        >
+          API tokens
         </NavLink>
         {canConfigureLane(who.data ?? undefined) && who.data?.org === orgSlug ? (
           <NavLink

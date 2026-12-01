@@ -698,5 +698,21 @@ export const migrations: Migration[] = [
     "statements": [
       "ALTER TABLE `attempt_steps` ADD `retries` integer DEFAULT 0 NOT NULL;"
     ]
+  },
+  {
+    "tag": "0067_mcp_oauth",
+    "when": 1796092143576,
+    "statements": [
+      "CREATE TABLE `oauth_clients` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`name` text NOT NULL,\n\t`redirect_uris` text NOT NULL,\n\t`created_at` integer DEFAULT (unixepoch() * 1000) NOT NULL\n);",
+      "CREATE TABLE `oauth_codes` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`org_id` text NOT NULL,\n\t`project_id` text,\n\t`client_id` text NOT NULL,\n\t`user_id` text NOT NULL,\n\t`role` text NOT NULL,\n\t`redirect_uri` text NOT NULL,\n\t`code_challenge` text NOT NULL,\n\t`created_at` integer DEFAULT (unixepoch() * 1000) NOT NULL,\n\t`expires_at` integer NOT NULL,\n\t`used_at` integer,\n\tFOREIGN KEY (`org_id`) REFERENCES `orgs`(`id`) ON UPDATE no action ON DELETE no action,\n\tFOREIGN KEY (`client_id`) REFERENCES `oauth_clients`(`id`) ON UPDATE no action ON DELETE no action,\n\tFOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON UPDATE no action ON DELETE no action,\n\tFOREIGN KEY (`project_id`,`org_id`) REFERENCES `projects`(`id`,`org_id`) ON UPDATE no action ON DELETE no action,\n\tCONSTRAINT \"oauth_codes_role_check\" CHECK(role IN ('reader', 'operator', 'release_operator'))\n);",
+      "CREATE TABLE `oauth_grant_tokens` (\n\t`token_id` text PRIMARY KEY NOT NULL,\n\t`grant_id` text NOT NULL,\n\t`org_id` text NOT NULL,\n\tFOREIGN KEY (`grant_id`) REFERENCES `oauth_grants`(`id`) ON UPDATE no action ON DELETE no action,\n\tFOREIGN KEY (`org_id`) REFERENCES `orgs`(`id`) ON UPDATE no action ON DELETE no action\n);",
+      "CREATE INDEX `oauth_grant_tokens_grant_idx` ON `oauth_grant_tokens` (`grant_id`);",
+      "CREATE TABLE `oauth_grants` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`org_id` text NOT NULL,\n\t`client_id` text NOT NULL,\n\t`user_id` text NOT NULL,\n\t`role` text NOT NULL,\n\t`code_id` text NOT NULL,\n\t`token_id` text NOT NULL,\n\t`refresh_hash` text NOT NULL,\n\t`created_at` integer DEFAULT (unixepoch() * 1000) NOT NULL,\n\t`expires_at` integer NOT NULL,\n\t`revoked_at` integer,\n\tFOREIGN KEY (`org_id`) REFERENCES `orgs`(`id`) ON UPDATE no action ON DELETE no action,\n\tFOREIGN KEY (`client_id`) REFERENCES `oauth_clients`(`id`) ON UPDATE no action ON DELETE no action,\n\tFOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON UPDATE no action ON DELETE no action,\n\tCONSTRAINT \"oauth_grants_role_check\" CHECK(role IN ('reader', 'operator', 'release_operator'))\n);",
+      "CREATE INDEX `oauth_grants_org_idx` ON `oauth_grants` (`org_id`);",
+      "CREATE UNIQUE INDEX `oauth_grants_refresh_unique` ON `oauth_grants` (`refresh_hash`);",
+      "CREATE UNIQUE INDEX `oauth_grants_code_unique` ON `oauth_grants` (`code_id`);",
+      "CREATE TABLE `oauth_spent_refresh` (\n\t`hash` text PRIMARY KEY NOT NULL,\n\t`grant_id` text NOT NULL,\n\t`org_id` text NOT NULL,\n\tFOREIGN KEY (`grant_id`) REFERENCES `oauth_grants`(`id`) ON UPDATE no action ON DELETE no action,\n\tFOREIGN KEY (`org_id`) REFERENCES `orgs`(`id`) ON UPDATE no action ON DELETE no action\n);",
+      "CREATE INDEX `oauth_spent_refresh_grant_idx` ON `oauth_spent_refresh` (`grant_id`);"
+    ]
   }
 ];

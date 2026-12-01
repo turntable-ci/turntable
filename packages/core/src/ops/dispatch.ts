@@ -207,6 +207,9 @@ const unknownTokenSource = (c: Credential): string =>
  */
 export const SESSION_WRITE_OPS: ReadonlySet<string> = new Set([
   "invite_member",
+  // Revoking an API token (#795): an admin or owner any token of the org, any member the OAuth
+  // token they consented to. The handler decides; a revoke needs no step-up.
+  "revoke_api_token",
   "session_step_up_challenge",
   // The org owner's own first approver passkey (#587): the ops require an owner session whose
   // GitHub sign-in is under 10 minutes old, and refuse every token, instance call and MCP.

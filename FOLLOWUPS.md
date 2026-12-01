@@ -29,3 +29,12 @@
   - The lane's data directory and key files belong to the child's uid and are unreadable by the server's uid; a test shows the server uid cannot read them or `/proc/<child pid>/environ`.
   - The 0700 socket, the per-boot channel keys and the rule that a lost lane stops the server (no respawn, no backoff) work as in the same-uid option.
   - `docs/release-lane.mdx` and `docs/hosted.mdx` drop the same-uid residual risk.
+
+## OAuth consent: passkey step-up for the operator role (#795)
+
+OAuth grants are reader only. Offer `operator` once the consent page can ask for a passkey step-up.
+
+- The consent screen is an SPA route (or otherwise runs WebAuthn), reusing the existing `session_step_up_challenge` flow.
+- `OAUTH_ROLES` in `packages/core/src/auth/mcp-oauth.ts` gains `operator`, and the role select offers it.
+- Submitting `operator` without a fresh step-up is refused; a test covers both.
+- `docs/agent-interface.mdx` and the "Reader only" bullet in `docs/security.mdx` are updated.
