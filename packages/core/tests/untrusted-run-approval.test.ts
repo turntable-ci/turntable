@@ -488,11 +488,14 @@ describe("token kind", () => {
     // oci-image), not a token's kind; it neither mints a token nor changes one. The same holds
     // for set_notification_prefs, whose `kind` is a notification kind (#611).
     // instance_provider_put's and provider_put's `kind` is the compute provider type (#906, #907).
+    // feedback_send and feedback_list take the feedback kind (bug, idea, ...) (#732).
     const notTokenKind = new Set([
       "release_publish_target_set",
       "set_notification_prefs",
       "instance_provider_put",
       "provider_put",
+      "feedback_send",
+      "feedback_list",
     ]);
     const withKind = registry.ops
       .filter((o) => "kind" in o.input.shape && !notTokenKind.has(o.name))

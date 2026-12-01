@@ -761,5 +761,14 @@ export const migrations: Migration[] = [
       "CREATE UNIQUE INDEX `sandbox_providers_instance_name_unique` ON `sandbox_providers` (`name`) WHERE org_id IS NULL;",
       "CREATE UNIQUE INDEX `sandbox_providers_org_name_unique` ON `sandbox_providers` (`org_id`,`name`) WHERE org_id IS NOT NULL;"
     ]
+  },
+  {
+    "tag": "0073_feedback",
+    "when": 1796129642806,
+    "statements": [
+      "CREATE TABLE `feedback` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`org_id` text NOT NULL,\n\t`project_id` text,\n\t`principal_kind` text NOT NULL,\n\t`principal_id` text NOT NULL,\n\t`kind` text NOT NULL,\n\t`text` text NOT NULL,\n\t`run_id` text,\n\t`job_id` text,\n\t`status` text DEFAULT 'new' NOT NULL,\n\t`triage_note` text,\n\t`triaged_by` text,\n\t`triaged_at` integer,\n\t`created_at` integer DEFAULT (unixepoch() * 1000) NOT NULL,\n\tFOREIGN KEY (`org_id`) REFERENCES `orgs`(`id`) ON UPDATE no action ON DELETE no action,\n\tCONSTRAINT \"feedback_kind_check\" CHECK(kind IN ('bug', 'friction', 'idea', 'praise', 'other')),\n\tCONSTRAINT \"feedback_status_check\" CHECK(status IN ('new', 'triaged', 'dismissed'))\n);",
+      "CREATE INDEX `feedback_status_idx` ON `feedback` (`status`,`created_at`);",
+      "CREATE INDEX `feedback_org_idx` ON `feedback` (`org_id`,`created_at`);"
+    ]
   }
 ];

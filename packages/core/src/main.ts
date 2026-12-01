@@ -219,6 +219,7 @@ Usage:
   turntable quotas show|set --org <slug> [--max-concurrent <n|none> ...] [--data-dir ./data]
   turntable artifacts list|check --url <https://host> --org <slug> --project <slug> [--run <id>] [--token-file <path>]
   turntable quotas get --url <https://host> --org <slug> [--token-file <path>]  (remote read)
+  turntable feedback send|list|triage ...   (tell the maintainers about a problem; see turntable feedback)
   turntable usage --url <https://host> [--days <n>] [--by-project] [--token-file <path>]  (sandbox minutes per day, remote read)
   turntable channel --url <https://host> --org <slug> [--token-file <path>] [--project a,b]
                     [--branch main] [--types run.finished,approval.required] [--state-file <path>]
@@ -1963,6 +1964,10 @@ async function main(argv: string[]): Promise<void> {
     case "quotas": {
       const { quotasCommand } = await import("./quotas/cli");
       process.exit(await quotasCommand(rest));
+    }
+    case "feedback": {
+      const { feedbackCommand } = await import("./feedback/cli");
+      process.exit(await feedbackCommand(rest));
     }
     case "usage": {
       const { usageCommand } = await import("./usage/cli");

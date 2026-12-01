@@ -28,6 +28,9 @@ export const CLI_COMMANDS: Readonly<Record<string, string>> = {
   db_backup: "db backup",
   rotate_instance_token: "token rotate --instance",
   doctor: "doctor",
+  feedback_send: "feedback send",
+  feedback_list: "feedback list",
+  feedback_triage: "feedback triage",
 };
 
 const cell = (s: string): string => s.replaceAll("|", "\\|").replaceAll("\n", " ");

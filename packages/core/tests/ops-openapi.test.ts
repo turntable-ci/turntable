@@ -185,9 +185,16 @@ test("operations meet the agent-facing conventions", () => {
     // handler refuses a reader revoking anyone else's.
     // notifications_ack and set_notification_prefs change only the caller's own rows and refuse
     // every token: a viewer reads their inbox, so a viewer may clear it.
+    // feedback_send is open to any token by design (#732): it writes one note about Turntable
+    // itself, rate limited per token, and touches no run, secret or setting.
     if (
       op.effect !== "read" &&
-      !["revoke_api_token", "notifications_ack", "set_notification_prefs"].includes(op.name)
+      ![
+        "revoke_api_token",
+        "notifications_ack",
+        "set_notification_prefs",
+        "feedback_send",
+      ].includes(op.name)
     ) {
       expect(op.auth.minRole).not.toBe("reader");
     }

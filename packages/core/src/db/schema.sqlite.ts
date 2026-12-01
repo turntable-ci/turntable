@@ -2174,3 +2174,46 @@ export const gateApprovals = sqliteTable(
     index("gate_approvals_lookup_idx").on(t.orgId, t.projectId, t.gate, t.sha),
   ],
 );
+
+// ---- feedback (#732) ----
+
+export const FEEDBACK_KINDS = ["bug", "friction", "idea", "praise", "other"] as const;
+export type FeedbackKind = (typeof FEEDBACK_KINDS)[number];
+
+export const FEEDBACK_STATUSES = ["new", "triaged", "dismissed"] as const;
+export type FeedbackStatus = (typeof FEEDBACK_STATUSES)[number];
+
+/**
+ * A note from an agent or person about Turntable itself. `text` is untrusted caller input, stored
+ * and shown as data. `run_id` and `job_id` are plain references the op checked against the org at
+ * write time; they carry no foreign key so a later prune of the run keeps the note.
+ */
+export const feedback = sqliteTable(
+  "feedback",
+  {
+    id: text("id").primaryKey(),
+    orgId: text("org_id")
+      .notNull()
+      .references(() => orgs.id),
+    projectId: text("project_id"),
+    /** Who sent it: the token's principal kind and id. */
+    principalKind: text("principal_kind").notNull(),
+    principalId: text("principal_id").notNull(),
+    kind: text("kind").notNull(),
+    text: text("text").notNull(),
+    runId: text("run_id"),
+    jobId: text("job_id"),
+    status: text("status").notNull().default("new"),
+    /** The administrator's note on triage. */
+    triageNote: text("triage_note"),
+    triagedBy: text("triaged_by"),
+    triagedAt: integer("triaged_at", { mode: "number" }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    check("feedback_kind_check", inList("kind", FEEDBACK_KINDS)),
+    check("feedback_status_check", inList("status", FEEDBACK_STATUSES)),
+    index("feedback_status_idx").on(t.status, t.createdAt),
+    index("feedback_org_idx").on(t.orgId, t.createdAt),
+  ],
+);

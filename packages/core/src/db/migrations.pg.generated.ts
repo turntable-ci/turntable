@@ -517,5 +517,15 @@ export const migrations: Migration[] = [
       "CREATE UNIQUE INDEX \"sandbox_providers_instance_name_unique\" ON \"sandbox_providers\" USING btree (\"name\") WHERE org_id IS NULL;",
       "CREATE UNIQUE INDEX \"sandbox_providers_org_name_unique\" ON \"sandbox_providers\" USING btree (\"org_id\",\"name\") WHERE org_id IS NOT NULL;"
     ]
+  },
+  {
+    "tag": "0044_feedback",
+    "when": 1796129643520,
+    "statements": [
+      "CREATE TABLE \"feedback\" (\n\t\"id\" text PRIMARY KEY NOT NULL,\n\t\"org_id\" text NOT NULL,\n\t\"project_id\" text,\n\t\"principal_kind\" text NOT NULL,\n\t\"principal_id\" text NOT NULL,\n\t\"kind\" text NOT NULL,\n\t\"text\" text NOT NULL,\n\t\"run_id\" text,\n\t\"job_id\" text,\n\t\"status\" text DEFAULT 'new' NOT NULL,\n\t\"triage_note\" text,\n\t\"triaged_by\" text,\n\t\"triaged_at\" bigint,\n\t\"created_at\" bigint DEFAULT ((extract(epoch from now()) * 1000)::bigint) NOT NULL,\n\tCONSTRAINT \"feedback_kind_check\" CHECK (kind IN ('bug', 'friction', 'idea', 'praise', 'other')),\n\tCONSTRAINT \"feedback_status_check\" CHECK (status IN ('new', 'triaged', 'dismissed'))\n);",
+      "ALTER TABLE \"feedback\" ADD CONSTRAINT \"feedback_org_id_orgs_id_fk\" FOREIGN KEY (\"org_id\") REFERENCES \"orgs\"(\"id\") ON DELETE no action ON UPDATE no action;",
+      "CREATE INDEX \"feedback_status_idx\" ON \"feedback\" USING btree (\"status\",\"created_at\");",
+      "CREATE INDEX \"feedback_org_idx\" ON \"feedback\" USING btree (\"org_id\",\"created_at\");"
+    ]
   }
 ];

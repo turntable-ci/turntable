@@ -182,6 +182,7 @@ import { instanceNetworkStatusOp, networkStatusOp } from "./definitions/network-
 import { instanceIngestStatusOp } from "./definitions/instance-ingest-status";
 import { instanceCacheUsageOp } from "./definitions/instance-cache-usage";
 import { instanceRuntimeHealthOp } from "./definitions/instance-runtime-health";
+import { feedbackListOp, feedbackSendOp, feedbackTriageOp } from "./definitions/feedback";
 import { jobCuts } from "./definitions/job-cuts";
 import { jobLog } from "./definitions/job-log";
 import { jobSteps } from "./definitions/job-steps";
@@ -416,4 +417,7 @@ export const registry = createRegistry([
   instanceSandboxLimitsOp,
   sandboxLimitsOp,
   instanceSetSettingOp,
+  feedbackSendOp,
+  feedbackListOp,
+  feedbackTriageOp,
 ]);

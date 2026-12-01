@@ -11,6 +11,7 @@ export type ReadLimiter = { take(key: string, now: number): void };
 export function createReadLimiter(
   limit: number = READ_LIMIT,
   windowMs: number = READ_WINDOW_MS,
+  noun = "reads",
 ): ReadLimiter {
   const recent = new Map<string, number[]>();
   return {
@@ -19,7 +20,7 @@ export function createReadLimiter(
       if (times.length >= limit) {
         recent.set(key, times);
         const wait = Math.max(1, Math.ceil((times[0]! + windowMs - now) / 1000));
-        throw new OpError("rate_limited", `too many reads: try again in ${wait}s`, {
+        throw new OpError("rate_limited", `too many ${noun}: try again in ${wait}s`, {
           retry_after_seconds: wait,
         });
       }

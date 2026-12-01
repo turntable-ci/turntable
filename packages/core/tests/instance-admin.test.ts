@@ -275,6 +275,8 @@ describe("no org principal reaches an instance op, and the instance token reache
       "create_project",
       "db_backup",
       "delete_project_var_instance",
+      "feedback_list",
+      "feedback_triage",
       "get_run_instance",
       "instance_audit_list",
       "instance_audit_verify",

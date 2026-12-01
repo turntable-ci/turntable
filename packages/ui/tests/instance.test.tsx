@@ -8,6 +8,7 @@ import {
   ProviderForm,
   ProviderRowList,
 } from "../src/features/instance/provider-rows";
+import { noteText } from "../src/features/instance/feedback-page";
 import { ProvidersView } from "../src/features/instance/providers-page";
 import { RotatedNotice } from "../src/features/instance/rotated-notice";
 import { EffectiveConcurrencyNote } from "../src/features/instance/settings-page";
@@ -162,6 +163,45 @@ describe("instance client", () => {
     expect(r.sizeBytes).toBe(4096);
     expect(calls[0]!.init.method).toBe("POST");
     expect(calls[0]!.url.pathname).toBe("/api/v1/instance/db-backup");
+  });
+
+  test("feedback is listed by status and triaged over the instance routes", async () => {
+    const wire = {
+      id: "F1",
+      org: "acme",
+      project_id: null,
+      principal_kind: "token",
+      principal_id: "t1",
+      kind: "bug",
+      text: "it broke",
+      run_id: null,
+      job_id: null,
+      status: "new",
+      triage_note: null,
+      triaged_by: null,
+      triaged_at: null,
+      created_at: "2026-01-01T00:00:00.000Z",
+    };
+    const { api, calls } = make((url) =>
+      url.pathname.endsWith("/triage")
+        ? json({ ...wire, status: "triaged" })
+        : json({ entries: [wire], next_cursor: null }),
+    );
+    const list = await api.listFeedback({ status: "new" });
+    expect(list[0]).toMatchObject({ id: "F1", org: "acme", principal: "token:t1", status: "new" });
+    expect(calls[0]!.url.pathname).toBe("/api/v1/instance/feedback");
+    expect(calls[0]!.url.searchParams.get("status")).toBe("new");
+    const done = await api.triageFeedback({ id: "F1", status: "triaged" });
+    expect(done.status).toBe("triaged");
+    expect(calls[1]!.body).toEqual({ id: "F1", status: "triaged" });
+  });
+
+  test("a note keeps every line, whatever the line endings", () => {
+    expect(noteText("Step 1 failed\r\nThe cache key was wrong\r\nExpected a hit")).toBe(
+      "Step 1 failed\nThe cache key was wrong\nExpected a hit",
+    );
+    expect(noteText("hidden\rshown")).toBe("hidden\nshown");
+    expect(noteText("a\u001b[31mb")).not.toContain("\u001b");
   });
 
   test("a refusal is thrown with the server's words, unchanged", async () => {
