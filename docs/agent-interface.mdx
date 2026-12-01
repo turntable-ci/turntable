@@ -70,6 +70,7 @@ Every operation in the registry, as it is wired today. REST is the route under `
 | `cancel` | `POST /api/v1/runs/{run_id}/cancel` | yes |  | destructive | operator | token | Cancel a run: queued, running and waiting jobs become cancelled. |
 | `rerun` | `POST /api/v1/runs/{run_id}/rerun` | yes |  | write | operator | token | Rerun failed jobs of a run, or named jobs, with a reason. Capped per commit. |
 | `run_dispatch` | `POST /api/v1/dispatches` | yes |  | write | release_operator | token | Start a workflow_dispatch run of one workflow at a branch or tag. |
+| `run_try` | `POST /api/v1/tries` | yes |  | write | operator | token | Run a workflow on a base commit plus an uncommitted patch, without pushing. |
 | `list_installation_repos` | `GET /api/v1/installation-repos` | yes |  | read | reader | token | The repos a GitHub App installation grants, with their project, mode and paused state. |
 | `onboard_repos` | `POST /api/v1/onboard-repos` | no |  | write | admin | token | Turn CI on or off for a batch of an installation's repos, in one transaction. |
 | `add_project` | `POST /api/v1/projects` | no |  | write | admin | token | Add a repository an installation can reach as a project. |

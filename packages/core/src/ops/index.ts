@@ -110,6 +110,7 @@ import { myActivityFeed } from "./definitions/my-activity-feed";
 import { listProjects } from "./definitions/list-projects";
 import { rerun } from "./definitions/rerun";
 import { runDispatch } from "./definitions/run-dispatch";
+import { runTry } from "./definitions/run-try";
 import {
   listInstallationRepos,
   onboardRepos,
@@ -236,6 +237,7 @@ export const registry = createRegistry([
   cancel,
   rerun,
   runDispatch,
+  runTry,
   listInstallationRepos,
   onboardRepos,
   addProject,

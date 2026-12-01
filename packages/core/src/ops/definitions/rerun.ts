@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { MAX_RERUNS_PER_JOB_PER_SHA, RerunError, rerunJobs } from "../../db/repos";
+import { assertTryRunVisible } from "../try-visibility";
+import { MAX_RERUNS_PER_JOB_PER_SHA, RerunError, getRunRow, rerunJobs } from "../../db/repos";
 import { JOB_STATES } from "../../db/schema";
 import { defineOp } from "../define";
 import { OpError } from "../errors";
@@ -50,6 +51,8 @@ export const rerun = defineOp({
   scope: "org",
   http: { method: "POST", path: "/runs/{run_id}/rerun" },
   async handler(ctx, input) {
+    const target = await getRunRow(ctx.db, ctx.scope, input.run_id);
+    if (target) assertTryRunVisible(ctx, target);
     try {
       const out = await rerunJobs(ctx.db, ctx.scope, {
         runId: input.run_id,

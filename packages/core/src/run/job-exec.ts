@@ -58,6 +58,8 @@ export interface JobEnv {
   providerRow?: string;
   /** Not needed to resume. */
   repoTarball?: RepoTarball | RemoteTarball;
+  /** A patch try run's diff, applied on top of the delivered commit in the sandbox (see APPLY_PATCH_SH). */
+  patch?: string;
   /**
    * The provider snapshot to start the sandbox from: the project's, which beats a size class's
    * and the provider config's. Unset: the provider's own choice.
@@ -628,6 +630,7 @@ export async function executeJob(
         plan,
         {
           repoTarball: env.repoTarball,
+          ...(env.patch !== undefined ? { patch: env.patch } : {}),
           ...(proxied && proxyUrl
             ? { proxy: { url: proxyUrl, caPem: proxied.credential.caPem } }
             : {}),

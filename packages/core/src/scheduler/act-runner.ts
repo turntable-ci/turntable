@@ -51,6 +51,7 @@ import { SecretRegistry } from "@turntable/redact";
 import { DEFAULT_IMAGE, executeJob } from "../run/job-exec";
 import { prefixedOut } from "../run/prefixed-out";
 import { buildActEvent, storedChangedFiles } from "../run/act-event";
+import { isApprovalExemptTryRun, isTryRun, patchOf } from "../run/try-run";
 import { assertCloneHost, isRepoPart } from "../run/checkout";
 import {
   CheckoutAuthError,
@@ -1240,6 +1241,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
           ...(ctx.track ? { track: ctx.track } : {}),
           ...(ctx.notices ? { notices: ctx.notices } : {}),
           ...(ctx.resume || !repoTarball ? {} : { image: o.image ?? DEFAULT_IMAGE, repoTarball }),
+          ...(ctx.resume ? {} : patchOf(ctx.run.plan)),
           // `none` unless this run's plan (from the project's config) or the runner says `open`.
           // `allowlist` has no provider support yet and is refused by withEgressPolicy first.
           egress: egressForRun(ctx.run.plan, o.egress) === "open" ? "open" : "none",
@@ -1582,13 +1584,17 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
         }
       }
       // The commit's tree, for `green_via` (#899). Best effort: a failed write never fails the job.
-      if (checkout.treeSha && !dbRun.local)
+      // A try run is the base plus an unreviewed patch, so its tree proves nothing (#737).
+      if (checkout.treeSha && !dbRun.local && !isTryRun(dbRun.plan))
         await setRunTree(o.db, ctx.scope, dbRun.id, checkout.treeSha).catch(() => {});
       // An untrusted run starts only with an approval bound to this exact sha and workflow. The
       // approval op checks the same thing; this is the backstop for a run that got here some
       // other way (a bug, a hand-edited database), and for a workflow that is not the one read.
       const stored = parseTrust(dbRun);
-      if (stored?.class === "untrusted_pr") {
+      // The one exception: a patch try run whose project policy let it start with no approval
+      // (`untrusted_run_approval` allowed this caller; decided at creation, see
+      // poll/try-patch.ts). A held try run needs the approval like any untrusted run.
+      if (stored?.class === "untrusted_pr" && !isApprovalExemptTryRun(dbRun.plan)) {
         const approval = dbRun.approval
           ? (JSON.parse(dbRun.approval) as { head_sha?: string; workflow_hash?: string })
           : undefined;

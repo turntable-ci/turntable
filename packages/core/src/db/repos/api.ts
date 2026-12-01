@@ -1,11 +1,27 @@
 // Repos for agent access (tokens, audit) and the read queries behind the operations registry.
 // Like index.ts, this is part of the only code allowed to name tenant tables.
-import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  notLike,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 import type { Db } from "..";
 import { DIALECT } from "../dialect";
 import * as s from "../schema";
 import type { AgentRole, JobState, TokenKind } from "../schema";
 import { type ProjectSetup, projectSetup } from "../../ops/project-setup";
+import { TRY_PLAN_PREFIX } from "../../run/try-run";
 import { ulid } from "../ulid";
 import { asBigint } from "../sql-dialect";
 import { logStoreFor } from "../../logstore/registry";
@@ -326,8 +342,21 @@ export type RunFilter = {
   since?: number | undefined;
   /** Return runs with an id below this (ids sort by creation). */
   beforeId?: string | undefined;
+  /**
+   * The actor label of the caller. Patch try runs (#737) are left out of every list except for
+   * the actor that started them; absent, none are listed.
+   */
+  viewer?: string | undefined;
   limit: number;
 };
+
+const notTryRun = (): SQL =>
+  or(isNull(s.runs.plan), notLike(s.runs.plan, `${TRY_PLAN_PREFIX}%`)) as SQL;
+
+function tryRunsVisibleTo(viewer: string | undefined): SQL {
+  const notTry = notTryRun();
+  return viewer === undefined ? notTry : (or(notTry, eq(s.runs.actor, viewer)) as SQL);
+}
 
 /** Newest first. Fetches `limit` rows; the caller asks for one extra to detect a next page. */
 export function queryRuns(db: Db, scope: Scope, f: RunFilter): Promise<RunRow[]> {
@@ -350,6 +379,8 @@ export function queryRuns(db: Db, scope: Scope, f: RunFilter): Promise<RunRow[]>
           f.event === undefined ? undefined : eq(s.runs.event, f.event),
           f.state === undefined ? undefined : eq(s.runs.status, f.state),
           f.since === undefined ? undefined : gte(s.runs.createdAt, f.since),
+          // A patch try run is listed only for the principal that started it (#737).
+          tryRunsVisibleTo(f.viewer),
           f.beforeId === undefined ? undefined : lt(s.runs.id, f.beforeId),
         ),
       )
@@ -375,7 +406,9 @@ export async function treeOfSha(db: Db, scope: Scope, sha: string): Promise<stri
     const [r] = await h.orm
       .select({ tree: s.runs.tree })
       .from(s.runs)
-      .where(scoped(scope, RUN_COLS, eq(s.runs.sha, sha), sql`${s.runs.tree} is not null`))
+      .where(
+        scoped(scope, RUN_COLS, eq(s.runs.sha, sha), sql`${s.runs.tree} is not null`, notTryRun()),
+      )
       .orderBy(desc(s.runs.id))
       .limit(1);
     return r?.tree ?? undefined;
@@ -388,7 +421,15 @@ export async function hasGreenTreeRun(db: Db, scope: Scope): Promise<boolean> {
     const [r] = await h.orm
       .select({ id: s.runs.id })
       .from(s.runs)
-      .where(scoped(scope, RUN_COLS, eq(s.runs.status, "success"), sql`${s.runs.tree} is not null`))
+      .where(
+        scoped(
+          scope,
+          RUN_COLS,
+          eq(s.runs.status, "success"),
+          sql`${s.runs.tree} is not null`,
+          notTryRun(),
+        ),
+      )
       .limit(1);
     return r !== undefined;
   });
@@ -417,6 +458,7 @@ export function greenRunsByTree(
           eq(s.runs.tree, tree),
           eq(s.runs.status, "success"),
           sql`${s.runs.sha} is not null and ${s.runs.sha} <> ${exceptSha}`,
+          notTryRun(),
         ),
       )
       .orderBy(desc(s.runs.id))

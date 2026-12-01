@@ -144,6 +144,39 @@ mkdir -p "$root/repo"
 tar xzf "$root/repo.tgz" --no-same-owner -C "$root/repo"
 `;
 
+/**
+ * Sandbox script for a patch try run. Args: repo dir, patch file, guarded files and guarded
+ * directories (each a newline-separated list; the root directory is `.`). Applies the diff to the
+ * delivered repository and commits it, so the checkout stub (which checks out a commit, never the
+ * working tree) delivers the patched files. `git apply` refuses a path outside the tree or under
+ * `.git`. Afterwards git's own account of what changed is authoritative: a commit that touches
+ * `.github/`, a guarded file, or an `action.yml` / `action.yaml` in a guarded directory fails the
+ * job (exit 5), whatever the controller's parser made of the patch.
+ */
+export const APPLY_PATCH_SH = `set -eu
+cd "$1"
+export GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+if ! git -c core.hooksPath=/dev/null apply -p1 --index --whitespace=nowarn -- "$2"; then
+  echo "the patch does not apply to the base commit" >&2
+  exit 4
+fi
+git -c core.hooksPath=/dev/null -c user.name=turntable -c user.email=turntable@localhost -c commit.gpgsign=false commit -q --no-verify --allow-empty -m "turntable try patch"
+files=\${3-}; dirs=\${4-}
+bad=$(git -c core.quotePath=false diff --name-only --no-renames -z HEAD^ HEAD | tr '\\0' '\\n' | while IFS= read -r p; do
+  low=$(printf '%s' "$p" | tr 'A-Z' 'a-z')
+  case "$low" in .github/*|.git/*|.git) echo "$p"; continue;; esac
+  if printf '%s\\n' "$files" | grep -Fxq -- "$p"; then echo "$p"; continue; fi
+  case "$p" in */*) d=\${p%/*};; *) d=.;; esac
+  case "\${p##*/}" in action.yml|action.yaml)
+    if printf '%s\\n' "$dirs" | grep -Fxq -- "$d"; then echo "$p"; fi;;
+  esac
+done)
+if [ -n "$bad" ]; then
+  echo "the patch changes what the run executes: $bad" >&2
+  exit 5
+fi
+`;
+
 /** Fetches the source tarball of an action at an exact commit sha (never a tag or branch). */
 export type ActionFetcher = (repo: string, sha: string) => Promise<Uint8Array>;
 

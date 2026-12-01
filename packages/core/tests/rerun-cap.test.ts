@@ -177,3 +177,14 @@ test("reruns of the same job key in other runs on the commit share the budgets",
   await rerun();
   expect((await listAttempts(db, scope, jobId)).length).toBe(2);
 });
+
+test("a try run is capped by its own reruns, and takes none of a real run's", async () => {
+  const plan = JSON.stringify({ tryPatch: { patch: "p", approvalExempt: true } });
+  await db.orm.update(schema.runs).set({ plan }).where(eq(schema.runs.id, runId));
+  await end("failure");
+  await rerun();
+  await end("failure");
+  await rerun();
+  await end("failure");
+  await expect(rerun()).rejects.toThrow(/already rerun 2 times/);
+});

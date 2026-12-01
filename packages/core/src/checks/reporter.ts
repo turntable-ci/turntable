@@ -46,6 +46,7 @@ import {
   effectivePrSummaryComment,
 } from "../ops/setting-guard";
 import type { PathFilteredWorkflow } from "../poll/ingest";
+import { isTryRun } from "../run/try-run";
 import type { SettingsRuntime } from "../settings/resolve";
 import type { Claim } from "../db/repos";
 import type { AttemptOutcome } from "../scheduler/types";
@@ -993,6 +994,8 @@ export class CheckReporter {
     );
     if (mode === "off") return { reason: "checks_off" };
     if (!run.repo || !run.sha) return { reason: "local_run" }; // local runs and runs with no forge commit
+    // A patch try run (#737) posts nothing to the forge, in any mode.
+    if (isTryRun(run.plan)) return { reason: "local_run" };
     const [owner, name] = run.repo.split("/") as [string, string];
     const bound = (await listRepos(db, scope)).find(
       (r) => r.forge === "github" && r.owner === owner && r.repo === name,

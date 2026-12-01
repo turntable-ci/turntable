@@ -6,6 +6,8 @@ export interface Layout {
   act: string;
   actTarball: string;
   repoTarball: string;
+  /** A unified diff to apply on top of the delivered commit (a patch try run), when the job has one. */
+  patchFile: string;
   /** The delivered repo (with .git). act runs here and the checkout stub copies from here. */
   repo: string;
   stubs: string;
@@ -27,6 +29,7 @@ export function layoutFor(root: string = DEFAULT_ROOT): Layout {
     act: `${root}/act`,
     actTarball: `${root}/act.tgz`,
     repoTarball: `${root}/repo.tgz`,
+    patchFile: `${root}/try.patch`,
     repo: `${root}/repo`,
     stubs: `${root}/stubs`,
     shims: `${root}/shims`,

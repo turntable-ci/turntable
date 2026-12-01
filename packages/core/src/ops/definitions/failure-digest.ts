@@ -1,4 +1,5 @@
 import { redactString } from "@turntable/redact";
+import { assertJobTryVisible, assertTryRunVisible } from "../try-visibility";
 import { z } from "zod";
 import {
   getJob,
@@ -179,11 +180,13 @@ export const failureDigest = defineOp({
     if (input.job_id !== undefined) {
       const job = await getJob(ctx.db, ctx.scope, input.job_id);
       if (!job) throw new OpError("not_found", "job not found");
+      await assertJobTryVisible(ctx, job);
       const failed = job.state === "failure" || job.state === "infra_error";
       return { failing_jobs: failed ? 1 : 0, digests: [await digestJob(ctx, job)] };
     }
     const run = await getRunRow(ctx.db, ctx.scope, input.run_id!);
     if (!run) throw new OpError("not_found", "run not found");
+    assertTryRunVisible(ctx, run);
     const failed = (await listJobs(ctx.db, ctx.scope, run.id)).filter(
       (j) => j.state === "failure" || j.state === "infra_error",
     );

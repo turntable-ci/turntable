@@ -6,6 +6,7 @@
 // jobs, steps and conclusions, and each job's log tail through the redactor. It never shows
 // secrets, settings, the trust decision, audit data, sandbox ids or approvals.
 import { redactString } from "@turntable/redact";
+import { isTryRun } from "./run/try-run";
 import type { Db } from "./db";
 import type { GithubFacts } from "./github/api";
 import { clientAddress, parseTrustedProxies, type TrustedProxies } from "./github/trusted-proxies";
@@ -153,7 +154,7 @@ export function createPublicRuns(o: {
       if (!run) return NOT_FOUND();
       // Only a run of a repo bound to the project NOW, and public per GitHub right now. A run of a
       // repo since unbound, a run with no repo and a local run are never shown.
-      if (run.local || !run.repo) return NOT_FOUND();
+      if (run.local || !run.repo || isTryRun(run.plan)) return NOT_FOUND();
       const binding = target.repos.find((r) => r.fullName === run.repo);
       if (!binding) return NOT_FOUND();
       // Every bound repo must be public, not only this run's: the project is one public surface.

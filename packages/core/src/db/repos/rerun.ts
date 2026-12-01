@@ -1,7 +1,8 @@
 // Rerun: puts finished jobs of a run back in the queue with a new attempt. Part of the only code
 // that names tenant tables. It is the one explicit way out of a finished state; the transition
 // table still forbids implicit ones (a `failure` is never retried on its own).
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull, notLike, or } from "drizzle-orm";
+import { isTryRun, TRY_PLAN_PREFIX } from "../../run/try-run";
 import type { Db } from "..";
 import { aggregateRunStatus, FINISHED_STATES } from "../job-state";
 import * as s from "../schema";
@@ -112,7 +113,10 @@ async function rerunsUsed(db: Db, scope: Scope, run: Run, jobKey: string): Promi
         scope,
         { orgId: s.jobAttempts.orgId, projectId: s.jobAttempts.projectId },
         eq(s.jobs.jobKey, jobKey),
-        run.sha === null ? eq(s.runs.id, run.id) : eq(s.runs.sha, run.sha),
+        run.sha === null || isTryRun(run.plan) ? eq(s.runs.id, run.id) : eq(s.runs.sha, run.sha),
+        // Patch try runs (#737) share the base sha; they must not use up a real run's rerun cap,
+        // and a try run is capped by its own attempts only.
+        or(isNull(s.runs.plan), notLike(s.runs.plan, `${TRY_PLAN_PREFIX}%`), eq(s.runs.id, run.id)),
       ),
     );
   const prev = new Map<string, (typeof rows)[number]>();

@@ -7,6 +7,7 @@ import {
 import {
   ACT_RELEASES,
   EXTRACT_ACTION_SH,
+  APPLY_PATCH_SH,
   INSTALL_SH,
   archFromUname,
   fetchAct,
@@ -127,6 +128,11 @@ export interface RunInput {
    * step-retry.ts). Host mode only. The workflow file is rewritten as it is uploaded.
    */
   stepRetry?: boolean;
+  /**
+   * A unified diff (a patch try run) applied to the delivered repository and committed on top of
+   * its HEAD before anything runs. A diff that does not apply fails the job as an infra error.
+   */
+  patch?: string;
 }
 
 export interface RunOptions {
@@ -438,6 +444,25 @@ export async function* runJob(
       retry,
     );
     if (inst.exitCode !== 0) return fail(`act install failed: ${inst.output.trim()}`);
+    if (input.patch !== undefined) {
+      await withRetry(
+        () => provider.files.put(sandboxId, L.patchFile, enc.encode(input.patch ?? "")),
+        maxErr,
+        pollMs,
+      );
+      const guarded = plan.files.map((f) => f.path);
+      const guardedDirs = guarded.map((f) =>
+        f.includes("/") ? f.slice(0, f.lastIndexOf("/")) : ".",
+      );
+      const ap = await execShort(
+        provider,
+        sandboxId,
+        APPLY_PATCH_SH,
+        [L.repo, L.patchFile, guarded.join("\n"), guardedDirs.join("\n")],
+        retry,
+      );
+      if (ap.exitCode !== 0) return fail(`cannot apply the patch: ${ap.output.trim()}`);
+    }
     // Steps must see no terminal, as on GitHub's runner: shim the interpreters (see step-env.ts).
     // Not in container mode: the steps run in a container and the host shims never apply.
     if (!plan.docker) {
