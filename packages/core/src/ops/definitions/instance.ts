@@ -1413,6 +1413,11 @@ const runSummaryCell = z.object({
     "Failed attempts by recorded infra kind (`unknown` when none was recorded).",
   ),
   sandbox_minutes: z.number(),
+  capacity_wait_minutes: z
+    .number()
+    .describe(
+      "Time attempts in the window spent waiting on the provider's capacity guard (waiting reason `provider_capacity`) while their sandbox was created, in minutes.",
+    ),
   newest_run_at: z.string().nullable(),
   newest_run_conclusion: z.string().nullable(),
 });
@@ -1468,6 +1473,7 @@ function summaryCell(cells: RunSummaryCell[]): RunSummaryOut {
     ),
     infra_kinds: sum((c) => c.infraKinds),
     sandbox_minutes: Math.round(ms / 60) / 1000,
+    capacity_wait_minutes: Math.round(cells.reduce((n, c) => n + c.capacityWaitMs, 0) / 60) / 1000,
     newest_run_at: iso(newest?.newestRunAt),
     newest_run_conclusion: newest?.newestRunConclusion ?? null,
   };

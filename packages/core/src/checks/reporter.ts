@@ -134,7 +134,9 @@ export class CheckReporter {
 
   /** Called when an attempt has a result. */
   finished(claim: Claim, outcome: AttemptOutcome): void {
-    this.#enqueue(chainKey(claim), () => this.#post(claim, outcome));
+    // The time the job became terminal, so the log shows how long the check took to follow (#830).
+    const terminalAt = (this.#o.now ?? Date.now)();
+    this.#enqueue(chainKey(claim), () => this.#post(claim, outcome, terminalAt));
   }
 
   /**
@@ -738,7 +740,11 @@ export class CheckReporter {
     return prev?.state === "infra_error" && prev.infraKind ? prev.infraKind : undefined;
   }
 
-  async #post(claim: Claim, outcome: AttemptOutcome | undefined): Promise<void> {
+  async #post(
+    claim: Claim,
+    outcome: AttemptOutcome | undefined,
+    terminalAt?: number,
+  ): Promise<void> {
     const { db } = this.#o;
     const { scope, job, attempt } = claim;
     const target = await this.#target(claim);
@@ -932,6 +938,7 @@ export class CheckReporter {
         );
       }
       await this.#clearQueued(claim);
+      this.#logLag(attempt.id, terminalAt);
       return;
     }
     // The start was never reported (an outage, a restart before it): create it completed.
@@ -951,6 +958,14 @@ export class CheckReporter {
       },
     );
     if (made !== undefined) await setAttemptCheckRunId(db, scope, attempt.id, made, mode);
+    this.#logLag(attempt.id, terminalAt);
+  }
+
+  /** One line per completed check: how long after the job's terminal state it was completed. */
+  #logLag(attemptId: string, terminalAt: number | undefined): void {
+    if (terminalAt === undefined) return;
+    const ms = Math.max(0, (this.#o.now ?? Date.now)() - terminalAt);
+    this.#log(`check run for ${attemptId} completed ${ms}ms after the job finished`);
   }
 
   /**

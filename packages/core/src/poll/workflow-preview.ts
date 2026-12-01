@@ -4,6 +4,7 @@
 import { planWorkflow, type PlannedJob, type WorkflowEvent } from "@turntable/act-runner";
 import { parse } from "yaml";
 import { refusalFor } from "../scheduler/sandbox-size";
+import { missingTools } from "./command-scan";
 import type { ContainerJobs } from "./onboarding-forge";
 
 /** Events Turntable ingests today (a tag push is a `push`). */
@@ -69,6 +70,11 @@ export type PreviewJob = {
   /** For `run`: host mode, or act's container mode for a job with services: or container: (#796). */
   mode?: "host" | "container";
   refs: PreviewRef[];
+  /**
+   * Commands the job's `run` steps call that the project's snapshot lacks (#830). Absent when the
+   * snapshot's tool list is not known yet.
+   */
+  missing_tools?: string[];
 };
 
 const REF =
@@ -152,7 +158,13 @@ function triggerNames(on: unknown): string[] {
 
 export function previewWorkflow(
   yaml: string,
-  o: { defaultBranch: string; vars: Record<string, string>; containerJobs?: ContainerJobs },
+  o: {
+    defaultBranch: string;
+    vars: Record<string, string>;
+    containerJobs?: ContainerJobs;
+    /** The tools recorded for the project's snapshot; undefined when not known. */
+    snapshotTools?: readonly string[] | undefined;
+  },
 ): WorkflowPreview | undefined {
   let doc: unknown;
   try {
@@ -193,6 +205,11 @@ export function previewWorkflow(
     refs: jobRefs((root.jobs as Record<string, unknown>)[id], root.env).map((r) =>
       r.kind === "var" && definedVars.has(r.name.toUpperCase()) ? { ...r, provided: true } : r,
     ),
+    ...(o.snapshotTools
+      ? {
+          missing_tools: missingTools((root.jobs as Record<string, unknown>)[id], o.snapshotTools),
+        }
+      : {}),
     ...rest,
   });
   if (!hasIngestedTrigger) {

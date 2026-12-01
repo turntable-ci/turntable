@@ -29,6 +29,10 @@ export const STEP_ENV: readonly string[] = [
   "LANG=C.UTF-8",
   // LC_ALL overrides every LC_* and LANG a tool or image sets, so the locale is the same everywhere.
   "LC_ALL=C.UTF-8",
+  // GitHub's hosted runners run in UTC. A sandbox image may carry another zone (or none), which
+  // shifts `date`, log times and timestamp-keyed cache or snapshot output. A workflow's own `env: TZ`
+  // still wins: act applies it after this.
+  "TZ=UTC",
 ];
 
 /**

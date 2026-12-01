@@ -3,10 +3,11 @@
 // newest run. Instance-level, so it is unscoped like `instanceRunActivity`. One grouped query per
 // table, bounded by `since`. No id, ref, sha, branch or name leaves this file but the org and
 // project ids the caller maps to slugs.
-import { type AnyColumn, and, desc, eq, gte, inArray, type SQL, sql } from "drizzle-orm";
+import { type AnyColumn, and, desc, eq, gte, inArray, like, type SQL, sql } from "drizzle-orm";
 import type { Db } from "..";
 import * as s from "../schema";
 import { sandboxMsByProject } from "./usage";
+import { parseWaited } from "./waiting";
 
 export const RUN_TRIGGERS = [
   "push",
@@ -26,6 +27,8 @@ export type RunSummaryCell = {
   jobsByState: Record<string, number>;
   infraKinds: Record<string, number>;
   sandboxMs: number;
+  /** Time attempts spent waiting on the provider's capacity guard while creating the sandbox. */
+  capacityWaitMs: number;
   newestRunAt: number | null;
   newestRunConclusion: string | null;
 };
@@ -92,6 +95,15 @@ export async function instanceRunSummary(
       .from(s.jobAttempts)
       .where(where(s.jobAttempts))
       .groupBy(s.jobAttempts.orgId, s.jobAttempts.projectId, kind);
+    // Only attempts that waited carry the key, so the LIKE keeps the read to those.
+    const waitRows = await h.orm
+      .select({
+        orgId: s.jobAttempts.orgId,
+        projectId: s.jobAttempts.projectId,
+        waitedMs: s.jobAttempts.waitedMs,
+      })
+      .from(s.jobAttempts)
+      .where(and(where(s.jobAttempts), like(s.jobAttempts.waitedMs, `%"provider_capacity"%`)));
     const out = new Map<string, RunSummaryCell>();
     const cell = (orgId: string, projectId: string): RunSummaryCell => {
       const key = `${orgId}/${projectId}`;
@@ -105,6 +117,7 @@ export async function instanceRunSummary(
           jobsByState: {},
           infraKinds: {},
           sandboxMs: 0,
+          capacityWaitMs: 0,
           newestRunAt: null,
           newestRunConclusion: null,
         };
@@ -128,6 +141,9 @@ export async function instanceRunSummary(
     for (const r of attemptRows) {
       const c = cell(r.orgId, r.projectId);
       if (r.infra > 0) add(c.infraKinds, r.kind, r.infra);
+    }
+    for (const r of waitRows) {
+      cell(r.orgId, r.projectId).capacityWaitMs += parseWaited(r.waitedMs).provider_capacity ?? 0;
     }
     for (const sp of spans) {
       const c = cell(sp.orgId, sp.projectId);

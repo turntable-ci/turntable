@@ -32,3 +32,5 @@ packages/core/tests/provider-capacity-wait.test.ts
 packages/core/tests/drain-reconcile-label-794.test.ts
 packages/core/tests/placement.test.ts
 packages/core/tests/placement-record.test.ts
+packages/core/tests/snapshot-tools.test.ts
+packages/core/tests/capacity-wait-summary.test.ts

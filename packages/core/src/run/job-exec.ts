@@ -1,5 +1,6 @@
 import type { AttemptCredential } from "@turntable/proxy";
 import { probeEgress, probeProxy } from "./egress-canary";
+import { probeTools } from "./tool-probe";
 import {
   EXPORT_STEP_NAME,
   RETRY_MARKER,
@@ -87,6 +88,11 @@ export interface JobEnv {
    * image) the job proceeds with a notice, unless it is `secretBearing`, which is then refused.
    */
   canary?: boolean;
+  /**
+   * Asks for a `command -v` pass over the common tools in this job's sandbox (#830), set only
+   * for a snapshot whose tools are not recorded yet. Best effort: a failed probe never fails the job.
+   */
+  toolProbe?: { record(found: readonly string[]): Promise<void> };
   /** The job holds secrets: it never runs on `open` egress or without a verified `none`. */
   secretBearing?: boolean;
   /** Lines written to the top of the log before anything else (a fresh run, not a re-attach). */
@@ -414,14 +420,21 @@ export async function executeJob(
       // A wait for capacity inside the provider is recorded on the attempt, in order, at its edges.
       let capChain: Promise<void> = Promise.resolve();
       const setWait = env.store.setCapacityWait?.bind(env.store);
-      const onCapacityWait = setWait
-        ? (event: "start" | "end"): void => {
-            const at = Date.now();
-            capChain = capChain
-              .then(() => setWait(ids.attemptId, event, at))
-              .catch((e) => env.out(`warning: could not record capacity wait: ${String(e)}\n`));
-          }
-        : undefined;
+      let waitStart = 0;
+      const onCapacityWait = (event: "start" | "end"): void => {
+        const at = Date.now();
+        if (event === "start") waitStart = at;
+        // The job log shows the wait at both edges (#830).
+        env.out(
+          event === "start"
+            ? "[turntable] waiting for provider capacity (provider_capacity)\n"
+            : `[turntable] provider capacity wait over after ${at - waitStart}ms\n`,
+        );
+        if (!setWait) return;
+        capChain = capChain
+          .then(() => setWait(ids.attemptId, event, at))
+          .catch((e) => env.out(`warning: could not record capacity wait: ${String(e)}\n`));
+      };
       const createCall = env.provider.create(
         {
           name: `tt-run-${ids.attemptId.toLowerCase()}`,
@@ -445,7 +458,7 @@ export async function executeJob(
               ? { egress: pick, proxy: proxied.listen }
               : { egress: env.egress ?? "none" },
         },
-        onCapacityWait ? { onCapacityWait } : undefined,
+        { onCapacityWait },
       );
       // `provider.create` takes no signal and can run for minutes, so race it against the stop (a
       // drain cut, a cancel): the attempt settles at once and a sandbox that is created late is
@@ -592,6 +605,18 @@ export async function executeJob(
           log.push(
             `[turntable] egress canary could not run (${v.why}); egress none is unverified\n`,
           );
+        }
+      }
+      if (env.toolProbe) {
+        // After the isolation checks, so a refused job is never probed. Bounded and best effort.
+        try {
+          const found = await probeTools(env.provider, sb.id, {
+            ...(env.pollMs ? { pollMs: env.pollMs } : {}),
+            signal: env.signal,
+          });
+          if (found) await env.toolProbe.record(found);
+        } catch {
+          // The list is a preview aid: try again on the next job.
         }
       }
       run = runJob(

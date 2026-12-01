@@ -254,6 +254,12 @@ export const previewWorkflowsOutput = z.object({
               }),
             )
             .describe("Every secrets.* and vars.* name the job refers to."),
+          missing_tools: z
+            .array(z.string())
+            .optional()
+            .describe(
+              "Commands the job's run steps call (make, jq, docker ...) that the project's snapshot lacks, from a `command -v` pass recorded on the snapshot's first use. Absent when the project has no snapshot or its tools are not recorded yet.",
+            ),
         }),
       ),
     }),
