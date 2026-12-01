@@ -55,6 +55,104 @@ describe("cached resolver", () => {
   });
 });
 
+describe("cache faults", () => {
+  const down = () => Object.assign(new Error("timeout"), { code: "ETIMEOUT" });
+
+  test("one family timing out is not cached as a full answer", async () => {
+    let t = 0;
+    let calls = 0;
+    const r = createCachedResolver({
+      now: () => t,
+      query: async (_h, f) => {
+        calls += 1;
+        if (f === 4) throw down();
+        return [{ address: "2606:4700::1", ttl: 300 }];
+      },
+    });
+    expect(await r("dual.example")).toEqual(["2606:4700::1"]);
+    t = 3_000; // past the 2 s negative TTL, far inside the 300 s answer TTL
+    await r("dual.example");
+    expect(calls).toBe(4);
+  });
+
+  test("a family with no record is a complete answer and is cached", async () => {
+    let t = 0;
+    let calls = 0;
+    const r = createCachedResolver({
+      now: () => t,
+      query: async (_h, f) => {
+        calls += 1;
+        if (f === 6) throw Object.assign(new Error("none"), { code: "DNS_ENODATA" });
+        return [{ address: "93.184.216.34", ttl: 300 }];
+      },
+    });
+    await r("v4.example");
+    t = 3_000;
+    await r("v4.example");
+    expect(calls).toBe(2);
+  });
+
+  test("failed lookups are evicted, so the cache is bounded", async () => {
+    let calls = 0;
+    const r = createCachedResolver({
+      negativeTtlMs: 600_000,
+      query: async () => {
+        calls += 1;
+        throw down();
+      },
+    });
+    for (let i = 0; i < 1100; i++) await r(`n${i}.example`).catch(() => {});
+    calls = 0;
+    await r("n0.example").catch(() => {}); // the oldest entry was dropped
+    expect(calls).toBe(2);
+    calls = 0;
+    await r("n1099.example").catch(() => {}); // the newest is still held
+    expect(calls).toBe(0);
+  });
+
+  test("expired failures are swept when the cache is full", async () => {
+    let t = 0;
+    let calls = 0;
+    const r = createCachedResolver({
+      now: () => t,
+      negativeTtlMs: 1_000,
+      query: async (h, f) => {
+        calls += 1;
+        if (h === "keep.example") return f === 4 ? [{ address: "93.184.216.34", ttl: 3600 }] : [];
+        throw down();
+      },
+    });
+    await r("keep.example");
+    for (let i = 0; i < 1100; i++) {
+      t += 1; // every failure but the last second's has expired by the time the map is full
+      await r(`m${i}.example`).catch(() => {});
+    }
+    t += 5_000;
+    calls = 0;
+    await r("keep.example"); // a live answer survives the sweep
+    expect(calls).toBe(0);
+  });
+});
+
+describe("hosts file and search domains", () => {
+  test("the default query asks c-ares through getaddrinfo-free Bun.dns, not resolve4", async () => {
+    const orig = Bun.dns.lookup;
+    const seen: unknown[] = [];
+    (Bun.dns as { lookup: unknown }).lookup = async (_h: string, opts: unknown) => {
+      seen.push(opts);
+      return [{ address: "127.0.0.9", family: 4, ttl: 0 }];
+    };
+    try {
+      const r = createCachedResolver();
+      expect(await r("hostsonly.test")).toEqual(["127.0.0.9", "127.0.0.9"]);
+    } finally {
+      (Bun.dns as { lookup: unknown }).lookup = orig;
+    }
+    expect(seen.length).toBe(2);
+    for (const o of seen) expect((o as { backend: string }).backend).toBe("c-ares");
+  });
+});
+
 describe("event loop under slow DNS", () => {
   test("a resolver that never answers times out without lagging the loop", async () => {
     let maxLag = 0;
@@ -108,11 +206,12 @@ describe("source guard: no getaddrinfo", () => {
       if (e.isDirectory()) return walk(p);
       return /\.(ts|tsx|mts|js|mjs)$/.test(e.name) ? [p] : [];
     });
-  const BAD = [
-    /from\s+["'](?:node:)?dns(?:\/promises)?["']\s*;?/, // checked below for lookup
-    /\bdns\.lookup\b|\bdnsPromises\.lookup\b|\bBun\.dns\b/,
-  ];
-  test("no source file calls dns.lookup or Bun.dns", () => {
+  // Any node:dns import or require, and any lookup spelling, is out. Bun.dns is allowed only in
+  // packages/net/src/dns.ts, which pins the c-ares backend.
+  const DNS_MODULE =
+    /(?:from\s*|require\s*\(\s*|import\s*\(\s*)["'](?:node:)?dns(?:\/promises)?["']/;
+  const BUN_DNS = /\bBun\.dns\b/;
+  test("no source file imports node:dns or uses Bun.dns outside the resolver", () => {
     const hits: string[] = [];
     for (const top of ["packages", "scripts"]) {
       for (const f of walk(join(ROOT, top))) {
@@ -120,14 +219,8 @@ describe("source guard: no getaddrinfo", () => {
         // The egress probe script runs inside the sandbox under test, not in the control plane.
         if (f.endsWith("provider-daytona/src/egress-probe-lib.ts")) continue;
         const src = readFileSync(f, "utf8").replaceAll(/^\s*\/\/.*$/gm, "");
-        const imp =
-          src.match(/import\s*\{([^}]*)\}\s*from\s*["'](?:node:)?dns(?:\/promises)?["']/g) ?? [];
-        if (imp.some((i) => /\b(lookup|lookupService)\b/.test(i))) hits.push(f);
-        else if (BAD[1]?.test(src)) hits.push(f);
-        else if (/import\s+\w+\s+from\s*["'](?:node:)?dns(?:\/promises)?["']/.test(src))
-          hits.push(f);
-        else if (/import\s*\*\s*as\s+\w+\s+from\s*["'](?:node:)?dns(?:\/promises)?["']/.test(src))
-          hits.push(f);
+        if (DNS_MODULE.test(src)) hits.push(f);
+        else if (BUN_DNS.test(src) && !f.endsWith("packages/net/src/dns.ts")) hits.push(f);
       }
     }
     expect(hits).toEqual([]);

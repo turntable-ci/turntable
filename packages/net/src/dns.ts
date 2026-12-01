@@ -1,9 +1,10 @@
-// Async DNS for every outbound host (#724). The resolver is c-ares (`dns.Resolver`), which talks
-// to the name servers on its own sockets, so a slow or dead resolver never occupies the libuv
-// threadpool the way `getaddrinfo` (`dns.lookup`) does. Answers are cached by TTL and concurrent
+// Async DNS for every outbound host (#724). The resolver is c-ares (`Bun.dns.lookup` with the
+// c-ares backend, i.e. ares_getaddrinfo), which talks to the name servers on its own sockets, so a
+// slow or dead resolver never occupies the libuv threadpool the way `getaddrinfo` does. Unlike
+// `resolve4`/`resolve6`, it reads the hosts file and the resolv.conf `search` list, so short
+// service names and `--add-host` names keep working. Answers are cached by TTL and concurrent
 // lookups of one name share a query. This only finds addresses; the caller still validates every
 // one and pins the connection to it.
-import { Resolver } from "node:dns/promises";
 import { isIP } from "node:net";
 
 export interface CachedResolverOptions {
@@ -13,8 +14,6 @@ export interface CachedResolverOptions {
   maxTtlMs?: number;
   /** How long a failure is remembered. Default 2000 ms. */
   negativeTtlMs?: number;
-  /** Per-query timeout handed to c-ares, in ms. Default 4000. */
-  queryTimeoutMs?: number;
   /** Test seam: the two record queries, each returning addresses with a TTL in seconds. */
   query?: (host: string, family: 4 | 6) => Promise<{ address: string; ttl: number }[]>;
   now?: () => number;
@@ -28,23 +27,40 @@ interface Entry {
   error?: Error;
 }
 
+/** True for "the name has no record of this family", which is a complete answer, not a fault. */
+function isAbsent(e: unknown): boolean {
+  const code = String((e as { code?: unknown })?.code ?? "");
+  return /^(DNS_)?(ENOTFOUND|ENODATA)$/.test(code);
+}
+
 /** A resolver with a TTL cache. Names that are IP literals are returned as they are. */
 export function createCachedResolver(o: CachedResolverOptions = {}): HostResolver {
   const minTtl = o.minTtlMs ?? 5_000;
   const maxTtl = o.maxTtlMs ?? 300_000;
   const negTtl = o.negativeTtlMs ?? 2_000;
   const now = o.now ?? Date.now;
-  let cares: Resolver | undefined;
+  // The caller bounds the wait (`resolveMs`); c-ares gives up on its own after its default tries.
   const query =
     o.query ??
     (async (host: string, family: 4 | 6) => {
-      cares ??= new Resolver({ timeout: o.queryTimeoutMs ?? 4_000, tries: 1 });
-      return family === 4
-        ? await cares.resolve4(host, { ttl: true })
-        : await cares.resolve6(host, { ttl: true });
+      const rows = (await Bun.dns.lookup(host, { family, backend: "c-ares" })) as {
+        address: string;
+        ttl?: number;
+      }[];
+      return rows.map((r) => ({ address: r.address, ttl: r.ttl ?? 0 }));
     });
   const cache = new Map<string, Entry>();
   const inflight = new Map<string, Promise<string[]>>();
+  const MAX_ENTRIES = 1024;
+  // Every write goes through here so failures are bounded too: drop expired entries, then the oldest.
+  const store = (key: string, e: Entry): void => {
+    cache.delete(key);
+    cache.set(key, e);
+    if (cache.size <= MAX_ENTRIES) return;
+    const t = now();
+    for (const [k, v] of cache) if (v.until <= t) cache.delete(k);
+    while (cache.size > MAX_ENTRIES) cache.delete(cache.keys().next().value as string);
+  };
 
   return async (host) => {
     if (isIP(host)) return [host];
@@ -66,16 +82,16 @@ export function createCachedResolver(o: CachedResolverOptions = {}): HostResolve
             const failed = [a, b].find((r) => r.status === "rejected") as PromiseRejectedResult;
             const err =
               failed.reason instanceof Error ? failed.reason : new Error(String(failed.reason));
-            cache.set(key, { until: now() + negTtl, error: err });
+            store(key, { until: now() + negTtl, error: err });
             throw err;
           }
           const ttl = rows.length ? Math.min(...rows.map((r) => r.ttl)) * 1000 : 0;
           const addresses = rows.map((r) => r.address);
-          cache.set(key, {
-            until: now() + Math.min(maxTtl, Math.max(minTtl, ttl)),
-            addresses,
-          });
-          if (cache.size > 1024) cache.delete(cache.keys().next().value as string);
+          // One family faulted (timeout, SERVFAIL, REFUSED) while the other answered: the answer is
+          // usable now but incomplete, so it is not kept for a full TTL.
+          const partial = [a, b].some((r) => r.status === "rejected" && !isAbsent(r.reason));
+          const keep = partial ? negTtl : Math.min(maxTtl, Math.max(minTtl, ttl));
+          store(key, { until: now() + keep, addresses });
           return addresses;
         } finally {
           inflight.delete(key);

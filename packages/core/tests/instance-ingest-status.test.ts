@@ -132,6 +132,8 @@ describe("instance_ingest_status", () => {
     expect(c("rate_limited", "rate limited by GitHub")).toBe("rate_limited");
     expect(c("error", "GitHub API 404 for /repos/x")).toBe("not_found");
     expect(c("error", "GitHub API 401 for /repos/x")).toBe("auth");
+    expect(c("error", "queryA ESERVFAIL api.github.com")).toBe("network");
+    expect(c("error", "DNS_EREFUSED api.github.com")).toBe("network");
     expect(c("error", "GitHub API 403 for /repos/x")).toBe("auth");
     expect(c("error", "GitHub API 422 for /repos/x")).toBe("github_4xx");
     expect(c("error", "GitHub API 503 for /repos/x")).toBe("github_5xx");
