@@ -29,6 +29,7 @@ import { createApiToken } from "./create-api-token";
 import { inviteMemberOp } from "./members";
 import { removeProject } from "./projects";
 import { setApprovalPolicyOp } from "./approval-policy";
+import { setPrApprovalLabelOp } from "./pr-approval-label";
 import { changeProjectPrPolicy } from "./pr-policy";
 import { approveGate, deleteApprovalGate, revokeGate, setApprovalGate } from "./approval-gates";
 import { setSettingOp } from "./settings";
@@ -54,6 +55,7 @@ const SCHEMAS: Record<string, z.ZodObject> = {
   remove_project: removeProject.input,
   set_setting: setSettingOp.input,
   set_approval_policy: setApprovalPolicyOp.input,
+  set_pr_approval_label: setPrApprovalLabelOp.input,
   change_project_pr_policy: changeProjectPrPolicy.input,
   set_approval_gate: setApprovalGate.input,
   delete_approval_gate: deleteApprovalGate.input,

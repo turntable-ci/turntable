@@ -696,6 +696,10 @@ const UNREACHABLE: Record<string, string> = {
     "owner or admin web sessions only (every token of A and B is refused alike); project-pr-policy.test.ts covers the roles, the owner-only widening and the project scoping",
   tighten_project_egress:
     "owner web sessions only (every token of A and B is refused alike); project-egress.test.ts covers the role, the tighten-only rule and the project scoping",
+  get_pr_approval_label:
+    "owner role: no token holds it, so every token principal of A and B is refused alike; an owner session works in its own org alone, and pr-approval-label-web.test.ts covers the gate",
+  set_pr_approval_label:
+    "owner web sessions only (every token of A and B is refused alike), and setting a label needs a passkey step-up; pr-approval-label-web.test.ts covers the gate",
   set_approval_policy:
     "owner web sessions only (every token of A and B is refused alike), and a loosening needs a passkey step-up; approval-policy-web.test.ts covers the gate and the org scoping",
   approval_policy_challenge:
