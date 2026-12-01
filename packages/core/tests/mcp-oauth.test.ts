@@ -874,6 +874,99 @@ describe.each(dialects)("MCP OAuth (%s)", (_name, open) => {
     expect(left).toContain(`ttc_flood${String(fill - 1).padStart(5, "0")}`);
   });
 
+  test("a client whose grants all ended is idle: pruned 24 h after the last one ends", async () => {
+    const h = await harness();
+    const p = await h.person("admin");
+    const live = await h.getCode(p);
+    const revoked = await h.getCode(p);
+    const expired = await h.getCode(p);
+    for (const g of [live, revoked, expired]) expect((await h.exchange(g)).status).toBe(200);
+    const grantOf = async (clientId: string) =>
+      (
+        await h.db.run((d) =>
+          d.orm.select().from(schema.oauthGrants).where(eq(schema.oauthGrants.clientId, clientId)),
+        )
+      )[0]!;
+    const end = T0 + 10 * UNUSED_CLIENT_MS;
+    await h.db.run(async (d) => {
+      await d.orm
+        .update(schema.oauthGrants)
+        .set({ revokedAt: T0 + 1000 })
+        .where(eq(schema.oauthGrants.clientId, revoked.clientId));
+      await d.orm
+        .update(schema.oauthGrants)
+        .set({ expiresAt: T0 + 2000 })
+        .where(eq(schema.oauthGrants.clientId, expired.clientId));
+      await d.orm
+        .update(schema.oauthGrants)
+        .set({ expiresAt: end })
+        .where(eq(schema.oauthGrants.clientId, live.clientId));
+    });
+    const ids = async () =>
+      (
+        await h.db.run((d) =>
+          d.orm.select({ id: schema.oauthClients.id }).from(schema.oauthClients),
+        )
+      ).map((r) => r.id);
+    // Inside the window after the grants ended: still held.
+    h.advance(UNUSED_CLIENT_MS - 5000);
+    await h.register();
+    expect(await ids()).toContain(revoked.clientId);
+    expect(await ids()).toContain(expired.clientId);
+    h.advance(10_000);
+    await h.register();
+    const left = await ids();
+    expect(left).not.toContain(revoked.clientId);
+    expect(left).not.toContain(expired.clientId);
+    expect(left).toContain(live.clientId);
+    // Its grant rows went with it.
+    expect(await grantOf(live.clientId)).toBeDefined();
+    const grants = await h.db.run((d) => d.orm.select().from(schema.oauthGrants));
+    expect(grants.map((g) => g.clientId)).toEqual([live.clientId]);
+  });
+
+  test("a full registry evicts a client whose grants ended, and keeps one with a live grant", async () => {
+    const h = await harness();
+    const p = await h.person("admin");
+    const live = await h.getCode(p);
+    const ended = await h.getCode(p);
+    for (const g of [live, ended]) expect((await h.exchange(g)).status).toBe(200);
+    await h.db.run(async (d) => {
+      await d.orm
+        .update(schema.oauthGrants)
+        .set({ revokedAt: T0 + 1 })
+        .where(eq(schema.oauthGrants.clientId, ended.clientId));
+      // Make both the oldest clients, so only the grant state decides.
+      await d.orm
+        .update(schema.oauthClients)
+        .set({ createdAt: T0 - 2 })
+        .where(eq(schema.oauthClients.id, live.clientId));
+      await d.orm
+        .update(schema.oauthClients)
+        .set({ createdAt: T0 - 1 })
+        .where(eq(schema.oauthClients.id, ended.clientId));
+      const fill = MAX_OAUTH_CLIENTS - 2;
+      for (let i = 0; i < fill; i += 50) {
+        const rows = Array.from({ length: Math.min(50, fill - i) }, (_, j) => ({
+          id: `ttc_flood${String(i + j).padStart(5, "0")}`,
+          name: "flood",
+          redirectUris: "[]",
+          createdAt: T0 + i + j,
+        }));
+        await d.orm.insert(schema.oauthClients).values(rows);
+      }
+    });
+    const res = await h.register(undefined, {}, "198.51.100.9");
+    expect(res.res.status).toBe(201);
+    const left = (
+      await h.db.run((d) => d.orm.select({ id: schema.oauthClients.id }).from(schema.oauthClients))
+    ).map((r) => r.id);
+    expect(left.length).toBe(MAX_OAUTH_CLIENTS);
+    expect(left).toContain(live.clientId);
+    expect(left).not.toContain(ended.clientId);
+    expect(left).toContain("ttc_flood00000");
+  });
+
   test("an IPv6 host counts by its /64, not by address", async () => {
     expect(registrationKey("2001:db8:1:2::1")).toBe(registrationKey("2001:DB8:1:2:ffff::9"));
     expect(registrationKey("2001:db8:1:3::1")).not.toBe(registrationKey("2001:db8:1:2::1"));
