@@ -168,6 +168,8 @@ async function storedArtifact(
   runId: string,
   name: string,
 ): Promise<{ file: Blob; size: number }> {
+  const owner = await getRunRow(ctx.db, ctx.scope, runId);
+  if (owner) assertTryRunVisible(ctx, owner);
   const blobs = ctx.artifactBlobs;
   if (!blobs) {
     throw new OpError("unavailable", "artifacts are not enabled on this instance", {

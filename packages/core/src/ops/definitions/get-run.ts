@@ -17,6 +17,8 @@ import { attemptAnnotations, type LogAnnotation } from "../annotations";
 import { defineOp } from "../define";
 import { OpError } from "../errors";
 import { isTryRun, tryPatchOf } from "../../run/try-run";
+import { approvalRefusal } from "../approval-policy";
+import { effectiveApproval } from "../setting-guard";
 import { orgRole, principalLabel } from "../principal";
 import { roleSatisfies } from "../roles";
 
@@ -198,7 +200,15 @@ export const getRun = defineOp({
     // An approver of a held try run must be able to read the patch they are asked to approve.
     const needed = await getApproveRunMinRole(ctx.db, ctx.scope.orgId);
     return loadRunDetail(ctx.db, ctx.scope, input.run_id, principalLabel(ctx.principal), {
-      mayApprove: roleSatisfies(orgRole(ctx.principal), needed),
+      // The role, and the policy of the run's own project must let this caller approve at all.
+      mayApprove: async (run) => {
+        if (!roleSatisfies(orgRole(ctx.principal), needed)) return false;
+        const policy = await effectiveApproval(ctx.settings, ctx.db, run.orgId, run.projectId);
+        return (
+          approvalRefusal(policy, { principal: ctx.principal, transport: ctx.transport }) ===
+          undefined
+        );
+      },
     });
   },
 });
@@ -209,7 +219,9 @@ export async function loadRunDetail(
   scope: Scope,
   runId: string,
   viewer?: string,
-  opts: { mayApprove?: boolean } = {},
+  opts: {
+    mayApprove?: (run: { orgId: string; projectId: string }) => Promise<boolean>;
+  } = {},
 ) {
   const run = await getRunRow(db, scope, runId);
   if (!run) throw new OpError("not_found", "run not found");
@@ -223,8 +235,10 @@ export async function loadRunDetail(
   const tryRun = isTryRun(run.plan);
   const owner = viewer === undefined || run.actor === viewer;
   const heldForApprover =
-    opts.mayApprove === true &&
-    jobs.some((j) => j.state === "awaiting_approval" && j.approvalKind === "untrusted_author");
+    tryRun &&
+    !owner &&
+    jobs.some((j) => j.state === "awaiting_approval" && j.approvalKind === "untrusted_author") &&
+    (await opts.mayApprove?.(run)) === true;
   if (tryRun && !owner && !heldForApprover) throw new OpError("not_found", "run not found");
   const incomplete = await attemptsWithCuts(
     db,

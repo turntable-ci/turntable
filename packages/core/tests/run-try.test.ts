@@ -370,6 +370,10 @@ describe("every run-scoped op hides a try run from anyone but its starter", () =
       ["failure_digest", { job_id: jobId }],
       ["rerun", { run_id: out.run_id, reason: "try again" }],
       ["cancel", { run_id: out.run_id }],
+      ["get_artifact_files", { run_id: out.run_id, name: "out" }],
+      ["get_artifact_file", { run_id: out.run_id, name: "out", path: "out.txt" }],
+      ["get_artifact", { run_id: out.run_id, name: "out" }],
+      ["approval_status", { run_id: out.run_id }],
     ];
     const as = (tok: string, name: string, input: Record<string, unknown>) =>
       dispatch(w.env, { kind: "bearer", token: tok }, name, input);
@@ -385,6 +389,14 @@ describe("every run-scoped op hides a try run from anyone but its starter", () =
       const own = await as(a, name, input);
       if (!own.ok) expect(own.error.message, name).not.toMatch(/^(run|job) not found$/);
     }
+    // The event feed leaks neither the try run's id nor its metadata to another principal.
+    const feed = async (tok: string) => {
+      const r = await as(tok, "events", { after: 0, limit: 200 });
+      if (!r.ok) throw new Error("events failed");
+      return (r.output as { events: { run_id: string | null }[] }).events;
+    };
+    expect((await feed(a)).some((e) => e.run_id === out.run_id)).toBe(true);
+    expect((await feed(b)).some((e) => e.run_id === out.run_id)).toBe(false);
     const listed = await as(b, "list_runs", { project: "app" });
     if (!listed.ok) throw new Error("list_runs failed");
     expect((listed.output as { runs: { id: string }[] }).runs.map((r) => r.id)).not.toContain(
@@ -413,6 +425,10 @@ describe("an approver of a held try run reads its patch", () => {
     // A person's run under no_agents starts at once: no approval is pending, so it stays hidden.
     const person = await ok(tryCall(w, await w.token("operator")));
     expect((await get(approver, person.run_id)).ok).toBe(false);
+    // An agent-kind approver is one approve_run would refuse under no_agents: no patch either.
+    const agentApprover = (await mintToken(db, w.scope, "release_operator", { kind: "agent" }))
+      .secret;
+    expect((await get(agentApprover, held.run_id)).ok).toBe(false);
   });
 });
 
@@ -612,6 +628,18 @@ describe("review round 1 repros", () => {
     );
     // The same patch on a file that is not the action definition is fine.
     await ok(tryCall(w, tok, { patch: PATCH.replaceAll("src/a.ts", "tools/act/run.sh") }));
+  });
+
+  test("a traditional header with a timestamp cannot change a local action's action.yml", () => {
+    const stamp = "2024-01-01 00:00:00.000000000 +0000";
+    const patch = `--- a/tools/act/action.yml ${stamp}\n+++ b/tools/act/action.yml ${stamp}\n@@ -1 +1 @@\n-name: a\n+name: PATCHED\n`;
+    expect(patchProblem(patch)).toMatch(/whitespace/);
+    expect(patchPaths(patch)).toContain("tools/act/action.yml");
+  });
+
+  test("a rename target in a directory named a or b is read as written", () => {
+    const patch = "rename from x/y.ts\nrename to a/action.yml\n";
+    expect(patchPaths(patch)).toContain("a/action.yml");
   });
 
   test("retargeting an existing symlink is refused", () => {

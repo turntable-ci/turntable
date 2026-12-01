@@ -1,3 +1,4 @@
+import { assertTryRunVisible } from "../try-visibility";
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import {
@@ -171,6 +172,7 @@ export const approvalStatus = defineOp({
   async handler(ctx, input) {
     const run = await getRun(ctx.db, ctx.scope, input.run_id);
     if (!run) throw new OpError("not_found", "run not found");
+    assertTryRunVisible(ctx, run);
     const trust = parseTrust(run);
     const waiting = await waitingEnvironments(ctx.db, ctx.scope, run.id);
     const records = await listEnvironmentRecords(ctx.db, ctx.scope.orgId, run.id);

@@ -1,8 +1,10 @@
 import { z } from "zod";
-import { latestEventId, listEvents, listProjects, onEventsAppended } from "../../db/repos";
+import { getRun, latestEventId, listEvents, listProjects, onEventsAppended } from "../../db/repos";
 import { EVENT_TYPES, type EventType } from "../../db/schema";
 import { iso } from "../common";
 import { defineOp } from "../define";
+import { principalLabel } from "../principal";
+import { isTryRun } from "../../run/try-run";
 
 /**
  * Long-poll limits. A call over either limit returns at once instead of waiting. The per-org cap
@@ -130,8 +132,16 @@ export const events = defineOp({
     const slugs = new Map(
       (await listProjects(ctx.db, { orgId: ctx.scope.orgId })).map((p) => [p.id, p.slug]),
     );
+    // A try run's events (#737) belong to its starter alone.
+    const runIds = [...new Set(rows.flatMap((e) => (e.runId ? [e.runId] : [])))];
+    const hidden = new Set<string>();
+    for (const id of runIds) {
+      const r = await getRun(ctx.db, ctx.scope, id);
+      if (r && isTryRun(r.plan) && r.actor !== principalLabel(ctx.principal)) hidden.add(id);
+    }
+    const visible = rows.filter((e) => !e.runId || !hidden.has(e.runId));
     return {
-      events: rows.map((e) => ({
+      events: visible.map((e) => ({
         cursor: e.id,
         id: e.publicId,
         type: e.type as EventType,

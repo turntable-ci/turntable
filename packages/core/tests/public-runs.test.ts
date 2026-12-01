@@ -81,6 +81,19 @@ describe("public run page", () => {
     expect(res.headers.get("x-robots-tag")).toBe("noindex");
   });
 
+  test("a try run (#737) is never shown on the public page", async () => {
+    const { db, a } = await seedWorld();
+    await addLog(db, a, "from the unreviewed patch\n");
+    await bind(db, a, "1", true);
+    await setProjectPublicRuns(db, a.scope, true);
+    expect((await get(db, page(a)))!.status).toBe(200);
+    const plan = JSON.stringify({ tryPatch: { patch: "p", approvalExempt: true } });
+    await db.run((h) => h.orm.update(schema.runs).set({ plan }).where(eq(schema.runs.id, a.runId)));
+    const res = (await get(db, page(a)))!;
+    expect(res.status).toBe(404);
+    expect(await res.text()).not.toContain("unreviewed patch");
+  });
+
   test("not reachable without the opt-in, with a private repo, or with no repo", async () => {
     const { db, a } = await seedWorld();
     // No opt-in, public repo.

@@ -146,6 +146,11 @@ export function patchProblem(patch: string): string | undefined {
     }
     const h = HEADER.exec(line);
     if (h) {
+      // git apply also drops a space-separated timestamp from a traditional header, so a name
+      // with whitespace could be read as a different file than patchPaths guards.
+      if (/\s/.test((h[1] ?? "").split("\t")[0]?.trim() ?? "")) {
+        return "whitespace in a file header name is not accepted";
+      }
       const bad = pathProblem(h[1] ?? "", true);
       if (bad) return bad;
       files.add((h[1] ?? "").split("\t")[0] ?? "");
@@ -167,16 +172,19 @@ export function patchProblem(patch: string): string | undefined {
 /** Every path a (checked) patch names, without the a/ and b/ prefixes. */
 export function patchPaths(patch: string): string[] {
   const out = new Set<string>();
-  const add = (raw: string, strip = false) => {
-    const p = raw.split("\t")[0]?.trim() ?? "";
-    if (p === "" || p === "/dev/null") return;
-    out.add(
-      p
-        .replace(strip ? /^[^/]+\// : /^[ab]\//, "")
-        .split("/")
-        .filter((seg) => seg !== "." && seg !== "")
-        .join("/"),
-    );
+  const add = (raw: string, strip = false, prefixed = true) => {
+    const full = raw.split("\t")[0]?.trim() ?? "";
+    // git apply drops a trailing timestamp: guard the name before any whitespace as well.
+    for (const p of new Set([full, full.split(/\s/)[0] ?? ""])) {
+      if (p === "" || p === "/dev/null") continue;
+      out.add(
+        p
+          .replace(strip ? /^[^/]+\// : prefixed ? /^[ab]\// : /^(?!)/, "")
+          .split("/")
+          .filter((seg) => seg !== "." && seg !== "")
+          .join("/"),
+      );
+    }
   };
   for (const line of patch.split("\n")) {
     const g = GIT_HEADER.exec(line);
@@ -192,7 +200,7 @@ export function patchPaths(patch: string): string[] {
       continue;
     }
     const r = /^(?:rename|copy) (?:from|to) (.+)$/.exec(line);
-    if (r) add(r[1] ?? "");
+    if (r) add(r[1] ?? "", false, false);
   }
   return [...out];
 }
