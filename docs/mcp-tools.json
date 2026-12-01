@@ -799,6 +799,39 @@
     }
   },
   {
+    "name": "get_setup_prompts",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "vault": {
+          "description": "Name of the password-manager vault to scope the service account to.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[\\w .-]+$"
+        },
+        "preview": {
+          "description": "Read the project's workflows (GitHub reads) to list jobs and secret names. Default yes; no skips the read and the prompts tell the agent to call `preview_workflows` itself.",
+          "type": "string",
+          "enum": ["yes", "no"]
+        },
+        "org": {
+          "description": "Org slug. Defaults to the caller's org; a token can only name its own.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "project": {
+          "description": "Project slug. Required unless the token is scoped to one project.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "github_app_status",
     "inputSchema": {
       "type": "object",
