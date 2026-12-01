@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { getOrgQuotas, quotaStatuses, quotaUsage, trialStateOf } from "../../db/repos";
+import {
+  getOrgQuotas,
+  quotaStatuses,
+  quotaUsage,
+  trialStateOf,
+  withTrialCaps,
+} from "../../db/repos";
 import type { SettingsRuntime } from "../../settings/resolve";
 import { resolveTrialCaps } from "../../settings/trial";
 import { defineOp } from "../define";
@@ -24,7 +30,7 @@ export const quotaViewSchema = z.object({
     })
     .optional()
     .describe(
-      "Present while the org is on the instance's trial caps (it has no stored quota row): `limits` are then the trial caps. `expired`: the trial window is over and new work is held until the instance operator verifies the org.",
+      "Present while the org is on the instance's trial caps (it is not verified): `limits` are then the trial caps. `expired`: the trial window is over and new work is held until the instance operator verifies the org (`verify_org`).",
     ),
   usage: z.array(
     z.object({
@@ -61,8 +67,8 @@ export async function quotaView(
   const trial = ctx.settings
     ? await trialStateOf(ctx.db, orgId, await resolveTrialCaps(ctx.settings, ctx.db), ctx.now())
     : undefined;
-  // Trial caps stand in for the limits of an unverified org (a stored row replaces them).
-  const q = trial?.caps ?? stored;
+  // Trial caps stand in for the limits of an unverified org; a limit stored for it wins.
+  const q = trial ? withTrialCaps(trial.caps, stored) : stored;
   const u = await quotaUsage(ctx.db, orgId, ctx.now(), q, opts);
   return {
     limits: {
@@ -78,8 +84,8 @@ export async function quotaView(
           trial: {
             state: trial.expired ? ("expired" as const) : ("capped" as const),
             note: trial.expired
-              ? "trial over: new work is held (trial_expired) until the instance operator verifies this org by setting its quotas"
-              : "trial caps apply until the instance operator verifies this org by setting its quotas",
+              ? "trial over: new work is held (trial_expired) until the instance operator verifies this org"
+              : "trial caps apply until the instance operator verifies this org",
           },
         }
       : {}),

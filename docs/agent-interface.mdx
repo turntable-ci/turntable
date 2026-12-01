@@ -140,6 +140,7 @@ Every operation in the registry, as it is wired today. REST is the route under `
 | `provider_remove` | `POST /api/v1/providers/remove` | no |  | destructive | admin | token | Delete the org's own drained provider with no live sandboxes (org owner or admin). |
 | `instance_audit_verify` | none | no |  | read | admin | instance | Check orgs' audit chains against exported anchors, for the instance administrator. |
 | `set_quotas` | none | no |  | write | admin | instance | Set an org's quotas (instance administrator only). |
+| `verify_org` | none | no |  | write | admin | instance | Verify an org so it leaves the trial caps (instance administrator only). |
 | `bootstrap_approver` | none | no |  | write | admin | instance | Enrol an org's first approver from an offline ed25519 public key (instance administrator only). |
 | `db_backup` | none | no | `turntable db backup` | write | admin | instance | Back up the SQLite database into the data dir (instance administrator only). |
 | `log_store_migrate` | none | no |  | write | admin | instance | Copy recent job logs into the external log store (instance administrator only). |

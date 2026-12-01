@@ -52,6 +52,7 @@ import {
   HOUR_MS,
   orgsWithQuotas,
   trialOrgQuotas,
+  withTrialCaps,
   type TrialCaps,
   quotaStatuses,
   quotaUsage,
@@ -282,10 +283,10 @@ export function claimNextAttempt(db: Db, o: ClaimOptions): Promise<Claim | undef
     // lowers the instance's per-org cap for the org; the other limits hold new work when reached, and say
     // why in `get_quotas` and in an event at 80% and 100%.
     const quotas = await orgsWithQuotas(tx);
-    // Trial orgs (#746): a stored row wins, so these never overlap with `quotas`.
+    // Trial orgs (#746): the trial caps, with any limit stored for the org on top.
     const trialOrgs = await trialOrgQuotas(tx, o.trial, o.now);
     const trialQuotas = trialOrgs.capped;
-    for (const [id, q] of trialQuotas) quotas.set(id, q);
+    for (const [id, q] of trialQuotas) quotas.set(id, withTrialCaps(q, quotas.get(id)));
     // Quotas limit tenants: a stored limit can lower an org's cap, never lift it above the
     // instance's per-org cap (whatever a row says).
     const capOf = (orgId: string) =>
@@ -389,7 +390,7 @@ export function claimNextAttempt(db: Db, o: ClaimOptions): Promise<Claim | undef
       const runsFull = new Map<string, Set<string>>();
       for (const w of waiting) {
         if (trialOrgs.expired.has(w.orgId)) {
-          // An unverified org past its trial: held until a stored quota row verifies it.
+          // An unverified org past its trial: held until the operator verifies it.
           heldOrgs.add(w.orgId);
           if (!probe) {
             marks.push({

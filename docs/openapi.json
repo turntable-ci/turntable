@@ -7011,7 +7011,7 @@
                       "additionalProperties": false
                     },
                     "trial": {
-                      "description": "Present while the org is on the instance's trial caps (it has no stored quota row): `limits` are then the trial caps. `expired`: the trial window is over and new work is held until the instance operator verifies the org.",
+                      "description": "Present while the org is on the instance's trial caps (it is not verified): `limits` are then the trial caps. `expired`: the trial window is over and new work is held until the instance operator verifies the org (`verify_org`).",
                       "type": "object",
                       "properties": {
                         "state": {
@@ -23447,7 +23447,7 @@
                       "additionalProperties": false
                     },
                     "trial": {
-                      "description": "Present while the org is on the instance's trial caps (it has no stored quota row): `limits` are then the trial caps. `expired`: the trial window is over and new work is held until the instance operator verifies the org.",
+                      "description": "Present while the org is on the instance's trial caps (it is not verified): `limits` are then the trial caps. `expired`: the trial window is over and new work is held until the instance operator verifies the org (`verify_org`).",
                       "type": "object",
                       "properties": {
                         "state": {
@@ -23529,6 +23529,84 @@
                     }
                   },
                   "required": ["limits", "usage"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-turntable-effect": "write",
+        "x-turntable-instance-only": true,
+        "x-turntable-untrusted-output": false
+      }
+    },
+    "/instance/orgs/verify": {
+      "post": {
+        "operationId": "verify_org",
+        "summary": "Verify an org so it leaves the trial caps (instance administrator only).",
+        "description": "On an instance with trial caps (`trial_days`), an org created after they were turned on runs under the trial caps and, once the trial window ends, has its new work held (`trial_expired`) until the instance operator verifies it. This is that step. Setting a quota (`set_quotas`) does not verify an org. Orgs that existed before verification was added are already verified. Idempotent: an org already verified is left as it is. The change is audited in the system org's chain and in the target org's own. Only the instance administrator can call it. Not an MCP tool.\n\nInstance administrator only: a `tti_` token minted on the host with `turntable token create --instance`. No org token of any role can call it. Not an MCP tool. Side effects: write; audited.",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "target_org": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "description": "Slug of the org to verify."
+                  }
+                },
+                "required": ["target_org"],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "headers": {
+              "Turntable-Version": {
+                "$ref": "#/components/headers/TurntableVersion"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "slug": {
+                      "type": "string"
+                    },
+                    "verified": {
+                      "type": "boolean"
+                    },
+                    "changed": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": ["slug", "verified", "changed"],
                   "additionalProperties": false
                 }
               }

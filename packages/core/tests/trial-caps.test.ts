@@ -10,9 +10,10 @@ import {
   listEvents,
   openDatabase,
   setOrgQuotas,
+  verifyOrg,
   type Db,
 } from "../src/db";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createOrg } from "../src/db";
@@ -73,7 +74,7 @@ describe("trial caps (#746)", () => {
   test("a new org cannot exceed its trial cap; a verified older org is not capped", async () => {
     await age(a, 1);
     await age(b, 60);
-    await setOrgQuotas(db, b.orgId, { maxLogBytes: 1_000_000 }, "test", NOW);
+    await verifyOrg(db, b.orgId, NOW);
     for (const t of [a, b]) {
       await queued(t, `${t.orgId}1`);
       await queued(t, `${t.orgId}2`);
@@ -87,13 +88,40 @@ describe("trial caps (#746)", () => {
     expect(got.filter((o) => o === b.orgId)).toHaveLength(2);
   });
 
-  test("a stored quota row lifts the trial caps", async () => {
+  test("a stored quota row does not verify an org: the trial caps still hold", async () => {
     await age(a, 1);
-    await setOrgQuotas(db, a.orgId, { maxConcurrent: 3 }, "test", NOW);
+    await setOrgQuotas(db, a.orgId, { maxLogBytes: 1_000_000 }, "test", NOW);
     await queued(a, "x1");
     await queued(a, "x2");
     expect(await claim(true)).toBeDefined();
+    expect(await claim(true)).toBeUndefined();
+    await verifyOrg(db, a.orgId, NOW);
     expect(await claim(true)).toBeDefined();
+  });
+
+  test("a limit stored for an unverified org wins over the trial cap for that limit", async () => {
+    await age(a, 1);
+    await setOrgQuotas(db, a.orgId, { maxConcurrent: 2 }, "test", NOW);
+    await queued(a, "w1");
+    await queued(a, "w2");
+    expect(await claim(true)).toBeDefined();
+    expect(await claim(true)).toBeDefined();
+  });
+
+  test("an org that existed at the migration is never held, whatever its age or quota row", async () => {
+    await age(a, 400);
+    await queued(a, "p1");
+    // An org created after the deploy and idle past the window is held ...
+    expect(await claim(true)).toBeUndefined();
+    // ... one the migration saw is not.
+    // The migration's backfill statement, from the file, run against an org that was never verified.
+    const file = readFileSync(join(import.meta.dir, "../drizzle/0073_org_verified_at.sql"), "utf8");
+    const backfill = file.split("--> statement-breakpoint").pop()!.trim();
+    expect(backfill).toContain("UPDATE");
+    await db.run((h) => rawExec(h.orm, sql.raw(backfill)));
+    expect(await claim(true)).toBeDefined();
+    const [row] = await db.run((h) => h.orm.select().from(s.orgs).where(eq(s.orgs.id, b.orgId)));
+    expect(row!.verifiedAt).not.toBeNull();
   });
 
   test("with trial days 0 (off) nothing is capped", async () => {
@@ -176,8 +204,10 @@ describe("trial caps (#746)", () => {
     );
     expect(rows).toHaveLength(1);
     expect(rows[0]!.input).toContain("trial_expired");
-    // Verifying the org (any stored row) lets it run.
+    // A stored quota does not verify the org; verify_org does.
     await setOrgQuotas(db, a.orgId, { maxLogBytes: 1_000_000 }, "test", NOW);
+    expect(await claim(true)).toBeUndefined();
+    await verifyOrg(db, a.orgId, NOW);
     expect(await claim(true)).toBeDefined();
   });
 
@@ -217,13 +247,14 @@ describe("trial caps (#746)", () => {
     expect(va.limits.max_concurrent).toBe(3);
     expect(va.trial?.state).toBe("capped");
     expect((await quotaView(ctx, b.orgId)).trial?.state).toBe("expired");
+    await verifyOrg(db, a.orgId, NOW);
     await setOrgQuotas(db, a.orgId, { maxConcurrent: 4 }, "test", NOW);
     const verified = await quotaView(ctx, a.orgId);
     expect(verified.trial).toBeUndefined();
     expect(verified.limits.max_concurrent).toBe(4);
   });
 
-  test("turntable quotas set is audited and says it verifies the org", async () => {
+  test("turntable quotas set is audited and does not verify; quotas verify does and is audited", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ls-trial-cli-"));
     const log = console.log;
     try {
@@ -246,10 +277,25 @@ describe("trial caps (#746)", () => {
           limit: 5,
         },
       );
-      check.close();
       expect(rows).toHaveLength(1);
       expect(rows[0]!.principalKind).toBe("host");
-      expect(rows[0]!.input).toContain("verifies_trial");
+      expect(rows[0]!.input).not.toContain("verif");
+      expect((await getOrgBySlug(check, "acme"))!.verifiedAt).toBeNull();
+      check.close();
+      console.log = () => {};
+      expect(await quotasCommand(["verify", "--org", "acme", "--data-dir", dir])).toBe(0);
+      expect(await quotasCommand(["verify", "--org", "acme", "--data-dir", dir])).toBe(0);
+      console.log = log;
+      const after = openDatabase(join(dir, "turntable.db"));
+      expect((await getOrgBySlug(after, "acme"))!.verifiedAt).not.toBeNull();
+      const v = await listAuditByOp(
+        after,
+        { orgId: org.id },
+        { op: "verify_org", outcome: "ok", limit: 5 },
+      );
+      after.close();
+      expect(v).toHaveLength(1);
+      expect(v[0]!.principalKind).toBe("host");
     } finally {
       console.log = log;
       rmSync(dir, { recursive: true, force: true });

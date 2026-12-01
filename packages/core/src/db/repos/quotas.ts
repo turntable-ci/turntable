@@ -44,10 +44,10 @@ export type TrialOrgs = {
 };
 
 /**
- * Orgs on the trial (#746): those with no stored quota row. A stored row (`set_quotas`,
- * `turntable quotas set`) is the verification step and replaces the trial. An unverified org gets
- * the trial caps inside `days`; once the window ends it is held until verified, so waiting never
- * earns more compute than the trial allowed.
+ * Orgs on the trial (#746): those the instance operator has not verified (`orgs.verified_at`, set
+ * by `verify_org`). Setting a quota does not verify. An unverified org gets the trial caps inside
+ * `days`; once the window ends it is held until verified, so waiting never earns more compute than
+ * the trial allowed. Orgs that existed when the column was added are backfilled as verified.
  */
 export async function trialOrgQuotas(
   db: Db,
@@ -60,8 +60,7 @@ export async function trialOrgQuotas(
     h.orm
       .select({ id: s.orgs.id, createdAt: s.orgs.createdAt })
       .from(s.orgs)
-      .leftJoin(s.orgQuotas, eq(s.orgQuotas.orgId, s.orgs.id))
-      .where(and(isNull(s.orgQuotas.orgId), ne(s.orgs.slug, SYSTEM_ORG_SLUG))),
+      .where(and(isNull(s.orgs.verifiedAt), ne(s.orgs.slug, SYSTEM_ORG_SLUG))),
   );
   for (const r of rows) {
     if (r.createdAt < now - trial.days * DAY_MS) {
@@ -71,6 +70,30 @@ export async function trialOrgQuotas(
     out.capped.set(r.id, trialQuotasOf(trial));
   }
   return out;
+}
+
+/** An unverified org's limits: the trial caps, with any limit the operator stored for it on top. */
+export function withTrialCaps(trialCaps: OrgQuotas, stored: OrgQuotas | undefined): OrgQuotas {
+  if (!stored) return trialCaps;
+  return {
+    maxConcurrent: stored.maxConcurrent ?? trialCaps.maxConcurrent,
+    maxRunsPerHour: stored.maxRunsPerHour ?? trialCaps.maxRunsPerHour,
+    maxSandboxMinutesPerDay: stored.maxSandboxMinutesPerDay ?? trialCaps.maxSandboxMinutesPerDay,
+    maxLogBytes: stored.maxLogBytes,
+    maxStoredBytes: stored.maxStoredBytes,
+  };
+}
+
+/** Marks an org verified (ends its trial). Returns false when it already was. */
+export function verifyOrg(db: Db, orgId: string, now: number): Promise<boolean> {
+  return db.run(async (h) => {
+    const r = await h.orm
+      .update(s.orgs)
+      .set({ verifiedAt: now })
+      .where(and(eq(s.orgs.id, orgId), isNull(s.orgs.verifiedAt)))
+      .returning({ id: s.orgs.id });
+    return r.length > 0;
+  });
 }
 
 export function trialQuotasOf(trial: TrialCaps): OrgQuotas {
