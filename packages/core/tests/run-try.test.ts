@@ -16,6 +16,7 @@ import {
   listRuns,
   openDatabase,
   setProjectChecksMode,
+  setProjectSandboxSettings,
   type Db,
   type Scope,
 } from "../src/db";
@@ -25,12 +26,15 @@ import { Poller, pollConfigSchema } from "../src/poll";
 import { CheckReporter, type TokenMinter } from "../src/checks/reporter";
 import type { CheckRunsApi } from "../src/checks/client";
 import {
+  isApprovalExemptTryRun,
   isTryRun,
   MAX_TRIES_PER_HOUR,
   MAX_TRY_PATCH_BYTES,
   patchOf,
   patchProblem,
   tryPatchOf,
+  tryPlanOf,
+  tryRunHeld,
 } from "../src/run/try-run";
 import { mintToken } from "./ops-helpers";
 import { makeGithub, SHA } from "./github-stub";
@@ -178,6 +182,65 @@ describe("class and approval", () => {
     expect((await refused(tryCall(w, tok, { workflow: "ci.yml" }))).code).toBe("invalid_input");
     w.gh.state.files.delete("*");
     expect((await refused(tryCall(w, tok))).code).toBe("not_found");
+  });
+});
+
+describe("untrusted_run_approval applies as for an untrusted pull request", () => {
+  const agentToken = (w: Awaited<ReturnType<typeof world>>) =>
+    mintToken(db, w.scope, "operator", { kind: "agent" }).then((t) => t.secret);
+  const policies = [
+    { policy: "no_agents", agent: true, person: false },
+    { policy: "human", agent: true, person: true },
+    { policy: "any", agent: false, person: false },
+  ] as const;
+  for (const c of policies) {
+    test(`under ${c.policy}: an agent token's run is ${c.agent ? "held" : "not held"}, a person's is ${c.person ? "held" : "not held"}`, async () => {
+      const w = await world();
+      await setProjectSandboxSettings(db, w.scope, { untrustedRunApproval: c.policy });
+      for (const who of ["agent", "person"] as const) {
+        const tok = who === "agent" ? await agentToken(w) : await w.token("operator");
+        const out = await ok(tryCall(w, tok, { patch: PATCH }));
+        const held = who === "agent" ? c.agent : c.person;
+        expect(out).toMatchObject({ trust_class: "untrusted_pr", held });
+        const run = (await getRun(db, w.scope, out.run_id))!;
+        expect(run.status === "queued").toBe(!held);
+        expect(JSON.parse(run.trust!).class).toBe("untrusted_pr");
+        expect(tryPlanOf(run.plan)?.approvalExempt).toBe(!held);
+        expect(isApprovalExemptTryRun(run.plan)).toBe(!held);
+        const jobs = await listJobs(db, w.scope, run.id);
+        expect(jobs.every((j) => (j.state === "awaiting_approval") === held)).toBe(true);
+      }
+    });
+  }
+
+  test("tryRunHeld fails closed on an unknown policy", () => {
+    expect(tryRunHeld("bogus", false)).toBe(true);
+    expect(tryRunHeld("any", true)).toBe(false);
+  });
+
+  test("an ordinary untrusted PR plan is never a try run and never exempt", () => {
+    const plans = [
+      JSON.stringify({ env: {}, trust: "untrusted_pr", inputs: { tryPatch: "x" } }),
+      JSON.stringify({
+        trust: "untrusted_pr",
+        inputs: { tryPatch: { patch: "x", approvalExempt: true } },
+      }),
+      `{"tryPatch":"a raw string, the old marker"}`,
+      `{"tryPatch":{"patch":"x"}}`,
+      `{"tryPatch":{"patch":"x","approvalExempt":"true"}}`,
+      `{"tryPatch":null}`,
+      `[{"tryPatch":{"patch":"x","approvalExempt":true}}]`,
+      `{"tryPatch":{"patch":"x","approvalExempt":true}`,
+      "",
+    ];
+    for (const plan of plans) {
+      expect(isTryRun(plan)).toBe(false);
+      expect(isApprovalExemptTryRun(plan)).toBe(false);
+    }
+    expect(isApprovalExemptTryRun(null)).toBe(false);
+    expect(isApprovalExemptTryRun(undefined)).toBe(false);
+    // A plan that opens with the prefix but is not the typed field is not one either.
+    expect(isTryRun('{"tryPatch":"x"}')).toBe(false);
   });
 });
 

@@ -27,7 +27,10 @@ export const runTry = defineOp({
     "the base, so a checkout step sees the patched files; a patch that does not apply fails the " +
     `job with that reason. At most ${MAX_TRIES_PER_HOUR} starts per principal per hour (refused ` +
     "with the reset time), and a token's own run budgets (#739) apply. An agent token is refused " +
-    "when the project's run_dispatch_agents policy is none. Only a repo this project ingests, and " +
+    "when the project's run_dispatch_agents policy is none. The run follows the project's " +
+    "untrusted_run_approval as an untrusted pull request does: under no_agents (the default) an " +
+    "agent token's run is held for a human's approval and a person's token's is not, under human " +
+    "every run is held, under any none is (`held` in the result says which). Only a repo this project ingests, and " +
     "only when ingest is on. Needs operator or higher. The patch is stored with the run and " +
     "never written to the audit log. Writes and is audited.",
   input: z.object({
@@ -65,6 +68,7 @@ export const runTry = defineOp({
     repo: z.string(),
     sha: z.string().describe("The base commit; the patch is applied on top in the sandbox."),
     trust_class: z.literal("untrusted_pr"),
+    held: z.boolean().describe("True when the run waits for approval before any job starts."),
   }),
   effect: "write",
   auth: { type: "token", minRole: "operator" },
@@ -98,13 +102,23 @@ export const runTry = defineOp({
         actor: principalLabel(ctx.principal),
         role: ctx.principal.role,
         ...(agentPolicy ? { agentPolicy } : {}),
-        tryPatch: { patch: input.patch, jobs: input.jobs, event: input.event },
+        tryPatch: {
+          patch: input.patch,
+          jobs: input.jobs,
+          event: input.event,
+          // Fail closed: only a person's own token, or a member, is not an agent.
+          byAgent: !(
+            ctx.principal.kind === "member" ||
+            (ctx.principal.kind === "token" && ctx.principal.tokenKind === "person")
+          ),
+        },
       });
       return {
         run_id: out.runId,
         repo: out.repo,
         sha: out.sha,
         trust_class: "untrusted_pr" as const,
+        held: out.held,
       };
     } catch (err) {
       // The run never started: give the charge back.

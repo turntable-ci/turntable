@@ -2,9 +2,10 @@
 // by a caller for fast feedback. It is always `untrusted_pr` (no secrets, untrusted egress),
 // posts nothing to the forge, and is listed only for the principal that started it.
 //
-// The marker lives in the run's `plan` JSON, which is written once at creation by the op and
-// never from forge input: the plan STARTS with `{"tryPatch":` so a SQL prefix match finds try
-// runs without a schema change.
+// The marker is a typed `tryPatch` field in the run's `plan` JSON, written once at creation by the
+// server and never from forge input. Authority (is this a try run, may it skip approval) is
+// decided by parsing it (tryPlanOf). The plan also STARTS with TRY_PLAN_PREFIX, which SQL uses
+// only as a coarse filter to hide or count try runs without a schema change.
 
 /** The largest patch accepted, in bytes. It is stored with the run and sent to the sandbox. */
 export const MAX_TRY_PATCH_BYTES = 256 * 1024;
@@ -12,22 +13,61 @@ export const MAX_TRY_PATCH_BYTES = 256 * 1024;
 export const MAX_TRY_PATCH_FILES = 200;
 /** Try runs one principal may start per hour (a refusal says when it resets). */
 export const MAX_TRIES_PER_HOUR = 30;
-/** Prefix of the stored plan of every try run. */
+/** Prefix of the stored plan of every try run: a SQL filter only, never a check. */
 export const TRY_PLAN_PREFIX = '{"tryPatch":';
 
-/** The patch of a try run from its stored plan, or undefined for any other run. */
-export function tryPatchOf(plan: string | null | undefined): string | undefined {
-  if (!plan || !plan.startsWith(TRY_PLAN_PREFIX)) return undefined;
+/** What the plan of a try run carries under `tryPatch`. */
+export type TryPlanField = {
+  patch: string;
+  /**
+   * True when the project's `untrusted_run_approval` let this caller's run start with no human
+   * approval (decided once, at creation, by poll/try-patch.ts). False: the run was held and
+   * starts only through the normal approval, like an untrusted pull request.
+   */
+  approvalExempt: boolean;
+};
+
+/**
+ * The typed try-run field of a stored plan, or undefined for any other run. Found by parsing the
+ * plan and checking the shape of the top-level `tryPatch` key, never by a string prefix: the plan
+ * is written by the server, and every other plan (an untrusted PR, a dispatch) has no such key.
+ */
+export function tryPlanOf(plan: string | null | undefined): TryPlanField | undefined {
+  if (!plan) return undefined;
+  let parsed: unknown;
   try {
-    const p = (JSON.parse(plan) as { tryPatch?: unknown }).tryPatch;
-    return typeof p === "string" ? p : undefined;
+    parsed = JSON.parse(plan);
   } catch {
     return undefined;
   }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+  const f = (parsed as Record<string, unknown>)["tryPatch"];
+  if (typeof f !== "object" || f === null || Array.isArray(f)) return undefined;
+  const { patch, approvalExempt } = f as Record<string, unknown>;
+  if (typeof patch !== "string" || typeof approvalExempt !== "boolean") return undefined;
+  return { patch, approvalExempt };
 }
 
-export const isTryRun = (plan: string | null | undefined): boolean =>
-  tryPatchOf(plan) !== undefined;
+/** The patch of a try run from its stored plan, or undefined for any other run. */
+export const tryPatchOf = (plan: string | null | undefined): string | undefined =>
+  tryPlanOf(plan)?.patch;
+
+export const isTryRun = (plan: string | null | undefined): boolean => tryPlanOf(plan) !== undefined;
+
+/** Whether the scheduler may start this run with no stored approval (see TryPlanField). */
+export const isApprovalExemptTryRun = (plan: string | null | undefined): boolean =>
+  tryPlanOf(plan)?.approvalExempt === true;
+
+/**
+ * Whether a try run is held for approval, from the project's `untrusted_run_approval` and who
+ * started it: `human` holds every run, `no_agents` holds an agent token's, `any` holds none.
+ * Anything else holds (fail closed). The same rule an untrusted pull request follows.
+ */
+export function tryRunHeld(approval: string, byAgent: boolean): boolean {
+  if (approval === "any") return false;
+  if (approval === "no_agents") return byAgent;
+  return true;
+}
 
 /** The job-env field for a try run's patch, or nothing for any other run. */
 export function patchOf(

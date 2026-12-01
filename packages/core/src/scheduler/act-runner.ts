@@ -51,7 +51,7 @@ import { SecretRegistry } from "@turntable/redact";
 import { DEFAULT_IMAGE, executeJob } from "../run/job-exec";
 import { prefixedOut } from "../run/prefixed-out";
 import { buildActEvent, storedChangedFiles } from "../run/act-event";
-import { isTryRun, patchOf } from "../run/try-run";
+import { isApprovalExemptTryRun, patchOf } from "../run/try-run";
 import { assertCloneHost, isRepoPart } from "../run/checkout";
 import {
   CheckoutAuthError,
@@ -1590,9 +1590,10 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
       // approval op checks the same thing; this is the backstop for a run that got here some
       // other way (a bug, a hand-edited database), and for a workflow that is not the one read.
       const stored = parseTrust(dbRun);
-      // A patch try run is the one exception: the authenticated op that made it is its approval,
-      // and the sha and workflow it runs are fixed at creation (see poll/try-patch.ts).
-      if (stored?.class === "untrusted_pr" && !isTryRun(dbRun.plan)) {
+      // The one exception: a patch try run whose project policy let it start with no approval
+      // (`untrusted_run_approval` allowed this caller; decided at creation, see
+      // poll/try-patch.ts). A held try run needs the approval like any untrusted run.
+      if (stored?.class === "untrusted_pr" && !isApprovalExemptTryRun(dbRun.plan)) {
         const approval = dbRun.approval
           ? (JSON.parse(dbRun.approval) as { head_sha?: string; workflow_hash?: string })
           : undefined;

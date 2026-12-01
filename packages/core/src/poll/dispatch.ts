@@ -75,7 +75,12 @@ export type DispatchRequest = {
    * commit sha, and the run is always untrusted_pr (see poll/try-patch.ts).
    */
   tryPatch?:
-    | { patch: string; jobs?: readonly string[] | undefined; event: "push" | "pull_request" }
+    | {
+        patch: string;
+        jobs?: readonly string[] | undefined;
+        event: "push" | "pull_request";
+        byAgent: boolean;
+      }
     | undefined;
 };
 

@@ -1,5 +1,8 @@
 // A patch try run (#737): one workflow of a repo at a base commit plus an uncommitted diff, for an
 // agent or person that wants to know whether a change passes without committing and pushing.
+//  - it obeys the project's `untrusted_run_approval` exactly as an untrusted pull request does:
+//    `human` holds every try run, `no_agents` holds an agent token's (a person's goes straight
+//    through) and `any` holds none; a held run starts only through the normal approval;
 //  - the class is ALWAYS `untrusted_pr`, whatever the caller's role: the diff is the caller's, not
 //    reviewed, so the run gets no secrets, no write token and the untrusted egress;
 //  - nothing is posted to the forge: no check, no status, no comment (the checks reporter skips
@@ -20,13 +23,14 @@ import {
 import { createHash, randomUUID } from "node:crypto";
 import {
   countTryRunsSince,
+  countWaitingRuns,
   createPolledRun,
   type PolledJob,
   type Scope,
   validateJobGraph,
 } from "../db/repos";
 import { assertRepoRelative } from "../run/safe-read";
-import { MAX_TRIES_PER_HOUR, patchProblem, TRY_PLAN_PREFIX } from "../run/try-run";
+import { MAX_TRIES_PER_HOUR, patchProblem, tryPlanOf, tryRunHeld } from "../run/try-run";
 import type { TrustDecision } from "../trust";
 import { checkScopeFor } from "../checks/mapping";
 import type { PollRepoConfig } from "./config";
@@ -37,6 +41,7 @@ import {
   WORKFLOW_PATH,
 } from "./dispatch";
 import { describeWorkflow, fetchLocalActions, type IngestDeps } from "./ingest";
+import { effectiveApproval } from "../ops/setting-guard";
 
 const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
@@ -50,6 +55,8 @@ export type TryRequest = Pick<DispatchRequest, "workflow" | "actor" | "role"> & 
   jobs?: readonly string[] | undefined;
   /** The event the workflow sees. Its trigger filters are not applied: the caller chose to run it. */
   event: "push" | "pull_request";
+  /** True when the caller is an agent token (a person's token, session or member is false). */
+  byAgent: boolean;
 };
 
 export async function tryPatchRun(
@@ -83,6 +90,12 @@ export async function tryPatchRun(
       "rate_limited",
       `patch try limit reached: ${MAX_TRIES_PER_HOUR} per hour; resets at ${resets}`,
     );
+  }
+
+  const policy = await effectiveApproval(undefined, deps.db, scope.orgId, scope.projectId);
+  const hold = tryRunHeld(policy, req.byAgent);
+  if (hold && (await countWaitingRuns(deps.db, scopeOnly, repo)) >= cfg.maxWaitingRuns) {
+    throw new DispatchError("rate_limited", "too many runs are waiting for approval");
   }
 
   const yaml = await deps.github.fileAt(repo, req.workflow, baseSha);
@@ -177,8 +190,8 @@ export async function tryPatchRun(
     provider: deps.provider,
     now,
     jobs,
-    // Not held: the authenticated op is the approval of a run no one else sees.
-    hold: false,
+    // Held by the project's policy, as an untrusted pull request is.
+    hold,
     seenEvent: `try:${randomUUID()}`,
     cancelInProgress: false,
     run: {
@@ -190,9 +203,9 @@ export async function tryPatchRun(
       runName: wp.runName,
       actor: req.actor,
       headBranch: "turntable-try",
-      // `tryPatch` FIRST: the stored plan's prefix is what finds a try run (run/try-run.ts).
+      // `tryPatch` FIRST (SQL's coarse filter, run/try-run.ts); the typed field is what decides.
       plan: JSON.stringify({
-        tryPatch: req.patch,
+        tryPatch: { patch: req.patch, approvalExempt: !hold },
         env: wp.env,
         github: githubContext(event, githubExtra),
         vars: cfg.vars ?? {},
@@ -206,7 +219,7 @@ export async function tryPatchRun(
     },
   });
   if (!created) throw new DispatchError("conflict", "the run could not be created");
-  if (!created.run.plan?.startsWith(TRY_PLAN_PREFIX)) {
+  if (tryPlanOf(created.run.plan)?.approvalExempt !== !hold) {
     throw new Error("a try run was stored without its marker");
   }
   return {
@@ -214,7 +227,7 @@ export async function tryPatchRun(
     sha: baseSha,
     ref,
     trustClass: "untrusted_pr",
-    held: false,
+    held: hold,
     inputNames: [],
     superseded: created.superseded.running,
   };
