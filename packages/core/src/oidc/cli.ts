@@ -6,6 +6,7 @@ import { parseArgs } from "node:util";
 import { ensureInstance, getOrgBySlug, openDatabase } from "../db";
 import { masterKeyForCommand } from "../secrets/master-key";
 import { OidcIssuer } from "./issuer";
+import { resolveData } from "../release/lane-layout";
 
 const USAGE = `usage:
   turntable oidc status --org <slug>
@@ -35,7 +36,7 @@ export async function oidcCommand(args: string[]): Promise<number> {
   });
   const masterKey = masterKeyForCommand(values["master-key-file"]);
   if (!values.org) throw new Error("--org <slug> is required");
-  const db = openDatabase(join(resolve(values["data-dir"]), "turntable.db"));
+  const db = openDatabase(resolveData(values["data-dir"]).dbPath);
   try {
     await ensureInstance(db);
     const org = await getOrgBySlug(db, values.org);

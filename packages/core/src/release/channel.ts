@@ -9,9 +9,9 @@
 // lane re-verifies everything itself before it registers anything (the attempt is running as the
 // release class in the run's job, the lane signed the run, the pin, the tag, no freeze), and the
 // facts that matter most come from the lane's own file, not from rows the worker can write.
+import { dirname } from "node:path";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { chmodSync, mkdirSync, rmSync } from "node:fs";
-import { dirname } from "node:path";
 import { and, eq } from "drizzle-orm";
 import { canonicalJson } from "../audit/chain";
 import type { Db } from "../db";
@@ -96,6 +96,11 @@ export interface ChannelOptions {
   ttlMs?: number;
   now?: () => number;
   log?: (m: string) => void;
+  /**
+   * Unix socket only: mode 0660 instead of 0600, so the main process, in the same group but another
+   * uid, can connect (the isolated lane; the socket directory admits only that group).
+   */
+  socketGroup?: boolean;
 }
 
 export interface RunningChannel {
@@ -333,7 +338,7 @@ export async function startChannel(o: ChannelOptions): Promise<RunningChannel> {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     rmSync(path, { force: true });
     const server = Bun.serve({ unix: path, fetch: wrapped });
-    chmodSync(path, 0o600);
+    chmodSync(path, o.socketGroup ? 0o660 : 0o600);
     return {
       stop() {
         void server.stop(true);

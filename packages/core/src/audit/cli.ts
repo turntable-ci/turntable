@@ -1,5 +1,5 @@
 import { readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { ensureInstance, getOrgById, getOrgBySlug, openDatabase, type Db } from "../db";
 import { orgsWithAudit } from "../db/repos";
@@ -19,6 +19,7 @@ import {
 } from "./checkpoint";
 import { exportOrg, jsonlSink, webhookSink, type AuditSink } from "./export";
 import { verifyAudit, type AnchorCheckpoint } from "./verify";
+import { resolveData } from "../release/lane-layout";
 
 const USAGE = `usage:
   turntable audit verify [--org <slug>] [--pubkey <file>]... [--anchors <file>]... [--data-dir ./data]
@@ -59,7 +60,7 @@ export async function auditCommand(args: string[]): Promise<number> {
     },
     strict: true,
   });
-  const db = openDatabase(join(resolve(values["data-dir"]), "turntable.db"));
+  const db = openDatabase(resolveData(values["data-dir"]).dbPath);
   try {
     await ensureInstance(db);
     const keyFile = values["master-key-file"] ?? process.env.TURNTABLE_MASTER_KEY_FILE;
@@ -68,7 +69,10 @@ export async function auditCommand(args: string[]): Promise<number> {
     const store = masterKey ? new SecretStore(db, masterKey) : undefined;
     const anchor = masterKey
       ? new AuditAnchor(
-          auditStateDir(keyFile ? { file: keyFile } : undefined, resolve(values["data-dir"])),
+          auditStateDir(
+            keyFile ? { file: keyFile } : undefined,
+            resolveData(values["data-dir"]).dataDir,
+          ),
           masterKey,
         )
       : undefined;

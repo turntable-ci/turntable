@@ -1,8 +1,8 @@
-import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { openDatabase } from "../db";
 import { registry } from "../ops";
 import { readTokenFile, runMcpStdio } from "./stdio";
+import { resolveData } from "../release/lane-layout";
 
 export const MCP_USAGE = `Usage: turntable mcp [--token-file <path>] [--data-dir ./data]
 
@@ -30,7 +30,7 @@ export async function mcpCommand(args: string[]): Promise<void> {
     console.error(`no token file: pass --token-file or set TURNTABLE_TOKEN_FILE\n\n${MCP_USAGE}`);
     process.exit(2);
   }
-  const db = openDatabase(join(resolve(values["data-dir"]), "turntable.db"));
+  const db = openDatabase(resolveData(values["data-dir"]).dbPath);
   try {
     await runMcpStdio({
       env: { registry, db },

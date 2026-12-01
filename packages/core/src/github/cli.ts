@@ -1,3 +1,4 @@
+import { resolveData } from "../release/lane-layout";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
@@ -26,13 +27,13 @@ import { AppAuth } from "./app-auth";
 import { startManifestFlow } from "./manifest";
 import { rotateWebhookSecret } from "./rotation";
 
-const dbPath = (dataDir: string): string => join(resolve(dataDir), "turntable.db");
+const dbPath = (dataDir: string): string => resolveData(dataDir).dbPath;
 
 function keyFile(explicit: string | undefined, dataDir?: string): string {
   const f =
     explicit ??
     process.env.TURNTABLE_MASTER_KEY_FILE ??
-    (dataDir ? join(resolve(dataDir), "master.key") : undefined);
+    (dataDir ? join(resolveData(dataDir).dataDir, "master.key") : undefined);
   if (!f) throw new Error("set TURNTABLE_MASTER_KEY_FILE or pass --master-key-file");
   return f;
 }

@@ -2,10 +2,13 @@
 // (release/artifacts.ts, the lane's artifact directory). Uploads are staged under
 // `<dir>/.staging/<upload id>` and only renamed into place once the service has hashed them and
 // recorded the artifact, so a name in the served tree is always complete bytes the control plane
-// itself wrote and hashed. The directory is 0700 and written only by this process.
+// itself wrote and hashed. The directory is 0700 and written only by this process, unless `shared`
+// is on (the isolated release lane, docs/release-lane.mdx): then each run directory is 2750 and each
+// blob 0640 for the shared group, so the lane's uid reads them, and nothing here is group-writable.
+// Staging stays private either way.
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdir, open, readdir, rename, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, open, readdir, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 export class ArtifactTooLargeError extends Error {}
@@ -19,8 +22,10 @@ export type Staged = { size: number; sha256: string };
 
 export class FsArtifactStore {
   readonly #dir: string;
-  constructor(dir: string) {
+  readonly #shared: boolean;
+  constructor(dir: string, opts: { shared?: boolean } = {}) {
     this.#dir = dir;
+    this.#shared = opts.shared === true;
   }
   get dir(): string {
     return this.#dir;
@@ -97,8 +102,14 @@ export class FsArtifactStore {
   /** Moves the staged blob to its served place and drops the rest of the staging area. */
   async promote(uploadId: string, runId: string, name: string): Promise<void> {
     const dest = this.#final(runId, name);
-    await mkdir(join(this.#dir, runId), { recursive: true, mode: 0o700 });
+    const runDir = join(this.#dir, runId);
+    await mkdir(runDir, { recursive: true, mode: this.#shared ? 0o750 : 0o700 });
     await rename(join(this.#staging(uploadId), "blob"), dest);
+    if (this.#shared) {
+      // Explicit modes: the umask and the parent's setgid bit must not decide who can read.
+      await chmod(runDir, 0o2750);
+      await chmod(dest, 0o640);
+    }
     await this.discard(uploadId);
   }
 

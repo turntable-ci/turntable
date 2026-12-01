@@ -3,11 +3,11 @@
 // the audit log records it like any other freeze. It works on the data directory's database, so
 // another process's server sees the flag at its next claim; the server's token cache lives in
 // that process and is not reachable from here (GitHub tokens expire within an hour).
-import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { openDatabase } from "../db";
 import { getOrgBySlug } from "../db/repos";
 import { dispatch, registry } from "../ops";
+import { resolveData } from "../release/lane-layout";
 
 export const INCIDENT_USAGE = `Usage: turntable incident freeze --org <slug> [--project <slug>] --reason <text> [--data-dir ./data]
        turntable incident unfreeze --org <slug> [--project <slug>] [--data-dir ./data]
@@ -42,7 +42,7 @@ export async function incidentCommand(args: string[]): Promise<number> {
     console.error("--reason is required: it is shown to every user and recorded in the audit log");
     return 2;
   }
-  const db = openDatabase(join(resolve(values["data-dir"]), "turntable.db"));
+  const db = openDatabase(resolveData(values["data-dir"]).dbPath);
   try {
     const org = await getOrgBySlug(db, values.org);
     if (!org) {

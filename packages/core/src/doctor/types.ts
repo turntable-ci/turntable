@@ -117,6 +117,11 @@ export interface DoctorInputs {
    * only in the running server, and only when it runs the lane as its child.
    */
   releaseLane?: (() => import("../release/supervisor").LaneStatus) | undefined;
+  /**
+   * Whether the supervised lane runs under its own uid with the volume layout. Present only in
+   * the running server that supervises the lane; `problems` are layout differences found now.
+   */
+  laneIsolation?: { on: true; problems: string[] } | { on: false; reason: string } | undefined;
   /** What the running server has seen of forwarded headers; absent from the command line. */
   observed: ForwardedSnapshot | undefined;
   /**

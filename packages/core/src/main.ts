@@ -152,6 +152,7 @@ import { readerOf, realInputs } from "./doctor/real";
 import { serveRelease } from "./release/serve";
 import {
   LANE_CHILD_ENV,
+  LANE_WAIT_ENV,
   LaneSupervisor,
   type PreparedLane,
   laneSupervised,
@@ -163,6 +164,18 @@ import { startServer } from "./server";
 import { enableDevUi, hasUi } from "./ui-assets";
 import { transportOptionsFromEnv } from "./transport";
 import { VERSION, assertValidVersion } from "./version";
+import {
+  LANE_UID_ENV,
+  laneIsolationFor,
+  layoutPaths,
+  provisionLaneLayout,
+  resolveData,
+  openLaneDatabase,
+  verifyLaneLayout,
+  waitForParentGo,
+  type LaneLayout,
+} from "./release/lane-layout";
+import { exitWithParent, readLaunched, RemoteLane, superviseServer } from "./release/launcher";
 
 const USAGE = `turntable ${VERSION}
 
@@ -872,6 +885,12 @@ async function serve(args: string[]): Promise<void> {
     // (or refuses) like every other process that opens a data dir, before any file is touched. It
     // does not chown: its own directories belong to whoever provisions the lane.
     enforceRootPolicy(resolve(values["data-dir"]), process.env, undefined, { chown: false });
+    // An isolated lane started as root and has dropped to its own uid above. It opens nothing
+    // until the parent has dropped too and the main database is migrated.
+    if (process.env[LANE_WAIT_ENV] === "1") {
+      delete process.env[LANE_WAIT_ENV];
+      await waitForParentGo();
+    }
     // The lane has its own key file; the main process's key is not its to hold.
     delete process.env.TURNTABLE_MASTER_KEY;
     delete process.env.TURNTABLE_MASTER_KEY_PREVIOUS;
@@ -909,22 +928,107 @@ async function serve(args: string[]): Promise<void> {
       `warning: ${runtime.ignoredReleaseEnv.join(", ")} belong to the release lane and are ignored here; run it as its own process (serve --roles release)`,
     );
   }
-  const dataDir = resolve(values["data-dir"]);
-  // Before anything is opened: as root, own the data dir and drop to an unprivileged user.
-  const privilege = enforceRootPolicy(dataDir);
+  const volumeDir = resolve(values["data-dir"]);
+  // A bad startup timeout stops the boot here, before anything is migrated or spawned.
+  const laneStartupTimeoutMs = laneChild ? laneStartupMs(process.env) : 60_000;
+  // The lane under its own uid needs root now, before the drop (lane-layout.ts). Without root, or
+  // without TURNTABLE_LANE_UID, it is the documented downgrade: one uid, and doctor says so.
+  const isolation = laneChild ? laneIsolationFor(process.env, process.getuid?.()) : undefined;
+  if (isolation && !isolation.on) {
+    console.warn(
+      `warning: the release lane shares this process's uid (${isolation.reason}); its isolation from the main process is off (set ${LANE_UID_ENV} and start as root to turn it on)`,
+    );
+  }
+  const launched = readLaunched(process.env);
+  let layout: LaneLayout | undefined;
+  let preparedLane: PreparedLane | undefined;
+  let laneSupervisor: LaneSupervisor | RemoteLane | undefined;
+  let laneClients: Pick<PreparedLane, "channel" | "config"> | undefined;
+  if (isolation?.on && launched) {
+    // The server half: the root launcher above this process holds the lane's variables and started
+    // the lane. This process was started without them, and only talks to the lane's channel.
+    layout = layoutPaths(volumeDir);
+    // The launcher is root and this process cannot signal it: if it dies without a trace
+    // (SIGKILL), stop serving rather than run on as an orphan.
+    exitWithParent(() => process.exit(1));
+    const remote = new RemoteLane(launched);
+    laneSupervisor = remote;
+    laneClients = remote;
+  } else if (isolation?.on) {
+    layout = provisionLaneLayout(volumeDir, isolation.isolation, process.env);
+    console.log(`[turntable] release lane: volume layout checked (${layout.root})`);
+  }
+  const resolvedData = resolveData(volumeDir);
+  const dataDir = resolvedData.dataDir;
+  const dbPath = resolvedData.dbPath;
+  // The supervisor, its state and the loss that arrives while the server is still booting.
+  let laneLost: ((why: string) => void) | undefined;
+  let earlyLaneLoss: string | undefined;
+  const makeSupervisor = (prepared: PreparedLane, gated: boolean): LaneSupervisor =>
+    new LaneSupervisor({
+      prepared,
+      gated,
+      onLaneLost: (why) => {
+        if (laneLost) laneLost(why);
+        else earlyLaneLoss = why;
+      },
+      startupTimeoutMs: laneStartupTimeoutMs,
+      args: ["serve", "--roles", "release", "--data-dir", volumeDir],
+    });
+  const prepareLane = (isolated?: Parameters<typeof prepareSupervisedLane>[0]["isolated"]) =>
+    prepareSupervisedLane({
+      env: process.env,
+      postgres: DIALECT === "pg",
+      config: values.config ? resolve(values.config) : undefined,
+      ...(isolated ? { isolated } : {}),
+    });
+  if (layout && isolation?.on && !launched) {
+    // Still root: every release variable leaves this process's environment and goes to a child
+    // that starts under the lane's uid (it drops itself first). This process then becomes the
+    // launcher: it keeps them (root, out of the server's reach) and starts the server as its own
+    // child with none of them, so the server's boot environment block never held one.
+    preparedLane = prepareLane({
+      socket: layout.socket,
+      drop: `${isolation.isolation.laneUid}:${isolation.isolation.gid}`,
+      laneDir: layout.lane,
+      artifactDir: layout.artifacts,
+    });
+    const supervisor = makeSupervisor(preparedLane, true);
+    supervisor.start();
+    await superviseServer({
+      supervisor,
+      launched: {
+        socket: preparedLane.socket,
+        probeKey: preparedLane.probeKey,
+        configKey: preparedLane.configKey,
+      },
+      env: process.env,
+      argv: process.argv.slice(2),
+      onLost: (fn) => {
+        laneLost = fn;
+        if (earlyLaneLoss !== undefined) fn(earlyLaneLoss);
+      },
+    });
+  }
+  // Before anything is opened: as root, own the data dir and drop to an unprivileged user. The
+  // layout was chowned above, entry by entry, so the drop only changes users.
+  const privilege = enforceRootPolicy(
+    dataDir,
+    process.env,
+    undefined,
+    layout ? { chown: false } : {},
+  );
   if (privilege === "dropped")
     console.log(`dropped privileges to ${process.env.TURNTABLE_DROP_PRIVILEGES}`);
   if (privilege === "root_allowed")
     console.warn("warning: running as root (TURNTABLE_ALLOW_ROOT=1)");
   // Before anything else is read or loaded: every release variable leaves process.env here and is
   // handed to the child alone (supervisor.ts). Made after the drop so the socket directory is ours.
-  let preparedLane: PreparedLane | undefined;
+  if (laneChild && !layout) {
+    preparedLane = prepareLane();
+    laneSupervisor = makeSupervisor(preparedLane, false);
+  }
   if (laneChild) {
-    preparedLane = prepareSupervisedLane({
-      env: process.env,
-      postgres: DIALECT === "pg",
-      config: values.config ? resolve(values.config) : undefined,
-    });
     console.log(
       "[turntable] release lane: supervised child process (no release variable stays here)",
     );
@@ -966,14 +1070,16 @@ async function serve(args: string[]): Promise<void> {
     ["1", "true"].includes(process.env.TURNTABLE_BACKUP_BEFORE_MIGRATE ?? "")
   ) {
     await backupBeforeMigrate({
-      dbPath: join(dataDir, "turntable.db"),
+      dbPath: dbPath,
       dataDir,
       version: VERSION,
       keep: backupKeepFromEnv(process.env, settings),
       log: (m) => console.log(`[turntable] ${m}`),
     });
   }
-  const db = openDatabase(join(dataDir, "turntable.db"));
+  // With the lane under its own uid the lane writes this database too: its files are group-writable
+  // from the first byte (SQLite gives -wal and -shm the main file's mode), not after a restart.
+  const db = layout ? openLaneDatabase(dbPath) : openDatabase(dbPath);
   const dropReport = createDropReporter(db, {
     onError: (err) => console.error("[turntable] could not record a dropped log chunk:", err),
   });
@@ -1046,25 +1152,17 @@ async function serve(args: string[]): Promise<void> {
     );
   }
 
-  // The child opens the same database, so it starts after this process has migrated it.
+  // The child opens the same database, so it starts after this process has migrated it. An isolated
+  // child was started before the drop and is told to go now; any other is started here.
   // No respawn: a lane that is gone stops the other roles and exits non-zero (set below), so the
   // platform restarts the container and this process never keeps the lane's variables or root.
   // The stop path is wired at the end of boot, so a loss before then (a spawn that throws, a child
   // that exits while the server is still booting) is kept and replayed the moment it is wired.
-  let laneLost: ((why: string) => void) | undefined;
-  let earlyLaneLoss: string | undefined;
-  const laneSupervisor = preparedLane
-    ? new LaneSupervisor({
-        prepared: preparedLane,
-        onLaneLost: (why) => {
-          if (laneLost) laneLost(why);
-          else earlyLaneLoss = why;
-        },
-        startupTimeoutMs: laneStartupMs(process.env),
-        args: ["serve", "--roles", "release", "--data-dir", dataDir],
-      })
-    : undefined;
-  laneSupervisor?.start();
+  if (layout) (laneSupervisor as { openGate(): void } | undefined)?.openGate();
+  else laneSupervisor?.start();
+  // Test seam: lets a test land the child's exit inside the boot window (see tests/fixtures).
+  const bootDelay = Number(process.env.TURNTABLE_TEST_BOOT_DELAY_MS ?? 0);
+  if (laneSupervisor && bootDelay > 0) await Bun.sleep(bootDelay);
 
   // First-boot access without a shell: see ops/bootstrap.ts.
   const bootstrapHash = process.env.TURNTABLE_BOOTSTRAP_TOKEN_SHA256?.trim();
@@ -1162,7 +1260,9 @@ async function serve(args: string[]): Promise<void> {
       if (!Number.isFinite(n) || n <= 0) throw new Error(`invalid ${name}`);
       return n;
     };
-    artifactStore = new FsArtifactStore(join(dataDir, "artifacts"));
+    artifactStore = new FsArtifactStore(join(dataDir, "artifacts"), {
+      shared: layout !== undefined,
+    });
     artifacts = createArtifactService({
       db,
       store: artifactStore,
@@ -1399,7 +1499,8 @@ async function serve(args: string[]): Promise<void> {
   }
   if (sinks.length > 0) auditStops.push(startExporter(db, sinks));
   // The release lane's config channel (#541), when this process is set up for it.
-  const releaseConfig = preparedLane?.config ?? laneConfigClientFromEnv(process.env);
+  const releaseConfig =
+    (laneClients ?? preparedLane)?.config ?? laneConfigClientFromEnv(process.env);
   const webauthn = relyingPartyFromEnv(
     values["public-url"] ?? process.env.TURNTABLE_PUBLIC_URL?.trim(),
   );
@@ -1427,6 +1528,16 @@ async function serve(args: string[]): Promise<void> {
       db: readerOf(db),
       masterKeys,
       ...(laneSupervisor ? { releaseLane: () => laneSupervisor.status() } : {}),
+      ...(isolation
+        ? {
+            laneIsolation: isolation.on
+              ? {
+                  on: true as const,
+                  problems: verifyLaneLayout(volumeDir, isolation.isolation, process.env),
+                }
+              : { on: false as const, reason: isolation.reason },
+          }
+        : {}),
       humanApprovalGaps: () => countHumanWithoutApprover(settings, db),
       humanAnyKeyPolicy: () => countHumanWithAnyKeyPolicy(settings, db),
     });
@@ -1493,7 +1604,7 @@ async function serve(args: string[]): Promise<void> {
             : {
                 dialect: "sqlite",
                 dataDir,
-                dbPath: join(dataDir, "turntable.db"),
+                dbPath: dbPath,
                 keep: backupKeepFromEnv(process.env, settings),
               },
         settings,
@@ -1537,7 +1648,9 @@ async function serve(args: string[]): Promise<void> {
       ...(artifacts ? { artifacts } : {}),
       ...(jobOidc ? { jobOidc } : {}),
       ...(masterKeys ? { seeds: attemptSeeds(masterKeys.key) } : {}),
-      ...(preparedLane ? { laneChannel: preparedLane.channel } : {}),
+      ...((laneClients ?? preparedLane)
+        ? { laneChannel: (laneClients ?? preparedLane)!.channel }
+        : {}),
       dataDir,
     },
   );
@@ -1608,7 +1721,7 @@ async function token(args: string[]): Promise<void> {
     allowPositionals: sub === "revoke" || sub === "rotate",
     strict: true,
   });
-  const open = () => openDatabase(join(resolve(values["data-dir"]), "turntable.db"));
+  const open = () => openDatabase(resolveData(values["data-dir"]).dbPath);
   if (sub === "generate") {
     // No database: the token goes to stdout, its hash to stderr. Keep the token; set only the
     // hash (TURNTABLE_BOOTSTRAP_TOKEN_SHA256) on the server.

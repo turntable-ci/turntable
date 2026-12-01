@@ -837,9 +837,9 @@ describe("the loopback release proxy", () => {
 describe("a lane lost while the server boots stops the server (real main)", () => {
   const entry = join(import.meta.dir, "fixtures/main-lane-boot.ts");
   async function boot(
-    childMode: "exit" | "hang" | "",
+    childMode: "exit" | "exit-late" | "hang" | "",
     extra: Record<string, string>,
-  ): Promise<{ code: number | null; text: string }> {
+  ): Promise<{ code: number | null; text: string; base: string }> {
     const base = mkdtempSync(join(tmp, "boot-"));
     if (childMode) writeFileSync(join(base, "child-mode"), childMode);
     const env = parentEnv();
@@ -883,7 +883,7 @@ describe("a lane lost while the server boots stops the server (real main)", () =
     const timer = setTimeout(() => p.kill("SIGKILL"), 100_000);
     const code = await p.exited;
     clearTimeout(timer);
-    return { code, text };
+    return { code, text, base };
   }
 
   test.skipIf(onPostgres)(
@@ -903,6 +903,31 @@ describe("a lane lost while the server boots stops the server (real main)", () =
       const r = await boot("exit", {});
       expect(r.text).toMatch(/release lane lost: exited \(code 3/);
       expect(r.code).toBe(1);
+    },
+  );
+
+  test.skipIf(onPostgres)(
+    "a child that exits inside the boot window (the parent is held after the spawn) still stops the server",
+    { timeout: 120_000 },
+    async () => {
+      // The child exits 300 ms after it starts; the parent sleeps 2 s right after it starts the
+      // child, so the exit lands before the stop path is wired and is replayed after.
+      const r = await boot("exit-late", { TURNTABLE_TEST_BOOT_DELAY_MS: "2000" });
+      expect(r.text).toMatch(/release lane started/);
+      expect(r.text).toMatch(/release lane lost: exited \(code 3/);
+      expect(r.code).toBe(1);
+    },
+  );
+
+  test.skipIf(onPostgres)(
+    "a bad TURNTABLE_LANE_STARTUP_TIMEOUT_SECONDS stops the boot before the database is opened or a child started",
+    { timeout: 120_000 },
+    async () => {
+      const r = await boot("", { TURNTABLE_LANE_STARTUP_TIMEOUT_SECONDS: "soon" });
+      expect(r.text).toMatch(/TURNTABLE_LANE_STARTUP_TIMEOUT_SECONDS must be a positive number/);
+      expect(r.text).not.toMatch(/release lane started/);
+      expect(existsSync(join(r.base, "data", "turntable.db"))).toBe(false);
+      expect(r.code).not.toBe(0);
     },
   );
 

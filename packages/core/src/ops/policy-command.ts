@@ -1,5 +1,4 @@
 import { loadSettingsRuntime } from "../settings/boot";
-import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { openDatabase } from "../db";
 import { GithubClient } from "../poll/github";
@@ -22,6 +21,7 @@ import {
   showEgress,
   showPolicy,
 } from "./policy-cli";
+import { resolveData } from "../release/lane-layout";
 
 /** `--var NAME=value` (repeatable) into a record; a repeat of a name or a missing `=` is an error. */
 function parseVars(raw: string[] | undefined): Record<string, string> | undefined {
@@ -84,7 +84,7 @@ async function ownPolicy(args: string[]): Promise<void> {
     console.error(POLICY_USAGE);
     process.exit(2);
   }
-  const db = openDatabase(join(resolve(values["data-dir"]), "turntable.db"));
+  const db = openDatabase(resolveData(values["data-dir"]).dbPath);
   try {
     if (sub === "show") {
       const p = await showPolicy(db, values.org);

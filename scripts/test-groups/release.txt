@@ -13,3 +13,5 @@ packages/core/tests/release-cosign-manifest.test.ts
 packages/core/tests/release-artifact-bytes.test.ts
 packages/core/tests/release-lane-supervisor.test.ts
 packages/core/tests/release-npm-dist-tag.test.ts
+packages/core/tests/release-lane-layout.test.ts
+packages/core/tests/release-lane-serve-root.test.ts
