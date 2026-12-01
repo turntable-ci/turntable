@@ -60,8 +60,6 @@ const viewSchema = z.object({
     ),
 });
 
-type BaseView = Omit<SecretView, never>;
-
 /** The patterns in force: the setting, or the shipped list when the server has no settings runtime. */
 async function deployPatterns(ctx: OpContext): Promise<readonly string[]> {
   if (!ctx.settings) return DEFAULT_DEPLOY_NAME_PATTERNS;
@@ -69,7 +67,7 @@ async function deployPatterns(ctx: OpContext): Promise<readonly string[]> {
     .value as string[];
 }
 
-function annotate(patterns: readonly string[], v: BaseView) {
+function annotate(patterns: readonly string[], v: SecretView) {
   const deploy_shaped = isDeployShaped(patterns, v.name);
   return { ...v, deploy_shaped, broad_scope: deploy_shaped && isBroadScope(v) };
 }
@@ -161,6 +159,7 @@ export const setSecretOp = defineOp({
   auditDetail: (o) => ({
     deploy_shaped: o.entry.deploy_shaped,
     scope_opt_out: o.entry.broad_scope,
+    stored_trust_classes: o.entry.trust_classes,
   }),
   effect: "write",
   auth: { type: "token", minRole: "release_operator" },
@@ -223,6 +222,7 @@ export const rotateSecretOp = defineOp({
       .default(0),
   }),
   output: viewSchema,
+  auditDetail: (o) => ({ deploy_shaped: o.deploy_shaped, scope_opt_out: o.broad_scope }),
   effect: "write",
   auth: { type: "token", minRole: "release_operator" },
   untrustedOutput: false,

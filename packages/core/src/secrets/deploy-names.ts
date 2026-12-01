@@ -5,25 +5,41 @@
 // the caller opts out on purpose. The opt-out is audited and the list marks it.
 import { DEFAULT_DEPLOY_NAME_PATTERNS } from "./deploy-patterns";
 import type { SecretPolicyInput } from "./vault";
+import { VaultInputError } from "./vault";
 
 export { DEFAULT_DEPLOY_NAME_PATTERNS };
-import { VaultInputError } from "./vault";
 
 /** The only class a deploy-shaped secret gets unless the caller opts out. */
 export const DEPLOY_DEFAULT_CLASSES: readonly string[] = ["protected"];
 
-const globToRegExp = (p: string): RegExp =>
-  new RegExp(
-    `^${p
-      .split("*")
-      .map((s) => s.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))
-      .join(".*")}$`,
-    "i",
-  );
+/**
+ * Case-insensitive glob match where `*` is any run of characters. A linear segment matcher (no
+ * regex), so a pattern with many stars cannot backtrack catastrophically.
+ */
+export function globMatches(pattern: string, name: string): boolean {
+  const segs = pattern
+    .toLowerCase()
+    .split("*")
+    .filter((x, i, all) => x !== "" || i === 0 || i === all.length - 1);
+  const n = name.toLowerCase();
+  if (segs.length === 1) return n === segs[0];
+  const first = segs[0]!;
+  const last = segs[segs.length - 1]!;
+  if (!n.startsWith(first) || n.length < first.length + last.length || !n.endsWith(last))
+    return false;
+  let pos = first.length;
+  const end = n.length - last.length;
+  for (const seg of segs.slice(1, -1)) {
+    const at = n.indexOf(seg, pos);
+    if (at < 0 || at + seg.length > end) return false;
+    pos = at + seg.length;
+  }
+  return true;
+}
 
 /** Whether the name matches any pattern. */
 export function isDeployShaped(patterns: readonly string[], name: string): boolean {
-  return patterns.some((p) => globToRegExp(p).test(name));
+  return patterns.some((p) => globMatches(p, name));
 }
 
 /** A secret is broadly scoped when it could be used by a class other than protected, or from no environment. */

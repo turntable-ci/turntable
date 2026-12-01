@@ -345,9 +345,14 @@ describe("vault secrets", () => {
   });
 
   test("a freeze flags vault secret names; rotating every scope of a name clears its flag", async () => {
-    await run("set_secret", { name: "DEPLOY_KEY", value: "v1-org" });
-    await run("set_secret", { name: "DEPLOY_KEY", value: "v1-proj", project: a.projectSlug });
-    await run("set_secret", { name: "NPM_TOKEN", value: "v1-npm" });
+    await run("set_secret", { name: "DEPLOY_KEY", value: "v1-org", allow_broad_scope: true });
+    await run("set_secret", {
+      name: "DEPLOY_KEY",
+      value: "v1-proj",
+      project: a.projectSlug,
+      allow_broad_scope: true,
+    });
+    await run("set_secret", { name: "NPM_TOKEN", value: "v1-npm", allow_broad_scope: true });
     await sleep(5);
     const out = await run("incident_freeze", { reason: "vault leak" });
     expect(out.flagged_for_rotation).toBe(2);
@@ -363,7 +368,7 @@ describe("vault secrets", () => {
     await run("rotate_secret", { name: "DEPLOY_KEY", value: "v2-proj", project: a.projectSlug });
     expect(await names()).toEqual(["NPM_TOKEN"]);
     // set_secret on an existing scope is a rotation too.
-    await run("set_secret", { name: "NPM_TOKEN", value: "v2-npm" });
+    await run("set_secret", { name: "NPM_TOKEN", value: "v2-npm", allow_broad_scope: true });
     expect(await names()).toEqual([]);
     // Unfreezing never cleared anything on its own.
     await run("incident_unfreeze");

@@ -99,3 +99,45 @@ test("the pattern list is a registry setting with an env var and a TOML key", ()
   expect(s.toml).toBe("vault.deploy_name_patterns");
   expect(s.envParse!("A_*, B_TOKEN")).toEqual(["A_*", "B_TOKEN"]);
 });
+
+test("the glob matcher is linear: a many-star pattern on a long name returns at once", () => {
+  const pattern = "*_".repeat(16) + "Z";
+  const t = performance.now();
+  expect(isDeployShaped([pattern], "A" + "_".repeat(60))).toBe(false);
+  expect(performance.now() - t).toBeLessThan(200);
+  expect(isDeployShaped(["*_*_Z"], "a_b_c_z")).toBe(true);
+  expect(isDeployShaped(["A*A"], "A")).toBe(false);
+  expect(isDeployShaped(["*DEPLOY*"], "my_deploy_key")).toBe(true);
+  expect(isDeployShaped(["NPM_TOKEN"], "npm_token")).toBe(true);
+  expect(isDeployShaped(["NPM_TOKEN"], "XNPM_TOKEN")).toBe(false);
+});
+
+test("removing a pattern is reported as a loosening; adding one is not", () => {
+  const s = settingsRegistry.get("deploy_name_patterns")!;
+  const loosens = s.loosens as (b: string[], a: string[]) => string[];
+  expect(loosens(["NPM_TOKEN", "*_KEY"], ["NPM_TOKEN"])).toEqual([
+    "secrets named like *_KEY are no longer narrowed",
+  ]);
+  expect(loosens(["NPM_TOKEN"], ["NPM_TOKEN", "X"])).toEqual([]);
+});
+
+test("the audit rows record the stored classes, for set_secret and rotate_secret", async () => {
+  await call("set_secret", { name: "NPM_TOKEN", value: VALUE, environment: "production" });
+  await call("rotate_secret", { name: "NPM_TOKEN", value: VALUE + "2", environment: "production" });
+  const rows = await chainedAudit(db, a.orgId, 0, 100);
+  const set = rows.filter((x) => x.op === "set_secret").at(-1)!;
+  expect(set.input).toContain('"stored_trust_classes":["protected"]');
+  const rot = rows.filter((x) => x.op === "rotate_secret").at(-1)!;
+  expect(rot.input).toContain('"deploy_shaped":true');
+  expect(rot.input).toContain('"scope_opt_out":false');
+  expect(JSON.stringify(rows)).not.toContain(VALUE);
+});
+
+test("rotating a broad legacy deploy-shaped secret is audited as an opt-out", async () => {
+  await call("set_secret", { name: "NPM_TOKEN", value: VALUE, allow_broad_scope: true });
+  await call("rotate_secret", { name: "NPM_TOKEN", value: VALUE + "2" });
+  const rows = await chainedAudit(db, a.orgId, 0, 100);
+  expect(rows.filter((x) => x.op === "rotate_secret").at(-1)!.input).toContain(
+    '"scope_opt_out":true',
+  );
+});

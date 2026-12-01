@@ -602,6 +602,10 @@ export const deployNamePatternsSetting = defineSetting({
     "Name patterns (`*` matches any run of characters, case-insensitive, at most 100) for secrets that look like deploy or publish credentials, such as `NPM_TOKEN` or `*_DEPLOY_*`. Saving a matching secret stores it for the protected class only, requires a named environment and returns a warning, unless the caller passes `allow_broad_scope` (audited). In the environment, a comma-separated list.",
   warning:
     "Removing a pattern lets secrets with that name be saved for any class and without an environment.",
+  loosens: (before, after) =>
+    before
+      .filter((p) => !after.includes(p))
+      .map((p) => `secrets named like ${p} are no longer narrowed`),
   env: ["TURNTABLE_DEPLOY_NAME_PATTERNS"],
   envParse: (raw) =>
     raw
