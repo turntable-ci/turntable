@@ -304,6 +304,22 @@ export async function effectivePrSummaryComment(
   return r.value === true;
 }
 
+/** How many pending runs a project's concurrency group queues (`concurrency_queue_max`; 0 = off). */
+export async function effectiveConcurrencyQueueMax(
+  rt: SettingsRuntime | undefined,
+  db: Db,
+  orgId: string,
+  projectId: string,
+): Promise<number> {
+  const r = await resolveSetting(
+    rt ?? createSettingsRuntime(settingsRegistry),
+    db,
+    "concurrency_queue_max",
+    await projectSubject(db, orgId, projectId),
+  );
+  return typeof r.value === "number" && r.value > 0 ? r.value : 0;
+}
+
 /** Whether a project runs a step again after a transient failure (`step_retry`, #741; default off). */
 export async function effectiveStepRetry(
   rt: SettingsRuntime | undefined,

@@ -230,6 +230,8 @@ export function createPolledRun(
     now?: number | undefined;
     /** Cancel older runs of the same concurrency group (cancel-in-progress). */
     cancelInProgress?: boolean | undefined;
+    /** Pending runs a group may queue instead of replacing (`concurrency_queue_max`; 0 = GitHub's one). */
+    queueMax?: number | undefined;
     /** Hold every job for approval (an untrusted class): nothing can start until approved. */
     hold?: boolean | undefined;
     /**
@@ -276,7 +278,13 @@ export function createPolledRun(
     // The new run exists (rows and marker) before anything is cancelled: if this transaction
     // fails, nothing was superseded, and no moment has neither run (reliability rule R3).
     const superseded = run.concurrencyGroup
-      ? await supersedeOlderRuns(tx, scope, run, input.cancelInProgress ? "all" : "pending")
+      ? await supersedeOlderRuns(
+          tx,
+          scope,
+          run,
+          input.cancelInProgress ? "all" : "pending",
+          input.queueMax ?? 0,
+        )
       : { runIds: [], running: [] };
     // A new head sha of a pull request makes older runs of it that still wait for approval
     // stale: an approval is for one sha, so they could never be used.
@@ -1209,6 +1217,11 @@ export function setProjectEgress(db: Db, scope: Scope, egress: EgressMode): Prom
  *   replaced, that is cancelled, and this run waits as the new pending one. The running run is
  *   left alone, and this run's jobs are not claimed until it finishes (see `groupBlocked`).
  *
+ * - `pending` with `queueMax > 0` (the project's `concurrency_queue_max`): pending runs are not
+ *   replaced. They wait in order (a run is blocked by every older unfinished run, see
+ *   `groupBlocked`). Only when more than `queueMax` runs would wait are the oldest queued ones
+ *   cancelled; a run that has started, and the one next to start, are never cancelled.
+ *
  * Running attempts that were cancelled are reported (and announced on the abort bus after
  * commit) so their workers stop and their sandboxes are destroyed.
  */
@@ -1217,9 +1230,25 @@ export async function supersedeOlderRuns(
   scope: Scope,
   run: Run,
   mode: "all" | "pending" = "all",
+  queueMax = 0,
 ): Promise<Superseded> {
   const out: Superseded = { runIds: [], running: [] };
-  const older = await olderUnfinished(db, run);
+  const older = (await olderUnfinished(db, run)).sort((a, b) => (a.id < b.id ? -1 : 1));
+  if (mode === "pending" && queueMax > 0) {
+    const queued = older.filter((r) => r.status === "queued");
+    // With nothing started, the oldest queued run is the one that runs next: it keeps its place.
+    const pool = older.some((r) => r.status !== "queued") ? queued : queued.slice(1);
+    const excess = pool.length + 1 - queueMax;
+    for (const old of pool.slice(0, Math.max(0, excess))) {
+      const res = await cancelRunJobs(db, scope, old.id, {
+        errorClass: supersededReason(mode, run),
+      });
+      if (!res) continue;
+      out.runIds.push(old.id);
+      out.running.push(...res.running);
+    }
+    return out;
+  }
   // "Started" means the aggregate is anything but queued: some job ran or is waiting on approval.
   const anyStarted = older.some((r) => r.status !== "queued");
   for (const old of older) {
