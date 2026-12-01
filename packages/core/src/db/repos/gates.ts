@@ -185,7 +185,7 @@ export function revokeGateSha(
         and(
           eq(s.gateApprovals.orgId, scope.orgId),
           eq(s.gateApprovals.projectId, pid(scope)),
-          eq(s.gateApprovals.gate, a.gate),
+          eq(s.gateApprovals.gate, norm(a.gate)),
           eq(s.gateApprovals.sha, sameSha(a.sha)),
           isNull(s.gateApprovals.revokedAt),
         ),

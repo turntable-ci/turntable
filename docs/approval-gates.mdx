@@ -32,7 +32,9 @@ jobs:
 
 - With `wait`, the job is created in `awaiting_approval` with `waiting_reason: approval`, and is released the moment its sha is approved.
 - With `fail`, the job ends as `failure` with the error class `approval_gate:migration-approval: sha not approved`. Approve the sha, then rerun the job: a rerun at an approved sha goes straight to the queue. Jobs that need a failed job are skipped as for any failure.
-- Local `turntable run` runs, and untrusted runs (which are held whole already), are not gated.
+- Local `turntable run` runs are not gated.
+- An untrusted run is held whole first. Approving that hold does not stand in for the gate: a job bound to a gate keeps waiting for the gate's approval, whatever the trust class.
+- `on_unapproved: fail` applies when the job is created. A job that reaches the gate by approving a held run, or by a rerun at an unapproved sha, waits (`waiting_reason: approval`) instead of failing. That fails closed.
 
 ## Approve and revoke
 

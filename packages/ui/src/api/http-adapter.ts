@@ -975,17 +975,27 @@ export function createHttpApi(options: HttpApiOptions): TurntableApi {
       };
     },
 
-    async setApprovalGate({ project, name, onUnapproved, minRole }) {
+    async setApprovalGate({ project, name, onUnapproved, minRole, stepUp }) {
       await call(
         "POST",
         "/approval-gates",
         { org: org(), project },
-        { name, on_unapproved: onUnapproved, min_role: minRole },
+        {
+          name,
+          on_unapproved: onUnapproved,
+          min_role: minRole,
+          ...(stepUp ? { step_up: stepUp } : {}),
+        },
       );
     },
 
-    async deleteApprovalGate({ project, name }) {
-      await call("POST", "/approval-gates/delete", { org: org(), project }, { name });
+    async deleteApprovalGate({ project, name, stepUp }) {
+      await call(
+        "POST",
+        "/approval-gates/delete",
+        { org: org(), project },
+        { name, ...(stepUp ? { step_up: stepUp } : {}) },
+      );
     },
 
     async approveGate({ project, gate, sha, revoke, stepUp }) {

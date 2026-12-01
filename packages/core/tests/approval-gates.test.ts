@@ -138,6 +138,13 @@ describe("a job bound to a gate", () => {
     expect(listed.approvals[0].revoked_at).not.toBeNull();
   });
 
+  test("revoking matches the gate name case-insensitively", async () => {
+    await ok(admin, "approve_gate", { gate: "migration-approval", sha: SHA_A });
+    const r = await ok(admin, "revoke_gate", { gate: "Migration-Approval", sha: SHA_A });
+    expect(r.revoked).toBe(1);
+    expect((await jobOf(await makeRun(SHA_A))).state).toBe("awaiting_approval");
+  });
+
   test("fails fast with a clear reason when the gate says fail", async () => {
     await ok(admin, "set_approval_gate", { name: "migration-approval", on_unapproved: "fail" });
     const runId = await makeRun(SHA_A);

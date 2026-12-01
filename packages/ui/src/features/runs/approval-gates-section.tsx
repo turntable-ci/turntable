@@ -4,6 +4,7 @@
 import { useState } from "react";
 import { getBackend } from "@/api";
 import type { ApprovalGate, GateApprovalRow } from "@/api/client";
+import type { StepUpProof } from "@/api/types";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { meetsRole, type Role } from "@/lib/roles";
@@ -35,6 +36,7 @@ export function ApprovalGatesPanel({
 }) {
   const [name, setName] = useState("");
   const [mode, setMode] = useState<"wait" | "fail">("wait");
+  const [minRole, setMinRole] = useState<ApprovalGate["minRole"]>("admin");
   const [sha, setSha] = useState<Record<string, string>>({});
   return (
     <section data-section="approval-gates" className="mt-8">
@@ -112,8 +114,7 @@ export function ApprovalGatesPanel({
           className="mt-3 flex flex-wrap items-center gap-2"
           onSubmit={(e) => {
             e.preventDefault();
-            if (name.trim() !== "")
-              onDefine({ name: name.trim(), onUnapproved: mode, minRole: "admin" });
+            if (name.trim() !== "") onDefine({ name: name.trim(), onUnapproved: mode, minRole });
           }}
         >
           <input
@@ -131,6 +132,16 @@ export function ApprovalGatesPanel({
           >
             <option value="wait">wait</option>
             <option value="fail">fail</option>
+          </select>
+          <select
+            aria-label="Approve as"
+            className="rounded border border-line bg-transparent px-2 py-1"
+            value={minRole}
+            onChange={(e) => setMinRole(e.target.value as ApprovalGate["minRole"])}
+          >
+            <option value="member">member</option>
+            <option value="admin">admin</option>
+            <option value="owner">owner</option>
           </select>
           <Button type="submit" size="sm" variant="secondary" disabled={busy}>
             Add gate
@@ -165,34 +176,34 @@ export function ApprovalGatesSection({ project, role }: { project: string; role:
       setBusy(false);
     }
   };
+  // Always a passkey confirmation for exactly this request: it changes who may release code.
+  const confirm = async (
+    action: "approve_gate" | "revoke_gate" | "set_approval_gate" | "delete_approval_gate",
+    input: Record<string, unknown>,
+  ): Promise<StepUpProof> => {
+    const c = await api.stepUpChallenge({ action, input: { project, ...input } });
+    const key = c.passkeys[0];
+    if (!key) throw new Error("No passkey of yours is enrolled to confirm this.");
+    const sig = await signWithPasskey({
+      challenge: c.challenge,
+      rpId: c.rpId,
+      passkeyId: key.passkeyId,
+    });
+    return {
+      id: c.id,
+      approver: key.approver,
+      signature: {
+        credential_id: sig.credential_id,
+        client_data_json: sig.client_data_json,
+        authenticator_data: sig.authenticator_data,
+        signature: sig.signature,
+      },
+    };
+  };
   const approve = (gate: string, sha: string, revoke: boolean) =>
     run(async () => {
-      // Always a passkey confirmation for exactly this request: approving is a person's act.
-      const action = revoke ? "revoke_gate" : "approve_gate";
-      const c = await api.stepUpChallenge({ action, input: { project, gate, sha } });
-      const key = c.passkeys[0];
-      if (!key) throw new Error("No passkey of yours is enrolled to confirm this.");
-      const sig = await signWithPasskey({
-        challenge: c.challenge,
-        rpId: c.rpId,
-        passkeyId: key.passkeyId,
-      });
-      await api.approveGate({
-        project,
-        gate,
-        sha,
-        revoke,
-        stepUp: {
-          id: c.id,
-          approver: key.approver,
-          signature: {
-            credential_id: sig.credential_id,
-            client_data_json: sig.client_data_json,
-            authenticator_data: sig.authenticator_data,
-            signature: sig.signature,
-          },
-        },
-      });
+      const stepUp = await confirm(revoke ? "revoke_gate" : "approve_gate", { gate, sha });
+      await api.approveGate({ project, gate, sha, revoke, stepUp });
     });
   return (
     <ApprovalGatesPanel
@@ -202,8 +213,22 @@ export function ApprovalGatesSection({ project, role }: { project: string; role:
       role={role}
       busy={busy}
       error={error}
-      onDefine={(g) => void run(() => api.setApprovalGate({ project, ...g }))}
-      onDelete={(name) => void run(() => api.deleteApprovalGate({ project, name }))}
+      onDefine={(g) =>
+        void run(async () => {
+          const stepUp = await confirm("set_approval_gate", {
+            name: g.name,
+            on_unapproved: g.onUnapproved,
+            min_role: g.minRole,
+          });
+          await api.setApprovalGate({ project, ...g, stepUp });
+        })
+      }
+      onDelete={(name) =>
+        void run(async () => {
+          const stepUp = await confirm("delete_approval_gate", { name });
+          await api.deleteApprovalGate({ project, name, stepUp });
+        })
+      }
       onApprove={(gate, sha, revoke) => void approve(gate, sha, revoke)}
     />
   );

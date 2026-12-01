@@ -284,9 +284,10 @@ export interface TurntableApi {
     name: string;
     onUnapproved: "wait" | "fail";
     minRole: "member" | "admin" | "owner";
+    stepUp?: StepUpProof;
   }): Promise<void>;
   /** Deletes a gate and its approvals (`delete_approval_gate`, admin). */
-  deleteApprovalGate(args: { project: string; name: string }): Promise<void>;
+  deleteApprovalGate(args: { project: string; name: string; stepUp?: StepUpProof }): Promise<void>;
   /** Approves or revokes one sha for a gate; always with the passkey `stepUp` for exactly these arguments. */
   approveGate(args: {
     project: string;
@@ -341,6 +342,8 @@ export interface TurntableApi {
       | "change_project_pr_policy"
       | "approve_gate"
       | "revoke_gate"
+      | "set_approval_gate"
+      | "delete_approval_gate"
       | LaneAction
       | "instance_rotate_webhook_secret"
       | "instance_replace_app_private_key";
