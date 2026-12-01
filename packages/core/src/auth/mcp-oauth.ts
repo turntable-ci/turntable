@@ -37,6 +37,7 @@ import {
 } from "../db/repos";
 import type { AgentRole } from "../db/schema";
 import { roleSatisfies } from "../ops/roles";
+import { clientAddress, parseTrustedProxies, type TrustedProxies } from "../github/trusted-proxies";
 import { generateToken, hashToken } from "../ops/tokens";
 import { esc, pageResponse } from "../pages/server-pages";
 import { csrfToken, readCookie, SESSION_COOKIE, type WebSessions } from "./web-sessions";
@@ -55,6 +56,10 @@ const MAX_REDIRECT_URIS = 5;
 const MAX_FORM_BYTES = 16 * 1024;
 /** Registrations per minute the whole instance accepts: the endpoint is unauthenticated. */
 const REGISTER_PER_MINUTE = 30;
+/** Registrations per minute one client address may make, so one caller cannot use up the instance's. */
+const REGISTER_PER_IP_PER_MINUTE = 10;
+/** Client addresses the limiter remembers at once. */
+const REGISTER_IP_TRACKED = 10_000;
 /** The roles an agent token may be given through OAuth. Reader only: a write role needs a passkey step-up the consent page does not have yet. */
 export const OAUTH_ROLES = ["reader"] as const satisfies readonly AgentRole[];
 
@@ -128,7 +133,8 @@ const oauthError = (status: number, error: string, description: string): Respons
   json(status, { error, error_description: description });
 
 export interface McpOAuthHandler {
-  handle(req: Request): Promise<Response | undefined>;
+  /** `peer` is the socket address; the client address honours trusted proxies. */
+  handle(req: Request, peer?: string): Promise<Response | undefined>;
   /** The URL of the protected-resource metadata, for the `WWW-Authenticate` header of /mcp. */
   readonly resourceMetadataUrl: string;
 }
@@ -136,6 +142,7 @@ export interface McpOAuthHandler {
 export interface McpOAuthOptions {
   db: Db;
   sessions: WebSessions;
+  trustedProxies?: TrustedProxies;
   log?: (line: string) => void;
 }
 
@@ -150,6 +157,11 @@ export function createMcpOAuth(o: McpOAuthOptions): McpOAuthHandler {
   const origin = o.sessions.origin;
   const resource = `${origin}/mcp`;
   const registrations: number[] = [];
+  const registrationsByIp = new Map<string, number[]>();
+  const trusted = o.trustedProxies ?? parseTrustedProxies(undefined);
+  const roleOk = (member: string, tokenRole: string): boolean =>
+    (["owner", "admin", "member", "viewer"] as const).includes(member as never) &&
+    roleSatisfies(member as "owner", tokenRole as AgentRole);
 
   const page = (status: number, title: string, body: string, formAction = "'none'"): Response =>
     pageResponse({ status, title, body, formAction });
@@ -180,13 +192,29 @@ export function createMcpOAuth(o: McpOAuthOptions): McpOAuthHandler {
     });
   }
 
-  async function register(req: Request): Promise<Response> {
+  async function register(req: Request, peer: string | undefined): Promise<Response> {
     const now = o.sessions.now();
+    const ip = clientAddress(req.headers, peer, trusted);
+    // The per-address cap comes first and a refused call is not counted against the instance, so
+    // one anonymous caller cannot lock registration for everyone.
+    for (const [k, v] of registrationsByIp) {
+      while (v.length > 0 && v[0]! <= now - 60_000) v.shift();
+      if (v.length === 0) registrationsByIp.delete(k);
+    }
+    const mine = registrationsByIp.get(ip) ?? [];
+    if (mine.length >= REGISTER_PER_IP_PER_MINUTE) {
+      return oauthError(429, "temporarily_unavailable", "too many registrations; retry shortly");
+    }
     while (registrations.length > 0 && registrations[0]! <= now - 60_000) registrations.shift();
-    if (registrations.length >= REGISTER_PER_MINUTE) {
+    if (
+      registrations.length >= REGISTER_PER_MINUTE ||
+      (!registrationsByIp.has(ip) && registrationsByIp.size >= REGISTER_IP_TRACKED)
+    ) {
       return oauthError(429, "temporarily_unavailable", "too many registrations; retry shortly");
     }
     registrations.push(now);
+    mine.push(now);
+    registrationsByIp.set(ip, mine);
     let body: Record<string, unknown>;
     try {
       const text = await req.text();
@@ -492,6 +520,7 @@ export function createMcpOAuth(o: McpOAuthOptions): McpOAuthHandler {
         redirectUri: validRedirectUri(f.get("redirect_uri")) ?? "",
         now,
         verify: (challenge) => safeEqual(pkceChallenge(verifier), challenge),
+        roleOk,
         accessHash: hashToken(access),
         accessExpiresAt: now + ACCESS_TTL_MS,
         refreshHash: sha256hex(refresh),
@@ -514,9 +543,7 @@ export function createMcpOAuth(o: McpOAuthOptions): McpOAuthHandler {
         accessHash: hashToken(access),
         accessExpiresAt: now + ACCESS_TTL_MS,
         tokenName,
-        roleOk: (member, tokenRole) =>
-          (["owner", "admin", "member", "viewer"] as const).includes(member as never) &&
-          roleSatisfies(member as "owner", tokenRole as AgentRole),
+        roleOk,
       });
       if (!r.ok) return oauthError(400, "invalid_grant", "the refresh token is not valid");
       return respond(refresh);
@@ -526,7 +553,7 @@ export function createMcpOAuth(o: McpOAuthOptions): McpOAuthHandler {
 
   return {
     resourceMetadataUrl: `${origin}${PRM_PATH}`,
-    async handle(req) {
+    async handle(req, peer) {
       const url = new URL(req.url);
       const p = url.pathname;
       const isOauth =
@@ -556,7 +583,7 @@ export function createMcpOAuth(o: McpOAuthOptions): McpOAuthHandler {
         }
         if (p === OAUTH_REGISTER_PATH) {
           return req.method === "POST"
-            ? await register(req)
+            ? await register(req, peer)
             : oauthError(405, "invalid_request", "use POST");
         }
         if (p === OAUTH_TOKEN_PATH) {

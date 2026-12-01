@@ -1,7 +1,7 @@
 // MCP OAuth (#795): registered clients, authorization codes and grants. Like the other repo
 // modules this is part of the only code that names tenant tables. Secrets (codes, refresh
 // tokens, access tokens) arrive here as hashes: nothing in this file can read one back.
-import { and, count, eq, gt, inArray, isNull, lt } from "drizzle-orm";
+import { and, count, eq, gt, inArray, isNotNull, isNull, lt } from "drizzle-orm";
 import type { Db } from "..";
 import * as s from "../schema";
 import type { AgentRole } from "../schema";
@@ -13,8 +13,12 @@ export type OauthGrant = typeof s.oauthGrants.$inferSelect;
 
 /** Registered clients an instance holds at most; unused ones are pruned first. */
 export const MAX_OAUTH_CLIENTS = 5000;
-/** A client that never finished a consent is dropped after this long. */
-const UNUSED_CLIENT_MS = 7 * 86_400_000;
+/** A client that never completed a code exchange (no grant) is dropped after this long. */
+export const UNUSED_CLIENT_MS = 24 * 3_600_000;
+/** Grants whose bookkeeping rows one write prunes at most. */
+const PRUNE_BATCH = 100;
+
+type Tx = Parameters<Parameters<Db["run"]>[0]>[0];
 
 /** Runs a repo call inside one transaction: every write here is all-or-nothing. */
 const txRun = <T>(
@@ -30,23 +34,21 @@ export function registerOauthClient(
   input: { name: string; redirectUris: string[]; now: number },
 ): Promise<OauthClient | undefined> {
   return txRun(db, async (h) => {
-    // Prune clients that never produced a code or a grant.
+    // Prune clients that never completed a code exchange: no grant, however many codes.
     const stale = await h.orm
       .select({ id: s.oauthClients.id })
       .from(s.oauthClients)
-      .where(lt(s.oauthClients.createdAt, input.now - UNUSED_CLIENT_MS));
+      .where(lt(s.oauthClients.createdAt, input.now - UNUSED_CLIENT_MS))
+      .limit(PRUNE_BATCH * 2);
     for (const c of stale) {
-      const [code] = await h.orm
-        .select({ id: s.oauthCodes.id })
-        .from(s.oauthCodes)
-        .where(eq(s.oauthCodes.clientId, c.id))
-        .limit(1);
       const [grant] = await h.orm
         .select({ id: s.oauthGrants.id })
         .from(s.oauthGrants)
         .where(eq(s.oauthGrants.clientId, c.id))
         .limit(1);
-      if (!code && !grant) await h.orm.delete(s.oauthClients).where(eq(s.oauthClients.id, c.id));
+      if (grant) continue;
+      await h.orm.delete(s.oauthCodes).where(eq(s.oauthCodes.clientId, c.id));
+      await h.orm.delete(s.oauthClients).where(eq(s.oauthClients.id, c.id));
     }
     const [n] = await h.orm.select({ n: count() }).from(s.oauthClients);
     if ((n?.n ?? 0) >= MAX_OAUTH_CLIENTS) return undefined;
@@ -104,6 +106,34 @@ export function insertOauthCode(
   });
 }
 
+/**
+ * Drops the bookkeeping of grants past their absolute expiry: spent refresh hashes, the
+ * grant-to-token map and the revoked access tokens refresh rotation left behind. An expired
+ * grant can no longer be refreshed, so a replay of one of its hashes fails anyway.
+ */
+async function pruneExpiredGrants(h: Tx, now: number): Promise<void> {
+  const rows = await h.orm
+    .selectDistinct({ id: s.oauthGrantTokens.grantId })
+    .from(s.oauthGrantTokens)
+    .innerJoin(s.oauthGrants, eq(s.oauthGrants.id, s.oauthGrantTokens.grantId))
+    .where(lt(s.oauthGrants.expiresAt, now))
+    .limit(PRUNE_BATCH);
+  const grantIds = rows.map((r) => r.id);
+  if (grantIds.length === 0) return;
+  const tokens = await h.orm
+    .select({ id: s.oauthGrantTokens.tokenId })
+    .from(s.oauthGrantTokens)
+    .where(inArray(s.oauthGrantTokens.grantId, grantIds));
+  await h.orm.delete(s.oauthSpentRefresh).where(inArray(s.oauthSpentRefresh.grantId, grantIds));
+  await h.orm.delete(s.oauthGrantTokens).where(inArray(s.oauthGrantTokens.grantId, grantIds));
+  const ids = tokens.map((t) => t.id);
+  if (ids.length > 0) {
+    await h.orm
+      .delete(s.apiTokens)
+      .where(and(inArray(s.apiTokens.id, ids), isNotNull(s.apiTokens.revokedAt)));
+  }
+}
+
 export type CodeExchange = { ok: true; grantId: string } | { ok: false; reason: "invalid_grant" };
 
 /**
@@ -120,6 +150,8 @@ export function exchangeOauthCode(
     now: number;
     /** True when the PKCE verifier matches the stored challenge. */
     verify: (codeChallenge: string) => boolean;
+    /** Whether the person's CURRENT org role still allows the code's role. */
+    roleOk: (memberRole: string, tokenRole: string) => boolean;
     accessHash: string;
     accessExpiresAt: number;
     refreshHash: string;
@@ -157,6 +189,16 @@ export function exchangeOauthCode(
     ) {
       return { ok: false, reason: "invalid_grant" };
     }
+    // Consent was minutes ago: a person removed or demoted since gets no token.
+    const [member] = await h.orm
+      .select({ role: s.orgMembers.role })
+      .from(s.orgMembers)
+      .where(and(eq(s.orgMembers.orgId, code.orgId), eq(s.orgMembers.userId, code.userId)))
+      .limit(1);
+    if (!member || !input.roleOk(member.role, code.role)) {
+      return { ok: false, reason: "invalid_grant" };
+    }
+    await pruneExpiredGrants(h, input.now);
     const tokenId = ulid();
     await h.orm.insert(s.apiTokens).values({
       id: tokenId,
@@ -187,8 +229,6 @@ export function exchangeOauthCode(
     return { ok: true, grantId };
   });
 }
-
-type Tx = Parameters<Parameters<Db["run"]>[0]>[0];
 
 /** Revokes matching grants and their current access tokens. Returns how many grants it ended. */
 async function revokeGrantRows(
@@ -253,6 +293,7 @@ export function rotateOauthRefresh(
   },
 ): Promise<RefreshResult> {
   return txRun(db, async (h) => {
+    await pruneExpiredGrants(h, input.now);
     // Any spent refresh token of any generation is a replay: the whole grant ends.
     const [spent] = await h.orm
       .select({ grantId: s.oauthSpentRefresh.grantId })
