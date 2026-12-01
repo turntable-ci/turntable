@@ -26,6 +26,7 @@ import { mcpTools } from "../src/ops/mcp";
 import { buildOpenApi } from "../src/ops/openapi";
 import { createInstanceTokenFromCli } from "../src/ops/instance-token-cli";
 import { mintToken, seedTenant } from "./ops-helpers";
+import { within } from "../../../scripts/perf-bound";
 
 // The backup is a SQLite feature: the Postgres run of the suite has nothing to open.
 const sqliteOnly = DIALECT === "sqlite" ? describe : describe.skip;
@@ -250,7 +251,7 @@ sqliteOnly("the operation", () => {
     expect(counts.failed).toBe(0);
     expect(counts.ok).toBeGreaterThan(0);
     // No writer waited out the copy: the old write-transaction wrapper held them for all of it.
-    expect(counts.maxMs).toBeLessThan(took / 2);
+    within(counts.maxMs, took / 2);
     if (!r.ok) return;
     const out = r.output as { path: string };
     const copy = new Database(out.path, { readonly: true });
@@ -394,12 +395,12 @@ sqliteOnly("the backup worker (#310)", () => {
       expect(await res.text()).toBe("ok");
       // Answered while the copy is still held, with a generous bound.
       expect(copyDone).toBe(false);
-      expect(performance.now() - health).toBeLessThan(1000);
+      within(performance.now() - health, 1000);
       expect(ticks).toBeGreaterThan(0);
       // A copy and 2 s hold on the main thread would stall the 10 ms ticks for about 2 s.
-      expect(maxGap).toBeLessThan(1000);
+      within(maxGap, 1000);
       const r = await copy;
-      expect(maxGap).toBeLessThan(1000);
+      within(maxGap, 1000);
       expect(performance.now() - started).toBeGreaterThan(1500);
       const out = new Database(r.path, { readonly: true });
       expect(out.query("PRAGMA quick_check").get()).toEqual({ quick_check: "ok" });

@@ -4,6 +4,7 @@ import { openDatabase } from "../src/db";
 import { DbLogStore } from "../src/logstore/db-store";
 import { grepLog } from "../src/ops/log-grep";
 import { seedTenant } from "./ops-helpers";
+import { within } from "../../../scripts/perf-bound";
 
 const LINE = 64;
 const line = (i: number, hit: boolean): string =>
@@ -59,7 +60,7 @@ describe("grep on a 10 MB log", () => {
     const r = await grepLog(read, log.length, 0, input);
     clearInterval(timer);
     expect(r.matches).toBe(1);
-    expect(worst).toBeLessThan(50);
+    within(worst, 50);
   });
 });
 
@@ -88,7 +89,7 @@ describe("db log store on a 50 MB log", () => {
     expect(tail.bytes.length).toBe(64 * 1024);
     expect(tail.start).toBe(total - 64 * 1024);
     expect(returned).toBeLessThan(2 * 64 * 1024);
-    expect(ms).toBeLessThan(200);
+    within(ms, 200);
 
     const mid = await store.range(key, 25 * 1024 * 1024 + 5, 25 * 1024 * 1024 + 105);
     expect(mid.length).toBe(100);

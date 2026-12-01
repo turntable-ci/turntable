@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WRAPPER_SH } from "../src/wrapper";
+import { within } from "../../../scripts/perf-bound";
 
 const tmp = mkdtempSync(join(tmpdir(), "ls-wrapper-"));
 const runSh = join(tmp, "run.sh");
@@ -61,7 +62,7 @@ describe.each(SHELLS)("the timeout watcher under %s", (shell) => {
   test("a command past its timeout is stopped, marked timedout, and the exec ends", async () => {
     const t0 = Date.now();
     const d = await runExec(shell, "exec sleep 31343", 1);
-    expect(Date.now() - t0).toBeLessThan(15_000);
+    within(Date.now() - t0, 15_000);
     expect(existsSync(join(d, "timedout"))).toBe(true);
     const [code] = readFileSync(join(d, "exit"), "utf8").trim().split(" ");
     expect(code).not.toBe("0");
@@ -72,7 +73,7 @@ describe.each(SHELLS)("the timeout watcher under %s", (shell) => {
     const t0 = Date.now();
     // `cmd.sh` is a shell that starts two sleeps and waits: the shell and both children must go.
     const d = await runExec(shell, "sleep 31344 & sleep 31344", 1);
-    expect(Date.now() - t0).toBeLessThan(15_000);
+    within(Date.now() - t0, 15_000);
     expect(existsSync(join(d, "timedout"))).toBe(true);
     // A child that is not in the signalled group would live on for its full 31344 seconds.
     const left = processes().filter((l) => l === "sleep 31344");

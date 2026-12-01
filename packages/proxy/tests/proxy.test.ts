@@ -10,6 +10,7 @@ import { JobCa } from "../src/ca";
 import { type RunningProxy, sourceKey, startProxy } from "../src/proxy";
 import { AttemptRegistry } from "../src/registry";
 import type { AuditEvent, AuditSink, Rule, SecretScope, SecretSource } from "../src/types";
+import { within } from "../../../scripts/perf-bound";
 
 const SECRET = "tok_live_1234567890abcdef";
 const HOST = "registry.example.test";
@@ -1182,7 +1183,7 @@ describe("a public TLS listener and its limits", () => {
     expect(times[2]!).toBeGreaterThan(times[1]!);
     // Another username from the same source starts again from the base delay.
     const other = await connectOnce(p, bad("bob"));
-    expect(other.ms).toBeLessThan(times[2]!);
+    within(other.ms, times[2]!);
   });
 
   test("a valid credential is never delayed or refused because its source has failed many times", async () => {
@@ -1197,7 +1198,7 @@ describe("a public TLS listener and its limits", () => {
     const t0 = Date.now();
     const ok = await connectOnce(p, basic(cred.username, cred.password));
     expect(ok.head.startsWith("HTTP/1.1 200")).toBe(true);
-    expect(Date.now() - t0).toBeLessThan(150);
+    within(Date.now() - t0, 150);
   });
 
   test("the CONNECT head has an absolute deadline: a client that drips one byte at a time runs out", async () => {
@@ -1208,7 +1209,7 @@ describe("a public TLS listener and its limits", () => {
     const closed = await closedWithin(s, 3000);
     clearInterval(dripper);
     expect(closed).toBe(true);
-    expect(Date.now() - t0).toBeLessThan(2500);
+    within(Date.now() - t0, 2500);
     // An idle client gets no longer than that either.
     const quiet = await dial(p);
     expect(await closedWithin(quiet, 2000)).toBe(true);

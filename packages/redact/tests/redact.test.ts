@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { MAX_OPEN_PEM, MAX_PATTERN_LENGTH, Redactor, redactString, SecretRegistry } from "../src";
+import { within } from "../../../scripts/perf-bound";
 
 // Secret-shaped fixtures are assembled at runtime: SPLIT breaks each literal so secret scanners
 // do not flag this file. It is the empty string.
@@ -380,7 +381,7 @@ describe("redos safety", () => {
       n += r.end().length;
       const ms = performance.now() - t;
       expect(n).toBeGreaterThan(0);
-      expect(ms).toBeLessThan(budgetMs);
+      within(ms, budgetMs);
     });
   }
 });

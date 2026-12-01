@@ -15,6 +15,7 @@ import { dispatch, type DispatchEnv, registry } from "../src/ops";
 import { waiterLimits, waitingCount } from "../src/ops/definitions/events";
 import { createRestApi } from "../src/ops/rest";
 import { mintToken, seedWorld, type Tenant } from "./ops-helpers";
+import { within } from "../../../scripts/perf-bound";
 
 let db: Db;
 let a: Tenant;
@@ -114,7 +115,7 @@ test("events: long-poll returns as soon as an event lands, and times out empty",
   await transitionJob(db, a.scope, a.jobId, "running");
   const got = await waiting;
   expect(got.events).toHaveLength(1);
-  expect(Date.now() - started).toBeLessThan(2000);
+  within(Date.now() - started, 2000);
   expect(waitingCount()).toBe(0);
 
   const t0 = Date.now();
@@ -168,7 +169,7 @@ test("events: the number of concurrent waiters is capped", async () => {
   const t0 = Date.now();
   const over = await run("events", { after: cursor, wait_ms: 15000 });
   expect(over.events).toEqual([]);
-  expect(Date.now() - t0).toBeLessThan(10_000); // returned at once instead of waiting 15 s
+  within(Date.now() - t0, 10_000); // returned at once instead of waiting 15 s
   await Promise.all(waiters);
   expect(waitingCount()).toBe(0);
   Object.assign(waiterLimits, saved);

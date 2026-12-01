@@ -3,6 +3,7 @@ import { createActParser } from "@turntable/act-runner";
 import { SecretRegistry, redactString } from "@turntable/redact";
 import { renderEvent } from "../src/run/render";
 import { parseAnnotations, toCheckAnnotation } from "../src/ops/annotations";
+import { within } from "../../../scripts/perf-bound";
 
 const line = (o: Record<string, unknown>): string =>
   `${JSON.stringify({ jobID: "j", stage: "Main", step: "s", stepID: ["1"], time: "t", ...o })}\n`;
@@ -110,7 +111,7 @@ test("registering thousands of add-mask values stays within a time budget", () =
   const t = Date.now();
   for (let i = 0; i < 1000; i++) reg.registerMasked(`value-${i}-%${"x".repeat(20)}`);
   for (let i = 0; i < 50; i++) redactString("a line of ordinary output\n", reg);
-  expect(Date.now() - t).toBeLessThan(5000);
+  within(Date.now() - t, 5000);
 });
 
 test("command lines are only recognised at the start of a line", () => {

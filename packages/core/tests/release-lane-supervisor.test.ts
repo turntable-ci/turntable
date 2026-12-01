@@ -41,6 +41,7 @@ import { ReleaseProxy } from "../src/release/proxy";
 import { SecretVault } from "../src/secrets/vault";
 import { releaseEnvPresent, resolveRoles } from "../src/roles";
 import { mintToken, seedTenant, type Tenant } from "./ops-helpers";
+import { within } from "../../../scripts/perf-bound";
 
 const SHA = "a".repeat(40);
 let tmp: string;
@@ -527,7 +528,7 @@ describe("supervision (fake child)", () => {
     const stopping = sup.stop();
     f.procs[0]!.exit(0); // the child honours SIGTERM
     await stopping;
-    expect(Date.now() - t).toBeLessThan(2000);
+    within(Date.now() - t, 2000);
   });
 
   test("a ready child that stops answering is 'unresponsive' (not 'starting'), then killed and the server told", async () => {

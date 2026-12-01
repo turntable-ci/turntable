@@ -10,6 +10,7 @@ import {
   interleaveFamilies,
   readCapped,
 } from "../src/index";
+import { within } from "../../../scripts/perf-bound";
 
 describe("address classification", () => {
   test.each([
@@ -466,7 +467,7 @@ describe("address fallback", () => {
     const c = mk(["203.0.113.1", "127.0.0.1"], { connectAttemptMs: 300 });
     const t0 = Date.now();
     expect((await c.fetch(`${origin}/ok`)).status).toBe(200);
-    expect(Date.now() - t0).toBeLessThan(5000);
+    within(Date.now() - t0, 5000);
   });
 
   test("when every address fails the error is the connect error, not a hang", async () => {
@@ -532,7 +533,7 @@ describe("address fallback", () => {
     const t0 = Date.now();
     const err = await c.fetch(`http://a.test:81/x`).catch((e) => e);
     expect(err).toBeInstanceOf(Error);
-    expect(Date.now() - t0).toBeLessThan(3000);
+    within(Date.now() - t0, 3000);
   });
 });
 

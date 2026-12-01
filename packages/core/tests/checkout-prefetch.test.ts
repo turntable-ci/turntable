@@ -22,6 +22,7 @@ import {
   type RepoSource,
   sharedCheckout,
 } from "../src/scheduler/act-runner";
+import { within } from "../../../scripts/perf-bound";
 
 let world: FakeWorld;
 let db: Db;
@@ -82,8 +83,8 @@ describe("prefetch", () => {
     expect(calls.length).toBe(1);
     // Without the prefetch the job would wait the whole 200 ms after its claim.
     // Generous bounds, for a loaded runner: the point is well under the 200 ms fetch.
-    expect(waited).toBeLessThan(190);
-    expect(Date.now() - t0).toBeLessThan(1000);
+    within(waited, 190);
+    within(Date.now() - t0, 1000);
     co.dispose?.();
     shared.close();
   });

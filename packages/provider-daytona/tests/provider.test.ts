@@ -17,6 +17,7 @@ import {
 } from "../src/index";
 import { safeFetch } from "@turntable/net";
 import { MOCK_KEY, startMock } from "../src/testing/mock-daytona";
+import { within } from "../../../scripts/perf-bound";
 
 let mock: ReturnType<typeof startMock>;
 beforeEach(() => {
@@ -1054,7 +1055,7 @@ describe("transient toolbox failures do not end a running job", () => {
     expect(err).toBeInstanceOf(InfraError);
     expect(err.message).toMatch(/exec status failed after \d+ attempts/);
     expect(err.message).toContain("TimeoutError");
-    expect(Date.now() - t0).toBeLessThan(3000);
+    within(Date.now() - t0, 3000);
     expect(dead.seen.calls).toBeGreaterThan(2);
     await p.destroy(h.id);
   }, 20_000);

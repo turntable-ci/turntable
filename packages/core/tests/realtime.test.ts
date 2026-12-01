@@ -21,6 +21,7 @@ import { createRealtime, type Limits, type Realtime, type WsData } from "../src/
 import { handleRequest } from "../src/server";
 import { mintToken, seedWorld, type Tenant } from "./ops-helpers";
 import { onPostgres } from "./pg-mode";
+import { within } from "../../../scripts/perf-bound";
 
 let db: Db;
 let a: Tenant;
@@ -355,7 +356,7 @@ test("a log tail is woken by the append, not by a poll: low latency, and no read
   const t0 = performance.now();
   await appendAt("hello\n", 0);
   await c.until((m) => m.type === "log" && m.bytes > 0, 2000);
-  expect(performance.now() - t0).toBeLessThan(200);
+  within(performance.now() - t0, 200);
   c.close();
 });
 

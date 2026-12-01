@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { SandboxSpec } from "@turntable/provider-sdk";
 import { DaytonaProvider, type DaytonaProviderOptions } from "../src/index";
 import { MOCK_KEY, startMock } from "../src/testing/mock-daytona";
+import { within } from "../../../scripts/perf-bound";
 
 let mock: ReturnType<typeof startMock>;
 beforeEach(() => {
@@ -59,7 +60,7 @@ describe("create concurrency", () => {
     await Promise.all(Array.from({ length: 8 }, (_, i) => p.create(spec(`j${i}`))));
     const took = Date.now() - t0;
     expect(slow.peak()).toBe(8);
-    expect(took).toBeLessThan(150 * 4);
+    within(took, 150 * 4);
   });
 
   test("a burst reserves together at a real poll interval, not one per poll", async () => {
@@ -73,7 +74,7 @@ describe("create concurrency", () => {
     const t0 = Date.now();
     await Promise.all(Array.from({ length: 8 }, (_, i) => p.create(spec(`j${i}`))));
     expect(slow.peak()).toBe(8);
-    expect(Date.now() - t0).toBeLessThan(900);
+    within(Date.now() - t0, 900);
   });
 
   test("createConcurrency bounds the creates in flight", async () => {
@@ -282,7 +283,7 @@ describe("create concurrency", () => {
     const t0 = Date.now();
     const small = await p.create(spec("small", 1));
     expect(small.id).toBeTruthy();
-    expect(Date.now() - t0).toBeLessThan(400);
+    within(Date.now() - t0, 400);
     expect(await Promise.all(blocked)).toEqual(["failed", "failed", "failed", "failed"]);
   });
 

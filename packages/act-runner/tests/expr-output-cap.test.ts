@@ -11,6 +11,7 @@ import {
   type ExprContext,
   type Value,
 } from "../src/expr";
+import { within } from "../../../scripts/perf-bound";
 
 const big = "x".repeat(50_000);
 const ctx: ExprContext = {
@@ -21,7 +22,7 @@ const ctx: ExprContext = {
 function refused(fn: () => unknown): void {
   const t = performance.now();
   expect(fn).toThrow(ExprError);
-  expect(performance.now() - t).toBeLessThan(50);
+  within(performance.now() - t, 50);
 }
 
 describe("expression output cap", () => {

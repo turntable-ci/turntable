@@ -21,6 +21,7 @@ import { makeCheckpoint } from "../src/run/fetch-source-cli";
 import { tarballReader } from "../src/run/tarball-reader";
 import { UnsafePathError } from "../src/run/safe-read";
 import { gitRepoSource } from "../src/scheduler";
+import { within } from "../../../scripts/perf-bound";
 
 const tmp = mkdtempSync(join(tmpdir(), "ls-cotrust-"));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
@@ -442,7 +443,7 @@ await Bun.sleep(600_000);`,
         killWaitMs: 150,
       }),
     ).rejects.toThrow(/took too long/);
-    expect(Date.now() - t0).toBeLessThan(3000);
+    within(Date.now() - t0, 3000);
   });
 
   test("a bad sha never reaches a child, and the child's environment keeps the TLS and proxy settings but no secret", async () => {

@@ -28,6 +28,7 @@ import {
 } from "../src/db";
 import { createActRunner, reconcileExpired, Scheduler } from "../src/scheduler";
 import { DrainState } from "../src/scheduler/drain";
+import { within } from "../../../scripts/perf-bound";
 
 const FIXTURE = join(import.meta.dir, "../../act-runner/tests/fixtures/success.jsonl");
 const WORKFLOW =
@@ -160,7 +161,7 @@ test("a restart mid-step: the next controller finishes it with its real conclusi
   const t0 = Date.now();
   const out = await a.drainAndWait(30_000, "deploy", { handoff: true });
   expect(out).toEqual({ remaining: 0, handedOff: 1 });
-  expect(Date.now() - t0).toBeLessThan(1000);
+  within(Date.now() - t0, 1000);
   const handed = await row(o.job.id);
   expect(handed).toMatchObject({
     state: "running",
@@ -319,7 +320,7 @@ test("a re-planned (pre-migration) attempt records an adopt block, so a drain ne
   await until(async () => (await logOf(o.attempt.id)).includes("hello from act"));
   const t0 = Date.now();
   expect(await a.handoff()).toBe(0);
-  expect(Date.now() - t0).toBeLessThan(1000);
+  within(Date.now() - t0, 1000);
   expect((await row(o.job.id)).state).toBe("running");
   await a.drainAndWait(1, "deploy").catch(() => undefined);
 });

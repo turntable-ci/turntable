@@ -32,6 +32,7 @@ import { logStoreConfigFromEnv } from "../src/logstore/config";
 import type { LogKey, LogStore } from "../src/logstore/types";
 import { fakeClickHouse } from "./clickhouse-fake";
 import { seedTenant, type Tenant } from "./ops-helpers";
+import { within } from "../../../scripts/perf-bound";
 
 afterEach(() => setLogStore(undefined));
 
@@ -349,7 +350,7 @@ describe("store outage", () => {
         if (i % 100 === 0) await Bun.sleep(1);
       }
     });
-    expect(lag).toBeLessThan(150);
+    within(lag, 150);
     expect(drops.length).toBeGreaterThan(0);
     expect(store.queued.bytes).toBeLessThanOrEqual(256 * 1024);
     expect(store.dropped).toBe(drops.length);
@@ -520,7 +521,7 @@ describe("review fixes (#719)", () => {
     await db.transaction(async (tx) => {
       await listCuts(tx, t.scope, t.attemptId);
     });
-    expect(performance.now() - t0).toBeLessThan(150);
+    within(performance.now() - t0, 150);
     await Promise.all(reads);
   });
 
@@ -532,7 +533,7 @@ describe("review fixes (#719)", () => {
     fake.hang = true;
     const t0 = performance.now();
     const u = await quotaUsage(db, t.orgId, Date.now(), { maxLogBytes: 1000 }, { noWait: true });
-    expect(performance.now() - t0).toBeLessThan(150);
+    within(performance.now() - t0, 150);
     expect(u.logBytes).toBe(0);
     await Bun.sleep(450);
   });
@@ -562,7 +563,7 @@ describe("review fixes (#719)", () => {
         perOrgCap: 100,
       });
     }
-    expect(performance.now() - t0).toBeLessThan(150);
+    within(performance.now() - t0, 150);
     await Bun.sleep(450);
   });
 
@@ -593,7 +594,7 @@ describe("review fixes (#719)", () => {
     await db.transaction(async (tx) => {
       expect(await deleteProjectCascade(tx, { orgId: t.orgId }, t.projectId)).toBe(true);
     });
-    expect(performance.now() - t0).toBeLessThan(150);
+    within(performance.now() - t0, 150);
     await Bun.sleep(450);
   });
 
@@ -629,7 +630,7 @@ describe("review fixes (#719)", () => {
     }).catch(() => "threw");
     // The store call is made before the transaction and times out (400 ms) outside the lock.
     expect(retried).toBe(true);
-    expect(performance.now() - t0).toBeLessThan(2000);
+    within(performance.now() - t0, 2000);
     await Bun.sleep(450);
   });
 

@@ -9,6 +9,7 @@ import { CANARY_TARGETS, probeEgress } from "../src/run/egress-canary";
 import { executeJob, proxyEgress } from "../src/run/job-exec";
 import { egressDecision, egressForRun, withEgressPolicy } from "../src/scheduler/egress";
 import type { AttemptContext } from "../src/scheduler/types";
+import { within } from "../../../scripts/perf-bound";
 
 const info = (egressPolicy: string[]) =>
   ({ name: "p", network: { egressPolicy, ingress: false, proxyReachability: false } }) as never;
@@ -529,7 +530,7 @@ test.skipIf(!hasCurl)(
       const t0 = Date.now();
       expect(await probeEgress(p, "sbx", { targets })).toEqual({ kind: "blocked" });
       // One pass is 4 x 3s = 12s; two passes in series would be 24s.
-      expect(Date.now() - t0).toBeLessThan(18_000);
+      within(Date.now() - t0, 18_000);
     } finally {
       hang.stop(true);
     }
