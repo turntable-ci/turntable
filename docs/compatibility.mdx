@@ -31,6 +31,9 @@ Steps see the event as they do on GitHub where it matters: act is given a `githu
 | `github.event.merge_group` | `head_sha`, `head_ref`, `base_sha`, `base_ref` and `head_commit` are set in the job from the ingested queue branch (head is the queue branch tip, base is the sha in the queue branch name), as on GitHub. `github.ref` is the queue branch ref (`refs/heads/gh-readonly-queue/...`), passed to act as `GITHUB_REF` |
 | Triggers: `workflow_dispatch` | Supported through the `run_dispatch` operation (REST and MCP), see [Manual runs](#manual-runs-workflow_dispatch) |
 | Triggers: `schedule` | Supported by the poller, see [Scheduled runs](#scheduled-runs-schedule) |
+| YAML anchors, aliases and merge keys (`&`, `*`, `<<`) | Supported, including in `jobs:`, `steps:` and `on:`. They are expanded before triggers are routed and jobs are planned. The workflow hash is the SHA-256 of the file's bytes, so any edit to an anchor or an alias changes it |
+| `case()` expression function | Supported in `if:` and `${{ }}` text: `case(pred1, val1, pred2, val2, default)` returns the value of the first true predicate, else the default |
+| `workflow_dispatch` with up to 25 inputs | Supported, the limit GitHub set in 2026, see [Manual runs](#manual-runs-workflow_dispatch) |
 | `needs`, job outputs, `matrix` (with `fail-fast` and `max-parallel`), `if:`, `continue-on-error` | Supported |
 | `matrix` built from `fromJSON(needs.<job>.outputs.<name>)` | Supported. The job expands when its needs finish, with GitHub's `include` and `exclude` rules and a limit of 256 combinations. An empty matrix fails the job with "Matrix vector does not contain any values", as on GitHub; so do invalid JSON and more than 256 combinations. |
 | `concurrency` | Supported with differences: groups are scoped to the repo, and a pull request run's group is rewritten so it cannot cancel the default branch, see [Security](/security#trust-classes-and-fork-pr-gating) |

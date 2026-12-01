@@ -4,7 +4,7 @@
  * Supported: literals (null, booleans, numbers, 'strings' with '' escapes), contexts with `.name`
  * and `['name']` access (case-insensitive), `! == != < <= > >= && ||`, parentheses, and the
  * functions success, failure, always, cancelled, contains, startsWith, endsWith, fromJSON,
- * toJSON, join, format. Anything else (hashFiles, `.*` filters, unknown functions) throws
+ * toJSON, join, format, case. Anything else (hashFiles, `.*` filters, unknown functions) throws
  * ExprError naming the feature, so a plan never silently guesses.
  */
 
@@ -442,6 +442,17 @@ function call(name: string, args: Value[], ctx: ExprContext): Value {
       }
       b.add(f.slice(last));
       return b.done();
+    }
+    case "case": {
+      // case(pred1, val1, pred2, val2, ..., default): the first true predicate's value.
+      if (args.length < 3 || args.length % 2 === 0)
+        throw new ExprError(
+          "function",
+          "case() takes pairs of predicate and value, then a default",
+        );
+      for (let i = 0; i + 1 < args.length; i += 2)
+        if (truthy(args[i] as Value)) return args[i + 1] as Value;
+      return args[args.length - 1] as Value;
     }
     default:
       throw new ExprError(`function ${name}`, `unsupported function ${name}()`);
