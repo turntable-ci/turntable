@@ -1,4 +1,5 @@
 import { redactString } from "@turntable/redact";
+import { assertJobTryVisible } from "../try-visibility";
 import { z } from "zod";
 import { getJob, listAttempts, logSize, readLogRange } from "../../db/repos";
 import { defineOp } from "../define";
@@ -90,6 +91,7 @@ export const jobLog = defineOp({
   async handler(ctx, input) {
     const job = await getJob(ctx.db, ctx.scope, input.job_id);
     if (!job) throw new OpError("not_found", "job not found");
+    await assertJobTryVisible(ctx, job);
     const attempts = await listAttempts(ctx.db, ctx.scope, job.id);
     const attempt =
       input.attempt === undefined

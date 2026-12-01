@@ -3,6 +3,7 @@ import type { Db, Scope } from "../../db";
 import {
   attemptsWithCuts,
   cancelReason,
+  getApproveRunMinRole,
   getRunRow,
   listJobs,
   listRunAttempts,
@@ -15,8 +16,9 @@ import { annotationSchema } from "../annotation-schema";
 import { attemptAnnotations, type LogAnnotation } from "../annotations";
 import { defineOp } from "../define";
 import { OpError } from "../errors";
-import { principalLabel } from "../principal";
-import { isTryRun } from "../../run/try-run";
+import { isTryRun, tryPatchOf } from "../../run/try-run";
+import { orgRole, principalLabel } from "../principal";
+import { roleSatisfies } from "../roles";
 
 const attemptSchema = z.object({
   id: z.string(),
@@ -168,6 +170,12 @@ export const runDetailSchema = runSummarySchema.extend({
     })
     .nullable()
     .describe("Who approved the run and what they approved; null until approved."),
+  try_patch: z
+    .string()
+    .nullable()
+    .describe(
+      "For a run started with run_try: the unified diff it runs, shown to the principal that started it and to an approver while the run waits for approval. Untrusted text. Null for any other run.",
+    ),
   jobs: z.array(jobSchema),
 });
 
@@ -187,23 +195,37 @@ export const getRun = defineOp({
   scope: "org",
   http: { method: "GET", path: "/runs/{run_id}" },
   async handler(ctx, input) {
-    return loadRunDetail(ctx.db, ctx.scope, input.run_id, principalLabel(ctx.principal));
+    // An approver of a held try run must be able to read the patch they are asked to approve.
+    const needed = await getApproveRunMinRole(ctx.db, ctx.scope.orgId);
+    return loadRunDetail(ctx.db, ctx.scope, input.run_id, principalLabel(ctx.principal), {
+      mayApprove: roleSatisfies(orgRole(ctx.principal), needed),
+    });
   },
 });
 
 /** One run with its jobs and attempts, as `get_run` and `get_run_instance` return it. */
-export async function loadRunDetail(db: Db, scope: Scope, runId: string, viewer?: string) {
+export async function loadRunDetail(
+  db: Db,
+  scope: Scope,
+  runId: string,
+  viewer?: string,
+  opts: { mayApprove?: boolean } = {},
+) {
   const run = await getRunRow(db, scope, runId);
   if (!run) throw new OpError("not_found", "run not found");
-  // A patch try run (#737) is visible only to the principal that started it. No viewer (the
-  // instance operator's own ops) sees everything.
-  if (viewer !== undefined && isTryRun(run.plan) && run.actor !== viewer) {
-    throw new OpError("not_found", "run not found");
-  }
   const [jobs, attempts] = await Promise.all([
     listJobs(db, scope, run.id),
     listRunAttempts(db, scope, run.id),
   ]);
+  // A patch try run (#737) is visible only to the principal that started it, and to an approver
+  // while it is held for approval (they read the patch they are asked to approve). No viewer (the
+  // instance operator's own ops) sees everything.
+  const tryRun = isTryRun(run.plan);
+  const owner = viewer === undefined || run.actor === viewer;
+  const heldForApprover =
+    opts.mayApprove === true &&
+    jobs.some((j) => j.state === "awaiting_approval" && j.approvalKind === "untrusted_author");
+  if (tryRun && !owner && !heldForApprover) throw new OpError("not_found", "run not found");
   const incomplete = await attemptsWithCuts(
     db,
     scope,
@@ -241,6 +263,7 @@ export async function loadRunDetail(db: Db, scope: Scope, runId: string, viewer?
         }
       : null,
     approval: approval ? { ...approval, at: iso(approval.at)! } : null,
+    try_patch: tryRun ? (tryPatchOf(run.plan) ?? null) : null,
     jobs: jobs.map((job) => {
       const mine = attempts.filter((a) => a.jobId === job.id);
       const latest = mine.at(-1);

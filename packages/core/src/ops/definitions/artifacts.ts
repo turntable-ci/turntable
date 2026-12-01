@@ -1,7 +1,9 @@
 import { z } from "zod";
+import { assertTryRunVisible } from "../try-visibility";
 import {
   appendAudit,
   getRunArtifactsByName,
+  getRunRow,
   listRunArtifacts,
   resolveArtifactConsumption,
 } from "../../db/repos";
@@ -45,6 +47,8 @@ export const listArtifacts = defineOp({
   scope: "project",
   http: { method: "GET", path: "/runs/{run_id}/artifacts" },
   async handler(ctx, input) {
+    const target = await getRunRow(ctx.db, ctx.scope, input.run_id);
+    if (target) assertTryRunVisible(ctx, target);
     const rows = await listRunArtifacts(ctx.db, ctx.scope, input.run_id);
     return {
       artifacts: rows.map((a) => ({

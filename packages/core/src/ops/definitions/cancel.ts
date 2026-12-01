@@ -1,4 +1,5 @@
 import { redactString } from "@turntable/redact";
+import { assertTryRunVisible } from "../try-visibility";
 import { z } from "zod";
 import { cancelRunJobs, getRun, parseTrust } from "../../db/repos";
 import { JOB_STATES } from "../../db/schema";
@@ -45,6 +46,7 @@ export const cancel = defineOp({
     // once; another process's worker stops at its next heartbeat.
     const run = await getRun(ctx.db, ctx.scope, input.run_id);
     if (!run) throw new OpError("not_found", "run not found");
+    assertTryRunVisible(ctx, run);
     // A protected or release run can be a deploy gate, and an agent reads untrusted text, so the
     // project's `cancel_protected` decides who may stop one (default humans: no agent token).
     const klass = parseTrust(run)?.class;

@@ -353,6 +353,69 @@ describe("visible only to the caller", () => {
   });
 });
 
+describe("every run-scoped op hides a try run from anyone but its starter", () => {
+  test("get, logs, steps, cuts, artifacts, cancel, failure_digest, rerun, list", async () => {
+    const w = await world();
+    const a = await w.token("operator");
+    const b = await w.token("release_operator");
+    const out = await ok(tryCall(w, a));
+    const jobId = (await listJobs(db, w.scope, out.run_id))[0]!.id;
+    const calls: [string, Record<string, unknown>][] = [
+      ["get_run", { run_id: out.run_id }],
+      ["job_log", { job_id: jobId }],
+      ["job_steps", { job_id: jobId }],
+      ["job_cuts", { job_id: jobId }],
+      ["get_artifacts", { run_id: out.run_id }],
+      ["failure_digest", { run_id: out.run_id }],
+      ["failure_digest", { job_id: jobId }],
+      ["rerun", { run_id: out.run_id, reason: "try again" }],
+      ["cancel", { run_id: out.run_id }],
+    ];
+    const as = (tok: string, name: string, input: Record<string, unknown>) =>
+      dispatch(w.env, { kind: "bearer", token: tok }, name, input);
+    for (const [name, input] of calls) {
+      const other = await as(b, name, input);
+      expect(other.ok, `${name} must refuse another principal`).toBe(false);
+      if (!other.ok) expect(other.error.code, name).toBe("not_found");
+    }
+    // The other principal's cancel and rerun must not have touched the run.
+    expect((await getRun(db, w.scope, out.run_id))!.status).toBe("queued");
+    // The starter is not told not_found for the run or job itself (cancel last: it ends the run).
+    for (const [name, input] of calls) {
+      const own = await as(a, name, input);
+      if (!own.ok) expect(own.error.message, name).not.toMatch(/^(run|job) not found$/);
+    }
+    const listed = await as(b, "list_runs", { project: "app" });
+    if (!listed.ok) throw new Error("list_runs failed");
+    expect((listed.output as { runs: { id: string }[] }).runs.map((r) => r.id)).not.toContain(
+      out.run_id,
+    );
+  });
+});
+
+describe("an approver of a held try run reads its patch", () => {
+  test("an approver sees the patch while it is held; others and an unheld run stay hidden", async () => {
+    const w = await world();
+    const agent = (await mintToken(db, w.scope, "operator", { kind: "agent" })).secret;
+    const approver = await w.token("release_operator");
+    const reader = await w.token("reader");
+    const get = (tok: string, id: string) =>
+      dispatch(w.env, { kind: "bearer", token: tok }, "get_run", { run_id: id });
+    const held = await ok(tryCall(w, agent));
+    expect((await getRun(db, w.scope, held.run_id))!.status).not.toBe("queued");
+    const seen = await get(approver, held.run_id);
+    if (!seen.ok) throw new Error(`approver refused: ${seen.error.message}`);
+    expect((seen.output as { try_patch: string | null }).try_patch).toBe(PATCH);
+    const own = await get(agent, held.run_id);
+    if (!own.ok) throw new Error("starter refused");
+    expect((own.output as { try_patch: string | null }).try_patch).toBe(PATCH);
+    expect((await get(reader, held.run_id)).ok).toBe(false);
+    // A person's run under no_agents starts at once: no approval is pending, so it stays hidden.
+    const person = await ok(tryCall(w, await w.token("operator")));
+    expect((await get(approver, person.run_id)).ok).toBe(false);
+  });
+});
+
 describe("size and rate limits", () => {
   test("a patch over the cap, with a bad path, or in the wrong form is refused", async () => {
     const w = await world();

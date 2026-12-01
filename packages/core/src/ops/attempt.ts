@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { assertJobTryVisible } from "./try-visibility";
 import { getJob, listAttempts } from "../db/repos";
 import type { OpContext } from "./define";
 import { OpError } from "./errors";
@@ -16,6 +17,7 @@ export async function resolveAttempt(
 ) {
   const job = await getJob(ctx.db, ctx.scope, input.job_id);
   if (!job) throw new OpError("not_found", "job not found");
+  await assertJobTryVisible(ctx, job);
   const attempts = await listAttempts(ctx.db, ctx.scope, job.id);
   const attempt =
     input.attempt === undefined

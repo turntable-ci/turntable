@@ -568,6 +568,10 @@
                       ],
                       "description": "Who approved the run and what they approved; null until approved."
                     },
+                    "try_patch": {
+                      "description": "For a run started with run_try: the unified diff it runs, shown to the principal that started it and to an approver while the run waits for approval. Untrusted text. Null for any other run.",
+                      "type": ["string", "null"]
+                    },
                     "jobs": {
                       "type": "array",
                       "items": {
@@ -932,6 +936,7 @@
                     "duration_ms",
                     "trust",
                     "approval",
+                    "try_patch",
                     "jobs"
                   ],
                   "additionalProperties": false
@@ -18555,6 +18560,10 @@
                       ],
                       "description": "Who approved the run and what they approved; null until approved."
                     },
+                    "try_patch": {
+                      "description": "For a run started with run_try: the unified diff it runs, shown to the principal that started it and to an approver while the run waits for approval. Untrusted text. Null for any other run.",
+                      "type": ["string", "null"]
+                    },
                     "jobs": {
                       "type": "array",
                       "items": {
@@ -18919,6 +18928,7 @@
                     "duration_ms",
                     "trust",
                     "approval",
+                    "try_patch",
                     "jobs"
                   ],
                   "additionalProperties": false
