@@ -9,6 +9,12 @@ import {
 } from "@turntable/net";
 import { InfraError } from "@turntable/provider-sdk";
 import { layoutFor, type Layout } from "./layout";
+import {
+  changedFilesText,
+  parseChangedFiles,
+  type ChangedFiles,
+  type ChangedFilesStatus,
+} from "./changed-files";
 import { classifyActionRuntime } from "./action-runtime";
 import { findHeadCheckouts, isPrivilegedEvent } from "./taint";
 
@@ -67,6 +73,8 @@ export interface PlanOptions {
   docker?: { image: string };
   /** The run's `vars.*` (the planner's own object, from PlannedJob.vars), handed to act. */
   vars?: Record<string, string>;
+  /** The run's changed files, from ingest. Absent counts as unknown. */
+  changedFiles?: ChangedFiles;
 }
 
 export interface PlannedAction {
@@ -180,6 +188,9 @@ export interface JobPlan {
   eventJson?: string;
   /** `GITHUB_REF` for a merge_group job (a validated queue branch ref); absent otherwise. */
   githubRef?: string;
+  /** Body of `$TURNTABLE_CHANGED_FILES` (empty when unknown) and its status. */
+  changedFilesText: string;
+  changedFilesStatus: ChangedFilesStatus;
   /**
    * Container mode (see PlanOptions.docker). `images` are the literal images the job names
    * (its runner image, `container:` and `services:`), for the sandbox preflight.
@@ -356,6 +367,8 @@ export function planJob(workflowYaml: string, jobId: string, opts: PlanOptions):
     failedStubIds: opts.split ? (opts.failedStubs ?? []) : [],
     labels,
     event: opts.event ?? "push",
+    changedFilesText: changedFilesText(opts.changedFiles ?? parseChangedFiles(undefined)),
+    changedFilesStatus: (opts.changedFiles ?? parseChangedFiles(undefined)).status,
     ...(opts.eventPayload ? { eventJson: JSON.stringify(opts.eventPayload) } : {}),
     ...(event === "merge_group" && opts.ref && QUEUE_REF.test(opts.ref)
       ? { githubRef: opts.ref }
@@ -448,6 +461,11 @@ function withArgv(plan: JobPlan): JobPlan {
           `ACTIONS_RUNTIME_TOKEN=${plan.artifacts.token}`,
         ]
       : []),
+    // The run's changed-file list (see changed-files.ts).
+    "--env",
+    `TURNTABLE_CHANGED_FILES=${plan.layout.changedFilesFile}`,
+    "--env",
+    `TURNTABLE_CHANGED_FILES_STATUS=${plan.changedFilesStatus}`,
     // Never hand the job a container socket.
     "--container-daemon-socket",
     "-",

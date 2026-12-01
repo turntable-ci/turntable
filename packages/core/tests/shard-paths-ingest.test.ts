@@ -213,7 +213,7 @@ test("merge_group: the group's own base is compared with the queue commit", asyn
   expect((await planOf("merge_group")).splitNotices?.[0]).toContain("merge_group");
 });
 
-test("no shard has paths: nothing is fetched for selection and every shard runs", async () => {
+test("no shard has paths: the one compare per run feeds the job list only and every shard runs", async () => {
   const gh = prWorld(["packages/ui/src/a.tsx"]);
   await poll(
     gh,
@@ -221,7 +221,7 @@ test("no shard has paths: nothing is fetched for selection and every shard runs"
       splits: [{ job: "tests", shards: [{ steps: ["Core tests"] }, { steps: ["UI tests"] }] }],
     }),
   );
-  expect(gh.state.calls.some((c) => c.path.includes("/compare/"))).toBe(false);
+  expect(gh.state.calls.filter((c) => c.path.includes("/compare/")).length).toBe(1);
   expect(await shardDecisions("pull_request")).toEqual({
     "tests[0]": "ready",
     "tests[1]": "ready",

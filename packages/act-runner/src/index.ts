@@ -23,3 +23,4 @@ export * from "./step-env";
 export * from "./step-retry";
 export * from "./infra-kind";
 export * from "./tarball-file";
+export * from "./changed-files";

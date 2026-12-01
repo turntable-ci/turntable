@@ -596,3 +596,17 @@ describe("realTool skips an outer Turntable shim dir (#420)", () => {
     }
   });
 });
+
+test("steps run with TZ=UTC like GitHub's runners, whatever zone the sandbox has (#830)", async () => {
+  const argv = launcherArgv(
+    "/tmp/shims",
+    ["sh", "-c", 'printf "%s %s" "$TZ" "$(date +%Z)"'],
+    "",
+    false,
+  );
+  const p = Bun.spawn(argv, {
+    env: { PATH: process.env.PATH ?? "", TZ: "Asia/Tokyo" },
+    stdout: "pipe",
+  });
+  expect(await new Response(p.stdout).text()).toBe("UTC UTC");
+});

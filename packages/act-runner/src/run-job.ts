@@ -495,6 +495,12 @@ export async function* runJob(
         pollMs,
       );
     }
+    // The changed-file list, always present (empty when unknown) so a step can read it blindly.
+    await withRetry(
+      () => provider.files.put(sandboxId, L.changedFilesFile, enc.encode(plan.changedFilesText)),
+      maxErr,
+      pollMs,
+    );
     // Anything the job needs in its environment that must not appear in an argv (the proxy URL
     // carries the attempt's credential, GITHUB_TOKEN is a token) goes in one 0600 file the launcher
     // sources and deletes before act starts.

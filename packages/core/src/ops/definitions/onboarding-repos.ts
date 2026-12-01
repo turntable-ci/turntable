@@ -21,6 +21,7 @@ import { getIdentityByUserId } from "../../db/repos/web-auth";
 import { DispatchError, WORKFLOW_PATH } from "../../poll/dispatch";
 import { ingestSettingsSchema, type IngestSettings } from "../../poll/config";
 import { GithubError, RateLimited } from "../../poll/github";
+import { getSnapshotTools } from "../../db/repos/snapshot-tools";
 import { previewWorkflow } from "../../poll/workflow-preview";
 import { checksModeSetting, DEFAULT_PROJECT_MAX_CONCURRENT } from "../../settings/definitions";
 import { defineOp, type OpContext } from "../define";
@@ -420,6 +421,9 @@ export const previewWorkflows = defineOp({
         .toSorted((a, b) => (a.path < b.path ? -1 : 1));
       const ingestPath = stored?.workflow ?? DEFAULT_WORKFLOW_PATH;
       const vars = { ...ONBOARD_VAR, ...stored?.vars };
+      // The project's snapshot, when it has one and its tools were recorded on a first use (#830).
+      const snap = (await getProjectSandboxSettings(ctx.db, scope)).sandboxSnapshot;
+      const snapshotTools = snap ? await getSnapshotTools(ctx.db, snap) : undefined;
       const workflows: z.infer<typeof previewWorkflowsOutput>["workflows"] = [];
       let bytes = 0;
       for (const f of files.slice(0, PREVIEW_MAX_FILES)) {
@@ -443,6 +447,7 @@ export const previewWorkflows = defineOp({
             : previewWorkflow(yaml, {
                 defaultBranch: branch,
                 vars,
+                snapshotTools,
                 ...(ctx.containerJobs ? { containerJobs: ctx.containerJobs } : {}),
               });
         if (!p) {

@@ -50,7 +50,7 @@ import { finishShadow, getRun, listJobs, listRepos, setRunTree, type Run } from 
 import { SecretRegistry } from "@turntable/redact";
 import { DEFAULT_IMAGE, executeJob } from "../run/job-exec";
 import { prefixedOut } from "../run/prefixed-out";
-import { buildActEvent } from "../run/act-event";
+import { buildActEvent, storedChangedFiles } from "../run/act-event";
 import { assertCloneHost, isRepoPart } from "../run/checkout";
 import {
   CheckoutAuthError,
@@ -107,6 +107,7 @@ import {
 } from "./sandbox-size";
 import { assessJob, lintFailsFor, type TrustClass } from "../trust";
 import { appendAudit } from "../db/repos/audit";
+import { getSnapshotTools, putSnapshotTools } from "../db/repos/snapshot-tools";
 import type { AttemptContext, AttemptOutcome, AttemptRunner } from "./types";
 
 /** The source of a run: a tarball to deliver and the files the planner reads. */
@@ -1200,6 +1201,12 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
         ...(res?.diskGb === undefined ? {} : { sandboxDiskGb: res.diskGb }),
       });
     }
+    // Tools on the snapshot are recorded on its first use (#830), for the workflow preview.
+    const probedSnapshot =
+      sandboxSnapshot && !dockerMode ? sandboxSnapshot : realised.sandbox?.snapshot;
+    const toolsKnown = probedSnapshot
+      ? await getSnapshotTools(o.db, probedSnapshot).catch(() => [])
+      : [];
     // Past the last early exit: from here `executeJob` owns the sandbox and destroys it.
     handedOff.add(ctx.attempt.id);
     const res = await withShadow(shadow, () =>
@@ -1210,6 +1217,14 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
           // Not for a docker-class job: the project's snapshot would replace the one with the daemon.
           ...(sandboxSnapshot && !dockerMode ? { snapshot: sandboxSnapshot } : {}),
           ...(o.dockerWaitSeconds !== undefined ? { dockerWaitSeconds: o.dockerWaitSeconds } : {}),
+          ...(probedSnapshot && toolsKnown === undefined && !ctx.resume
+            ? {
+                toolProbe: {
+                  record: (found: readonly string[]) =>
+                    putSnapshotTools(o.db, probedSnapshot, found, Date.now()),
+                },
+              }
+            : {}),
           out: sink ? sink.out : () => {},
           registry,
           ...(ctx.proxy ? { proxy: ctx.proxy } : {}),
@@ -1652,6 +1667,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
                 ...(planned.vars ? { vars: planned.vars } : {}),
                 ...(docker ? { docker } : {}),
                 eventPayload: buildActEvent(dbRun),
+                changedFiles: storedChangedFiles(dbRun.plan),
                 ...(dbRun.ref ? { ref: dbRun.ref } : {}),
                 ...root,
               },
@@ -1662,6 +1678,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
               readFile: checkout.readFile,
               failOnLint,
               eventPayload: buildActEvent(dbRun),
+              changedFiles: storedChangedFiles(dbRun.plan),
               ...(dbRun.ref ? { ref: dbRun.ref } : {}),
               ...root,
             });

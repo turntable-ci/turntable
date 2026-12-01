@@ -58,6 +58,7 @@
           "releases",
           "contributing",
           "ci",
+          "optimising-ci",
           "internals/bun-notes",
           "internals/outbound-calls",
           "design/daytona-proxy",
