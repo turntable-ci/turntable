@@ -312,7 +312,7 @@ export async function effectiveConcurrencyQueueMax(
   projectId: string,
 ): Promise<number> {
   const r = await resolveSetting(
-    rt ?? createSettingsRuntime(settingsRegistry),
+    rt ?? ambientSettings(),
     db,
     "concurrency_queue_max",
     await projectSubject(db, orgId, projectId),

@@ -351,12 +351,9 @@ export async function dispatchWorkflow(
     // Every dispatch is its own run: the dedupe marker is unique to it.
     seenEvent: `dispatch:${randomUUID()}`,
     cancelInProgress: wp.concurrency?.cancelInProgress ?? false,
-    queueMax: await effectiveConcurrencyQueueMax(
-      undefined,
-      deps.db,
-      scopeOnly.orgId,
-      scopeOnly.projectId,
-    ),
+    queueMax: group
+      ? await effectiveConcurrencyQueueMax(undefined, deps.db, scopeOnly.orgId, scopeOnly.projectId)
+      : 0,
     run: {
       workflowPath: req.workflow,
       event: "workflow_dispatch",

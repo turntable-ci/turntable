@@ -1743,12 +1743,9 @@ async function pollRepoInner(
       hold,
       seenEvent,
       cancelInProgress: wp.concurrency?.cancelInProgress ?? false,
-      queueMax: await effectiveConcurrencyQueueMax(
-        undefined,
-        deps.db,
-        scope.orgId,
-        scope.projectId,
-      ),
+      queueMax: group
+        ? await effectiveConcurrencyQueueMax(undefined, deps.db, scope.orgId, scope.projectId)
+        : 0,
       run: {
         workflowPath: cfg.workflow,
         event: c.event,

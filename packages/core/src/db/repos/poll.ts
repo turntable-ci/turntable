@@ -1220,7 +1220,9 @@ export function setProjectEgress(db: Db, scope: Scope, egress: EgressMode): Prom
  * - `pending` with `queueMax > 0` (the project's `concurrency_queue_max`): pending runs are not
  *   replaced. They wait in order (a run is blocked by every older unfinished run, see
  *   `groupBlocked`). Only when more than `queueMax` runs would wait are the oldest queued ones
- *   cancelled; a run that has started, and the one next to start, are never cancelled.
+ *   cancelled; a run that has started is never cancelled, and while nothing in the group has
+ *   started, the one next to start keeps its place too (once one is running, the oldest queued
+ *   run is the next in line and is the first the cap cancels).
  *
  * Running attempts that were cancelled are reported (and announced on the abort bus after
  * commit) so their workers stop and their sandboxes are destroyed.
