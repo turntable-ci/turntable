@@ -388,6 +388,11 @@ export const providerDisableOp = defineOp({
       );
       return { name: mine.name, disabled: i.disabled, scope: "org" as const };
     }
+    // Undoing an opt-out needs no instance row: one left behind by a removed row must be clearable.
+    if (mine?.optOut && !i.disabled) {
+      await deleteSandboxProvider(ctx.db, mine.name, orgId);
+      return { name: mine.name, disabled: false, scope: "instance" as const };
+    }
     const org = await getOrgById(ctx.db, orgId);
     const inst = await getSandboxProvider(ctx.db, i.name);
     // The same answer for a provider that does not exist and one not offered to this org.
@@ -414,8 +419,6 @@ export const providerDisableOp = defineOp({
         },
         ctx.now(),
       );
-    } else if (mine?.optOut) {
-      await deleteSandboxProvider(ctx.db, inst.name, orgId);
     }
     return { name: inst.name, disabled: i.disabled, scope: "instance" as const };
   },

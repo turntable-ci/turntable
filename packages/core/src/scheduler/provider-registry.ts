@@ -450,6 +450,12 @@ export class ProviderRegistry {
       row = use.row;
     } else {
       row = await getSandboxProvider(this.#o.db, name);
+      // An org's opt-out of an instance row holds for the instance default too (fail closed).
+      if (row && org) {
+        const mine = await getSandboxProvider(this.#o.db, name, org.id);
+        if (mine?.optOut)
+          return { ok: false, reason: `provider ${name} is not available to this org` };
+      }
     }
     if (!row) return { ok: false, reason: `provider ${name} does not exist` };
     const key = providerKey(row);
@@ -470,9 +476,9 @@ export class ProviderRegistry {
     // The floors: a provider that is too weak, or cannot enforce the run's egress, is refused here,
     // before any sandbox exists. (The runner checks again; an isolation override lowers only that.)
     const info = job ? this.#entries.get(key)?.provider.info : undefined;
-    if (job && info && !this.#isolationOverride) {
+    if (job && info) {
       const need = requiredIsolation(trustOf(job.job, job.run), this.#o.hosted === true);
-      if (!isolationAtLeast(info.isolation, need)) {
+      if (!this.#isolationOverride && !isolationAtLeast(info.isolation, need)) {
         return {
           ok: false,
           reason: `isolation: provider ${name} is ${info.isolation}; this run needs ${need} or stronger`,

@@ -673,13 +673,13 @@ async function call(w: World, who: Who, op: Op, input: Record<string, unknown>):
 /** Ops no token can call, and ops with no input to aim. Each needs a reason. */
 const UNREACHABLE: Record<string, string> = {
   provider_put:
-    "admin or owner web sessions only (every token of A and B is refused alike); org-providers.test.ts covers the roles, the step-up and that an org never sees or changes another org's provider",
+    "org admin or owner only (web session or person token): the harness probes with other token kinds, which are refused alike; org-providers.test.ts covers the roles, the step-up and that an org never sees or changes another org's provider",
   provider_test:
-    "admin or owner web sessions only (every token of A and B is refused alike); org-providers.test.ts covers the roles, the step-up and that an org never sees or changes another org's provider",
+    "org admin or owner only (web session or person token): the harness probes with other token kinds, which are refused alike; org-providers.test.ts covers the roles, the step-up and that an org never sees or changes another org's provider",
   provider_disable:
-    "admin or owner web sessions only (every token of A and B is refused alike); org-providers.test.ts covers the roles, the step-up and that an org never sees or changes another org's provider",
+    "org admin or owner only (web session or person token): the harness probes with other token kinds, which are refused alike; org-providers.test.ts covers the roles, the step-up and that an org never sees or changes another org's provider",
   provider_remove:
-    "admin or owner web sessions only (every token of A and B is refused alike); org-providers.test.ts covers the roles, the step-up and that an org never sees or changes another org's provider",
+    "org admin or owner only (web session or person token): the harness probes with other token kinds, which are refused alike; org-providers.test.ts covers the roles, the step-up and that an org never sees or changes another org's provider",
   set_project_var:
     "the fixture project has no stored ingest settings to hold variables, so the call is refused for A as well; B is still probed and refused. Both orgs' sets, deletes and the cross-org refusal are in project-vars-ops.test.ts",
   delete_project_var:

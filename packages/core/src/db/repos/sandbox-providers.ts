@@ -19,12 +19,6 @@ export const DEFAULT_PROVIDER_NAME = "default";
 export const providerKey = (row: { orgId: string | null; name: string }): string =>
   row.orgId ? `org.${row.orgId}.${row.name}` : row.name;
 
-/** The org an `org.<id>.<name>` key names, or undefined for an instance row's key. */
-export function orgOfProviderKey(key: string): string | undefined {
-  const m = /^org\.([^.]+)\./.exec(key);
-  return m?.[1];
-}
-
 /** The rows an org may see: the instance rows (callers filter by availability) and its own. */
 const inScope = (orgId: string | null): SQL =>
   orgId === null ? isNull(s.sandboxProviders.orgId) : eq(s.sandboxProviders.orgId, orgId);

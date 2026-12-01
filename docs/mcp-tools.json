@@ -1632,6 +1632,27 @@
     }
   },
   {
+    "name": "providers_list",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "org": {
+          "description": "Org slug. Defaults to the caller's org; a token can only name its own.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "project": {
+          "description": "Project slug to narrow to. A project-scoped token is always narrowed to its project.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "release_project_signing",
     "inputSchema": {
       "type": "object",

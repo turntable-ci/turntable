@@ -1,13 +1,14 @@
 // An org's own compute providers (#907): the org ops, who may call them, what an org can see,
 // routing per project and org, the isolation and egress floors, and the tenant wall. No real
 // provider is built: a fake stands in.
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import type { Provider } from "@turntable/provider-sdk";
 import { DaytonaKeyRejectedError } from "@turntable/provider-daytona";
 import { systemOrgId } from "../src/audit/failures";
 import { createAttempt, createJob, type Db, listAudit } from "../src/db";
 import {
+  deleteSandboxProvider,
   getSandboxProvider,
   putStoredSetting,
   setSandboxProviderState,
@@ -35,6 +36,11 @@ const fake = (isolation: string = "container", egress: string[] = ["none"]): Pro
     info: { name: "daytona", isolation, network: { egressPolicy: egress } },
     healthcheck: async () => {},
   }) as unknown as Provider;
+
+const realBuild = rowProviderFactory.build;
+afterEach(() => {
+  rowProviderFactory.build = realBuild;
+});
 
 beforeEach(async () => {
   ({ db, a, b } = await seedWorld());
@@ -241,6 +247,50 @@ describe("providers_list and the tenant wall", () => {
     expect((await as(a, "provider_disable", { name: "closed" })).ok).toBe(false);
     await as(a, "provider_disable", { name: "open", disabled: false });
     expect(await getSandboxProvider(db, "open", a.orgId)).toBeUndefined();
+  });
+});
+
+describe("review findings", () => {
+  test("an opt-out of the inherited instance default stops routing to it", async () => {
+    await instanceRow("default", "all");
+    const reg = registryOf();
+    await reg.sync();
+    expect(await reg.route(scopeOf(a))).toEqual({ ok: true, name: "default" });
+    await as(a, "provider_disable", { name: "default" });
+    const r = await reg.route(scopeOf(a));
+    expect(r.ok).toBe(false);
+    expect(await reg.route(scopeOf(b))).toEqual({ ok: true, name: "default" });
+  });
+
+  test("an opt-out left by a removed instance row can be cleared", async () => {
+    await instanceRow("open", "all");
+    await as(a, "provider_disable", { name: "open" });
+    await deleteSandboxProvider(db, "open");
+    expect(await as(a, "provider_disable", { name: "open", disabled: false })).toMatchObject({
+      ok: true,
+    });
+    expect(await getSandboxProvider(db, "open", a.orgId)).toBeUndefined();
+  });
+
+  test("the egress floor still holds under an isolation override", async () => {
+    await instanceRow("default", "all");
+    const reg = new ProviderRegistry({
+      db,
+      vault,
+      systemOrgId: () => systemOrgId(db),
+      settings: createSettingsRuntime(settingsRegistry),
+    });
+    reg.registerDefault(fake("container", ["none"]));
+    reg.allowWeakerIsolation();
+    const job = {
+      job: { jobKey: "k", approvalKind: null },
+      run: {
+        trust: JSON.stringify({ class: "protected" }),
+        plan: JSON.stringify({ egress: "allowlist" }),
+      },
+    } as never;
+    const r = await reg.route(scopeOf(a), job);
+    expect(r.ok ? "" : r.reason).toContain("egress");
   });
 });
 
