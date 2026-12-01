@@ -1251,4 +1251,6 @@ export const NOT_CONFIGURATION: readonly string[] = [
   "TURNTABLE_TEST_BOOT_DELAY_MS", // the test harness: sleep after the lane starts, so a test can land its exit in the boot window
   "TURNTABLE_TEST_DB", // the test harness: run the suites against Postgres
   "TURNTABLE_TEST_PGLITE_ISOLATED", // the test harness
+  "TURNTABLE_SANDBOX_MEMORY_MB", // set by turntable for the job steps from the realised sandbox class, never by an operator
+  "TURNTABLE_SANDBOX_CPUS", // set by turntable for the job steps from the realised sandbox class, never by an operator
 ];
