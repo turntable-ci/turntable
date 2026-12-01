@@ -622,6 +622,72 @@ export class CheckReporter {
     return posted;
   }
 
+  /**
+   * Puts a pending check over a posted path-filter skip (#729). A candidate on the same commit
+   * (held, capped, refused) has no check of its own, so the skip would satisfy a required check
+   * for it. The pending check has the skip's name and is newer; a real check of that name replaces
+   * it later. Nothing is posted when this commit has no skip of ours or the hold exists already.
+   */
+  async revokePathFiltered(info: PathFilteredWorkflow): Promise<number> {
+    const { db } = this.#o;
+    const { scope, repo, sha } = info;
+    const mode: ChecksMode = await effectiveChecksMode(
+      this.#o.settings,
+      db,
+      scope.orgId,
+      scope.projectId,
+    );
+    if (mode === "off") return 0;
+    const [owner, name] = repo.split("/") as [string, string];
+    const bound = (await listRepos(db, scope)).find(
+      (r) => r.forge === "github" && r.owner === owner && r.repo === name,
+    );
+    if (!bound?.installationId || info.jobs.length === 0) return 0;
+    const installationId = bound.installationId;
+    const { token } = await this.#retry("mint token", () =>
+      this.#o.auth.mint(installationId, {
+        repositories: [name],
+        permissions: { checks: "write" },
+      }),
+    );
+    let posted = 0;
+    for (const job of info.jobs) {
+      const checkName_ = checkName(mode, job, info.checkScope);
+      const holdId = `pathhold-${sha}-${checkName_}`;
+      await this.#locked(`${repo}@${sha}`, async () => {
+        const skip = await this.#retry("find check run", () =>
+          this.#o.api.findByExternalId(
+            token,
+            repo,
+            sha,
+            checkName_,
+            `pathskip-${sha}-${checkName_}`,
+          ),
+        );
+        if (skip === undefined) return;
+        const hold = await this.#retry("find check run", () =>
+          this.#o.api.findByExternalId(token, repo, sha, checkName_, holdId),
+        );
+        if (hold !== undefined) return;
+        await this.#retry("create check run", () =>
+          this.#o.api.create(token, repo, {
+            name: checkName_,
+            head_sha: sha,
+            external_id: holdId,
+            status: "queued",
+            output: {
+              title: "Waiting for a run",
+              summary:
+                "An earlier skipped check on this commit was for a different change. This commit has another change that is waiting for a run or an approval, and this check stays pending until its run reports.",
+            },
+          }),
+        );
+        posted++;
+      });
+    }
+    return posted;
+  }
+
   /** The latest attempt of every job in this attempt's shard group, or just this attempt. */
   async #groupAttempts(claim: Claim): Promise<Claim["attempt"][]> {
     const { db } = this.#o;

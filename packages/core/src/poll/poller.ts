@@ -83,6 +83,7 @@ export type PollerOptions = {
   ) => void;
   /** Called for a workflow whose path filter excluded a change (#729): posts its `skipped` checks. */
   onPathFiltered?: (info: PathFilteredWorkflow) => Promise<void>;
+  onPathFilterRevoke?: (info: PathFilteredWorkflow) => Promise<void>;
 };
 
 const CLASSES: readonly TrustClass[] = ["protected", "release", "trusted_pr", "untrusted_pr"];
@@ -751,6 +752,9 @@ export class Poller {
             authMode: mode,
             notices: this.#noticesFor(entry),
             ...(this.#o.onPathFiltered ? { onPathFiltered: this.#o.onPathFiltered } : {}),
+            ...(this.#o.onPathFilterRevoke
+              ? { onPathFilterRevoke: this.#o.onPathFilterRevoke }
+              : {}),
             ...(this.#o.now ? { now: this.#o.now } : {}),
             log,
           },

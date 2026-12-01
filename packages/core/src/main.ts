@@ -748,6 +748,9 @@ async function startBackground(
             onPathFiltered: async (info: PathFilteredWorkflow) => {
               await observer.postPathFiltered(info);
             },
+            onPathFilterRevoke: async (info: PathFilteredWorkflow) => {
+              await observer.revokePathFiltered(info);
+            },
           }
         : {}),
       // A newer cancel-in-progress run took over running attempts: stop their workers now and

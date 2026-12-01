@@ -265,9 +265,86 @@ jobs:
         provider: "docker",
         now: () => 1_800_000_000_000,
         onPathFiltered: (info) => rep.postPathFiltered(info).then(() => {}),
+        onPathFilterRevoke: (info) => rep.revokePathFiltered(info).then(() => {}),
       },
       cfg,
     );
+  // The newest check of each name is the one a ruleset reads.
+  const newest = (runs: Map<string, CheckRunBody>) => {
+    const by = new Map<string, CheckRunBody>();
+    for (const b of runs.values()) by.set(b.name ?? "", b);
+    return [...by.values()];
+  };
+  const docsPush = () => {
+    const gh = makeGithub();
+    gh.state.files.set("*", BOTH);
+    gh.state.history = [{ sha: SHA("a"), parents: [SHA("e")] }];
+    gh.state.events = [{ ref: "refs/heads/main", head: SHA("a"), before: SHA("e") }];
+    gh.state.compare.set(`${SHA("e")}...${SHA("a")}`, ["docs/a.md"]);
+    return gh;
+  };
+
+  test("a skip posted in an earlier poll is replaced when a fork PR on the sha is held later", async () => {
+    await setProjectChecksMode(db, world.scope, "live");
+    await optIn(true);
+    const { api, runs } = fakeApi();
+    const rep = new CheckReporter({ db, auth, api, sleep: async () => {} });
+    const cfg = cfgOf({ prMode: "approval" });
+    await run(docsPush(), rep, cfg);
+    expect(newest(runs).map((r) => r.conclusion)).toEqual(["skipped"]);
+    const gh = docsPush();
+    gh.state.pulls = [
+      { number: 9, user: "mallory", headSha: SHA("a"), baseRef: "release", headRepo: "evil/web" },
+    ];
+    gh.state.compare.set(`release...${SHA("a")}`, ["src/a.ts"]);
+    const res = await run(gh, rep, cfg);
+    expect(res.created.length).toBeGreaterThan(0); // held
+    const now = newest(runs);
+    expect(now).toHaveLength(1);
+    expect(now[0]!.conclusion).toBeUndefined();
+    expect(now[0]!.status).toBe("queued");
+    // Another poll does not stack a second hold.
+    const before = runs.size;
+    await run(gh, rep, cfg);
+    expect(runs.size).toBe(before);
+  });
+
+  test("a skip posted in an earlier poll is replaced when a PR on the sha is refused by the cap", async () => {
+    await setProjectChecksMode(db, world.scope, "live");
+    await optIn(true);
+    const { api, runs } = fakeApi();
+    const rep = new CheckReporter({ db, auth, api, sleep: async () => {} });
+    const cfg = cfgOf({ prMode: "allowlist", maxRunsPerHour: 1 });
+    await run(docsPush(), rep, cfg);
+    expect(newest(runs).map((r) => r.conclusion)).toEqual(["skipped"]);
+    const first = makeGithub();
+    first.state.files.set("*", BOTH);
+    first.state.head = { sha: SHA("f"), message: "feat: x", login: "octocat" };
+    first.state.compare.set(`${SHA("f")}...${SHA("f")}`, []);
+    await run(first, rep, cfg);
+    const gh = docsPush();
+    gh.state.pulls = [{ number: 9, user: "octocat", headSha: SHA("a"), baseRef: "release" }];
+    gh.state.compare.set(`release...${SHA("a")}`, ["src/a.ts"]);
+    const res = await run(gh, rep, cfg);
+    expect(res.refused.some((r) => r.reason.includes("hourly run cap"))).toBe(true);
+    const now = newest(runs).filter((r) => r.head_sha === SHA("a"));
+    expect(now).toHaveLength(1);
+    expect(now[0]!.status).toBe("queued");
+  });
+
+  test("a PR the repo does not track still blocks a skip on its head", async () => {
+    await setProjectChecksMode(db, world.scope, "live");
+    await optIn(true);
+    const { api, runs } = fakeApi();
+    const rep = new CheckReporter({ db, auth, api, sleep: async () => {} });
+    const gh = docsPush();
+    gh.state.pulls = [
+      { number: 9, user: "mallory", headSha: SHA("a"), baseRef: "release", headRepo: "evil/web" },
+    ];
+    gh.state.compare.set(`release...${SHA("a")}`, ["src/a.ts"]);
+    await run(gh, rep, cfgOf({ prMode: "approval", prNumbers: [1] }));
+    expect([...runs.values()].filter((r) => r.conclusion === "skipped")).toHaveLength(0);
+  });
 
   test("a skip for a docs-only push never covers a fork PR on the same sha that is held", async () => {
     await setProjectChecksMode(db, world.scope, "live");
