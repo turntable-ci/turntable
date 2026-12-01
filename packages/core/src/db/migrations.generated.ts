@@ -770,5 +770,13 @@ export const migrations: Migration[] = [
       "CREATE INDEX `feedback_status_idx` ON `feedback` (`status`,`created_at`);",
       "CREATE INDEX `feedback_org_idx` ON `feedback` (`org_id`,`created_at`);"
     ]
+  },
+  {
+    "tag": "0074_org_verified_at",
+    "when": 1796145159282,
+    "statements": [
+      "ALTER TABLE `orgs` ADD `verified_at` integer;",
+      "-- Every org that exists now is verified, so only orgs created after this migration are on the trial caps (#746).\nUPDATE `orgs` SET `verified_at` = CAST(unixepoch() * 1000 AS integer);"
+    ]
   }
 ];
