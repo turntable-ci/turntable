@@ -21,7 +21,25 @@ beforeEach(() => {
 });
 
 describe("skip reason through the real planner and readiness (#669)", () => {
+  const variants: [string, string, string][] = [
+    ["no if:", "", "needs_skipped"],
+    ["a custom if: that is true on its own", "if: github.event_name == 'push'", "needs_skipped"],
+    ["an explicit if: ${{ success() }}", "if: ${{ success() }}", "needs_skipped"],
+    ["a bare if: success()", "if: success()", "needs_skipped"],
+    ["success() && x stays the user's own expression", "if: success() && true", "if_false"],
+  ];
+  for (const [label, ifLine, expected] of variants) {
+    test(`a dependent of a self-skipped need with ${label} is ${expected}`, async () => {
+      await dependentReason(ifLine, expected);
+    });
+  }
   test("a dependent of a job that skipped itself is needs_skipped, not if_false", async () => {
+    await dependentReason("", "needs_skipped");
+  });
+});
+
+async function dependentReason(ifLine: string, expected: string): Promise<void> {
+  {
     const wf = `name: CI
 on: [push]
 jobs:
@@ -32,10 +50,11 @@ jobs:
       - run: echo a
   b:
     needs: a
+    __IF__
     runs-on: ubuntu-latest
     steps:
       - run: echo b
-`;
+`.replace("__IF__", ifLine);
     const wp = planWorkflow(
       wf,
       { name: "push", ref: "refs/heads/main" },
@@ -69,9 +88,9 @@ jobs:
       return skipReasonOf(j.state, att.errorClass);
     };
     expect(await reasonOf("a")).toBe("if_false");
-    expect(await reasonOf("b")).toBe("needs_skipped");
-  });
-});
+    expect(await reasonOf("b")).toBe(expected as never);
+  }
+}
 
 describe("skipReasonOf (#669)", () => {
   test("a false if: is if_false", () => {

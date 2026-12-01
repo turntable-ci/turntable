@@ -1,4 +1,10 @@
-import { ExprError, evaluateJobCondition, type ExprContext, type Value } from "./expr";
+import {
+  ExprError,
+  blockedByImplicitSuccess,
+  evaluateJobCondition,
+  type ExprContext,
+  type Value,
+} from "./expr";
 import type { NeedResult } from "./split";
 import type { PlannedJob } from "./workflow-plan";
 
@@ -122,6 +128,9 @@ export function jobReadiness(
   };
   try {
     if (!evaluateJobCondition(job.ifExpr, exprCtx)) {
+      // The implicit success() made it false: a need did not succeed, whatever the user wrote.
+      if (blockedByImplicitSuccess(job.ifExpr, exprCtx))
+        return { decision: "skip", reason: "if: success() is false" };
       return {
         decision: "skip",
         reason: `if: ${String(job.ifExpr ?? "success()").trim()} is false`,

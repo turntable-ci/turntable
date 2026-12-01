@@ -126,6 +126,22 @@ describe("jobReadiness", () => {
     ).toBe("ready");
   });
 
+  test("a skip caused by the implicit success() names success(), not the user's if: (#669)", () => {
+    const implicit = { decision: "skip" as const, reason: "if: success() is false" };
+    expect(jobReadiness(job("docs"), { a: st("skipped") })).toEqual(implicit);
+    expect(jobReadiness(job("literal"), { a: st("skipped") })).toEqual(implicit);
+    expect(jobReadiness(job("plain"), { a: st("skipped") })).toEqual(implicit);
+    // the needs passed, so the user's own expression is the cause
+    expect(jobReadiness(job("docs"), { a: ok({ docs_only: "true" }) })).toEqual({
+      decision: "skip",
+      reason: "if: \${{ needs.a.outputs.docs_only != 'true' }} is false",
+    });
+    // an explicit status function other than a bare success() keeps the user's expression
+    expect(jobReadiness(job("mixed"), { a: st("failure") })).toMatchObject({
+      reason: "if: \${{ contains(github.ref, 'main') && !cancelled() }} is false",
+    });
+  });
+
   test("a status function anywhere in the if: disables the implicit success()", () => {
     expect(jobReadiness(job("mixed"), { a: st("failure") }).decision).toBe("skip");
     expect(
