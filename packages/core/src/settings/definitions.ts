@@ -644,7 +644,7 @@ export const trialMaxSandboxMinutesPerDaySetting = trialSetting(
   "trial_max_sandbox_minutes_per_day",
   120,
   1_000_000,
-  "Most sandbox minutes a trial org may use per 24 hours (1 to 1000000). Used only while `trial_days` is 1 or more.",
+  "Most sandbox minutes a trial org may use per 24 hours (1 to 1000000). Used only while `trial_days` is 1 or more. The cap is checked when a claim is made, so it can overshoot by up to `trial_max_concurrent` times the longest a job may run (the job time limit).",
 );
 
 /** Who may create an org for themselves from the web (`self_serve_orgs`). */
