@@ -1,6 +1,14 @@
 import { z } from "zod";
 import { clearRotationFlagIfRotated } from "../../db/repos";
 import { type SecretView, VaultInputError, type SecretVault } from "../../secrets/vault";
+import {
+  applyDeployPolicy,
+  DEFAULT_DEPLOY_NAME_PATTERNS,
+  isBroadScope,
+  isDeployShaped,
+} from "../../secrets/deploy-names";
+import { deployNamePatternsSetting } from "../../settings/definitions";
+import { resolveSetting } from "../../settings/resolve";
 import { decodeCursor, encodeCursor, nextCursor, pageInput } from "../common";
 import { defineOp, type OpContext } from "../define";
 import { OpError } from "../errors";
@@ -42,7 +50,29 @@ const viewSchema = z.object({
   created_at: z.int(),
   updated_at: z.int(),
   last_used_at: z.int().nullable(),
+  deploy_shaped: z
+    .boolean()
+    .describe("The name matches a deploy or publish pattern (setting deploy_name_patterns)."),
+  broad_scope: z
+    .boolean()
+    .describe(
+      "A deploy-shaped secret that is usable by a non-protected class or without an environment: the opt-out.",
+    ),
 });
+
+type BaseView = Omit<SecretView, never>;
+
+/** The patterns in force: the setting, or the shipped list when the server has no settings runtime. */
+async function deployPatterns(ctx: OpContext): Promise<readonly string[]> {
+  if (!ctx.settings) return DEFAULT_DEPLOY_NAME_PATTERNS;
+  return (await resolveSetting(ctx.settings, ctx.db, deployNamePatternsSetting.key))
+    .value as string[];
+}
+
+function annotate(patterns: readonly string[], v: BaseView) {
+  const deploy_shaped = isDeployShaped(patterns, v.name);
+  return { ...v, deploy_shaped, broad_scope: deploy_shaped && isBroadScope(v) };
+}
 
 /** The vault, or a clear refusal when the server runs without a master key. */
 function vaultOf(ctx: OpContext): SecretVault {
@@ -116,8 +146,22 @@ export const setSecretOp = defineOp({
     ref_pattern: refField,
     trust_classes: z.array(z.string().max(32)).max(8).optional(),
     destinations: z.array(z.string().max(253)).max(64).optional(),
+    allow_broad_scope: z
+      .boolean()
+      .optional()
+      .describe(
+        "Opt out of the narrow default for a deploy- or publish-shaped name (protected class only, environment required). Audited.",
+      ),
   }),
-  output: z.object({ created: z.boolean(), entry: viewSchema }),
+  output: z.object({
+    created: z.boolean(),
+    entry: viewSchema,
+    warnings: z.array(z.string()).describe("Set when the name looks like a deploy credential."),
+  }),
+  auditDetail: (o) => ({
+    deploy_shaped: o.entry.deploy_shaped,
+    scope_opt_out: o.entry.broad_scope,
+  }),
   effect: "write",
   auth: { type: "token", minRole: "release_operator" },
   untrustedOutput: false,
@@ -126,16 +170,30 @@ export const setSecretOp = defineOp({
   secretInputFields: ["value"],
   mcp: false,
   async handler(ctx, i) {
-    const r = await guarded(() =>
-      vaultOf(ctx).set(ctx.scope.orgId, actor(ctx), scopeOf(ctx, i), i.value, {
+    const patterns = await deployPatterns(ctx);
+    const r = await guarded(async () => {
+      const d = applyDeployPolicy(patterns, {
+        name: i.name,
+        environment: i.environment,
         trustClasses: i.trust_classes,
         destinations: i.destinations,
-      }),
-    );
+        allowBroadScope: i.allow_broad_scope,
+      });
+      return {
+        ...(await vaultOf(ctx).set(
+          ctx.scope.orgId,
+          actor(ctx),
+          scopeOf(ctx, i),
+          i.value,
+          d.policy,
+        )),
+        warnings: d.warnings,
+      };
+    });
     // A new value for an existing secret is a rotation: close the incident flag if every scope of
     // the name has been replaced since it was raised.
     if (!r.created) await clearRotationFlagIfRotated(ctx.db, grantScope(ctx), i.name, ctx.now());
-    return { created: r.created, entry: r.secret };
+    return { created: r.created, entry: annotate(patterns, r.secret), warnings: r.warnings };
   },
 });
 
@@ -184,7 +242,7 @@ export const rotateSecretOp = defineOp({
     );
     if (!r) throw new OpError("not_found", "no secret with that name and scope");
     await clearRotationFlagIfRotated(ctx.db, grantScope(ctx), i.name, ctx.now());
-    return r;
+    return annotate(await deployPatterns(ctx), r);
   },
 });
 
@@ -228,7 +286,8 @@ export const listSecretsOp = defineOp({
       ...(i.cursor === undefined ? {} : { afterId: decodeCursor(i.cursor) }),
       limit: i.limit + 1,
     });
-    const page = rows.slice(0, i.limit);
+    const patterns = await deployPatterns(ctx);
+    const page = rows.slice(0, i.limit).map((v) => annotate(patterns, v));
     const last = page.at(-1);
     return {
       entries: page,

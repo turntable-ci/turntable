@@ -54,7 +54,7 @@ const everywhere = async (): Promise<string> => {
 };
 
 test("set_secret: release_operator and admin may; operator, member and reader may not", async () => {
-  const input = { name: "DEPLOY_KEY", value: SENTINEL, destinations: ["api.example.com"] };
+  const input = { name: "SIGNING_KEY", value: SENTINEL, destinations: ["api.example.com"] };
   const ok = await call(relop, "set_secret", input);
   expect(ok.ok).toBe(true);
   expect(JSON.stringify(ok)).not.toContain(SENTINEL);

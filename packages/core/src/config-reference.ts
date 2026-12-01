@@ -911,6 +911,12 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
       "Comma-separated GitHub logins (at most 200, compared without regard to case) that may create an org when `self_serve_orgs` is `allowlist`. The environment name of the `self_serve_org_logins` setting, which `turntable.toml` also sets. See [the account principal](/security#the-account-principal-and-self-serve-orgs).",
   },
   {
+    name: "TURNTABLE_DEPLOY_NAME_PATTERNS",
+    area: "Server",
+    description:
+      "Comma-separated name patterns (`*` matches any run of characters) for secrets that look like deploy or publish credentials, such as `NPM_TOKEN` or `*_DEPLOY_*`. A matching secret is stored for the protected class only and needs an environment, unless the caller opts out. The environment name of the `deploy_name_patterns` setting, which `turntable.toml` also sets. See [Deploy-shaped names](/secrets-vault#deploy-shaped-names).",
+  },
+  {
     name: "TURNTABLE_APPROVAL_POLICY",
     area: "Server",
     description:
