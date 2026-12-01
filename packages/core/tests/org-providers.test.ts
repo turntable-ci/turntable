@@ -533,6 +533,14 @@ describe("placement routing (#744)", () => {
     expect(rec).toContain("strong");
   });
 
+  test("on: a tie keeps the instance default, not the alphabetically first row", async () => {
+    await instanceRow("aaa", "all");
+    await setOrg(a, "placement_enabled", true);
+    const reg = withBuild({ aaa: fake("microvm", ["none"]), strong: fake("microvm", ["none"]) });
+    expect(await reg.route(scopeOf(a), job("protected"))).toEqual({ ok: true, name: "default" });
+    expect(JSON.stringify(await placements())).toContain("instance default was kept");
+  });
+
   test("on: a provider that cannot enforce the egress policy is never chosen", async () => {
     await setOrg(a, "placement_enabled", true);
     const reg = withBuild({ strong: fake("gvisor", ["none"]) });

@@ -418,6 +418,7 @@ export class ProviderRegistry {
     org: { id: string; slug: string },
     scope: { orgId: string; projectId: string },
     job: { job: Job; run: Run },
+    preferred: string,
   ): Promise<{ ok: true; row: SandboxProviderRow } | { ok: false; reason: string } | undefined> {
     const settings = this.#o.settings!;
     const subject = { orgId: org.id, orgSlug: org.slug };
@@ -453,6 +454,8 @@ export class ProviderRegistry {
         secretBearing: false,
       },
       policy,
+      // The instance default (`default_provider`, else `default`) keeps a tie.
+      preferred,
     );
     try {
       await recordPlacement(
@@ -520,7 +523,7 @@ export class ProviderRegistry {
     }
     let row: SandboxProviderRow | undefined;
     if (!chosenByOrg && job && org && scope && this.#o.settings) {
-      const placed = await this.#place(org, scope, job);
+      const placed = await this.#place(org, scope, job, name);
       if (placed) {
         if (!placed.ok) return placed;
         row = placed.row;
