@@ -1408,6 +1408,7 @@ async function serve(args: string[]): Promise<void> {
       auth,
       api: githubCheckRunsApi(),
       comments: githubPrCommentsApi(),
+      appId: async () => (await auth.credentials()).appId,
       publicUrl: values["public-url"] ?? process.env.TURNTABLE_PUBLIC_URL?.trim(),
       settings,
       log: (m) => console.log(`[turntable] checks: ${m}`),

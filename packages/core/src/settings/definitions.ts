@@ -424,7 +424,7 @@ export const prSummaryCommentSetting = defineSetting({
   mcpEditable: false,
   mcpReason: "it makes the GitHub App write comments on pull requests, so only a person opts in",
   description:
-    "When on, Turntable keeps one comment on each pull request with a table of the run's jobs and their states and a link to the run, edited in place as the run progresses (never a second comment). It holds job names, states and one link, never log text. Needs the GitHub App's `issues: write` permission. Off by default.",
+    "When on, Turntable keeps one comment on each pull request with a table of the run's jobs and their states and a link to the run, edited in place as the run progresses (never a second comment). It holds job names, states and one link, never log text. The comment is written whatever the project's `checks_mode` is: turning this on is the opt-in. Needs the GitHub App's `issues: write` permission. Off by default.",
   warning:
     "The GitHub App writes a comment on every pull request of the project's bound repos. Job names come from the workflow and are shown in the comment.",
   toml: "pr_summary_comment",

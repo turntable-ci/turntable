@@ -26,6 +26,7 @@ import {
   listAttempts,
   listSteps,
   isRunSuperseded,
+  listPrSummaryRuns,
   listJobs,
   listNewerCheckedJobs,
   listUnreportedSkips,
@@ -84,6 +85,8 @@ export type CheckReporterOptions = {
    * Without it no comment is ever written.
    */
   comments?: PrCommentsApi | undefined;
+  /** The GitHub App's id: the summary comment is only ever one this App made. */
+  appId?: (() => Promise<string>) | undefined;
   /** Public base URL of this server, for `details_url`. Without it the link is omitted. */
   publicUrl?: string | undefined;
   /**
@@ -141,6 +144,10 @@ type PostTarget = {
 export class CheckReporter {
   readonly #o: CheckReporterOptions;
   readonly #chains = new Map<string, Promise<void>>();
+  /** Summary updates queued and not yet started, by pull request. */
+  readonly #summaryQueued = new Set<string>();
+  /** The summary comment's id by pull request, so an update needs no listing. */
+  readonly #commentIds = new Map<string, string>();
   #sweeping = false;
   /** Running attempts whose check shows the current step (#734), by attempt id. */
   readonly #progress = new Map<string, ProgressEntry>();
@@ -179,29 +186,53 @@ export class CheckReporter {
   #summarise(claim: Claim): void {
     if (!this.#o.comments || !claim.run.prNumber || !claim.run.repo) return;
     const key = `summary:${claim.scope.projectId}:${claim.run.repo}#${claim.run.prNumber}`;
-    this.#enqueue(key, () => this.#postSummary(claim));
+    // Coalesce: an update that has not started yet will read the database fresh when it does,
+    // so a second one queued behind it adds nothing.
+    if (this.#summaryQueued.has(key)) return;
+    this.#summaryQueued.add(key);
+    this.#enqueue(key, () => {
+      this.#summaryQueued.delete(key);
+      return this.#postSummary(claim, key);
+    });
   }
 
-  async #postSummary(claim: Claim): Promise<void> {
+  async #postSummary(claim: Claim, key: string): Promise<void> {
     const { db, comments } = this.#o;
     const { scope, run } = claim;
     if (!comments || !run.prNumber || !run.repo) return;
+    // Shown for every project that turned the setting on, whatever its `checks_mode`: the
+    // setting is an explicit opt-in to the comment.
     if (!(await effectivePrSummaryComment(this.#o.settings, db, scope.orgId, scope.projectId)))
       return;
-    // A newer run owns the pull request's comment (#648): it will write it.
-    if (await isRunSuperseded(db, run)) return;
-    const [owner, name] = run.repo.split("/") as [string, string];
+    const repo = run.repo;
+    const pr = run.prNumber;
+    // The table holds the newest run of each workflow on the pull request's current commit.
+    // An event of an older commit changes nothing: the newer push owns the comment.
+    const runs = await listPrSummaryRuns(db, {
+      orgId: scope.orgId,
+      projectId: scope.projectId,
+      repo,
+      prNumber: pr,
+    });
+    if (!runs.some((r) => r.id === run.id)) return;
+    const [owner, name] = repo.split("/") as [string, string];
     const bound = (await listRepos(db, scope)).find(
       (r) => r.forge === "github" && r.owner === owner && r.repo === name,
     );
     if (!bound?.installationId) return;
     const installationId = bound.installationId;
-    const jobs = (await listJobs(db, scope, run.id)).map((j) => ({
-      name: checkName("live", j, checkScopeOf(run.plan)).replace(/^turntable \/ /, ""),
-      state: j.state,
-    }));
-    const body = renderPrSummary({ jobs, runUrl: await this.#runUrl(claim) });
-    const pr = run.prNumber;
+    const jobs: { name: string; state: string; workflow: string }[] = [];
+    for (const r of runs) {
+      const workflow = r.workflowPath.split("/").pop() ?? r.workflowPath;
+      for (const j of await listJobs(db, scope, r.id)) {
+        jobs.push({
+          name: checkName("live", j, checkScopeOf(r.plan)).replace(/^turntable \/ /, ""),
+          state: j.state,
+          workflow,
+        });
+      }
+    }
+    const body = renderPrSummary({ jobs, runUrl: await this.#runUrl(claim), sha: run.sha ?? "" });
     const { token } = await this.#retry("mint token", () =>
       this.#o.auth.mint(installationId, {
         // One repository, and only the permission the comment needs.
@@ -209,18 +240,44 @@ export class CheckReporter {
         permissions: { issues: "write" },
       }),
     );
+    const appId = await this.#o.appId?.();
+    const post = async (id: string): Promise<boolean> => {
+      try {
+        await this.#retry("update summary comment", () => comments.update(token, repo, id, body));
+        return true;
+      } catch (e) {
+        // Deleted since it was remembered: look again.
+        if (e instanceof PrCommentsError && e.status === 404) return false;
+        throw e;
+      }
+    };
+    // The comment id is remembered per pull request, so most updates need no listing at all.
+    const cached = this.#commentIds.get(key);
+    if (cached !== undefined && (await post(cached))) return;
+    this.#commentIds.delete(key);
     const found = await this.#retry("find summary comment", () =>
-      comments.find(token, run.repo as string, pr),
+      comments.find(token, repo, pr, appId),
     );
-    if (found !== undefined) {
-      await this.#retry("update summary comment", () =>
-        comments.update(token, run.repo as string, found, body),
-      );
-    } else {
-      await this.#retry("create summary comment", () =>
-        comments.create(token, run.repo as string, pr, body),
-      );
+    const first = found[0];
+    if (first !== undefined && (await post(first))) {
+      this.#commentIds.set(key, first);
+      return;
     }
+    const made = await this.#retry("create summary comment", () =>
+      comments.create(token, repo, pr, body),
+    );
+    // Another replica may have created one at the same time: keep the lowest id, delete the
+    // rest, so every replica converges on the same single comment.
+    const all = await this.#retry("find summary comment", () =>
+      comments.find(token, repo, pr, appId),
+    );
+    const keep = all[0] ?? made;
+    for (const id of all) {
+      if (id !== keep)
+        await this.#retry("delete summary comment", () => comments.remove(token, repo, id));
+    }
+    if (keep !== made) await post(keep);
+    this.#commentIds.set(key, keep);
   }
 
   /** Starts progress updates for a running attempt. Shards share one check and are left alone. */
