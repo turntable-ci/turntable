@@ -31,6 +31,7 @@ import {
   testProvider,
   validateOrgRowConfig,
 } from "../../scheduler/provider-registry";
+import { HARD_MAX_LIVE } from "@turntable/provider-daytona";
 import { PROVIDER_NAMES } from "../../scheduler/providers";
 import { defineOp, type OpContext } from "../define";
 import { OpError } from "../errors";
@@ -102,7 +103,7 @@ async function ownRow(ctx: OpContext, n: string) {
 
 const limitsInput = z
   .object({
-    max_live: z.int().min(1).max(1000).optional(),
+    max_live: z.int().min(1).max(HARD_MAX_LIVE).optional(),
     cpu_limit: z.int().min(1).max(10_000).optional(),
   })
   .strict();
@@ -344,7 +345,7 @@ export const providerTestOp = defineOp({
     };
     const r = await testProvider(() =>
       rowProviderFactory.build(providerKey(row), kind, rowConfig(row), credential, rowLimits(row), {
-        ...(process.env.TURNTABLE_HOSTED === "1" ? { hosted: true } : {}),
+        ...(ctx.hosted === true ? { hosted: true } : {}),
       }),
     );
     return r.ok

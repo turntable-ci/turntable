@@ -172,6 +172,7 @@ export type ServeOptions = {
   providerInventory?: (() => Promise<ProviderFacts[]>) | undefined;
   /** The instance's per-org concurrency cap, the ceiling `set_quotas` clamps to. */
   instanceOrgCap?: number | undefined;
+  hosted?: boolean | undefined;
   /** `org-slug/project-slug` pairs the poll config names statically, for `list_projects`. */
   staticPollProjects?: readonly string[] | undefined;
   /** What `db_backup` needs: the data dir and database file, or the Postgres marker. */
@@ -230,6 +231,7 @@ export function startServer(options: ServeOptions) {
     imageRegistrar: options.imageRegistrar,
     providerInventory: options.providerInventory,
     instanceOrgCap: options.instanceOrgCap,
+    hosted: options.hosted,
     staticPollProjects: options.staticPollProjects,
     doctor: options.doctor,
     auditStore: options.auditStore,

@@ -93,6 +93,7 @@ export type DispatchEnv = {
   providerInventory?: (() => Promise<ProviderFacts[]>) | undefined;
   /** The instance's per-org concurrency cap (`--org-cap`), the ceiling `set_quotas` clamps to. */
   instanceOrgCap?: number | undefined;
+  hosted?: boolean | undefined;
   staticPollProjects?: readonly string[] | undefined;
   /** The data dir and database file `db_backup` works on; `{ dialect: "pg" }` on Postgres. */
   backup?: BackupConfig | undefined;
@@ -733,6 +734,7 @@ export async function dispatch(
       imageRegistrar: env.imageRegistrar,
       providerInventory: env.providerInventory,
       instanceOrgCap: env.instanceOrgCap,
+      hosted: env.hosted,
       staticPollProjects: env.staticPollProjects,
       backup: env.backup,
       attestationAnchors: env.attestationAnchors,

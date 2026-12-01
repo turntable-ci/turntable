@@ -4,6 +4,7 @@
 // returned, logged, audited or echoed in an error: the audit carries the provider name and the
 // names of the fields that changed. Writes from an administrator's web session need a fresh
 // passkey step-up (#902 opens sessions to instance ops; the check is here already).
+import { HARD_MAX_LIVE } from "@turntable/provider-daytona";
 import { SpecError } from "@turntable/provider-sdk";
 import { z } from "zod";
 import { systemOrgId } from "../../audit/failures";
@@ -113,7 +114,7 @@ function refuseLocked(row: SandboxProviderRow): void {
 
 const limitsInput = z
   .object({
-    max_live: z.int().min(1).max(1000).optional(),
+    max_live: z.int().min(1).max(HARD_MAX_LIVE).optional(),
     cpu_limit: z.int().min(1).max(10_000).optional(),
   })
   .strict();

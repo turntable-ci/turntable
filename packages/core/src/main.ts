@@ -1591,6 +1591,7 @@ async function serve(args: string[]): Promise<void> {
         ...(laneSupervisor ? { releaseLane: laneSupervisor } : {}),
         ...(artifactStore ? { artifactBlobs: artifactStore } : {}),
         operatorOrgSlug: process.env.TURNTABLE_BOOTSTRAP_ORG?.trim() || "local",
+        hosted: hostedMode,
         providerEgress: () => background.providerEgress(),
         providerInventory: async () => (await background.providerInventory()?.()) ?? [],
         imageRegistrar: () => background.imageRegistrar(),

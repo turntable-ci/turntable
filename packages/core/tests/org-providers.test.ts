@@ -439,3 +439,55 @@ describe("routing", () => {
     expect(none.ok ? "" : none.reason).toContain("egress");
   });
 });
+
+describe("security delta review fixes", () => {
+  test("max_live and config.maxLive above the server ceiling are refused when written", async () => {
+    const over = await put(a, "big", { limits: { max_live: 501 } });
+    expect(over.ok).toBe(false);
+    const cfg = await put(a, "big", { config: { maxLive: 600 } });
+    expect(cfg).toMatchObject({ ok: false, error: { code: "invalid_input" } });
+    expect(over).toMatchObject({ ok: false, error: { code: "invalid_input" } });
+    expect((await put(a, "fine", { limits: { max_live: 500 }, config: { maxLive: 500 } })).ok).toBe(
+      true,
+    );
+  });
+
+  test("a provider that reports no info is refused for a job, not routed", async () => {
+    await put(a, "mine");
+    await setProject(a, "project_provider", "mine");
+    const reg = new ProviderRegistry({
+      db,
+      vault,
+      systemOrgId: () => systemOrgId(db),
+      settings: createSettingsRuntime(settingsRegistry),
+      build: () => ({ ...fake(), info: undefined }) as unknown as Provider,
+    });
+    reg.registerDefault(fake());
+    await reg.sync();
+    const job = {
+      job: { jobKey: "k", approvalKind: null },
+      run: {
+        trust: JSON.stringify({ class: "untrusted_pr" }),
+        plan: JSON.stringify({ egress: "allowlist" }),
+      },
+    } as never;
+    const r = await reg.route(scopeOf(a), job);
+    expect(r.ok).toBe(false);
+  });
+
+  test("provider_test builds the provider as hosted when the server runs with --hosted", async () => {
+    await put(a, "mine");
+    const seen: unknown[] = [];
+    rowProviderFactory.build = ((...args: unknown[]) => {
+      seen.push(args[5]);
+      return fake();
+    }) as never;
+    await dispatch(
+      { ...env, hosted: true },
+      { kind: "principal", principal: a.admin },
+      "provider_test",
+      { name: "mine" },
+    );
+    expect(seen[0]).toMatchObject({ hosted: true });
+  });
+});

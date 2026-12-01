@@ -10,6 +10,7 @@ import {
   SpecError,
   TransientInfraError,
 } from "@turntable/provider-sdk";
+import { HARD_MAX_LIVE } from "@turntable/provider-daytona";
 import { createHash } from "node:crypto";
 import type { Db } from "../db";
 import { getOrgById } from "../db/repos/api";
@@ -86,6 +87,16 @@ export function validateRowConfig(kind: RowKind, config: Record<string, unknown>
     if (!u || u.protocol !== "https:" || u.username || u.password) {
       throw new Error("baseUrl must be an https URL with no credentials");
     }
+  }
+  if (
+    config.maxLive !== undefined &&
+    !(
+      Number.isInteger(config.maxLive) &&
+      (config.maxLive as number) >= 1 &&
+      (config.maxLive as number) <= HARD_MAX_LIVE
+    )
+  ) {
+    throw new Error(`maxLive must be a whole number from 1 to ${HARD_MAX_LIVE}`);
   }
   if (
     config.runtime !== undefined &&
@@ -476,7 +487,12 @@ export class ProviderRegistry {
     // The floors: a provider that is too weak, or cannot enforce the run's egress, is refused here,
     // before any sandbox exists. (The runner checks again; an isolation override lowers only that.)
     const info = job ? this.#entries.get(key)?.provider.info : undefined;
-    if (job && info) {
+    if (job) {
+      if (!info)
+        return {
+          ok: false,
+          reason: `isolation: provider ${name} reports no isolation or network facts`,
+        };
       const need = requiredIsolation(trustOf(job.job, job.run), this.#o.hosted === true);
       if (!this.#isolationOverride && !isolationAtLeast(info.isolation, need)) {
         return {
