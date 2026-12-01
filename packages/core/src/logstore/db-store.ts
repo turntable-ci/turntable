@@ -1,5 +1,5 @@
 // The `db` log store: chunks in `log_chunks` of the main database (today's behaviour).
-import { and, asc, eq, gte, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, lt, sql } from "drizzle-orm";
 import type { Db } from "../db";
 import * as s from "../db/schema";
 import { compileSafeRegex } from "../ops/safe-regex";
@@ -55,6 +55,9 @@ export class DbLogStore implements LogStore {
           and(
             scopeOf(key),
             lt(s.logChunks.offset, to),
+            // Start at the chunk holding `from` so the primary key bounds the scan: without this
+            // every block read walks the log from its first chunk (quadratic for a grep).
+            sql`${s.logChunks.offset} >= coalesce((select max(c.${sql.raw('"offset"')}) from ${s.logChunks} c where c.${sql.raw('"attempt_id"')} = ${key.attemptId} and c.${sql.raw('"offset"')} <= ${from}), 0)`,
             sql`${s.logChunks.offset} + length(${s.logChunks.bytes}) > ${from}`,
           ),
         )
@@ -70,16 +73,26 @@ export class DbLogStore implements LogStore {
   }
 
   async stat(key: LogKey): Promise<{ chunks: number; size: number }> {
-    const [row] = await this.#db.run((h) =>
-      h.orm
-        .select({
-          chunks: sql<number>`count(*)`,
-          size: sql<number | null>`max(${s.logChunks.offset} + length(${s.logChunks.bytes}))`,
-        })
-        .from(s.logChunks)
-        .where(scopeOf(key)),
-    );
-    return { chunks: Number(row?.chunks ?? 0), size: Number(row?.size ?? 0) };
+    // The size comes from the last chunk by primary key, not an aggregate over every chunk.
+    const [[count], [last]] = await Promise.all([
+      this.#db.run((h) =>
+        h.orm
+          .select({ chunks: sql<number>`count(*)` })
+          .from(s.logChunks)
+          .where(scopeOf(key)),
+      ),
+      this.#db.run((h) =>
+        h.orm
+          .select({
+            end: sql<number>`${s.logChunks.offset} + length(${s.logChunks.bytes})`,
+          })
+          .from(s.logChunks)
+          .where(scopeOf(key))
+          .orderBy(desc(s.logChunks.offset))
+          .limit(1),
+      ),
+    ]);
+    return { chunks: Number(count?.chunks ?? 0), size: Number(last?.end ?? 0) };
   }
 
   async grep(key: LogKey, q: LogGrepQuery): Promise<LogGrepResult> {
