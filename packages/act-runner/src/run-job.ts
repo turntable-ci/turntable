@@ -450,7 +450,17 @@ export async function* runJob(
         maxErr,
         pollMs,
       );
-      const ap = await execShort(provider, sandboxId, APPLY_PATCH_SH, [L.repo, L.patchFile], retry);
+      const guarded = plan.files.map((f) => f.path);
+      const guardedDirs = guarded.map((f) =>
+        f.includes("/") ? f.slice(0, f.lastIndexOf("/")) : ".",
+      );
+      const ap = await execShort(
+        provider,
+        sandboxId,
+        APPLY_PATCH_SH,
+        [L.repo, L.patchFile, guarded.join("\n"), guardedDirs.join("\n")],
+        retry,
+      );
       if (ap.exitCode !== 0) return fail(`cannot apply the patch: ${ap.output.trim()}`);
     }
     // Steps must see no terminal, as on GitHub's runner: shim the interpreters (see step-env.ts).
@@ -570,8 +580,7 @@ export async function* runJob(
     // Pin every `uses:` to its sha in the files act will read.
     for (const [i, f] of plan.files.entries()) {
       // The workflow itself is always uploaded: for a split job it exists only here.
-      // A try run uploads every file, so a patched local action is always overwritten.
-      if (i > 0 && f.text === f.source && input.patch === undefined) continue;
+      if (i > 0 && f.text === f.source) continue;
       await withRetry(
         () =>
           provider.files.put(

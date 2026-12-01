@@ -2,7 +2,7 @@
 // whatever the role, posts nothing to the forge, visible only to its caller, and size and rate
 // limited. The forge is the fake GitHub of github-stub.ts.
 import { beforeEach, describe, expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
@@ -536,6 +536,87 @@ describe("the sandbox script", () => {
   });
 });
 
+describe("the sandbox script refuses a patch git says touches what the run executes", () => {
+  const run = async (cwd: string, cmd: string, args: string[]) => {
+    const p = Bun.spawn([cmd, ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+    const code = await p.exited;
+    return {
+      code,
+      out: await new Response(p.stdout).text(),
+      err: await new Response(p.stderr).text(),
+    };
+  };
+  const repo = async (): Promise<string> => {
+    const dir = await mkdtemp(join(tmpdir(), "try-guard-"));
+    await run(dir, "git", ["init", "-q"]);
+    await mkdir(join(dir, "tools/act"), { recursive: true });
+    await writeFile(join(dir, "README.md"), "hello\n");
+    await writeFile(join(dir, "tools/act/action.yaml"), "name: base\n");
+    await run(dir, "git", ["add", "-A"]);
+    await run(dir, "git", [
+      "-c",
+      "user.name=t",
+      "-c",
+      "user.email=t@localhost",
+      "commit",
+      "-q",
+      "-m",
+      "base",
+    ]);
+    return dir;
+  };
+  const apply = async (dir: string, patch: string) => {
+    const patchFile = join(dir, "..", `g-${Math.random().toString(36).slice(2)}.patch`);
+    await writeFile(patchFile, patch);
+    try {
+      return await run(dir, "sh", [
+        "-c",
+        APPLY_PATCH_SH,
+        "sh",
+        dir,
+        patchFile,
+        "tools/act/action.yaml",
+        "tools/act",
+      ]);
+    } finally {
+      await rm(patchFile, { force: true });
+    }
+  };
+  const body = "@@ -1 +1,2 @@\n-hello\n+name: PATCHED\n+runs: x\n";
+
+  test("a rename to action.yml with a CR in the name is refused after git applies it", async () => {
+    const dir = await repo();
+    try {
+      const patch = `diff --git a/README.md b/notes.md\nsimilarity index 10%\nrename from README.md\nrename to tools/act/action.yml\r\n${body}`;
+      const r = await apply(dir, patch);
+      expect(r.code).toBe(5);
+      expect(r.err).toContain("tools/act/action.yml");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a patch of a guarded file or of .github is refused, an ordinary one is applied", async () => {
+    const dir = await repo();
+    try {
+      const edit = (f: string) => `--- a/${f}\n+++ b/${f}\n@@ -1 +1 @@\n-name: base\n+name: x\n`;
+      expect((await apply(dir, edit("tools/act/action.yaml"))).code).toBe(5);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+    const dir2 = await repo();
+    try {
+      const ok2 = await apply(
+        dir2,
+        "--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-hello\n+bye\n",
+      );
+      expect(ok2.code).toBe(0);
+    } finally {
+      await rm(dir2, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("review round 1 repros", () => {
   test("a try run on a real run's commit does not supersede it or take its check names", async () => {
     const w = await world();
@@ -623,6 +704,28 @@ describe("review round 1 repros", () => {
         const bad = `--- a/${f}${end}\n+++ b/${f}${end}\n@@ -1 +1 @@\n-a\n+b\n`;
         expect(patchProblem(bad), JSON.stringify(end)).toBeDefined();
         expect(patchPaths(bad)).toContain(f);
+        expect((await refused(tryCall(w, tok, { patch: bad }))).code).toBe("invalid_input");
+      }
+    }
+  });
+
+  test("a rename or copy line ending in a CR does not hide a local action's definition", async () => {
+    const w = await world();
+    const tok = await w.token("operator");
+    w.gh.state.files.set(
+      "*",
+      CI.replace("- run: echo docs", "- uses: ./tools/act\n      - run: echo docs"),
+    );
+    w.gh.state.extra.set(
+      "tools/act/action.yaml",
+      "name: a\nruns:\n  using: composite\n  steps: []\n",
+    );
+    const body = "@@ -1 +1,2 @@\n-hello\n+name: PATCHED\n+runs: x\n";
+    for (const end of ["\r", "\u2028", "\u2029"]) {
+      for (const verb of ["rename", "copy"]) {
+        const bad = `diff --git a/README.md b/notes.md\nsimilarity index 10%\n${verb} from README.md\n${verb} to tools/act/action.yml${end}\n${body}`;
+        expect(patchProblem(bad), JSON.stringify(end)).toBeDefined();
+        expect(patchPaths(bad)).toContain("tools/act/action.yml");
         expect((await refused(tryCall(w, tok, { patch: bad }))).code).toBe("invalid_input");
       }
     }

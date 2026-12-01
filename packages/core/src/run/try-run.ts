@@ -118,6 +118,14 @@ export function patchProblem(patch: string): string | undefined {
     if (line.startsWith("GIT binary patch") || line.startsWith("Binary files ")) {
       return "binary changes are not accepted";
     }
+    // git ends a header name at a CR (and at other whitespace), while the checks below read to the
+    // end of the line: a header-like line carrying a CR, U+2028 or U+2029 could hide its path.
+    if (
+      /[\r\u2028\u2029]/.test(line) &&
+      (!/^[ +\\-]/.test(line) || /^(?:---|\+\+\+) /.test(line))
+    ) {
+      return "a control character in a patch header line is not accepted";
+    }
     if (/^(?:rename|copy) (?:from|to) /.test(line)) {
       const bad = pathProblem(line.replace(/^(?:rename|copy) (?:from|to) /, ""));
       if (bad) return bad;
@@ -199,7 +207,7 @@ export function patchPaths(patch: string): string[] {
       add(h[1] ?? "", true);
       continue;
     }
-    const r = /^(?:rename|copy) (?:from|to) (.+)$/.exec(line);
+    const r = /^(?:rename|copy) (?:from|to) ([^\n]+)$/.exec(line);
     if (r) add(r[1] ?? "", false, false);
   }
   return [...out];
