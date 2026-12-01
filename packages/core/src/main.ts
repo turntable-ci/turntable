@@ -147,9 +147,10 @@ import {
   DEFAULT_DRAIN_TIMEOUT_SECONDS,
   drainTimeoutSecondsSetting,
   settingsRegistry,
+  statusPageSetting,
 } from "./settings/definitions";
 import { withoutRefusals } from "./settings/define";
-import { resolveSetting } from "./settings/resolve";
+import { resolveSetting, resolveSettingBeforeDb } from "./settings/resolve";
 import { cachedDoctor } from "./doctor/cache";
 import { runtimeHealth } from "./health/monitor";
 import { runDoctor } from "./doctor/checks";
@@ -1338,7 +1339,7 @@ async function serve(args: string[]): Promise<void> {
     .filter((o) => o !== "");
   // The availability record behind /status (#725), kept in a file under the data dir. Off unless
   // TURNTABLE_STATUS_PAGE=1: the page is public, and the incident feed is outbound traffic.
-  const statusOn = process.env.TURNTABLE_STATUS_PAGE === "1";
+  const statusOn = resolveSettingBeforeDb(settings, statusPageSetting.key).value === true;
   const statusStore = new StatusStore({ file: join(dataDir, "status", "record.json") });
   const statusCollector = new StatusCollector({
     db,

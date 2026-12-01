@@ -20,6 +20,8 @@ import { parseGithubIncidents, recordGithubIncidents } from "../src/status/githu
 import { createStatusHandler } from "../src/status/http";
 import { BUCKET_MS, p95Ms, StatusStore } from "../src/status/record";
 import { buildStatus } from "../src/status/view";
+import { settingsRegistry, statusPageSetting } from "../src/settings/definitions";
+import { createSettingsRuntime, resolveSettingBeforeDb } from "../src/settings/resolve";
 
 const T0 = Date.UTC(2026, 10, 20, 12, 0, 0);
 
@@ -397,5 +399,23 @@ describe("review fixes", () => {
     status = 502;
     await expect(api.create("t", "o/r", {} as never)).rejects.toThrow();
     expect(s.window(0, Date.now() + BUCKET_MS * 2).checks).toEqual([0, 1]);
+  });
+});
+
+describe("status_page setting", () => {
+  const read = (env: Record<string, string>) =>
+    resolveSettingBeforeDb(createSettingsRuntime(settingsRegistry, env), statusPageSetting.key);
+
+  test("off by default, on from the environment, and locked by it", () => {
+    expect(read({}).value).toBe(false);
+    const on = read({ TURNTABLE_STATUS_PAGE: "1" });
+    expect(on.value).toBe(true);
+    expect(on.locked).toBe(true);
+    expect(on.source).toBe("env");
+    expect(read({ TURNTABLE_STATUS_PAGE: "0" }).value).toBe(false);
+  });
+
+  test("a bad value stops the boot", () => {
+    expect(() => read({ TURNTABLE_STATUS_PAGE: "maybe" })).toThrow();
   });
 });
