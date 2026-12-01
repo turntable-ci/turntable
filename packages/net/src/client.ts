@@ -12,10 +12,10 @@
 //  - redirects: followed by hand, each hop fully re-validated, at most 5, never to a refused
 //    address, credentials dropped when the origin changes;
 //  - size and time: responses are capped while streaming and the whole exchange has a deadline.
-import { lookup as dnsLookup } from "node:dns/promises";
 import http from "node:http";
 import https from "node:https";
 import net, { isIP } from "node:net";
+import { resolveHost } from "./dns";
 import { blockedReason } from "./ip";
 import { coarsePath, outboundWatchdog } from "./watchdog";
 
@@ -71,7 +71,7 @@ export interface HttpClientOptions {
    * a test server), and may use plain http. Exact match, case-insensitive. Nothing else is.
    */
   allowHosts?: readonly string[];
-  /** DNS. Default: the system resolver, all answers. */
+  /** DNS. Default: the async c-ares resolver with a TTL cache (never getaddrinfo), all answers. */
   resolve?: Resolver;
   /**
    * How long one address may take to connect before the next one is tried, when a name has more
@@ -123,8 +123,7 @@ const SENSITIVE = ["authorization", "cookie", "proxy-authorization"];
 /** A request body bigger than a few of these is written in slices of this size. */
 const SLICE_BYTES = 1024 * 1024;
 
-const defaultResolve: Resolver = async (h) =>
-  (await dnsLookup(h, { all: true, verbatim: true })).map((a) => a.address);
+const defaultResolve: Resolver = resolveHost;
 
 interface Target {
   url: URL;
