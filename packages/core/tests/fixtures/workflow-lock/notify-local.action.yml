@@ -1,0 +1,7 @@
+name: notify-local
+runs:
+  using: composite
+  steps:
+    - uses: acme/notify@v1.0.0
+    - shell: bash
+      run: echo notified

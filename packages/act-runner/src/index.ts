@@ -24,3 +24,4 @@ export * from "./step-retry";
 export * from "./infra-kind";
 export * from "./tarball-file";
 export * from "./changed-files";
+export * from "./workflow-lock";

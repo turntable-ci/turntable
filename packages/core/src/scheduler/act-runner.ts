@@ -77,10 +77,12 @@ import { normalizeForgeToken, type ForgeToken } from "../pins/forge-token";
 import {
   actionCredentials,
   credentialedReachability,
+  credentialedRepoIdentity,
   credentialedResolver,
   DEFAULT_PUBLIC_STALE_MS,
 } from "../pins/action-credentials";
 import { githubReachability } from "../pins/reachability";
+import { githubRepoIdentity, type RepoIdentityChecker } from "../pins/repo-identity";
 import { cachedReachability, cachedResolver, type VerdictTtl } from "../pins/verdict-cache";
 import { createBackoff, RateLimitedError, type SafeFetch } from "@turntable/net";
 import type { ReachabilityChecker } from "../pins/reachability";
@@ -821,6 +823,8 @@ export type ActRunnerOptions = {
   fetchAction?: ActionFetcher;
   /** Verifies an action sha belongs to its repo (default: the GitHub API). */
   reachable?: ReachabilityChecker;
+  /** Reads an action repo's ids for a workflow lockfile (default: the GitHub API). */
+  repoIdentity?: RepoIdentityChecker;
   pollMs?: number;
   /**
    * The GitHub credential for resolving and verifying actions (see pins/forge-token). Without it
@@ -1771,6 +1775,13 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
               }),
             ),
           readFile: checkout.readFile,
+          // A whole-workflow job is planned under a generated path; the lock lists the real one.
+          lockWorkflowPath: dbRun.workflowPath,
+          repoIdentity:
+            o.repoIdentity ??
+            credentialedRepoIdentity(creds, (tk) =>
+              githubRepoIdentity({ ...(tk ? { token: tk } : {}), backoff, ...fetchOpt }),
+            ),
           reachable:
             o.reachable ??
             credentialedReachability(creds, (tk) =>

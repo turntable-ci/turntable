@@ -767,6 +767,45 @@ test("a resolver that cannot reach GitHub is a retryable infra_error; an unknown
   }
 });
 
+test("an action that disagrees with the workflow lockfile is a policy failure, never run unlocked", async () => {
+  const { bindRepo } = await import("../src/db");
+  const { createActRunner } = await import("../src/scheduler");
+  const world = new FakeWorld();
+  try {
+    const s = await seedOrg("a");
+    await bindRepo(db, s, { forge: "github", owner: "acme", repo: "web" });
+    const yaml = `on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: acme/tool@v1\n`;
+    const locked = "1".repeat(40);
+    const lock = `version: 'v0.0.3'\nworkflows:\n  'w.yml':\n    - 'acme/tool@v1'\ndependencies:\n  'acme/tool@v1':\n    ref: 'v1'\n    commit: 'sha1-${locked}'\n`;
+    const source = {
+      checkout: async () => ({
+        tarball: new Uint8Array(),
+        readFile: (p: string) =>
+          p === "w.yml" ? yaml : p === ".github/workflows/actions.lock" ? lock : undefined,
+      }),
+    };
+    const q = await queueRun(s);
+    const sched = new Scheduler({
+      db,
+      providers: () => world.provider(),
+      // The tag now points somewhere else than the lock recorded.
+      runner: createActRunner({ db, source, resolver: async () => "2".repeat(40) }),
+      ...big,
+    });
+    await sched.tick();
+    await sched.idle();
+    const att = (await listAttempts(db, s, q.build.jobId))[0]!;
+    expect(att.state).toBe("failure");
+    expect(att.errorClass).toBeNull();
+    const log = Buffer.concat((await readLog(db, s, att.id)).map((c) => c.bytes)).toString();
+    expect(log).toContain(
+      `policy: acme/tool@v1 resolves to ${"2".repeat(40)}, but .github/workflows/actions.lock locks acme/tool@v1 to ${locked}`,
+    );
+  } finally {
+    world.dispose();
+  }
+});
+
 // ---- fairness, readiness and dependents ----
 
 /** A run whose first job is claimed (running) and whose `n` dependents therefore cannot run yet. */

@@ -162,6 +162,18 @@ export const ROWS: readonly Row[] = [
     evidence: [`${C}/checkout-submodules.test.ts`],
   },
   {
+    area: "Actions",
+    feature: "workflow lockfiles (.github/workflows/actions.lock)",
+    status: "differences",
+    evidence: [
+      `${C}/workflow-lock.test.ts`,
+      `${C}/fixtures/workflow-lock/ci.yml`,
+      `${C}/fixtures/workflow-lock/actions.lock`,
+      `${A}/workflow-lock.test.ts`,
+    ],
+    proof: "actions.lock",
+  },
+  {
     area: "Real workflows",
     feature: "vendored third-party ci.yml and setup action",
     status: "supported",

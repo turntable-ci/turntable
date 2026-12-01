@@ -3,8 +3,13 @@
 // path that plans a job (the CLI, the scheduler) applies the same rules.
 import {
   PlanError,
+  WORKFLOW_LOCK_PATH,
+  checkLockedAction,
+  checkPlanLocked,
   expandNestedActions,
   githubResolver,
+  lockScope,
+  readWorkflowLock,
   resolveActions,
   type ActionFetcher,
   type ActionRefResolver,
@@ -14,6 +19,7 @@ import {
 import type { Db } from "../db";
 import { getActionPolicy, observePin, type ActionPolicy, type Scope } from "../db/repos";
 import { githubReachability, impostorError, type ReachabilityChecker } from "./reachability";
+import { checkLockedIdentity, githubRepoIdentity, type RepoIdentityChecker } from "./repo-identity";
 
 /**
  * How much a run is trusted, for pin policy. Protected and release runs fail on a moved tag;
@@ -110,6 +116,13 @@ export interface ResolvePlanOptions {
   readFile?: (path: string) => string | undefined;
   /** Fetches action tarballs by sha, to read nested actions (default: codeload). */
   fetchTarball?: ActionFetcher;
+  /**
+   * The workflow's path in the repository, for its entry in the workflow lockfile. Defaults to the
+   * plan's path; a whole-workflow job is planned under a generated path and must pass the real one.
+   */
+  lockWorkflowPath?: string;
+  /** Reads an action repo's numeric ids, for a lockfile's owner_id and repo_id (default: the GitHub API). */
+  repoIdentity?: RepoIdentityChecker;
 }
 
 /**
@@ -121,6 +134,10 @@ export interface ResolvePlanOptions {
  *    (impostor commits from forks are refused);
  *  - each remote action is read at its sha, and the actions inside a composite go through the
  *    same resolution, allowlist and reachability, recursively, so act never fetches by tag.
+ *  - when the repository has a workflow lockfile (`.github/workflows/actions.lock`) that lists
+ *    this workflow, every action must be locked where it is used and resolve to exactly the locked
+ *    commit, from the locked repository (owner_id and repo_id); a lock that cannot be honoured
+ *    refuses the plan.
  * Nested actions are not subject to `require_sha_pins`: the project does not write them, Turntable
  * pins them.
  */
@@ -143,15 +160,40 @@ export async function resolvePlanActions(plan: JobPlan, o: ResolvePlanOptions): 
     if (!(await reachable(owner, repo, a.sha))) throw impostorError(a.repo, a.sha);
   };
 
+  // The lock is read before anything is resolved, so a malformed one refuses the plan first.
+  const readFile = o.readFile ?? (() => undefined);
+  const lockPath = o.lockWorkflowPath ?? plan.workflowPath;
+  const lock = readWorkflowLock(readFile);
+  const locked = lockScope(lock, lockPath);
+  if (lock && !locked) {
+    o.warn?.(
+      `${WORKFLOW_LOCK_PATH} does not list ${lockPath}, so its actions are not locked (as on GitHub, a workflow that is not onboarded runs without the lock)`,
+    );
+  }
+  let identity: RepoIdentityChecker | undefined;
+  const verifyLock = async (a: PlannedAction): Promise<void> => {
+    if (!locked) return;
+    const entry = checkLockedAction(locked, a);
+    identity ??= o.repoIdentity ?? githubRepoIdentity(token ? { token } : {});
+    await checkLockedIdentity(identity, a.repo, entry);
+  };
+
   const resolved = await resolveActions(plan, resolve);
-  for (const a of resolved.actions) await verify(a);
-  return expandNestedActions(resolved, {
+  for (const a of resolved.actions) {
+    await verifyLock(a);
+    await verify(a);
+  }
+  const expanded = await expandNestedActions(resolved, {
     resolve,
-    readFile: o.readFile ?? (() => undefined),
+    readFile,
     ...(o.fetchTarball ? { fetchTarball: o.fetchTarball } : {}),
     check: async (a) => {
       checkActionOwner(a, policy);
+      await verifyLock(a);
       await verify(a);
     },
   });
+  // Every action the plan will deliver is the locked commit, whatever path added it.
+  if (locked) checkPlanLocked(expanded, locked);
+  return expanded;
 }

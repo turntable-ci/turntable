@@ -52,6 +52,7 @@ Generated from commit `eea9a5e1` on 2026-12-01.
 | Artifacts and cache | actions/cache | Supported | `cache-v2.test.ts`, `cache-e2e.test.ts` |
 | Checkout | actions/checkout (ref, depth, token) | Supported with differences | `checkout-token.test.ts`, `checkout-full-history.test.ts`, `checkout-stub.test.ts` |
 | Checkout | actions/checkout submodules | Supported with differences | `checkout-submodules.test.ts` |
+| Actions | workflow lockfiles (.github/workflows/actions.lock) | Supported with differences | `workflow-lock.test.ts`, `ci.yml`, `actions.lock`, `workflow-lock.test.ts` |
 | Real workflows | vendored third-party ci.yml and setup action | Supported | `vendored-ci-plan.test.ts`, `vendored-ci.yml`, `vendored-setup-bun.yml` |
 | Real workflows | this repository's own workflows | Supported | `dogfood-ci-plan.test.ts` |
 
@@ -75,6 +76,7 @@ Generated from commit `eea9a5e1` on 2026-12-01.
 | `concurrency` | Supported with differences: groups are scoped to the repo, and a pull request run's group is rewritten so it cannot cancel the default branch, see [Security](/security#trust-classes-and-fork-pr-gating) |
 | `permissions:` at workflow or job level | Supported with differences: a job-level block replaces the workflow-level one, as on GitHub, and only ever narrows the `GITHUB_TOKEN`. The token is capped by the run's trust class (an untrusted pull request gets `contents: read`, a trusted pull request never gets `write`) and by what the App installation was granted. Scopes an installation token cannot carry (for example `attestations`) are ignored with a note, and the job's log lists them. `id-token: write` is not a token scope: it turns on Turntable's own OIDC issuer, see [OIDC](/oidc). A job that needs a token (a write scope) on a run with open egress ends `failure` with that reason in its log, never `infra_error`. |
 | Composite and JavaScript actions | Supported, resolved to a commit sha before the run, see [Security](/security#action-pins-and-moved-tags) |
+| Workflow lockfiles (`.github/workflows/actions.lock`) | Supported with differences: every action of an onboarded workflow must resolve to its locked commit, or the job fails as `policy:`. The preview format (a `dependencies:` section inside the workflow) is refused. See [Workflow lockfiles](#workflow-lockfiles) |
 | `GITHUB_OUTPUT`, `GITHUB_ENV`, `GITHUB_PATH`, `GITHUB_STEP_SUMMARY` | Handled by act |
 | Reusable workflows | Not yet verified |
 | `actions/checkout` with `submodules: true` or `recursive` | Supported with differences: the controller fetches each submodule at its pinned commit (depth 1) and delivers it with the repository, see [Submodules](#known-gaps). `false`, the default, fetches nothing extra. |
@@ -148,6 +150,26 @@ Limits:
 - **Truncated.** More than 2000 paths, or more than 256 KiB of path text, keeps the first paths that fit and ends the file with the line `# turntable: list truncated (K of N)`. A path with a control character (a newline, an escape) is left out and also makes the list `truncated`. A job that sees `truncated` should assume every area may be affected.
 - **Names are untrusted.** A path is chosen by the author of the change. Test `TURNTABLE_CHANGED_FILES_STATUS`, not the marker line (a file can be named like it), and do not echo the list into a log unfiltered.
 - It is a list of paths, not a gate: do not put a security check behind it.
+
+## Workflow lockfiles
+
+GitHub's workflow lockfile, `.github/workflows/actions.lock` (written by `gh actions-lock`, generally available since 2026-10-28), is honoured. A workflow listed under its `workflows:` key is onboarded, and for each of its jobs Turntable:
+
+- resolves every `uses:` exactly as without a lock (the pin store and moved tags, the owner allowlist, the impostor check, nested composites read at their sha), then requires each action to have a lock entry where it is used: the workflow's list for its own steps and for the actions inside its local actions, and the composite's `uses:` list for an action inside a remote composite. An action in a subdirectory (`owner/repo/path@ref`) may be locked under its own key or under `owner/repo@ref`;
+- requires the resolved sha to be the entry's `commit`, so the plan, and the workflow and action files act reads, use exactly the locked commits;
+- checks the action repository's `owner_id` and `repo_id` against GitHub, so a repository that was renamed, transferred or recreated under the same name is refused.
+
+Anything else refuses the job with `policy: <reason>`, which names the action, the commits involved and the fix (`gh actions-lock`): an action the lock does not record where it is used, a sha that disagrees with the lock, or a repository whose ids differ. A lock Turntable cannot read is refused for every workflow of the repository, never ignored: invalid YAML, YAML aliases, a file over 1 MiB, a `version` other than `v0.x.y`, a key it does not know, a `commit` that is not `sha1-` and 40 hex characters, or a reference to an entry that does not exist.
+
+A workflow the lock does not list is not onboarded and runs without the lock, as on GitHub, and the worker logs a warning. Turntable has no equivalent of GitHub's "Require lockfile" policy yet.
+
+**Differences from GitHub:**
+
+- **A moved tag fails.** GitHub runs the locked commit when a tag has moved since the lock was written and only warns (`ref-moved`). Turntable refuses the job until the lock is regenerated. Its own pin store still applies on top, so a protected or release run also refuses a moved tag until an operator accepts the move, even once the lock follows it.
+- **Reachability.** A locked commit must be reachable from a branch or tag of its repository (the [impostor check](/security#impostor-commits-and-nested-actions)), not specifically from the entry's `ref`.
+- **Shared nested actions.** An action that several composites use with the same reference is checked under the first composite that uses it. Its sha is still the locked commit.
+- **Reusable workflows.** Calls with `jobs.<id>.uses` are not covered by the lock, as on GitHub, and reusable workflows are not yet verified on Turntable.
+- **The preview format is refused.** GitHub's technical preview put a `dependencies:` section inside the workflow file. A workflow with one fails at plan time (`plan rejected: the workflow has a top-level dependencies: section ...`) instead of running unlocked; move the lock to `actions.lock`.
 
 ## Artifacts
 

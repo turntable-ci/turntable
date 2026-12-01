@@ -19,6 +19,7 @@ import {
 } from "@turntable/net";
 import { InfraError } from "@turntable/provider-sdk";
 import type { ReachabilityChecker } from "./reachability";
+import type { RepoIdentityChecker } from "./repo-identity";
 
 export interface ActionCredentialOptions {
   /** The credential for this run (see forge-token), or undefined. */
@@ -208,5 +209,22 @@ export function credentialedReachability(
     let r = byToken.get(token);
     if (!r) byToken.set(token, (r = make(token)));
     return r(owner, repo, sha);
+  };
+}
+
+/** A repo identity checker that picks the credential per action (see credentialedResolver). */
+export function credentialedRepoIdentity(
+  c: ActionCredentials,
+  make: (token: string | undefined) => RepoIdentityChecker,
+): RepoIdentityChecker {
+  const anon = make(undefined);
+  const byToken = new Map<string, RepoIdentityChecker>();
+  return async (owner, repo) => {
+    const token = c.tokenFor(owner, repo);
+    if (token === undefined) return anon(owner, repo);
+    await c.assertPublic(owner, repo);
+    let r = byToken.get(token);
+    if (!r) byToken.set(token, (r = make(token)));
+    return r(owner, repo);
   };
 }
