@@ -516,10 +516,21 @@ test.skipIf(!hasCurl)(
   "targets that drop packets are probed in parallel, so the passes do not add up",
   async () => {
     // Accepts connections and never answers: every probe runs to its 3s limit.
+    let open = 0;
+    let peak = 0;
     const hang = Bun.listen({
       hostname: "127.0.0.1",
       port: 0,
-      socket: { data() {}, open() {} },
+      socket: {
+        data() {},
+        open() {
+          open++;
+          peak = Math.max(peak, open);
+        },
+        close() {
+          open--;
+        },
+      },
     });
     try {
       const p = localProvider(REAL_PATH, {
@@ -531,6 +542,8 @@ test.skipIf(!hasCurl)(
       expect(await probeEgress(p, "sbx", { targets })).toEqual({ kind: "blocked" });
       // One pass is 4 x 3s = 12s; two passes in series would be 24s.
       within(Date.now() - t0, 18_000);
+      // Deterministic proof of parallelism: serialized probes never hold two sockets at once.
+      expect(peak).toBeGreaterThanOrEqual(2);
     } finally {
       hang.stop(true);
     }
