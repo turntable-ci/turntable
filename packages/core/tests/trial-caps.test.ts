@@ -25,6 +25,7 @@ import { NetworkHealth } from "../src/network";
 import { FakeWorld } from "@turntable/provider-sdk/testing";
 import * as s from "../src/db/schema";
 import { trialDaysSetting, settingsRegistry } from "../src/settings/definitions";
+import { DIALECT } from "../src/db/dialect";
 import { rawExec, seedWorld, type Tenant } from "./ops-helpers";
 
 let db: Db;
@@ -115,7 +116,11 @@ describe("trial caps (#746)", () => {
     expect(await claim(true)).toBeUndefined();
     // ... one the migration saw is not.
     // The migration's backfill statement, from the file, run against an org that was never verified.
-    const file = readFileSync(join(import.meta.dir, "../drizzle/0073_org_verified_at.sql"), "utf8");
+    const path =
+      DIALECT === "pg"
+        ? "../drizzle-pg/0044_org_verified_at.sql"
+        : "../drizzle/0073_org_verified_at.sql";
+    const file = readFileSync(join(import.meta.dir, path), "utf8");
     const backfill = file.split("--> statement-breakpoint").pop()!.trim();
     expect(backfill).toContain("UPDATE");
     await db.run((h) => rawExec(h.orm, sql.raw(backfill)));
