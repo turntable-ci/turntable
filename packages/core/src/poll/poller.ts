@@ -243,6 +243,8 @@ export class Poller {
         org: b.orgSlug,
         project: b.projectSlug,
         ...parsed.data,
+        forgeRepoId: b.forgeRepoId,
+        repoPublic: b.repoPublic,
         untrustedEgress: "none",
         maxNewPrsPerPoll: 5,
         maxWaitingRuns: 20,

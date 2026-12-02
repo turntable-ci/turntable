@@ -29,6 +29,7 @@ import {
   TryLimitReached,
   validateJobGraph,
 } from "../db/repos";
+import { repositoryObject } from "../run/repository-facts";
 import { assertRepoRelative } from "../run/safe-read";
 import { MAX_TRIES_PER_HOUR, patchProblem, patchTouchesPlan, tryPlanOf } from "../run/try-run";
 import type { TrustDecision } from "../trust";
@@ -129,7 +130,7 @@ export async function tryPatchRun(
     sha: baseSha,
     actor: req.actor,
     ...(workflowName ? { workflow: workflowName } : {}),
-    event: { ref, repository: { full_name: repo } },
+    event: { ref, repository: repositoryObject(cfg) as Value },
   };
   let wp;
   try {

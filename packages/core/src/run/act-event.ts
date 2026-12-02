@@ -13,6 +13,7 @@
 // returns or summarises PR text: no operation result, event, log line, check-run summary or
 // command line carries it (pr-text-not-exposed.test.ts holds that line).
 import { parseChangedFiles, type ChangedFiles } from "@turntable/act-runner";
+import { storedRepository } from "./repository-facts";
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -66,7 +67,14 @@ function user(v: unknown): Obj | undefined {
 /** Never throws: a payload with fewer fields is better than a job that does not start. */
 export function buildActEvent(run: ActEventRun): Record<string, unknown> {
   const stored = storedEvent(run.plan);
-  const repository = run.repo ? { repository: { full_name: run.repo } } : {};
+  // The repository facts ingest stored (binding and ingest settings); a run stored before they
+  // existed keeps just its slug.
+  const storedRepo = storedRepository(stored.repository);
+  const repository = storedRepo
+    ? { repository: storedRepo }
+    : run.repo
+      ? { repository: { full_name: run.repo } }
+      : {};
   if (run.event === "pull_request" || run.event === "pull_request_target") {
     const pr = isObj(stored.pull_request) ? stored.pull_request : {};
     const base = isObj(pr.base) ? pr.base : {};
@@ -91,7 +99,11 @@ export function buildActEvent(run: ActEventRun): Record<string, unknown> {
         base: {
           ref: str(base.ref) ?? "",
           ...(baseSha && SHA.test(baseSha) ? { sha: baseSha } : {}),
-          ...(run.repo ? { repo: { full_name: run.repo } } : {}),
+          ...(storedRepo
+            ? { repo: storedRepo }
+            : run.repo
+              ? { repo: { full_name: run.repo } }
+              : {}),
         },
         head: {
           ref: run.headBranch ?? str(head.ref) ?? "",
