@@ -376,6 +376,8 @@ export const runs = pgTable(
     index("runs_sha_idx").on(t.orgId, t.sha),
     index("runs_tree_idx").on(t.orgId, t.projectId, t.tree),
     index("runs_concurrency_idx").on(t.orgId, t.projectId, t.concurrencyGroup),
+    // The live-run probe of a concurrency group (#989): seek the older unfinished runs.
+    index("runs_group_live_idx").on(t.orgId, t.projectId, t.concurrencyGroup, t.status, t.id),
   ],
 );
 
