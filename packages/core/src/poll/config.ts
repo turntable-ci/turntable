@@ -388,7 +388,14 @@ export const ingestSettingsSchema = z
 export type IngestSettings = z.infer<typeof ingestSettingsSchema>;
 
 export type PollConfig = z.infer<typeof pollConfigSchema>;
-export type PollRepoConfig = PollConfig["repos"][number];
+/**
+ * A repo's poll settings. `forgeRepoId` and `repoPublic` are filled from the binding at runtime
+ * (never from the file) and feed `github.event.repository` (`id`, `private`).
+ */
+export type PollRepoConfig = PollConfig["repos"][number] & {
+  forgeRepoId?: string | null;
+  repoPublic?: boolean;
+};
 
 /** Validates poll config text. Errors name the source and the field, never a secret. */
 export function parsePollConfig(text: string, source: string): PollConfig {

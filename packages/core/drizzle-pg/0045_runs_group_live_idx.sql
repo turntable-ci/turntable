@@ -1,0 +1,1 @@
+CREATE INDEX "runs_group_live_idx" ON "runs" USING btree ("org_id","project_id","concurrency_group","status","id");

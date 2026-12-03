@@ -1615,6 +1615,8 @@ export function listIngestBindings(db: Db): Promise<
     owner: string;
     repo: string;
     config: string;
+    forgeRepoId: string | null;
+    repoPublic: boolean;
   }[]
 > {
   return db.run(async (h) => {
@@ -1628,6 +1630,8 @@ export function listIngestBindings(db: Db): Promise<
         repo: s.projectRepos.repo,
         config: s.projects.ingestConfig,
         forge: s.projectRepos.forge,
+        forgeRepoId: s.projectRepos.forgeRepoId,
+        repoPublic: s.projectRepos.repoPublic,
       })
       .from(s.projectRepos)
       .innerJoin(
@@ -1649,6 +1653,8 @@ export function listIngestBindings(db: Db): Promise<
               owner: r.owner,
               repo: r.repo,
               config: r.config,
+              forgeRepoId: r.forgeRepoId,
+              repoPublic: r.repoPublic === 1,
             },
           ]
         : [],

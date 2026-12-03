@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "5c69a91d-6c6c-4ff0-a457-654c0bd62137",
+  "id": "f487e536-ca80-4020-aa1d-3749affb54bc",
   "prevId": "902ea48e-c6ce-4110-a661-75c6dc7757eb",
   "tables": {
     "action_pins": {
@@ -5457,13 +5457,6 @@
           "notNull": false,
           "autoincrement": false
         },
-        "verified_at": {
-          "name": "verified_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
         "created_at": {
           "name": "created_at",
           "type": "integer",
@@ -7011,6 +7004,17 @@
             "org_id",
             "project_id",
             "concurrency_group"
+          ],
+          "isUnique": false
+        },
+        "runs_group_live_idx": {
+          "name": "runs_group_live_idx",
+          "columns": [
+            "org_id",
+            "project_id",
+            "concurrency_group",
+            "status",
+            "id"
           ],
           "isUnique": false
         },

@@ -1,5 +1,5 @@
 {
-  "id": "57df974f-d7e5-4933-b48d-12d7f031fd19",
+  "id": "52b2976b-f8ee-4163-ae63-3742d87013ab",
   "prevId": "4c3765ce-0993-446c-9c57-7980d2830ed5",
   "version": "7",
   "dialect": "postgresql",
@@ -5614,12 +5614,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "verified_at": {
-          "name": "verified_at",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": false
-        },
         "created_at": {
           "name": "created_at",
           "type": "bigint",
@@ -7195,6 +7189,45 @@
             },
             {
               "expression": "concurrency_group",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "runs_group_live_idx": {
+          "name": "runs_group_live_idx",
+          "columns": [
+            {
+              "expression": "org_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "project_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "concurrency_group",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
