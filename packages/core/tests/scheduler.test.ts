@@ -774,6 +774,7 @@ const LOCK_WF = ".github/workflows/w.yml";
 async function runUnderLock(
   lockKey: string,
   tagSha: string,
+  reachable = true,
 ): Promise<{ state: string; errorClass: string | null; log: string }> {
   const { bindRepo } = await import("../src/db");
   const { createActRunner } = await import("../src/scheduler");
@@ -794,7 +795,13 @@ async function runUnderLock(
     const sched = new Scheduler({
       db,
       providers: () => world.provider(),
-      runner: createActRunner({ db, source, resolver: async () => tagSha }),
+      runner: createActRunner({
+        db,
+        source,
+        resolver: async () => tagSha,
+        // No network: the verdict is the test's, and false ends the job at the plan.
+        reachable: async () => reachable,
+      }),
       ...big,
     });
     await sched.tick();
@@ -826,7 +833,7 @@ test("a lockfile whose workflow key can never match is a policy failure the job 
 });
 
 test("a workflow the lockfile does not list runs unlocked and the job log says so", async () => {
-  const r = await runUnderLock(".github/workflows/other.yml", "1".repeat(40));
+  const r = await runUnderLock(".github/workflows/other.yml", "1".repeat(40), false);
   expect(r.log).toContain(`warning: .github/workflows/actions.lock does not list ${LOCK_WF}`);
   expect(r.log).not.toContain("policy:");
 });
