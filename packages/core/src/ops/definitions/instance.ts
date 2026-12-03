@@ -1338,7 +1338,7 @@ export const instanceRunActivityOp = defineOp({
         queued_by_reason: z
           .record(z.string(), z.int())
           .describe(
-            "Queued attempts by why they wait (needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, trial_expired, claimable; unknown before a claim pass has looked), with jobs held for an approval counted as approval. Omits reasons with no attempt.",
+            "Queued attempts by why they wait (needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, trial_expired, trial_person_budget, claimable; unknown before a claim pass has looked), with jobs held for an approval counted as approval. Omits reasons with no attempt.",
           ),
       }),
     ),

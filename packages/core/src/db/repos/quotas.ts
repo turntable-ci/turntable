@@ -41,6 +41,11 @@ export type TrialOrgs = {
   capped: Map<string, OrgQuotas>;
   /** Unverified orgs past the window: their work is held (`trial_expired`) until verified. */
   expired: Set<string>;
+  /**
+   * Unverified orgs whose owner already has an older unverified org: one person gets one trial
+   * budget, so these are held (`trial_person_budget`) until verified.
+   */
+  person: Set<string>;
 };
 
 /**
@@ -55,23 +60,43 @@ export async function trialOrgQuotas(
   now: number,
   onlyOrg?: string,
 ): Promise<TrialOrgs> {
-  const out: TrialOrgs = { capped: new Map(), expired: new Set() };
+  const out: TrialOrgs = { capped: new Map(), expired: new Set(), person: new Set() };
   if (!trial || trial.days <= 0) return out;
-  const rows = await db.run((h) =>
-    h.orm
+  const { rows, owners } = await db.run(async (h) => ({
+    rows: await h.orm
       .select({ id: s.orgs.id, createdAt: s.orgs.createdAt })
       .from(s.orgs)
-      .where(
-        and(
-          isNull(s.orgs.verifiedAt),
-          ne(s.orgs.slug, SYSTEM_ORG_SLUG),
-          ...(onlyOrg ? [eq(s.orgs.id, onlyOrg)] : []),
-        ),
-      ),
-  );
+      .where(and(isNull(s.orgs.verifiedAt), ne(s.orgs.slug, SYSTEM_ORG_SLUG))),
+    owners: await h.orm
+      .select({ orgId: s.orgMembers.orgId, userId: s.orgMembers.userId })
+      .from(s.orgMembers)
+      .innerJoin(s.orgs, eq(s.orgs.id, s.orgMembers.orgId))
+      .where(and(eq(s.orgMembers.role, "owner"), isNull(s.orgs.verifiedAt))),
+  }));
+  // The oldest unverified org of each person holds that person's trial budget. Orgs the person
+  // made later are held, so opening orgs never multiplies the caps, and a trial that ran out
+  // does not start over in a new org.
+  const order = new Map(rows.map((r) => [r.id, `${String(r.createdAt).padStart(16, "0")}${r.id}`]));
+  const oldestOf = new Map<string, string>();
+  for (const o of owners) {
+    const key = order.get(o.orgId);
+    if (key === undefined) continue;
+    const cur = oldestOf.get(o.userId);
+    if (cur === undefined || key < cur) oldestOf.set(o.userId, key);
+  }
+  const personHeld = new Set<string>();
+  for (const o of owners) {
+    const key = order.get(o.orgId);
+    if (key !== undefined && key > oldestOf.get(o.userId)!) personHeld.add(o.orgId);
+  }
   for (const r of rows) {
+    if (onlyOrg && r.id !== onlyOrg) continue;
     if (r.createdAt < now - trial.days * DAY_MS) {
       out.expired.add(r.id);
+      continue;
+    }
+    if (personHeld.has(r.id)) {
+      out.person.add(r.id);
       continue;
     }
     out.capped.set(r.id, trialQuotasOf(trial));
@@ -118,11 +143,12 @@ export async function trialStateOf(
   orgId: string,
   trial: TrialCaps | undefined,
   now: number,
-): Promise<{ caps: OrgQuotas; expired: boolean } | undefined> {
+): Promise<{ caps: OrgQuotas; expired: boolean; person?: boolean } | undefined> {
   if (!trial || trial.days <= 0) return undefined;
   const r = await trialOrgQuotas(db, trial, now, orgId);
   if (r.capped.has(orgId)) return { caps: r.capped.get(orgId)!, expired: false };
   if (r.expired.has(orgId)) return { caps: trialQuotasOf(trial), expired: true };
+  if (r.person.has(orgId)) return { caps: trialQuotasOf(trial), expired: false, person: true };
   return undefined;
 }
 

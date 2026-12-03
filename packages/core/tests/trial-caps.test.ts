@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { eq, sql } from "drizzle-orm";
 import {
+  addMember,
+  createUser,
   claimNextAttempt,
   createAttempt,
   createJob,
@@ -241,6 +243,49 @@ describe("trial caps (#746)", () => {
     expect(await claim(true)).toBeUndefined();
     await verifyOrg(db, a.orgId, NOW);
     expect(await claim(true)).toBeDefined();
+  });
+
+  test("one person gets one trial budget across the orgs they own (finding 6)", async () => {
+    const person = await createUser(db, { displayName: "p" });
+    const other = await createUser(db, { displayName: "q" });
+    await age(a, 3);
+    await age(b, 1);
+    // `a` is the person's first org; `b` is a later one. A different owner has nothing to do with it.
+    await addMember(db, a.scope, { userId: person.id, role: "owner" });
+    await addMember(db, b.scope, { userId: person.id, role: "owner" });
+    await queued(a, "p1");
+    await queued(b, "p2");
+    const got = [await claim(true), await claim(true), await claim(true)];
+    // Only the older org runs; the newer one is held for the person's budget.
+    expect(got.filter(Boolean).map((c) => c!.scope.orgId)).toEqual([a.orgId]);
+    const why = await db.run((h) =>
+      h.orm
+        .select({ r: s.jobAttempts.waitingReason })
+        .from(s.jobAttempts)
+        .where(eq(s.jobAttempts.orgId, b.orgId)),
+    );
+    expect(why.map((x) => x.r)).toContain("trial_person_budget");
+    const rows = await listAuditByOp(
+      db,
+      { orgId: b.orgId },
+      { op: "trial_cap_refusal", outcome: "refused", limit: 10 },
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.input).toContain("trial_person_budget");
+    expect(WAIT_REASONS).toContain("trial_person_budget");
+    // Even once the first org's window has passed, the later org does not start a fresh trial.
+    await age(a, 15);
+    expect((await trialOrgQuotas(db, trial, NOW)).person.has(b.orgId)).toBe(true);
+    // Verifying the first org frees the budget; verifying the later org lifts its hold.
+    await verifyOrg(db, a.orgId, NOW);
+    expect((await trialOrgQuotas(db, trial, NOW)).capped.has(b.orgId)).toBe(true);
+    // Owners that differ do not share a budget.
+    await db.run((h) => h.orm.delete(s.orgMembers).where(eq(s.orgMembers.userId, person.id)));
+    await addMember(db, b.scope, { userId: other.id, role: "owner" });
+    await db.run((h) =>
+      h.orm.update(s.orgs).set({ verifiedAt: null }).where(eq(s.orgs.id, a.orgId)),
+    );
+    expect((await trialOrgQuotas(db, trial, NOW)).capped.has(b.orgId)).toBe(true);
   });
 
   test("a refusal by the concurrency cap is audited once", async () => {

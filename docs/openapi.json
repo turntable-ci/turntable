@@ -818,7 +818,7 @@
                                   "description": "True when the stored log of this attempt is missing output that could not be retrieved (see job_cuts for where). The text also carries a `[turntable] ... could not be retrieved` line at each gap."
                                 },
                                 "waiting_reason": {
-                                  "description": "While queued: why it is not running (needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, approval, trial_expired, claimable; provider_capacity while a running attempt waits inside the provider for room). Null once it started, or before a claim pass has looked at it.",
+                                  "description": "While queued: why it is not running (needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, approval, trial_expired, trial_person_budget, claimable; provider_capacity while a running attempt waits inside the provider for room). Null once it started, or before a claim pass has looked at it.",
                                   "type": ["string", "null"]
                                 },
                                 "queued_ms_by_reason": {
@@ -1383,7 +1383,7 @@
                       "description": "Attempt number; null when the job has no attempt yet."
                     },
                     "waiting_reason": {
-                      "description": "While queued: why it is not running (needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, approval, trial_expired, claimable; provider_capacity while a running attempt waits inside the provider for room). Null once it started, or before a claim pass has looked at it.",
+                      "description": "While queued: why it is not running (needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, approval, trial_expired, trial_person_budget, claimable; provider_capacity while a running attempt waits inside the provider for room). Null once it started, or before a claim pass has looked at it.",
                       "type": ["string", "null"]
                     },
                     "queued_ms_by_reason": {
@@ -12189,7 +12189,7 @@
                                 "additionalProperties": {
                                   "type": "number"
                                 },
-                                "description": "Average per attempt, by why it waited: needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, approval, trial_expired, claimable, or unattributed (an attempt recorded before reasons existed)."
+                                "description": "Average per attempt, by why it waited: needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, approval, trial_expired, trial_person_budget, claimable, or unattributed (an attempt recorded before reasons existed)."
                               },
                               "create_ms": {
                                 "description": "Claimed to the provider's create returning.",
@@ -12395,7 +12395,7 @@
                               "additionalProperties": {
                                 "type": "number"
                               },
-                              "description": "Average per attempt, by why it waited: needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, approval, trial_expired, claimable, or unattributed (an attempt recorded before reasons existed)."
+                              "description": "Average per attempt, by why it waited: needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, approval, trial_expired, trial_person_budget, claimable, or unattributed (an attempt recorded before reasons existed)."
                             },
                             "create_ms": {
                               "description": "Claimed to the provider's create returning.",
@@ -18981,7 +18981,7 @@
                                   "description": "True when the stored log of this attempt is missing output that could not be retrieved (see job_cuts for where). The text also carries a `[turntable] ... could not be retrieved` line at each gap."
                                 },
                                 "waiting_reason": {
-                                  "description": "While queued: why it is not running (needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, approval, trial_expired, claimable; provider_capacity while a running attempt waits inside the provider for room). Null once it started, or before a claim pass has looked at it.",
+                                  "description": "While queued: why it is not running (needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, approval, trial_expired, trial_person_budget, claimable; provider_capacity while a running attempt waits inside the provider for room). Null once it started, or before a claim pass has looked at it.",
                                   "type": ["string", "null"]
                                 },
                                 "queued_ms_by_reason": {
@@ -20558,7 +20558,7 @@
                               "minimum": -9007199254740991,
                               "maximum": 9007199254740991
                             },
-                            "description": "Queued attempts by why they wait (needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, trial_expired, claimable; unknown before a claim pass has looked), with jobs held for an approval counted as approval. Omits reasons with no attempt."
+                            "description": "Queued attempts by why they wait (needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, trial_expired, trial_person_budget, claimable; unknown before a claim pass has looked), with jobs held for an approval counted as approval. Omits reasons with no attempt."
                           }
                         },
                         "required": [

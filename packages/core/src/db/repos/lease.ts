@@ -186,10 +186,11 @@ async function noticeTrialExpired(
   now: number,
   ttl: number,
   cacheKey: Db,
+  reason: "trial_expired" | "trial_person_budget" = "trial_expired",
 ): Promise<void> {
   let m = noticeAt.get(cacheKey);
   if (!m) noticeAt.set(cacheKey, (m = new Map()));
-  const key = `expired:${orgId}`;
+  const key = `${reason}:${orgId}`;
   const last = m.get(key);
   if (last !== undefined && Math.abs(now - last) < Math.max(ttl, HOUR_MS)) return;
   m.set(key, now);
@@ -202,7 +203,7 @@ async function noticeTrialExpired(
       op: "trial_cap_refusal",
       effect: "write",
       outcome: "refused",
-      input: { reason: "trial_expired" },
+      input: { reason },
     },
   );
 }
@@ -389,16 +390,22 @@ export function claimNextAttempt(db: Db, o: ClaimOptions): Promise<Claim | undef
       const heldOrgs = new Set<string>();
       const runsFull = new Map<string, Set<string>>();
       for (const w of waiting) {
-        if (trialOrgs.expired.has(w.orgId)) {
-          // An unverified org past its trial: held until the operator verifies it.
+        const trialHold = trialOrgs.expired.has(w.orgId)
+          ? "trial_expired"
+          : trialOrgs.person.has(w.orgId)
+            ? "trial_person_budget"
+            : undefined;
+        if (trialHold) {
+          // An unverified org past its trial, or a later org of a person whose first org holds
+          // their trial budget: held until the operator verifies it.
           heldOrgs.add(w.orgId);
           if (!probe) {
             marks.push({
-              reason: "trial_expired",
+              reason: trialHold,
               where: [eq(s.jobAttempts.orgId, w.orgId), ...notProjectFull, ...classFilter],
             });
           }
-          await noticeTrialExpired(tx, w.orgId, o.now, o.quotaCacheMs ?? 0, db);
+          await noticeTrialExpired(tx, w.orgId, o.now, o.quotaCacheMs ?? 0, db, trialHold);
           continue;
         }
         const q = quotas.get(w.orgId);

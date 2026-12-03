@@ -85,7 +85,9 @@ export async function quotaView(
             state: trial.expired ? ("expired" as const) : ("capped" as const),
             note: trial.expired
               ? "trial over: new work is held (trial_expired) until the instance operator verifies this org"
-              : "trial caps apply until the instance operator verifies this org",
+              : trial.person
+                ? "one trial budget per person: this org's owner has an older unverified org, so new work is held (trial_person_budget) until the instance operator verifies this org"
+                : "trial caps apply until the instance operator verifies this org",
           },
         }
       : {}),
