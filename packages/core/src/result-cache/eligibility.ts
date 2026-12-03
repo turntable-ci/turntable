@@ -1,5 +1,6 @@
 // Which jobs may take part in the result cache, and why a lookup missed (#870). Pure.
 import { decideConsumption } from "../artifacts/consume";
+import type { ResultCachePolicy } from "./policy";
 
 /** Why a job is not eligible. Recorded as the shadow record's reason. */
 export const INELIGIBLE_REASONS = [
@@ -17,7 +18,7 @@ export const INELIGIBLE_REASONS = [
 export type IneligibleReason = (typeof INELIGIBLE_REASONS)[number];
 
 /** Why an eligible job's lookup did not hit. */
-export const MISS_REASONS = ["no_entry", "expired", "class"] as const;
+export const MISS_REASONS = ["no_entry", "expired", "class", "scope", "too_old"] as const;
 export type MissReason = (typeof MISS_REASONS)[number];
 
 export type EligibilityFacts = {
@@ -86,6 +87,7 @@ export type CandidateResult = {
   /** The producing run's event. */
   event: string;
   tree: string;
+  createdAt: number;
   expiresAt: number;
   sourceRunId: string;
   sourceJobId: string;
@@ -97,6 +99,10 @@ export type Consumer = {
   tree: string;
   /** The consumer's ref is protected: it is the `protected` class by construction. */
   uplift: "off" | "merge_group_to_push";
+  /** The job's `TURNTABLE_RESULT_CACHE` policy (#1004); absent reads as the project default. */
+  policy?: ResultCachePolicy | undefined;
+  /** The consumer's run, which `run` scope compares with the entry's producing run. */
+  runId?: string | undefined;
 };
 
 /**
@@ -133,8 +139,15 @@ export function lookup(
   if (entries.length === 0) return { hit: false, reason: "no_entry" };
   const live = entries.filter((e) => e.expiresAt > now);
   if (live.length === 0) return { hit: false, reason: "expired" };
-  const allowed = live.filter((e) => mayConsume(consumer, e));
-  if (allowed.length === 0) return { hit: false, reason: "class" };
+  const classOk = live.filter((e) => mayConsume(consumer, e));
+  if (classOk.length === 0) return { hit: false, reason: "class" };
+  const policy = consumer.policy;
+  const inScope =
+    policy?.kind === "run" ? classOk.filter((e) => e.sourceRunId === consumer.runId) : classOk;
+  if (inScope.length === 0) return { hit: false, reason: "scope" };
+  const allowed =
+    policy?.kind === "age" ? inScope.filter((e) => now - e.createdAt <= policy.maxAgeMs) : inScope;
+  if (allowed.length === 0) return { hit: false, reason: "too_old" };
   // Prefer a result the plain consume rule allows over one that needs the uplift, then the
   // lowest class (the nearest to the consumer's own), then the longest lived.
   const plain = (e: CandidateResult): number =>

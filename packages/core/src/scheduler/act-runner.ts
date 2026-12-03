@@ -41,6 +41,7 @@ import {
   effectiveResultCache,
   effectiveStepRetry,
 } from "../ops/setting-guard";
+import { policyFromTexts } from "../result-cache/policy";
 import { type ShadowHandle, shadowBegin, withShadow } from "../result-cache/shadow";
 import { ambientSettings } from "../settings/ambient";
 import { resolveSetting, type SettingsRuntime } from "../settings/resolve";
@@ -1168,6 +1169,15 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
       await ctx.store.appendLog(0, new TextEncoder().encode(`${why}\n`));
       o.out?.(ctx.job.jobKey, `[${ctx.job.jobKey}] ${why}\n`);
       return { state: "failure", reason: why };
+    }
+    // `TURNTABLE_RESULT_CACHE` must hold `off`, `run` or a duration (#1004): anything else is
+    // refused here with an error annotation, never ignored.
+    const policy = policyFromTexts(plan.files.map((f) => f.text));
+    if (!policy.ok) {
+      const why = `::error title=TURNTABLE_RESULT_CACHE::${policy.error}`;
+      await ctx.store.appendLog(0, new TextEncoder().encode(`${why}\n`));
+      o.out?.(ctx.job.jobKey, `[${ctx.job.jobKey}] ${why}\n`);
+      return { state: "failure", reason: policy.error };
     }
     const sink = o.out
       ? prefixedOut((text) => o.out?.(ctx.job.jobKey, text), ctx.job.jobKey)

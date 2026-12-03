@@ -373,6 +373,35 @@ export const resultCacheTtlDaysSetting = defineSetting({
   toml: "result_cache_ttl_days",
 });
 
+export const resultCacheMaxMibSetting = defineSetting({
+  key: "result_cache_max_mib",
+  scope: "project",
+  type: z.int().min(0).max(1_048_576),
+  default: 0,
+  role: "admin",
+  mcpEditable: true,
+  description:
+    "Most MiB of stored job results this project may keep (0 for no limit, the default). When it is over, the periodic eviction pass deletes expired results first, then the least recently used.",
+  env: ["TURNTABLE_RESULT_CACHE_MAX_MIB"],
+  envParse: (raw) => (/^\d+$/.test(raw) ? Number(raw) : raw),
+  toml: "result_cache_max_mib",
+});
+
+export const resultCacheMinFreeMibSetting = defineSetting({
+  key: "result_cache_min_free_mib",
+  scope: "instance",
+  type: z.int().min(0).max(1_048_576),
+  default: 0,
+  role: "instance_admin",
+  mcpEditable: false,
+  mcpReason: "instance settings are changed by the instance administrator, never by an agent",
+  description:
+    "MiB that must stay free on the data disk (0 for no limit, the default). When free space is lower, the eviction pass deletes the oldest job results of every project until it is met or none are left.",
+  env: ["TURNTABLE_RESULT_CACHE_MIN_FREE_MIB"],
+  envParse: (raw) => (/^\d+$/.test(raw) ? Number(raw) : raw),
+  toml: "result_cache_min_free_mib",
+});
+
 /** The values of `checks_mode`; the same three the `projects.checks_mode` column has always held. */
 export const CHECKS_MODE_VALUES = ["off", "shadow", "live"] as const;
 
@@ -1177,6 +1206,8 @@ export const settingsRegistry = createSettingsRegistry([
   resultCacheSetting,
   resultCacheUpliftSetting,
   resultCacheTtlDaysSetting,
+  resultCacheMaxMibSetting,
+  resultCacheMinFreeMibSetting,
   prCodeScanningUploadSetting,
   prSummaryCommentSetting,
   stepRetrySetting,
