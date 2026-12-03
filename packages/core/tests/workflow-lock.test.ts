@@ -13,6 +13,7 @@ import {
 } from "@turntable/act-runner";
 import type { Db } from "../src/db";
 import { MovedTagError, resolvePlanActions, type ResolvePlanOptions } from "../src/pins";
+import { UnsafePathError } from "../src/run/safe-read";
 import type { RepoIdentity } from "../src/pins/repo-identity";
 import { seedWorld, type Tenant } from "./ops-helpers";
 
@@ -213,6 +214,32 @@ describe("a workflow onboarded to a lockfile", () => {
     const err = await lockError(resolvePlanActions(w.plan(), w.opts));
     expect(err.message).toContain("is not a lockfile version Turntable reads");
     expect(w.resolved).toEqual([]);
+  });
+
+  test("a lock key that can never match refuses the plan before anything is resolved", async () => {
+    const w = world({ lock: LOCK.replace(WF_PATH, "ci.yml") });
+    const err = await lockError(resolvePlanActions(w.plan(), w.opts));
+    expect(err.message).toContain("is not a workflow path");
+    expect(w.resolved).toEqual([]);
+  });
+
+  test("a lock that is a symlink or too large is a policy refusal, not an infrastructure error", async () => {
+    const w = world();
+    const readFile = (p: string): string | undefined => {
+      if (p === WORKFLOW_LOCK_PATH) throw new UnsafePathError(p, "is a symlink");
+      return undefined;
+    };
+    const err = await lockError(resolvePlanActions(w.plan(), { ...w.opts, readFile }));
+    expect(err.message).toContain(`${WORKFLOW_LOCK_PATH} cannot be read`);
+    expect(err.message).toContain("is a symlink");
+    expect(w.resolved).toEqual([]);
+    // Any other read failure still propagates unchanged.
+    const boom = (): never => {
+      throw new Error("disk");
+    };
+    await expect(resolvePlanActions(w.plan(), { ...w.opts, readFile: boom })).rejects.toThrow(
+      "disk",
+    );
   });
 
   test("a whole-workflow job, planned under a generated path, is checked against the real one", async () => {

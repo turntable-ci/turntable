@@ -80,6 +80,9 @@ function candidateKeys(uses: string): string[] {
 
 const normalisePath = (p: string): string => p.trim().replace(/^\.\//, "");
 
+/** A workflow key GitHub's lock can hold and a workflow can match; anything else could never apply. */
+const WORKFLOW_KEY = /^\.github\/workflows\/[^/]+\.ya?ml$/;
+
 function keyList(v: unknown, where: string): Set<string> {
   if (v === undefined || v === null) return new Set();
   if (!Array.isArray(v)) throw invalid(`${where} must be a list of action references`);
@@ -107,15 +110,12 @@ export function parseWorkflowLock(text: string): WorkflowLock {
   for (const k of Object.keys(doc)) {
     if (!TOP_KEYS.has(k)) throw invalid(`unknown top-level key "${k}"`);
   }
-  let version: string | undefined;
-  if (doc.version !== undefined) {
-    if (typeof doc.version !== "string" || !VERSION.test(doc.version)) {
-      throw invalid(
-        `version ${JSON.stringify(doc.version)} is not a lockfile version Turntable reads (v0.x.y)`,
-      );
-    }
-    version = doc.version;
+  if (typeof doc.version !== "string" || !VERSION.test(doc.version)) {
+    throw invalid(
+      `version ${JSON.stringify(doc.version)} is not a lockfile version Turntable reads (v0.x.y)`,
+    );
   }
+  const version: string = doc.version;
   if (!isObj(doc.workflows)) throw invalid("it has no workflows mapping");
   if (!isObj(doc.dependencies)) throw invalid("it has no dependencies mapping");
 
@@ -164,6 +164,11 @@ export function parseWorkflowLock(text: string): WorkflowLock {
   const workflows = new Map<string, Set<string>>();
   for (const [path, list] of Object.entries(doc.workflows)) {
     const p = normalisePath(path);
+    if (!WORKFLOW_KEY.test(p)) {
+      throw invalid(
+        `workflow key "${path}" is not a workflow path of the form .github/workflows/<name>.yml, so it could never apply`,
+      );
+    }
     if (workflows.has(p)) throw invalid(`workflow "${path}" is listed twice`);
     workflows.set(p, keyList(list, `workflow "${path}"`));
   }
@@ -177,7 +182,7 @@ export function parseWorkflowLock(text: string): WorkflowLock {
   for (const [p, keys] of workflows) missing(keys, `workflow "${p}"`);
   for (const d of dependencies.values()) missing(d.uses, `dependency "${d.key}"`);
 
-  return { ...(version !== undefined ? { version } : {}), workflows, dependencies };
+  return { version, workflows, dependencies };
 }
 
 /** Reads and parses the repository's lockfile, or undefined when it has none. */

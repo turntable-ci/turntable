@@ -105,7 +105,9 @@ describe("parseWorkflowLock", () => {
         LOCK.replace(`      - 'other/dep@${SHA("4")}'`, "      - 'gone/dep@v1'"),
         /no dependencies entry/,
       ],
-      ["workflows: {}\n", /no dependencies mapping/],
+      ["version: v0.0.3\nworkflows: {}\n", /no dependencies mapping/],
+      [LOCK.replace("version: 'v0.0.3'\n", ""), /version undefined is not a lockfile version/],
+      [LOCK.replace("version: 'v0.0.3'", "version: 3"), /version 3 is not a lockfile version/],
       ["- a\n", /not a mapping/],
       ["workflows: [\n", /not valid YAML/],
       ["workflows: &x {}\ndependencies: *x\n", /not valid YAML \(Alias resolution is disabled\)/],
@@ -113,6 +115,27 @@ describe("parseWorkflowLock", () => {
     ];
     for (const [text, message] of cases) refused(() => parseWorkflowLock(text), message);
     refused(() => parseWorkflowLock(`# ${"x".repeat(1024 * 1024)}\n${LOCK}`), /larger than/);
+  });
+
+  test("a workflow key that could never match a workflow refuses the run, not ignores it", () => {
+    for (const key of [
+      "/.github/workflows/ci.yml",
+      "ci.yml",
+      "workflows/ci.yml",
+      ".github/workflows/sub/ci.yml",
+      ".github/workflows/ci.txt",
+      "",
+    ]) {
+      refused(
+        () => parseWorkflowLock(LOCK.replace(".github/workflows/ci.yml", key)),
+        /is not a workflow path of the form \.github\/workflows\/<name>\.yml/,
+      );
+    }
+    // The leading ./ is stripped, and .yaml is a workflow too.
+    expect(
+      parseWorkflowLock(LOCK.replace(".github/workflows/ci.yml", "./.github/workflows/ci.yaml"))
+        .workflows.size,
+    ).toBe(1);
   });
 
   test("readWorkflowLock reads the lock from its fixed path, and a repo without one has none", () => {

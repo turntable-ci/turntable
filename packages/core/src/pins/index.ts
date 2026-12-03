@@ -3,6 +3,7 @@
 // path that plans a job (the CLI, the scheduler) applies the same rules.
 import {
   PlanError,
+  WORKFLOW_LOCK_FEATURE,
   WORKFLOW_LOCK_PATH,
   checkLockedAction,
   checkPlanLocked,
@@ -16,6 +17,7 @@ import {
   type JobPlan,
   type PlannedAction,
 } from "@turntable/act-runner";
+import { UnsafePathError } from "../run/safe-read";
 import type { Db } from "../db";
 import { getActionPolicy, observePin, type ActionPolicy, type Scope } from "../db/repos";
 import { githubReachability, impostorError, type ReachabilityChecker } from "./reachability";
@@ -163,7 +165,20 @@ export async function resolvePlanActions(plan: JobPlan, o: ResolvePlanOptions): 
   // The lock is read before anything is resolved, so a malformed one refuses the plan first.
   const readFile = o.readFile ?? (() => undefined);
   const lockPath = o.lockWorkflowPath ?? plan.workflowPath;
-  const lock = readWorkflowLock(readFile);
+  // A symlinked or oversized lock is a refusal the user can act on, not an infrastructure error.
+  const lock = readWorkflowLock((p) => {
+    try {
+      return readFile(p);
+    } catch (e) {
+      if (e instanceof UnsafePathError) {
+        throw new PlanError(
+          WORKFLOW_LOCK_FEATURE,
+          `${WORKFLOW_LOCK_PATH} cannot be read: ${e.message}`,
+        );
+      }
+      throw e;
+    }
+  });
   const locked = lockScope(lock, lockPath);
   if (lock && !locked) {
     o.warn?.(

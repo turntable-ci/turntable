@@ -203,7 +203,9 @@ const name = (p: string): string => p.split("/").pop() ?? p;
 export function renderTable(rows: readonly Row[] = ROWS): string {
   const out = ["| Area | Feature | Status | Evidence |", "| --- | --- | --- | --- |"];
   for (const r of rows) {
-    const ev = r.evidence.length ? r.evidence.map((p) => `\`${name(p)}\``).join(", ") : "none yet";
+    const ev = r.evidence.length
+      ? [...new Set(r.evidence.map(name))].map((n) => `\`${n}\``).join(", ")
+      : "none yet";
     out.push(`| ${r.area} | ${r.feature} | ${LABEL[r.status]} | ${ev} |`);
   }
   const n = (s: Status): number => rows.filter((r) => r.status === s).length;

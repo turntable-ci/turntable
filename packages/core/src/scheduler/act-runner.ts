@@ -1618,6 +1618,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
       let plan: JobPlan;
       let jobKlass: TrustClass | undefined;
       let needsOutputs: Record<string, Record<string, string>> = {};
+      const warnings: string[] = [];
       try {
         const root = o.planRoot ? { root: o.planRoot } : {};
         const planned = job.planned ? (JSON.parse(job.planned) as PlannedJob) : undefined;
@@ -1792,9 +1793,15 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
               }),
             ),
           ...(o.fetchAction ? { fetchTarball: o.fetchAction } : {}),
-          warn: (m) => console.warn(`action pins: ${m}`),
+          warn: (m) => {
+            console.warn(`action pins: ${m}`);
+            // Also where the user reads the job, so a lock that is not enforced is visible.
+            warnings.push(`warning: ${m}\n`);
+          },
         });
       } catch (err) {
+        if (warnings.length)
+          await ctx.store.appendLog(0, new TextEncoder().encode(warnings.join("")));
         if (err instanceof PlanError) {
           // A plan rejection (policy, moved tag, unpinned or unreachable action, unsupported
           // feature) is deterministic and the user can act on it: a failure, never retried.
@@ -1820,6 +1827,8 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
         }
         throw err;
       }
+      if (warnings.length)
+        await ctx.store.appendLog(0, new TextEncoder().encode(warnings.join("")));
       // Stored before anything runs: a re-attach after a restart then needs no repo.
       await ctx.store.setPlan(JSON.stringify(plan));
       if (ctx.resume) {
