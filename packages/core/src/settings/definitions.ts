@@ -134,6 +134,73 @@ export const auditAnchorExportIntervalSetting = defineSetting({
   toml: "audit.anchor_export_minutes",
 });
 
+/** Instance-level OpenTelemetry trace export (#1003). Off by default. */
+export const otelEnabledSetting = defineSetting({
+  key: "otel_enabled",
+  scope: "instance",
+  type: z.boolean(),
+  default: false,
+  role: "instance_admin",
+  instanceAdminOnly: true,
+  mcpEditable: false,
+  mcpReason: "it starts outbound traffic to a collector, so only a person decides",
+  description:
+    "Exports one OpenTelemetry trace per run (spans for the run, each job, each attempt, its phases and its steps) over OTLP/HTTP to `otel_endpoint`, and sets `TRACEPARENT` in each job's environment. Spans carry identifiers, states, durations and cache facts only: never log lines, environment values or secrets. Off by default. Export goes through the outbound client, so a collector on a private address needs `TURNTABLE_NET_ALLOW_HOSTS`.",
+  warning: "Run, job and workflow names and timings leave the instance for the collector.",
+  env: ["TURNTABLE_OTEL_ENABLED"],
+  envParse: (raw) =>
+    raw === "1" || raw === "true" ? true : raw === "0" || raw === "false" ? false : raw,
+  toml: "otel.enabled",
+});
+
+export const otelEndpointSetting = defineSetting({
+  key: "otel_endpoint",
+  scope: "instance",
+  type: anchorSinkUrl,
+  default: "",
+  role: "instance_admin",
+  instanceAdminOnly: true,
+  mcpEditable: false,
+  mcpReason: "it decides where run telemetry goes, so only the instance administrator changes it",
+  description:
+    "The OTLP/HTTP collector base URL, for example `http://localhost:4318`. Spans are POSTed to `<endpoint>/v1/traces` as OTLP JSON. An http(s) URL with no username or password; request headers come from `otel_headers_ref`. Empty turns the export off.",
+  env: ["TURNTABLE_OTEL_ENDPOINT"],
+  toml: "otel.endpoint",
+});
+
+export const otelHeadersRefSetting = defineSetting({
+  key: "otel_headers_ref",
+  scope: "instance",
+  type: z.string().regex(/^[A-Za-z0-9_.-]{0,100}$/, {
+    message: "a secret name (letters, digits, _ . -) or empty",
+  }),
+  default: "",
+  role: "instance_admin",
+  instanceAdminOnly: true,
+  mcpEditable: false,
+  mcpReason: "it decides which stored secret is sent to the collector, so only a person changes it",
+  description:
+    "The name of a secret in the system org's secrets store whose value holds the export request headers as `name=value` pairs separated by commas (the `OTEL_EXPORTER_OTLP_HEADERS` format), for example an `Authorization` header. The value is never kept in a setting. Empty sends no extra headers.",
+  env: ["TURNTABLE_OTEL_HEADERS_REF"],
+  toml: "otel.headers_ref",
+});
+
+export const otelSampleRateSetting = defineSetting({
+  key: "otel_sample_rate",
+  scope: "instance",
+  type: z.number().min(0).max(1),
+  default: 1,
+  role: "instance_admin",
+  instanceAdminOnly: true,
+  mcpEditable: false,
+  mcpReason: "it decides how much telemetry leaves the instance, so only a person changes it",
+  description:
+    "The share of runs whose trace is exported, from 0 to 1. The decision is made once per run from its trace id, so every span of a run is kept or dropped together and `TRACEPARENT` carries the decision.",
+  env: ["TURNTABLE_OTEL_SAMPLE_RATE"],
+  envParse: (raw) => (/^\d*\.?\d+$/.test(raw) ? Number(raw) : raw),
+  toml: "otel.sample_rate",
+});
+
 /** Most log bytes one `job_log` grep call walks, and the registry default for it. */
 export const DEFAULT_JOB_LOG_GREP_SCAN_BYTES = 32 * 1024 * 1024;
 
@@ -1169,6 +1236,10 @@ export const settingsRegistry = createSettingsRegistry([
   publicRepoTtlSetting,
   auditAnchorSinkUrlSetting,
   auditAnchorExportIntervalSetting,
+  otelEnabledSetting,
+  otelEndpointSetting,
+  otelHeadersRefSetting,
+  otelSampleRateSetting,
   untrustedRunApprovalSetting,
   checksModeSetting,
   checksSkipPathFilteredSetting,

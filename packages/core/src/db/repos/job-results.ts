@@ -87,6 +87,29 @@ export function findJobResults(db: Db, scope: Scope, key: string): Promise<JobRe
   );
 }
 
+/** The shadow record of one job (what the result cache would have done), for telemetry. */
+export async function getShadowForJob(
+  db: Db,
+  scope: Scope,
+  jobId: string,
+): Promise<JobResultShadowRow | undefined> {
+  const { projectId } = requireProject(scope);
+  const rows = await db.run((h) =>
+    h.orm
+      .select()
+      .from(s.jobResultShadow)
+      .where(
+        and(
+          eq(s.jobResultShadow.orgId, scope.orgId),
+          eq(s.jobResultShadow.projectId, projectId),
+          eq(s.jobResultShadow.jobId, jobId),
+        ),
+      )
+      .limit(1),
+  );
+  return rows[0];
+}
+
 export type ShadowInput = {
   runId: string;
   jobId: string;
