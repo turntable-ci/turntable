@@ -199,6 +199,8 @@ export type VerifiedStepUp = {
   target: string | undefined;
   /** The approver key id whose passkey answered the step-up. */
   approver: string;
+  /** The spent challenge row's id: the audit trail's pointer to the assertion's challenge. */
+  id: string;
 };
 
 /**
@@ -285,5 +287,5 @@ export async function verifyStepUp(
   });
   if (!spent) throw refuse("step_up_reused", "that step-up was already used");
   await setSignCount(o.db, o.orgId, key.id, signCount);
-  return { action: o.action, target: o.target, approver: key.id };
+  return { action: o.action, target: o.target, approver: key.id, id: su.id };
 }

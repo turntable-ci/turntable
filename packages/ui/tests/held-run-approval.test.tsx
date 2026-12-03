@@ -4,7 +4,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { ApproveResult, StepUpProof } from "../src/api/types";
 import { TooltipProvider } from "../src/components/ui/tooltip";
 import { HeldRunSummary } from "../src/features/runs/approval";
-import { approveHeldRun, forgeDiffUrl, trustSummary } from "../src/lib/held-run";
+import {
+  approveDisabledReason,
+  approveHeldRun,
+  forgeDiffUrl,
+  trustSummary,
+} from "../src/lib/held-run";
 
 const SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
 const HASH = "b".repeat(64);
@@ -28,7 +33,7 @@ describe("the held run summary", () => {
     expect(html).toContain("mallory");
     expect(html).toContain(SHA.slice(0, 12));
     expect(html).toContain(`href="https://github.com/acme/api/commit/${SHA}"`);
-    expect(html).toContain('href="https://github.com/acme/api/pull/7/files"');
+    expect(html).toContain(`href="https://github.com/acme/api/commit/${SHA}"`);
     expect(html).toContain("View the diff");
     expect(html).toContain("Untrusted PR");
     expect(html).toContain("No secrets.");
@@ -49,12 +54,38 @@ describe("the held run summary", () => {
     expect(html).toContain(SHA.slice(0, 12));
   });
 
-  test("the diff link is the pull request's files, else the commit", () => {
-    expect(forgeDiffUrl("acme/api", SHA, 12)).toBe("https://github.com/acme/api/pull/12/files");
+  test("the diff link is always bound to the sha being approved, never the PR's current head", () => {
+    const other = "c".repeat(40);
     expect(forgeDiffUrl("acme/api", SHA)).toBe(`https://github.com/acme/api/commit/${SHA}`);
+    expect(forgeDiffUrl("acme/api", other)).toBe(`https://github.com/acme/api/commit/${other}`);
+    expect(forgeDiffUrl("acme/api", SHA)).not.toBe(forgeDiffUrl("acme/api", other));
+    const html = renderToStaticMarkup(
+      <TooltipProvider>
+        <HeldRunSummary
+          run={{
+            actor: "m",
+            sha: SHA,
+            prNumber: 7,
+            trustClass: "untrusted_pr",
+            trust: { reasons: [], workflowHash: HASH, decidedAt: null },
+          }}
+          repo="acme/api"
+        />
+      </TooltipProvider>,
+    );
+    expect(html).not.toContain("/pull/");
+    expect(html).toContain(`/commit/${SHA}`);
     expect(forgeDiffUrl("acme/api", "not-a-sha")).toBeNull();
     expect(forgeDiffUrl("acme/../x", SHA)).toBeNull();
     expect(forgeDiffUrl(null, SHA)).toBeNull();
+  });
+
+  test("the approve button waits for whoami, so a session click always carries a step-up", () => {
+    const on = { allowed: true, reason: "", bindable: true, whoamiLoaded: true };
+    expect(approveDisabledReason(on)).toBe("");
+    expect(approveDisabledReason({ ...on, whoamiLoaded: false })).toBe("Checking who you are.");
+    expect(approveDisabledReason({ ...on, allowed: false, reason: "no" })).toBe("no");
+    expect(approveDisabledReason({ ...on, bindable: false })).toContain("no recorded sha");
   });
 
   test("an untrusted run never gets secrets or a write token", () => {

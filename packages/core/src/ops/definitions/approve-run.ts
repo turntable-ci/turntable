@@ -148,6 +148,10 @@ export const approveRunOp = defineOp({
       .describe(
         "The approver key id that signed, when one did: the statement's key, or the passkey of a web session's step-up.",
       ),
+    step_up_id: z
+      .string()
+      .nullable()
+      .describe("The spent step-up challenge a web approval rested on, for the audit trail."),
     via: z
       .enum(["web", "rest", "mcp", "local"])
       .describe(
@@ -158,6 +162,7 @@ export const approveRunOp = defineOp({
   auditDetail: (o) => ({
     statement_hash: o.statement_hash,
     signed_approver: o.signed_by,
+    step_up_id: o.step_up_id,
     via: o.via,
   }),
   effect: "write",
@@ -186,6 +191,13 @@ export const approveRunOp = defineOp({
       throw new OpError(
         "invalid_input",
         "a web session approves with a passkey step-up, not a relayed statement",
+      );
+    // A web session approves only as an admin or owner (#668), even when the org lowered the
+    // role a token needs: member and operator share a rank, and a session is a person at a screen.
+    if (web && !roleSatisfies(orgRole(ctx.principal), "admin"))
+      throw refuseWeb(
+        "approving from the web needs an admin or owner session",
+        "web_requires_admin",
       );
     // A web session never approves on its cookie alone (the dispatcher refuses it without a
     // step-up too; this holds even for a run that is not found).
@@ -250,6 +262,7 @@ export const approveRunOp = defineOp({
         workflow_hash: res.approval.workflow_hash,
         statement_hash: proof?.hash ?? null,
         signed_by: proof?.approverId ?? webProof?.approverId ?? null,
+        step_up_id: web && ctx.stepUp?.action === "approve_run" ? (ctx.stepUp.id ?? null) : null,
         via: web
           ? ("web" as const)
           : ctx.principal.kind === "token"

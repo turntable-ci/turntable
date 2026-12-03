@@ -24,6 +24,7 @@ import {
   listJobs,
   openDatabase,
   schema,
+  setApproveRunMinRole,
   setProjectSandboxSettings,
 } from "../src/db";
 import type { Db } from "../src/db";
@@ -197,6 +198,7 @@ describe("approve_run from a web session", () => {
       run_id: run.run_id,
       via: "web",
       signed_approver: owner.approverId,
+      step_up_id: stepUp.id,
     });
     expect(row.input).not.toContain(stepUp.signature.signature);
   });
@@ -286,6 +288,17 @@ describe("approve_run from a web session", () => {
     const r = await owner.session("approve_run", { ...run, step_up: await owner.stepUp(run) });
     expect(code(r)).toBe("forbidden");
     expect(reasonOf(r)).toBe("approver_is_author");
+    expect(await h.states(run.run_id)).toEqual(["awaiting_approval"]);
+  });
+
+  test("a member session is refused even when the org lowered approve_run to operator", async () => {
+    const h = await harness();
+    await setApproveRunMinRole(h.db, h.scope.orgId, "operator");
+    const member = await h.person({ login: "member", githubId: "1003", role: "member" });
+    const run = await h.held();
+    const r = await member.session("approve_run", { ...run, step_up: await member.stepUp(run) });
+    expect(code(r)).toBe("forbidden");
+    expect(reasonOf(r)).toBe("web_requires_admin");
     expect(await h.states(run.run_id)).toEqual(["awaiting_approval"]);
   });
 

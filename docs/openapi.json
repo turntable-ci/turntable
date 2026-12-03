@@ -3955,6 +3955,10 @@
                       "description": "The approver key id that signed, when one did: the statement's key, or the passkey of a web session's step-up.",
                       "type": ["string", "null"]
                     },
+                    "step_up_id": {
+                      "description": "The spent step-up challenge a web approval rested on, for the audit trail.",
+                      "type": ["string", "null"]
+                    },
                     "via": {
                       "type": "string",
                       "enum": ["web", "rest", "mcp", "local"],
@@ -3970,6 +3974,7 @@
                     "workflow_hash",
                     "statement_hash",
                     "signed_by",
+                    "step_up_id",
                     "via"
                   ],
                   "additionalProperties": false

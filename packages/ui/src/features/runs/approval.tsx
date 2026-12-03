@@ -9,7 +9,13 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { Tooltip } from "@/components/ui/tooltip";
 import { useScope } from "@/features/shell/scope";
 import { useWhoami } from "@/lib/directory";
-import { approveHeldRun, forgeDiffUrl, type HeldRunFacts, trustSummary } from "@/lib/held-run";
+import {
+  approveDisabledReason,
+  approveHeldRun,
+  forgeDiffUrl,
+  type HeldRunFacts,
+  trustSummary,
+} from "@/lib/held-run";
 import { useCanApprove } from "@/lib/permissions";
 import { toast } from "@/lib/toast";
 import { signWithPasskey } from "@/lib/webauthn";
@@ -75,8 +81,8 @@ export function ApprovalNotice({ run, jobs }: { run: Run; jobs: Job[] }) {
  * text and rendered as text; the links are built only from a well-formed repo and sha.
  */
 export function HeldRunSummary({ run, repo }: { run: HeldRunFacts; repo: string | null }) {
-  const diff = forgeDiffUrl(repo, run.sha, run.prNumber);
-  const commit = forgeDiffUrl(repo, run.sha);
+  const diff = forgeDiffUrl(repo, run.sha);
+  const commit = diff;
   const t = trustSummary(run.trustClass);
   return (
     <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[13px]">
@@ -123,11 +129,12 @@ function UntrustedGate({ run }: { run: Run }) {
   const reasons = run.trust?.reasons ?? [];
   // Without a head sha and workflow hash there is nothing to bind an approval to.
   const bindable = run.sha !== null && hash !== null;
-  const disabledReason = !can.allowed
-    ? can.reason
-    : !bindable
-      ? "This run has no recorded sha or workflow hash to approve."
-      : "";
+  const disabledReason = approveDisabledReason({
+    allowed: can.allowed,
+    reason: can.allowed ? "" : can.reason,
+    bindable,
+    whoamiLoaded: who.data !== undefined && who.data !== null,
+  });
   return (
     <div
       role="note"

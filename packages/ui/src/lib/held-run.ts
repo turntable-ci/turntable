@@ -7,20 +7,15 @@ const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const SHA = /^[0-9a-f]{40,64}$/;
 
 /**
- * Where the forge shows what is being approved: the pull request's changes when the run is for
- * one, else the commit itself. Null when the repo or sha does not look like one (forge text never
- * becomes a link it does not fit).
+ * Where the forge shows the exact commit being approved. Always the sha-bound commit link: a
+ * pull request's files page shows its current head, and a held run for an older sha stays
+ * approvable after a newer push, so that link could show an approver code they are not approving.
+ * Null when the repo or sha does not look like one (forge text never becomes a link it does not fit).
  */
-export function forgeDiffUrl(
-  repo: string | null | undefined,
-  sha: string | null,
-  prNumber?: number | null,
-): string | null {
+export function forgeDiffUrl(repo: string | null | undefined, sha: string | null): string | null {
   if (!repo || !REPO.test(repo) || repo.split("/").some((p) => p === "." || p === "..")) {
     return null;
   }
-  if (prNumber !== undefined && prNumber !== null && Number.isSafeInteger(prNumber) && prNumber > 0)
-    return `https://github.com/${repo}/pull/${prNumber}/files`;
   if (sha === null || !SHA.test(sha.toLowerCase())) return null;
   return `https://github.com/${repo}/commit/${sha.toLowerCase()}`;
 }
@@ -89,3 +84,19 @@ export async function approveHeldRun(
 
 /** The fields of a run the held-run summary reads. */
 export type HeldRunFacts = Pick<Run, "actor" | "sha" | "prNumber" | "trustClass" | "trust">;
+
+/**
+ * Why the approve button is off, or "" when it is on. It waits for `whoami`: a click before the
+ * caller is known would send no step-up and the server would refuse it with a confusing error.
+ */
+export function approveDisabledReason(o: {
+  allowed: boolean;
+  reason: string;
+  bindable: boolean;
+  whoamiLoaded: boolean;
+}): string {
+  if (!o.allowed) return o.reason;
+  if (!o.bindable) return "This run has no recorded sha or workflow hash to approve.";
+  if (!o.whoamiLoaded) return "Checking who you are.";
+  return "";
+}

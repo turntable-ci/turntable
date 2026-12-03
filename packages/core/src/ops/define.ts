@@ -125,6 +125,8 @@ export type OpContext = {
         target: string | undefined;
         /** The approver key id whose passkey answered it (absent in a hand-built context). */
         approver?: string | undefined;
+        /** The step-up challenge id that was spent. */
+        id?: string | undefined;
       }
     | undefined;
   /** The App's credential minter and secret store; absent without a master key. */
