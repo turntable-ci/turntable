@@ -51,6 +51,14 @@ export const ROWS: readonly Row[] = [
   },
   {
     area: "Triggers",
+    feature:
+      "github.event.repository.* (full_name, name, owner.login, default_branch, private, html_url, id)",
+    status: "supported",
+    evidence: [`${C}/event-repository-998.test.ts`],
+    proof: "default_branch",
+  },
+  {
+    area: "Triggers",
     feature: "schedule",
     status: "supported",
     evidence: [`${C}/poll-schedule.test.ts`],

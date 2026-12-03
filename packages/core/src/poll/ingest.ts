@@ -42,6 +42,7 @@ import {
   validateJobGraph,
 } from "../db/repos";
 import { effectiveConcurrencyQueueMax } from "../ops/setting-guard";
+import { repositoryObject } from "../run/repository-facts";
 import { assertRepoRelative, MAX_REPO_FILE_BYTES } from "../run/safe-read";
 import { checkScopeFor } from "../checks/mapping";
 import {
@@ -494,8 +495,7 @@ export type IngestResult = {
  * The `github.event` payload: what `if:` expressions see at plan time, and what act is given for
  * the job. Forge facts only, each fetched at poll time.
  */
-function eventPayload(c: Candidate, repo: string, before?: string): Value {
-  const repository = { full_name: repo };
+function eventPayload(c: Candidate, repo: string, repository: Value, before?: string): Value {
   if (c.event === "pull_request") {
     const pr = c.pr;
     const headRepo = pr ? pr.headRepo : repo;
@@ -1642,6 +1642,7 @@ async function pollRepoInner(
       event: eventPayload(
         c,
         repo,
+        repositoryObject(cfg) as Value,
         c.event === "push" && c.tag === undefined ? c.before : undefined,
       ),
     };

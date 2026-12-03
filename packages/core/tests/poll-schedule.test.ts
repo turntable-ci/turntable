@@ -90,7 +90,10 @@ describe("scheduled runs", () => {
         headBranch: "main",
         plan: run?.plan ?? null,
       }),
-    ).toEqual({ schedule: "30 2 * * *", repository: { full_name: "acme/web" } });
+    ).toMatchObject({
+      schedule: "30 2 * * *",
+      repository: { full_name: "acme/web", default_branch: "main" },
+    });
     // The same tick never runs twice, and the next one is not due yet.
     now = at("2026-03-10T02:40:00Z");
     expect((await poll()).created).toHaveLength(0);

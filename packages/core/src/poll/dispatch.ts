@@ -33,6 +33,7 @@ import {
   type Superseded,
   validateJobGraph,
 } from "../db/repos";
+import { repositoryObject } from "../run/repository-facts";
 import { assertRepoRelative } from "../run/safe-read";
 import { effectiveConcurrencyQueueMax } from "../ops/setting-guard";
 import type { RunDispatchAgents } from "../settings/definitions";
@@ -270,7 +271,7 @@ export async function dispatchWorkflow(
     event: {
       inputs: parsed.strings,
       ref: target.ref,
-      repository: { full_name: repo },
+      repository: repositoryObject(cfg) as Value,
     },
   };
   let wp;

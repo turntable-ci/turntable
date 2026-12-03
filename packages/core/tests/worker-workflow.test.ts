@@ -731,7 +731,14 @@ describe("trigger router at ingest", () => {
       ref: "refs/heads/main",
       before: SHA("a"),
       after: SHA("c"),
-      repository: { full_name: "acme/web" },
+      repository: {
+        full_name: "acme/web",
+        name: "web",
+        owner: { login: "acme" },
+        default_branch: "main",
+        private: true,
+        html_url: "https://github.com/acme/web",
+      },
     });
   });
 
