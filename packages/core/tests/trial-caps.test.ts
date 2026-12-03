@@ -122,8 +122,8 @@ describe("trial caps (#746)", () => {
     // The migration's backfill statement, from the file, run against an org that was never verified.
     const path =
       DIALECT === "pg"
-        ? "../drizzle-pg/0045_org_verified_at.sql"
-        : "../drizzle/0074_org_verified_at.sql";
+        ? "../drizzle-pg/0046_org_verified_at.sql"
+        : "../drizzle/0075_org_verified_at.sql";
     const file = readFileSync(join(import.meta.dir, path), "utf8");
     const backfill = file.split("--> statement-breakpoint").pop()!.trim();
     expect(backfill).toContain("UPDATE");
