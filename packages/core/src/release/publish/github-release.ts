@@ -31,16 +31,25 @@ export type AssetPlan =
   | { ok: true; assets: { asset: string; file?: string }[] }
   | { ok: false; reason: string; detail: string };
 
-/**
- * The assets a release would carry and where each comes from: the target's `assets` (a file under
- * its own path), EVERY file of each `assetArtifacts` artifact under its basename (a validated plain
- * name), the provenance, and the verified co-signatures. A name used twice is refused. Nothing is
- * read, so a dry run plans with it too.
- */
 /** Semver precedence of a `v1.2.3[-pre]` tag, or undefined when it is not one. */
-function parseTag(tag: string): { n: number[]; pre: string | undefined } | undefined {
+function parseTag(tag: string): { n: number[]; pre: string[] | undefined } | undefined {
   const m = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?$/.exec(tag);
-  return m ? { n: [Number(m[1]), Number(m[2]), Number(m[3])], pre: m[4] } : undefined;
+  return m ? { n: [Number(m[1]), Number(m[2]), Number(m[3])], pre: m[4]?.split(".") } : undefined;
+}
+
+/** Semver 2.0 order of two prerelease identifier lists: numeric ids compare as numbers. */
+function comparePre(a: string[], b: string[]): number {
+  for (let i = 0; i < Math.min(a.length, b.length); i++) {
+    const x = a[i]!;
+    const y = b[i]!;
+    if (x === y) continue;
+    const xn = /^\d+$/.test(x);
+    const yn = /^\d+$/.test(y);
+    if (xn && yn) return Number(x) < Number(y) ? -1 : 1;
+    if (xn !== yn) return xn ? -1 : 1;
+    return x < y ? -1 : 1;
+  }
+  return Math.sign(a.length - b.length);
 }
 
 /** True when `tag` has a lower version than `other`; unparseable tags are never "older". */
@@ -49,12 +58,17 @@ export function tagIsOlder(tag: string, other: string): boolean {
   const b = parseTag(other);
   if (!a || !b) return false;
   for (let i = 0; i < 3; i++) if (a.n[i] !== b.n[i]) return a.n[i]! < b.n[i]!;
-  if (a.pre === b.pre) return false;
   if (a.pre === undefined) return false;
   if (b.pre === undefined) return true;
-  return a.pre < b.pre;
+  return comparePre(a.pre, b.pre) < 0;
 }
 
+/**
+ * The assets a release would carry and where each comes from: the target's `assets` (a file under
+ * its own path), EVERY file of each `assetArtifacts` artifact under its basename (a validated plain
+ * name), the provenance, and the verified co-signatures. A name used twice is refused. Nothing is
+ * read, so a dry run plans with it too.
+ */
 export function planAssets(
   t: GithubReleaseTarget,
   ctx: Pick<PublishContext, "filesOf" | "cosignatures">,

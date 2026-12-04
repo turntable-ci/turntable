@@ -16,6 +16,7 @@ import { resetFailureThrottle } from "../src/audit/failures";
 import { AttestationStore } from "../src/release/attest";
 import { cosignKeyId } from "../src/release/cosign";
 import { ReleaseLane, type ReleaseSigner } from "../src/release/lane";
+import { tagIsOlder } from "../src/release/publish/github-release";
 import type { PublishWiring } from "../src/release/publish/types";
 import { mintToken, seedWorld, type Tenant } from "./ops-helpers";
 
@@ -507,6 +508,46 @@ describe("the approval is judged again when the signatures arrive", () => {
     expect(done).toMatchObject({ status: "signed" });
     expect(gh.release?.draft).toBe(false);
     expect(patchBody).toMatchObject({ draft: false, make_latest: "false" });
+  });
+
+  test("a stale hold that a newer approval superseded is refused before it signs again", async () => {
+    configure(pair);
+    await hold();
+    attest.bumpConfigVersion();
+    attest.approveRelease(
+      { orgId: a.orgId, projectId: a.projectId, runId: "run-newer" },
+      { repo: "acme/web", tag: "v1.1.0", sha: SHA, artifacts: ["cli-linux"] },
+      clock + 1000,
+    );
+    const before = signed;
+    const again = await call("request_release", {
+      run_id: a.runId,
+      tag: "v1.0.0",
+      artifacts: ARTIFACTS,
+      await_cosignatures: true,
+    });
+    expect(await lane.processNext()).toBe(true);
+    expect(await status(idOf(again))).toMatchObject({ status: "refused", reason: "superseded" });
+    expect(signed).toBe(before);
+  });
+
+  test("pre-release tags compare by semver, not as strings", async () => {
+    expect(tagIsOlder("v1.0.0-rc.2", "v1.0.0-rc.10")).toBe(true);
+    expect(tagIsOlder("v1.0.0-rc.10", "v1.0.0-rc.2")).toBe(false);
+    expect(tagIsOlder("v1.0.0-alpha", "v1.0.0-alpha.1")).toBe(true);
+    expect(tagIsOlder("v1.0.0-1", "v1.0.0-alpha")).toBe(true);
+    expect(tagIsOlder("v1.0.0-rc.1", "v1.0.0")).toBe(true);
+    expect(tagIsOlder("v1.0.0", "v1.0.0-rc.1")).toBe(false);
+    expect(tagIsOlder("v1.9.0", "v1.10.0")).toBe(true);
+    expect(tagIsOlder("nightly", "v1.0.0")).toBe(false);
+  });
+
+  test("a tag equal to the latest one keeps GitHub's default for latest", async () => {
+    configure(pair);
+    const held = await hold();
+    latestTag = "v1.0.0";
+    await submitAndRun(held, goodSig());
+    expect(patchBody).not.toHaveProperty("make_latest");
   });
 
   test("with no newer release the publish leaves GitHub's default for latest", async () => {

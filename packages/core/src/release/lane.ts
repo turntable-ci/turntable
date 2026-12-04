@@ -449,6 +449,10 @@ export class ReleaseLane {
             "cosign_hold_open",
             `request ${held.requestId} already waits for signatures`,
           );
+        // Refuse before signing again: a re-sign spends a human approval, so never spend one on a
+        // hold that a newer approved release has already made unable to publish.
+        if (hold && held?.open && holdStale && !this.#o.attest.isNewestApproved(runId))
+          return refuse("superseded", "a newer release of this project was approved since");
         stage2 = !dry && carried.length > 0 && held?.open === true && held.tag === req.tag;
         if (keys.length > 0 || carried.length > 0) {
           const out = await verifyCosignatures(
