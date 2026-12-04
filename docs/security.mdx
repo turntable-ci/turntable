@@ -158,6 +158,10 @@ GitHub serves commits from a repository's whole fork network under the parent's 
 
 Remote composite actions can contain `uses:` of their own, which act would otherwise fetch by tag over the network. So after pinning, each remote action is read at its sha. A composite's nested actions go through the same resolution: pinned by sha, checked for reachability, the owner allowlist and moved tags, and delivered locally, down to five levels. A composite whose nested actions cannot all be resolved, a docker action (top-level or nested), or a chain deeper than five levels refuses the plan. `require_sha_pins` is about what the project writes; nested tags in someone else's action do not trip it, because Turntable pins them.
 
+### Workflow lockfiles
+
+A repository's GitHub workflow lockfile (`.github/workflows/actions.lock`) is an extra check on top of the above, never a replacement: every action of an onboarded workflow, nested ones included, must resolve to exactly the locked commit from the locked repository (`owner_id` and `repo_id`), or the job fails as `policy:`. A lock Turntable cannot honour refuses the job instead of being ignored. See [Compatibility](/compatibility#workflow-lockfiles).
+
 ### Policy rejections are failures, not infrastructure errors
 
 A moved tag, a refused owner, an unpinned or unreachable action and the other deterministic plan rejections end the job as `failure` with the reason `policy: <message>`. They are not retried: the user can act on them. `infra_error` is kept for transient causes only (GitHub unreachable or rate limited while resolving, a provider down), which are retried.

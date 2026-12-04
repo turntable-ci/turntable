@@ -162,6 +162,18 @@ export const ROWS: readonly Row[] = [
     evidence: [`${C}/checkout-submodules.test.ts`],
   },
   {
+    area: "Actions",
+    feature: "workflow lockfiles (.github/workflows/actions.lock)",
+    status: "differences",
+    evidence: [
+      `${C}/workflow-lock.test.ts`,
+      `${C}/fixtures/workflow-lock/ci.yml`,
+      `${C}/fixtures/workflow-lock/actions.lock`,
+      `${A}/workflow-lock.test.ts`,
+    ],
+    proof: "actions.lock",
+  },
+  {
     area: "Real workflows",
     feature: "vendored third-party ci.yml and setup action",
     status: "supported",
@@ -191,7 +203,9 @@ const name = (p: string): string => p.split("/").pop() ?? p;
 export function renderTable(rows: readonly Row[] = ROWS): string {
   const out = ["| Area | Feature | Status | Evidence |", "| --- | --- | --- | --- |"];
   for (const r of rows) {
-    const ev = r.evidence.length ? r.evidence.map((p) => `\`${name(p)}\``).join(", ") : "none yet";
+    const ev = r.evidence.length
+      ? [...new Set(r.evidence.map(name))].map((n) => `\`${n}\``).join(", ")
+      : "none yet";
     out.push(`| ${r.area} | ${r.feature} | ${LABEL[r.status]} | ${ev} |`);
   }
   const n = (s: Status): number => rows.filter((r) => r.status === s).length;
