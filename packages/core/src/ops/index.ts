@@ -24,6 +24,11 @@ import { logStoreMigrateOp } from "./definitions/log-store-migrate";
 import { logStoreReclaimOp } from "./definitions/log-store-reclaim";
 import { instanceDbCopyOp } from "./definitions/instance-db-copy";
 import {
+  instanceIngestPauseOp,
+  instanceIngestResumeOp,
+  instanceIngestPauseStatusOp,
+} from "./definitions/instance-ingest";
+import {
   instanceProviderDrainOp,
   instanceProviderPutOp,
   instanceProviderRemoveOp,
@@ -290,6 +295,9 @@ export const registry = createRegistry([
   instanceDoctorOp,
   instanceDrainOp,
   instanceDrainStatusOp,
+  instanceIngestPauseOp,
+  instanceIngestResumeOp,
+  instanceIngestPauseStatusOp,
   instanceOrgSummaryOp,
   instanceRunActivityOp,
   instanceRunSummaryOp,

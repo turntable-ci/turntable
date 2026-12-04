@@ -118,6 +118,9 @@ Every operation in the registry, as it is wired today. REST is the route under `
 | `instance_doctor` | none | no |  | read | admin | instance | The instance's readiness report, for the instance administrator. |
 | `instance_drain` | none | no |  | write | admin | instance | Stop starting new attempts so a deploy does not cut running jobs (instance administrator). |
 | `instance_drain_status` | none | no |  | read | admin | instance | Whether this instance is draining and how many attempts still run. |
+| `instance_ingest_pause` | none | no |  | write | admin | instance | Pause webhook and poll ingest, the audit checkpointer and the anchor export. |
+| `instance_ingest_resume` | none | no |  | write | admin | instance | Resume ingest and ask GitHub to redeliver the webhooks that failed while paused. |
+| `instance_ingest_pause_status` | none | no |  | read | admin | instance | Whether ingest is paused, and which writers a pause does not stop. |
 | `instance_org_summary` | none | no |  | read | admin | instance | Counts of tokens, approvers, members and pending invites per org. |
 | `instance_run_activity` | none | no |  | read | admin | instance | Counts of runs, jobs and running attempts per org, for a deploy check. |
 | `instance_run_summary` | none | no |  | read | admin | instance | Counts of finished runs by trigger and conclusion, per org and project, for operators. |

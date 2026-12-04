@@ -14,6 +14,7 @@ import {
   githubUserLookup,
   type GithubUserLookup,
 } from "./github/api";
+import { processIngest } from "./ingest/pause";
 import { adoptPolledBindings } from "./github/installations";
 import { CheckReporter } from "./checks/reporter";
 import { githubCheckRunsApi } from "./checks/client";
@@ -785,6 +786,8 @@ async function startBackground(
       },
     });
     poller.start();
+    // An ingest resume (#1023) polls every repo at once instead of waiting out the interval.
+    processIngest.onResume(() => void poller?.catchUp());
     log(`polling per ${v.poll}`);
   }
 

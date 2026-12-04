@@ -22,6 +22,7 @@ import {
 import { createInstanceTokenFromCli } from "../src/ops/instance-token-cli";
 import { dispatch, type DispatchEnv, registry } from "../src/ops";
 import { processDrain, resetProcessDrain } from "../src/scheduler/drain";
+import { processIngest } from "../src/ingest/pause";
 import { onPostgres } from "./pg-mode";
 import { addLog, seedTenant, seedWorld, type Tenant } from "./ops-helpers";
 
@@ -76,6 +77,7 @@ afterEach(async () => {
   for (const t of opened.splice(0)) await t.close().catch(() => {});
   setCopyTargetOpener(undefined);
   resetProcessDrain();
+  processIngest.reset();
 });
 
 const sourceCount = (t: string): number =>
@@ -334,6 +336,7 @@ sqliteDescribe("instance_db_copy op", () => {
     const dry = await call({ target_url_env: ENV, dry_run: true });
     expect(dry.ok).toBe(true);
     processDrain.set(true, "copy test", Date.now());
+    await processIngest.pause(db, "copy test", "test", Date.now());
     const real = await call({
       target_url_env: ENV,
       dry_run: false,
@@ -349,8 +352,26 @@ sqliteDescribe("instance_db_copy op", () => {
     expect(onTarget.map((r) => r.outcome)).toContain("started");
   });
 
+  test("a real run is refused while ingest is not paused, unless forced", async () => {
+    processDrain.set(true, "copy test", Date.now());
+    const refused = await call({ target_url_env: ENV, dry_run: false });
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) {
+      expect(refused.error.code).toBe("conflict");
+      expect(refused.error.message).toContain("instance_ingest_pause");
+    }
+    const forced = await call({
+      target_url_env: ENV,
+      dry_run: false,
+      force: true,
+      exclude_tables: ["log_chunks"],
+    });
+    expect(forced.ok).toBe(true);
+  });
+
   test("a second real run while one is running is refused: a copy is already running", async () => {
     processDrain.set(true, "copy test", Date.now());
+    await processIngest.pause(db, "copy test", "test", Date.now());
     let opened!: () => void;
     const inFirst = new Promise<void>((r) => (opened = r));
     let release!: () => void;

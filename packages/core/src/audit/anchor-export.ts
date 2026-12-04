@@ -22,6 +22,7 @@ import {
 } from "../settings/definitions";
 import { recordAnchorCutover } from "./anchor-cutover";
 import { systemOrgId } from "./failures";
+import { processIngest } from "../ingest/pause";
 
 /**
  * The exact keys of an exported anchor. `version` is fixed so a reader can tell the shape: v2
@@ -236,10 +237,15 @@ export function createAnchorExporter(o: AnchorExporterOptions): AnchorExporter {
 
   return {
     onCheckpoint(orgId) {
-      void send(orgId);
+      // Ingest pause (#1023): the export writes audit rows and state; the next tick after a resume
+      // exports (lastFull is not advanced while paused).
+      void processIngest.paused(o.db).then((paused) => {
+        if (!paused) void send(orgId);
+      });
     },
     flush: all,
     async tick() {
+      if (await processIngest.paused(o.db)) return;
       const minutes = (await resolveSetting(o.settings, o.db, auditAnchorExportIntervalSetting.key))
         .value as number;
       if (now() - lastFull >= minutes * 60_000) await all();
