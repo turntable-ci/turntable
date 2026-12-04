@@ -62,6 +62,8 @@ export interface DoctorFs {
   read(path: string, maxBytes: number): Buffer | undefined;
   /** File names directly in a directory; empty when it cannot be listed. */
   list?(path: string): string[];
+  /** Total and free bytes of the volume holding a path; undefined when it cannot be read. */
+  disk?(path: string): { total: number; free: number } | undefined;
 }
 
 /** The part of the database the checks use: read-only queries, on either dialect. */

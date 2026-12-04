@@ -820,6 +820,27 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
       "How many backups to keep under `<data-dir>/backups`. The environment name of the `backup_keep` setting, which `turntable.toml` and `instance_set_setting` also set.",
   },
   {
+    name: "TURNTABLE_WAL_CHECKPOINT_SECONDS",
+    area: "Server",
+    default: "60",
+    description:
+      "Seconds between SQLite WAL checkpoints, or 0 for off. The environment name of the `wal_checkpoint_interval_seconds` setting, which `turntable.toml` and `instance_set_setting` also set.",
+  },
+  {
+    name: "TURNTABLE_WAL_TRUNCATE_MB",
+    area: "Server",
+    default: "1024",
+    description:
+      "WAL size in MiB above which a checkpoint round truncates the file. The environment name of the `wal_truncate_threshold_mb` setting.",
+  },
+  {
+    name: "TURNTABLE_WAL_JOURNAL_LIMIT_MB",
+    area: "Server",
+    default: "256",
+    description:
+      "SQLite `journal_size_limit` in MiB. The environment name of the `wal_journal_size_limit_mb` setting.",
+  },
+  {
     name: "TURNTABLE_SCHEDULES",
     area: "Server",
     default: "on",

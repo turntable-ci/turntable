@@ -2,6 +2,7 @@ import { createPrivateKey, X509Certificate } from "node:crypto";
 import { type CreateStats, processCreateStats } from "../scheduler/create-stats";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { sql } from "drizzle-orm";
+import { resolveData } from "../release/lane-layout";
 import { ingestStatus, POLL_RESERVE } from "../poll/status";
 import { type NetworkHealth, processNetwork } from "../network";
 import { LAG_WARN_MS, LOG_LAG_WARN_MS, OUTBOUND_SLOW_MS, runtimeHealth } from "../health/monitor";
@@ -62,6 +63,45 @@ const fail = (
 });
 
 const set = (v: string | undefined): string | undefined => (v?.trim() ? v.trim() : undefined);
+
+/** Disk use above this share of the data volume warns. */
+const DISK_WARN_RATIO = 0.8;
+const GIB = 1024 ** 3;
+
+/** Database size, WAL size and free space on the data volume (#1009). SQLite only. */
+export function checkDiskAndWal(i: DoctorInputs): DoctorCheck[] {
+  const { dbPath } = resolveData(i.dataDir);
+  const db = i.fs.stat(dbPath);
+  if (!db) return [];
+  const wal = i.fs.stat(`${dbPath}-wal`)?.size ?? 0;
+  const raw = Number(set(i.env.TURNTABLE_WAL_TRUNCATE_MB));
+  const limit = (Number.isFinite(raw) && raw >= 16 ? raw : 1024) * 1024 * 1024;
+  const disk = i.fs.disk?.(i.dataDir);
+  const mib = (n: number) => `${(n / 1024 ** 2).toFixed(0)} MiB`;
+  const facts = `database ${mib(db.size)}, WAL ${mib(wal)}${disk ? `, ${(disk.free / GIB).toFixed(1)} GiB free of ${(disk.total / GIB).toFixed(1)} GiB` : ""}`;
+  const usedRatio = disk && disk.total > 0 ? 1 - disk.free / disk.total : 0;
+  if (wal > limit) {
+    return [
+      warn(
+        "disk_wal",
+        "database",
+        `the WAL is over ${mib(limit)}: ${facts}`,
+        "Checkpoints are starved by a long-lived reader or turned off. Check wal_checkpoint_interval_seconds, and restart the server to checkpoint and delete the WAL.",
+      ),
+    ];
+  }
+  if (usedRatio >= DISK_WARN_RATIO) {
+    return [
+      warn(
+        "disk_wal",
+        "database",
+        `the data volume is ${(usedRatio * 100).toFixed(0)}% full: ${facts}`,
+        "Free space or grow the volume before it fills; a full volume stops every write.",
+      ),
+    ];
+  }
+  return [pass("disk_wal", "database", facts)];
+}
 
 /** The process and the data directory: root is dropped, and the directory is ours to write. */
 export function checkPrivileges(i: DoctorInputs): DoctorCheck[] {
@@ -1157,6 +1197,7 @@ export async function runDoctor(i: DoctorInputs): Promise<DoctorReport> {
     ...(await safe("audit_anchor", "keys", () => checkAuditAnchors(i))),
     ...(await safe("audit_state_dir", "keys", () => checkAuditStateDir(i))),
     ...(await safe("database", "database", () => checkDatabase(i))),
+    ...(await safe("disk_wal", "database", () => checkDiskAndWal(i))),
     ...(await safe("github_app", "github", () => checkGithubApp(i))),
     ...(await safe("provider", "provider", () => i.providerChecks())),
     ...(await safe("proxy_tls", "proxy", () => checkProxyTls(i))),

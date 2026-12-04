@@ -8,6 +8,7 @@ import {
   readSync,
   accessSync,
   constants,
+  statfsSync,
   statSync,
   existsSync,
   readFileSync,
@@ -38,6 +39,14 @@ import type {
 
 export function realFs(): DoctorFs {
   return {
+    disk(path) {
+      try {
+        const s = statfsSync(path);
+        return { total: s.blocks * s.bsize, free: s.bavail * s.bsize };
+      } catch {
+        return undefined;
+      }
+    },
     stat(path) {
       try {
         const s = statSync(path);

@@ -16,6 +16,7 @@ import {
   checkCheckoutMemory,
   checkConfigChannel,
   checkDatabase,
+  checkDiskAndWal,
   checkForwarded,
   checkGithubApp,
   checkHttpsRedirect,
@@ -854,5 +855,33 @@ describe("checkout memory ceiling", () => {
   });
   test("warns when the ceiling is switched off", () => {
     expect(at({ TURNTABLE_CHECKOUT_MAX_MEMORY_MIB: "0" }, true).status).toBe("warn");
+  });
+});
+
+describe("checkDiskAndWal (#1009)", () => {
+  const MIB = 1024 * 1024;
+  const GIB = 1024 * MIB;
+  const run = (wal: number, free: number, env: Record<string, string> = {}) => {
+    const files = {
+      [`${DIR}/turntable.db`]: { size: 500 * MIB },
+      [`${DIR}/turntable.db-wal`]: { size: wal },
+    };
+    const fs = { ...fakeFs(files), disk: () => ({ total: 100 * GIB, free }) };
+    return one(checkDiskAndWal(base({ fs, env })), "disk_wal");
+  };
+  test("passes with a small WAL and free space, reporting sizes", () => {
+    const c = run(10 * MIB, 60 * GIB);
+    expect(c.status).toBe("pass");
+    expect(c.summary).toContain("database 500 MiB");
+    expect(c.summary).toContain("WAL 10 MiB");
+    expect(c.summary).toContain("60.0 GiB free");
+  });
+  test("warns when the WAL is over the threshold", () => {
+    expect(run(2 * GIB, 60 * GIB).status).toBe("warn");
+    expect(run(200 * MIB, 60 * GIB, { TURNTABLE_WAL_TRUNCATE_MB: "100" }).status).toBe("warn");
+  });
+  test("warns at 80% of the volume used", () => {
+    expect(run(MIB, 19 * GIB).status).toBe("warn");
+    expect(run(MIB, 21 * GIB).status).toBe("pass");
   });
 });
