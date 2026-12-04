@@ -54,6 +54,7 @@ sqliteOnly("instance_db_stats", () => {
     expect(r.ok).toBe(true);
     if (!r.ok) return;
     const out = r.output as any;
+    expect(out.source).toBe("dbstat");
     expect(out.page_size).toBeGreaterThan(0);
     expect(out.page_count).toBeGreaterThan(0);
     expect(out.db_bytes).toBeGreaterThan(0);
