@@ -8,7 +8,7 @@ import {
   getProjectSigning,
   getReleaseRequest,
   getRun,
-  listReleaseRequests,
+  listRunReleaseRequestsAfter,
   listEnvironmentRecords,
   type ReleaseRequest,
 } from "../../db/repos";
@@ -118,9 +118,9 @@ function heldList(r: ReleaseRequest): Awaiting {
 async function awaitingOf(db: Db, scope: Scope, r: ReleaseRequest): Promise<Awaiting> {
   const held = heldList(r);
   if (held.length === 0) return [];
-  const later = (await listReleaseRequests(db, scope, 500)).filter(
-    (x) => x.runId === r.runId && x.id > r.id && !x.dryRun,
-  );
+  const later = await listRunReleaseRequestsAfter(db, scope, r.runId, r.id);
+  // A newer request that holds the release again (after a configuration change) took over the wait.
+  if (later.some((x) => heldList(x).length > 0)) return [];
   // A signature set the lane accepted but could not publish (a target failed) leaves the wait open.
   const done = later.some((x) => {
     if (x.status !== "signed" || !x.result) return false;
@@ -493,12 +493,8 @@ export const submitReleaseCosignaturesOp = defineOp({
       throw new OpError("conflict", "this release request is not waiting for co-signatures");
     }
     // One at a time: a request for this run still being worked on settles first.
-    const busy = (await listReleaseRequests(ctx.db, ctx.scope, 500)).some(
-      (x) =>
-        x.runId === held.runId &&
-        x.id > held.id &&
-        !x.dryRun &&
-        (x.status === "pending" || x.status === "claimed"),
+    const busy = (await listRunReleaseRequestsAfter(ctx.db, ctx.scope, held.runId, held.id)).some(
+      (x) => x.status === "pending" || x.status === "claimed",
     );
     if (busy) throw new OpError("conflict", "a request for this release is still being processed");
     const byAsset = new Map(waiting.map((w) => [w.asset, w]));

@@ -82,6 +82,32 @@ export function listReleaseRequests(db: Db, scope: Scope, limit = 50): Promise<R
   );
 }
 
+/** The non-dry requests of one run after `afterId`, oldest first: a query by run and id, never capped by the project's history. */
+export function listRunReleaseRequestsAfter(
+  db: Db,
+  scope: Scope,
+  runId: string,
+  afterId: string,
+): Promise<ReleaseRequest[]> {
+  return db.run((h) =>
+    h.orm
+      .select()
+      .from(s.releaseRequests)
+      .where(
+        scoped(
+          scope,
+          COLS,
+          and(
+            eq(s.releaseRequests.runId, runId),
+            gt(s.releaseRequests.id, afterId),
+            eq(s.releaseRequests.dryRun, false),
+          ),
+        ),
+      )
+      .orderBy(asc(s.releaseRequests.id)),
+  );
+}
+
 /** The release lane takes the oldest pending request. Atomic: two lanes never share one. */
 export function claimNextReleaseRequest(
   db: Db,

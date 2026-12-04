@@ -104,6 +104,8 @@ export type LaneDenial =
   | "cosign_manifest_check"
   | "cosign_hold_open"
   | "config_changed"
+  | "approval_expired"
+  | "superseded"
   | "no_hold"
   | "run_not_successful"
   | "no_signing_key"
@@ -434,7 +436,15 @@ export class ReleaseLane {
         }
         // An explicit empty list asks the lane to sign now and hold the release for the signatures.
         hold = !dry && req.cosignatures === "[]" && keys.length > 0;
-        if (hold && held?.open)
+        // A hold whose approval no longer stands (the lane's configuration changed, or the approval
+        // lapsed) cannot be completed: asking again re-signs, re-approves and replaces it.
+        const heldApproval = held?.open ? this.#o.attest.approvedRelease(runId) : undefined;
+        const holdStale =
+          held?.open === true &&
+          (!heldApproval ||
+            this.#o.attest.configChangedSince(runId) ||
+            (this.#o.now ?? Date.now)() >= heldApproval.expiresAt);
+        if (hold && held?.open && !holdStale)
           return refuse(
             "cosign_hold_open",
             `request ${held.requestId} already waits for signatures`,
@@ -507,7 +517,19 @@ export class ReleaseLane {
         const approved = this.#o.attest.approvedRelease(runId);
         if (!approved?.envelope || approved.tag !== req.tag)
           return refuse("no_hold", "the lane has no signed release to attach these to");
-        if (this.#o.attest.configChangedSince(runId)) return refuse("config_changed");
+        if (this.#o.attest.configChangedSince(runId))
+          return refuse(
+            "config_changed",
+            "the lane's configuration changed while the release waited: request it again with await_cosignatures to re-approve and hold it anew",
+          );
+        // As the release proxy: an approval is one-shot, and only the newest may publish.
+        if ((this.#o.now ?? Date.now)() >= approved.expiresAt)
+          return refuse(
+            "approval_expired",
+            "the approval lapsed while the release waited: request it again with await_cosignatures",
+          );
+        if (!this.#o.attest.isNewestApproved(runId))
+          return refuse("superseded", "a newer release of this project was approved since");
         if ((await getFreeze(this.#o.db, scope)).frozen) return refuse("frozen");
         const envelope = JSON.parse(approved.envelope) as {
           signatures?: { keyid?: string }[];
@@ -540,6 +562,12 @@ export class ReleaseLane {
             stage: "cosigned",
           },
         };
+      }
+      if (hold) {
+        // The same plan a dry run makes, over the signature names the hold expects: a name that
+        // collides with the provenance or a file is found now, before npm or the draft.
+        const planned = await this.#plan(req, scope, files, cosigOutputs);
+        if (!planned.ok) return refuse(planned.reason as LaneDenial, planned.detail);
       }
       const now = (this.#o.now ?? Date.now)();
       // The configuration the approval is judged against, and (below) the one the signed release
@@ -922,7 +950,8 @@ export class ReleaseLane {
         } else {
           // A signed release that still waits for the pinned key's signatures never goes public.
           const hold = this.#o.attest.cosignHold({ ...scope, runId: req.runId });
-          const waiting = hold?.open === true && ctx.cosignatures.length < hold.expected.length;
+          const have = new Set(ctx.cosignatures.map((c) => c.outputName));
+          const waiting = hold?.open === true && hold.expected.some((e) => !have.has(e.outputName));
           if (waiting && t.mode === "compat") {
             await record({ target: key, state: "pending", reason: "awaiting_cosignatures" });
             continue;

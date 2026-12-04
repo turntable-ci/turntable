@@ -52,6 +52,12 @@ let gh: {
   next: number;
 };
 let ghCalls = 0;
+let clock = 1_800_000_000_000;
+/** The tag GitHub serves as "latest" (a newer published release), if any. */
+let latestTag: string | undefined;
+/** What the fake GitHub saw, in order: uploads, asset reads and the publish. */
+let events: string[] = [];
+let patchBody: Record<string, unknown> | undefined;
 let npmVersions: Map<string, string>;
 const tmp = mkdtempSync(join(tmpdir(), "tt-cosign-hold-"));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
@@ -106,6 +112,8 @@ const fakeFetch: SafeFetch = async (input, init) => {
       return json(201);
     }
   }
+  if (u.pathname.endsWith("/releases/latest") && method === "GET")
+    return latestTag ? json(200, { tag_name: latestTag }) : json(404);
   if (!m) return json(404);
   const [, tagName, assetId, uploadFor, relId] = m;
   if (method === "GET" && tagName) {
@@ -121,6 +129,7 @@ const fakeFetch: SafeFetch = async (input, init) => {
     return json(201, { id: gh.release.id, draft: true, assets: [] });
   }
   if (method === "POST" && uploadFor) {
+    events.push(`upload:${u.searchParams.get("name")}`);
     gh.release!.assets.set(++gh.next, {
       name: u.searchParams.get("name")!,
       bytes: raw as Uint8Array,
@@ -128,10 +137,13 @@ const fakeFetch: SafeFetch = async (input, init) => {
     return json(201);
   }
   if (method === "GET" && assetId) {
+    events.push("read");
     const x = gh.release?.assets.get(Number(assetId));
     return x ? new Response(x.bytes, { status: 200 }) : json(404);
   }
   if (method === "PATCH" && relId) {
+    events.push("publish");
+    patchBody = JSON.parse(text) as Record<string, unknown>;
     gh.release!.draft = (JSON.parse(text) as { draft: boolean }).draft;
     return json(200);
   }
@@ -183,6 +195,10 @@ beforeEach(async () => {
   npmVersions = new Map();
   signed = 0;
   ghCalls = 0;
+  clock = 1_800_000_000_000;
+  latestTag = undefined;
+  events = [];
+  patchBody = undefined;
   gh = { next: 100 };
   attest = new AttestationStore(":memory:");
   attest.pinRepo(a.orgId, a.projectId, "acme/web", 0);
@@ -228,7 +244,7 @@ beforeEach(async () => {
     signer,
     publish: wiring,
     owner: "lane-1",
-    now: () => 1_800_000_000_000,
+    now: () => clock,
   });
   await db.orm
     .update(s.runs)
@@ -447,7 +463,7 @@ describe("the signature upload op", () => {
     expect(await lane.processNext()).toBe(false);
   });
 
-  test("the publish order is enforced: a config change while waiting refuses and nothing goes public", async () => {
+  test("a config change while waiting refuses and nothing goes public", async () => {
     configure(pair);
     const held = await hold();
     // the lane's configuration changes while the release waits: the first approval no longer stands
@@ -456,5 +472,159 @@ describe("the signature upload op", () => {
     expect(done).toMatchObject({ status: "refused", reason: "config_changed" });
     expect(gh.release?.draft).toBe(true);
     expect(heldAssets()).not.toContain("manifest.json.sig");
+  });
+});
+
+describe("the approval is judged again when the signatures arrive", () => {
+  test("an approval that lapsed while waiting refuses: nothing goes public", async () => {
+    configure(pair);
+    const held = await hold();
+    clock += 7 * 24 * 3_600_000; // the approval lives 6 hours
+    const done = await submitAndRun(held, goodSig());
+    expect(done).toMatchObject({ status: "refused", reason: "approval_expired" });
+    expect(gh.release?.draft).toBe(true);
+    expect(heldAssets()).not.toContain("manifest.json.sig");
+  });
+
+  test("a newer approved release of the project supersedes the held one: refused", async () => {
+    configure(pair);
+    const held = await hold();
+    attest.approveRelease(
+      { orgId: a.orgId, projectId: a.projectId, runId: "run-newer" },
+      { repo: "acme/web", tag: "v1.1.0", sha: SHA, artifacts: ["cli-linux"] },
+      clock + 1000,
+    );
+    const done = await submitAndRun(held, goodSig());
+    expect(done).toMatchObject({ status: "refused", reason: "superseded" });
+    expect(gh.release?.draft).toBe(true);
+  });
+
+  test("an older release is never made latest when a newer one is published", async () => {
+    configure(pair);
+    const held = await hold();
+    latestTag = "v1.1.0";
+    const done = await submitAndRun(held, goodSig());
+    expect(done).toMatchObject({ status: "signed" });
+    expect(gh.release?.draft).toBe(false);
+    expect(patchBody).toMatchObject({ draft: false, make_latest: "false" });
+  });
+
+  test("with no newer release the publish leaves GitHub's default for latest", async () => {
+    configure(pair);
+    const held = await hold();
+    latestTag = "v0.9.0";
+    await submitAndRun(held, goodSig());
+    expect(gh.release?.draft).toBe(false);
+    expect(patchBody).not.toHaveProperty("make_latest");
+  });
+});
+
+describe("a configuration change while the release waits", () => {
+  test("asking again re-approves and holds anew; the signatures then publish", async () => {
+    configure(pair);
+    const first = await hold();
+    attest.bumpConfigVersion();
+    // the old hold cannot complete...
+    expect(await submitAndRun(first, goodSig())).toMatchObject({ reason: "config_changed" });
+    // ...but the same run asks to be held again: re-signed, re-approved, the hold replaced
+    const second = await hold();
+    expect(second.status).toBe("signed");
+    expect(second.awaiting_cosignatures?.map((x) => x.asset)).toEqual(["manifest.json.sig"]);
+    expect(gh.release?.draft).toBe(true);
+    // the first request no longer owns the wait
+    expect((await status(first.id)).awaiting_cosignatures).toEqual([]);
+    const done = await submitAndRun(second, goodSig());
+    expect(done).toMatchObject({ status: "signed" });
+    expect(gh.release?.draft).toBe(false);
+    expect(heldAssets()).toContain("manifest.json.sig");
+  });
+
+  test("a hold whose approval is still valid is not replaced", async () => {
+    configure(pair);
+    await hold();
+    const again = await call("request_release", {
+      run_id: a.runId,
+      tag: "v1.0.0",
+      artifacts: ARTIFACTS,
+      await_cosignatures: true,
+    });
+    expect(await lane.processNext()).toBe(true);
+    expect(await status(idOf(again))).toMatchObject({
+      status: "refused",
+      reason: "cosign_hold_open",
+    });
+  });
+});
+
+describe("status does not cap at the first 500 requests", () => {
+  test("a project with more than 500 earlier requests still shows and clears the wait", async () => {
+    configure(pair);
+    const made = await db.orm
+      .insert(s.releaseRequests)
+      .values(
+        Array.from({ length: 505 }, (_, n) => ({
+          id: `0000${String(n).padStart(6, "0")}`,
+          orgId: a.orgId,
+          projectId: a.projectId,
+          runId: a.runId,
+          tag: "v0.0.1",
+          artifacts: "[]",
+          dryRun: true,
+          status: "refused",
+          requestedBy: "test:x",
+        })),
+      )
+      .returning({ id: s.releaseRequests.id });
+    expect(made.length).toBe(505);
+    const held = await hold();
+    expect(held.awaiting_cosignatures?.length).toBe(1);
+    const done = await submitAndRun(held, goodSig());
+    expect(done).toMatchObject({ status: "signed" });
+    expect((await status(held.id)).awaiting_cosignatures).toEqual([]);
+  });
+});
+
+describe("signature names are checked before anything is published", () => {
+  test("a signature asset that collides with the provenance is refused before npm and the draft", async () => {
+    attest.setCosignKey(
+      a.orgId,
+      a.projectId,
+      {
+        name: "pinned",
+        public_key_pem: pair.pem,
+        signs: "manifest.json",
+        output_name: "provenance.intoto.json",
+        format: "detached-der-p256-sha256",
+      },
+      0,
+    );
+    const made = await call("request_release", {
+      run_id: a.runId,
+      tag: "v1.0.0",
+      artifacts: ARTIFACTS,
+      await_cosignatures: true,
+    });
+    expect(await lane.processNext()).toBe(true);
+    expect(await status(idOf(made))).toMatchObject({ status: "refused" });
+    expect(npmVersions.size).toBe(0);
+    expect(gh.release).toBeUndefined();
+    expect(signed).toBe(0);
+  });
+});
+
+describe("the publish order", () => {
+  test("signatures are uploaded, every asset is re-read, and only then the release goes public", async () => {
+    configure(pair);
+    const held = await hold();
+    events = [];
+    await submitAndRun(held, goodSig());
+    const up = events.indexOf("upload:manifest.json.sig");
+    const pub = events.indexOf("publish");
+    expect(up).toBeGreaterThanOrEqual(0);
+    expect(pub).toBe(events.length - 1);
+    // all four assets are read back after the signature went up, before the publish
+    const reads = events.slice(up + 1, pub).filter((e) => e === "read");
+    expect(reads.length).toBe(4);
+    expect(events.slice(up + 1, pub).every((e) => e === "read")).toBe(true);
   });
 });

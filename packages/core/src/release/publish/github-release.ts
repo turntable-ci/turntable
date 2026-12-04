@@ -37,6 +37,24 @@ export type AssetPlan =
  * name), the provenance, and the verified co-signatures. A name used twice is refused. Nothing is
  * read, so a dry run plans with it too.
  */
+/** Semver precedence of a `v1.2.3[-pre]` tag, or undefined when it is not one. */
+function parseTag(tag: string): { n: number[]; pre: string | undefined } | undefined {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?$/.exec(tag);
+  return m ? { n: [Number(m[1]), Number(m[2]), Number(m[3])], pre: m[4] } : undefined;
+}
+
+/** True when `tag` has a lower version than `other`; unparseable tags are never "older". */
+export function tagIsOlder(tag: string, other: string): boolean {
+  const a = parseTag(tag);
+  const b = parseTag(other);
+  if (!a || !b) return false;
+  for (let i = 0; i < 3; i++) if (a.n[i] !== b.n[i]) return a.n[i]! < b.n[i]!;
+  if (a.pre === b.pre) return false;
+  if (a.pre === undefined) return false;
+  if (b.pre === undefined) return true;
+  return a.pre < b.pre;
+}
+
 export function planAssets(
   t: GithubReleaseTarget,
   ctx: Pick<PublishContext, "filesOf" | "cosignatures">,
@@ -276,9 +294,19 @@ export async function publishGithubRelease(
       facts: { release: draft.id, assets: expected },
     };
   }
+  // An older release published late must never take the "Latest" mark from a newer one.
+  const latest = await json<{ tag_name?: string; published_at?: string }>(
+    "GET",
+    `/repos/${repo}/releases/latest`,
+  );
+  const older =
+    latest.status === 200 && latest.body?.tag_name !== undefined
+      ? tagIsOlder(ctx.tag, latest.body.tag_name)
+      : false;
   const pub = await json("PATCH", `/repos/${repo}/releases/${draft.id}`, {
     draft: false,
     prerelease: ctx.tag.includes("-"),
+    ...(older ? { make_latest: "false" } : {}),
   });
   if (pub.status !== 200) return failed(`http_${pub.status}`, "publishing the draft");
   return { target: key, state: "published", facts: { release: draft.id, assets: expected } };
