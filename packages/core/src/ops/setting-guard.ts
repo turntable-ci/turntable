@@ -482,3 +482,20 @@ export async function effectiveResultCache(
     ttlDays: typeof ttl.value === "number" && ttl.value >= 1 && ttl.value <= 30 ? ttl.value : 14,
   };
 }
+
+/** The effective eviction limits of one project (MiB; 0 means no limit). */
+export async function effectiveResultCacheLimits(
+  rt: SettingsRuntime | undefined,
+  db: Db,
+  orgId: string,
+  projectId: string,
+): Promise<{ maxMib: number; minFreeMib: number }> {
+  const runtime = rt ?? createSettingsRuntime(settingsRegistry);
+  const subject = await projectSubject(db, orgId, projectId);
+  const [max, free] = await Promise.all([
+    resolveSetting(runtime, db, "result_cache_max_mib", subject),
+    resolveSetting(runtime, db, "result_cache_min_free_mib", {}),
+  ]);
+  const num = (v: unknown): number => (typeof v === "number" && v >= 0 ? v : 0);
+  return { maxMib: num(max.value), minFreeMib: num(free.value) };
+}

@@ -1107,7 +1107,7 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
     area: "Job cache",
     default: "off",
     description:
-      "Job result cache mode for the instance default: `off`, `shadow` (record what reuse would have done; every job still runs) or `on` (not available yet). Also read as a workflow or job `env:` entry: `TURNTABLE_RESULT_CACHE: off` opts that job out. See [Cache](/cache).",
+      "Job result cache mode for the instance default: `off`, `shadow` (record what reuse would have done; every job still runs) or `on` (not available yet). Also read as a workflow or job `env:` entry: `TURNTABLE_RESULT_CACHE: off` opts that job out, `run` reuses only results of the same run, and a duration (`30m`, `12h`, `7d`, at most `30d`) bounds the age of a result it may reuse; any other value fails the job at plan time. See [Cache](/cache).",
   },
   {
     name: "TURNTABLE_RESULT_CACHE_UPLIFT",
@@ -1121,6 +1121,20 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
     area: "Job cache",
     default: "14",
     description: "Days a recorded job result stays usable by the result cache (1 to 30).",
+  },
+  {
+    name: "TURNTABLE_RESULT_CACHE_MAX_MIB",
+    area: "Job cache",
+    default: "0",
+    description:
+      "Most MiB of stored job results a project may keep (0 for no limit). Over it, the eviction pass deletes expired results, then the least recently used. See [Cache](/cache).",
+  },
+  {
+    name: "TURNTABLE_RESULT_CACHE_MIN_FREE_MIB",
+    area: "Job cache",
+    default: "0",
+    description:
+      "MiB that must stay free on the data disk (0 for no limit). Under it, the eviction pass deletes the oldest job results until it is met. See [Cache](/cache).",
   },
   {
     name: "TURNTABLE_PUBLISH_CHANNEL_KEY_FILE",

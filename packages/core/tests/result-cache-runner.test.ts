@@ -66,7 +66,7 @@ const CFG = (): PollRepoConfig =>
     ],
   }).repos[0] as PollRepoConfig;
 
-const WF =
+const DEFAULT_WF =
   "name: t\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n";
 
 describe("result cache shadow at runner level", () => {
@@ -102,7 +102,7 @@ describe("result cache shadow at runner level", () => {
     );
 
   /** Polls a push at `sha` and runs its one job to the end. Returns the job's state and attempt count. */
-  async function runOnce(sha: string, result: string) {
+  async function runOnce(sha: string, result: string, WF: string = DEFAULT_WF) {
     const gh = makeGithub();
     gh.state.files.set("*", WF);
     gh.state.head.sha = sha;
@@ -203,5 +203,21 @@ describe("result cache shadow at runner level", () => {
     expect(one.state).toBe("success");
     expect((await db.orm.select().from(s.jobResultShadow)).length).toBe(0);
     expect((await db.orm.select().from(s.jobResults)).length).toBe(0);
+  });
+
+  test("an invalid TURNTABLE_RESULT_CACHE value fails the job at plan time, with no sandbox", async () => {
+    await setMode("shadow");
+    const bad = DEFAULT_WF.replace("jobs:", "env:\n  TURNTABLE_RESULT_CACHE: forever\njobs:");
+    const r = await runOnce("a".repeat(40), "success", bad);
+    expect(r.state).toBe("failure");
+    expect(r.sandboxed).toBe(false);
+    expect((await db.orm.select().from(s.jobResultShadow)).length).toBe(0);
+  });
+
+  test("a valid duration runs normally and is recorded", async () => {
+    await setMode("shadow");
+    const ok = DEFAULT_WF.replace("jobs:", "env:\n  TURNTABLE_RESULT_CACHE: 12h\njobs:");
+    expect((await runOnce("a".repeat(40), "success", ok)).state).toBe("success");
+    expect((await db.orm.select().from(s.jobResultShadow)).length).toBe(1);
   });
 });
