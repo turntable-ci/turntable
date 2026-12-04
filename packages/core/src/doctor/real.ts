@@ -8,6 +8,7 @@ import {
   readSync,
   accessSync,
   constants,
+  statfsSync,
   statSync,
   existsSync,
   readFileSync,
@@ -38,6 +39,14 @@ import type {
 
 export function realFs(): DoctorFs {
   return {
+    disk(path) {
+      try {
+        const s = statfsSync(path);
+        return { total: s.blocks * s.bsize, free: s.bavail * s.bsize };
+      } catch {
+        return undefined;
+      }
+    },
     stat(path) {
       try {
         const s = statSync(path);
@@ -297,6 +306,8 @@ export interface RealOptions {
   humanApprovalGaps?: (() => Promise<number>) | undefined;
   /** See `DoctorInputs.humanAnyKeyPolicy`; only the server sets it. */
   humanAnyKeyPolicy?: (() => Promise<number>) | undefined;
+  /** See `DoctorInputs.walTruncateMb`; only the server sets it. */
+  walTruncateMb?: number | undefined;
 }
 
 export function realInputs(o: RealOptions): { inputs: DoctorInputs; close(): void } {
@@ -332,6 +343,7 @@ export function realInputs(o: RealOptions): { inputs: DoctorInputs; close(): voi
       expectedMigrations: embeddedMigrationTags(),
       humanApprovalGaps: o.humanApprovalGaps,
       humanAnyKeyPolicy: o.humanAnyKeyPolicy,
+      walTruncateMb: o.walTruncateMb,
       masterKeyEnv: o.masterKeys ? o.masterKeys.source === "env" : Boolean(envKey),
       masterKey: () => {
         if (o.masterKeys) return o.masterKeys.key;

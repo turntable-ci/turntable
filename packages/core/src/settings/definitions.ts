@@ -39,6 +39,55 @@ export const backupKeepSetting = defineSetting({
   toml: "backup.keep",
 });
 
+export const walCheckpointIntervalSetting = defineSetting({
+  key: "wal_checkpoint_interval_seconds",
+  scope: "instance",
+  type: z
+    .int()
+    .min(0)
+    .max(86400)
+    .refine((v) => v === 0 || v >= 10, "must be 0 or at least 10"),
+  default: 60,
+  role: "instance_admin",
+  mcpEditable: false,
+  mcpReason: "instance settings are changed by the instance administrator, never by an agent",
+  description:
+    "Seconds between SQLite WAL checkpoints (10 to 86400, or 0 to turn the checkpointer off). Each round runs a PASSIVE checkpoint, and a TRUNCATE one when the WAL file is over `wal_truncate_threshold_mb`. No effect on Postgres.",
+  env: ["TURNTABLE_WAL_CHECKPOINT_SECONDS"],
+  envParse: (raw) => (/^\d+$/.test(raw) ? Number(raw) : raw),
+  toml: "wal.checkpoint_seconds",
+});
+
+export const walTruncateThresholdSetting = defineSetting({
+  key: "wal_truncate_threshold_mb",
+  scope: "instance",
+  type: z.int().min(16).max(1048576),
+  default: 1024,
+  role: "instance_admin",
+  mcpEditable: false,
+  mcpReason: "instance settings are changed by the instance administrator, never by an agent",
+  description:
+    "WAL file size in MiB (16 to 1048576) above which a checkpoint round tries to TRUNCATE the file, and above which `instance_doctor` warns. No effect on Postgres.",
+  env: ["TURNTABLE_WAL_TRUNCATE_MB"],
+  envParse: (raw) => (/^\d+$/.test(raw) ? Number(raw) : raw),
+  toml: "wal.truncate_mb",
+});
+
+export const walJournalSizeLimitSetting = defineSetting({
+  key: "wal_journal_size_limit_mb",
+  scope: "instance",
+  type: z.int().min(1).max(1048576),
+  default: 256,
+  role: "instance_admin",
+  mcpEditable: false,
+  mcpReason: "instance settings are changed by the instance administrator, never by an agent",
+  description:
+    "SQLite `journal_size_limit` in MiB (1 to 1048576): the WAL file is cut back to this size after each reset. Applied at open as 256 and re-applied from this setting by the checkpointer. No effect on Postgres.",
+  env: ["TURNTABLE_WAL_JOURNAL_LIMIT_MB"],
+  envParse: (raw) => (/^\d+$/.test(raw) ? Number(raw) : raw),
+  toml: "wal.journal_limit_mb",
+});
+
 /** Hours `create_org_token` waits, for an org that had a token, after its last token ended. */
 export const DEFAULT_ORG_TOKEN_REMINT_DELAY_HOURS = 24;
 export const MIN_ORG_TOKEN_REMINT_DELAY_HOURS = 1;
@@ -1159,6 +1208,9 @@ export const statusPageSetting = defineSetting({
 export const settingsRegistry = createSettingsRegistry([
   statusPageSetting,
   backupKeepSetting,
+  walCheckpointIntervalSetting,
+  walTruncateThresholdSetting,
+  walJournalSizeLimitSetting,
   deployNamePatternsSetting,
   jobLogGrepScanBytesSetting,
   jobLogGrepDeadlineSetting,

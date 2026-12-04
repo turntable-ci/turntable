@@ -62,6 +62,8 @@ export interface DoctorFs {
   read(path: string, maxBytes: number): Buffer | undefined;
   /** File names directly in a directory; empty when it cannot be listed. */
   list?(path: string): string[];
+  /** Total and free bytes of the volume holding a path; undefined when it cannot be read. */
+  disk?(path: string): { total: number; free: number } | undefined;
 }
 
 /** The part of the database the checks use: read-only queries, on either dialect. */
@@ -131,6 +133,8 @@ export interface DoctorInputs {
   humanApprovalGaps?: (() => Promise<number>) | undefined;
   /** How many projects resolve to `human` while their org key policy is `any`. Server only. */
   humanAnyKeyPolicy?: (() => Promise<number>) | undefined;
+  /** The resolved `wal_truncate_threshold_mb` (MiB). Server only; the command line reads the environment. */
+  walTruncateMb?: number | undefined;
   /** Whether this host can read a process's resident memory (`/proc`); the checkout ceiling needs it. */
   rssReadable?: () => boolean;
   now: () => number;

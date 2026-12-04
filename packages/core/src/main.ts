@@ -44,6 +44,7 @@ import { loadSettingsRuntime } from "./settings/boot";
 import { LiveLimits } from "./scheduler/live-limits";
 import { dockerRefusal, setOperatorSizes } from "./scheduler/sandbox-size";
 import { DIALECT } from "./db/dialect";
+import { startWalCheckpointer } from "./db/wal-checkpoint";
 import { SYSTEM_ORG_SLUG } from "./audit/failures";
 import { startCheckpointer } from "./audit/checkpoint";
 import { createAnchorExporter } from "./audit/anchor-export";
@@ -1296,6 +1297,23 @@ async function serve(args: string[]): Promise<void> {
     console.log(`[turntable] job cache on, sandboxes reach it at ${cacheUrl}`);
   }
 
+  // WAL upkeep (#1009): checkpoints on a timer so readers cannot let the log grow without bound.
+  if (DIALECT === "sqlite") {
+    startWalCheckpointer(
+      db,
+      dbPath,
+      async () => ({
+        intervalSeconds: (await resolveSetting(settings, db, "wal_checkpoint_interval_seconds"))
+          .value as number,
+        truncateMb: (await resolveSetting(settings, db, "wal_truncate_threshold_mb"))
+          .value as number,
+        journalLimitMb: (await resolveSetting(settings, db, "wal_journal_size_limit_mb"))
+          .value as number,
+      }),
+      (line) => console.log(`[turntable] ${line}`),
+    );
+  }
+
   // The artifact store for jobs: what upload-artifact and download-artifact talk to, and what the
   // release lane signs from. Off unless a URL the sandboxes can reach is given.
   let artifacts: ArtifactService | undefined;
@@ -1605,7 +1623,13 @@ async function serve(args: string[]): Promise<void> {
   const forwarded = new ForwardedObserver();
   const hostedMode = values.hosted === true || process.env.TURNTABLE_HOSTED === "1";
   const doctorRun = cachedDoctor(async () => {
+    // Resolved here but guarded: a failing settings read falls back to the default rather than
+    // failing every check.
+    const walTruncateMb = await resolveSetting(settings, db, "wal_truncate_threshold_mb")
+      .then((r) => r.value as number)
+      .catch(() => undefined);
     const { inputs, close } = realInputs({
+      ...(walTruncateMb !== undefined ? { walTruncateMb } : {}),
       env: process.env,
       dataDir,
       hosted: hostedMode,

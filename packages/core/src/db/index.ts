@@ -7,12 +7,16 @@ import { type BunSQLiteDatabase, drizzle } from "drizzle-orm/bun-sqlite";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Gate } from "./gate";
 import { BUSY_TIMEOUT_MS, enableWal } from "./sqlite-wal";
+
 import { migrateLegacyDbFiles } from "./legacy-names";
 import { applyMigrations } from "./migrate";
 import { migrations } from "./migrations.generated";
 import { databaseUrl, DIALECT, testDb } from "./dialect";
 import { openPostgres } from "./pg";
 import * as schema from "./schema";
+
+/** WAL file size kept after a reset until the setting is read (256 MiB). */
+export const DEFAULT_JOURNAL_SIZE_LIMIT_BYTES = 256 * 1024 * 1024;
 
 /** The drizzle handle for the active dialect. Postgres will widen or replace this alias. */
 export type Orm = BunSQLiteDatabase<typeof schema>;
@@ -152,6 +156,9 @@ export function openDatabase(path: string): Db {
   // on the event loop, which stalled the server on a slow volume (2026-11-26). A power loss can
   // lose the last few commits; an application crash cannot.
   sqlite.run("PRAGMA synchronous = NORMAL");
+  // Cap the WAL file after a reset; the checkpointer (db/wal-checkpoint.ts) raises or lowers it
+  // from the `wal_journal_size_limit_mb` setting.
+  sqlite.run(`PRAGMA journal_size_limit = ${DEFAULT_JOURNAL_SIZE_LIMIT_BYTES}`);
   sqlite.run("PRAGMA foreign_keys = ON");
   applyMigrations(sqlite, migrations);
   const orm = drizzle(sqlite, { schema });
