@@ -73,7 +73,9 @@ export async function migrateLogs(
     if (page.length === 0) break;
     // Attempts of a page run `concurrency` at a time. The cursor only moves over the leading run of
     // attempts that finished, so a failure never skips an attempt: the next call retries from it.
-    const done: boolean[] = new Array(page.length).fill(false);
+    // Each attempt reports its own counts; only the leading run is added to the result, so the
+    // totals never include an attempt past `next` (the next call copies and counts it).
+    const done: (AttemptCounts | undefined)[] = new Array(page.length).fill(undefined);
     let nextIdx = 0;
     const fail: { first?: { idx: number; err: unknown } } = {};
     const stopped = (): boolean => fail.first !== undefined;
@@ -83,22 +85,23 @@ export async function migrateLogs(
         const key = page[idx];
         if (!key) return;
         try {
-          await copyAttempt(db, src, store, key, out);
-          done[idx] = true;
+          done[idx] = await copyAttempt(db, src, store, key);
         } catch (err) {
           if (!fail.first || idx < fail.first.idx) fail.first = { idx, err };
         }
       }
     };
     await Promise.all(Array.from({ length: Math.min(concurrency, page.length) }, worker));
-    const lead = done.indexOf(false);
+    const lead = done.findIndex((d) => d === undefined);
     const upto = lead === -1 ? page.length : lead;
+    for (const d of done.slice(0, upto)) addCounts(out, d as AttemptCounts);
     out.attempts += upto;
     if (upto > 0) after = (page[upto - 1] as LogKey).attemptId;
     const failed = fail.first;
     if (failed) {
-      // Nothing moved: surface the error rather than hand back the same cursor forever.
-      if (upto === 0) throw failed.err;
+      // Nothing moved in the whole call: surface the error rather than hand back the same cursor
+      // forever. A call that made progress returns `next` with the failure in `mismatches`.
+      if (out.attempts === 0) throw failed.err;
       const id = (page[failed.idx] as LogKey).attemptId;
       if (out.mismatches.length < MAX_MISMATCHES) {
         out.mismatches.push(
@@ -112,44 +115,62 @@ export async function migrateLogs(
   return out;
 }
 
-/** Copies one attempt and adds what it did to `out`. Counters are sums, so the order does not matter. */
+type AttemptCounts = {
+  copied: number;
+  skipped: number;
+  chunks: number;
+  bytes: number;
+  verified: number;
+  mismatch?: string;
+};
+
+function addCounts(out: LogMigrationResult, c: AttemptCounts): void {
+  out.copied += c.copied;
+  out.skipped += c.skipped;
+  out.chunks += c.chunks;
+  out.bytes += c.bytes;
+  out.verified += c.verified;
+  if (c.mismatch && out.mismatches.length < MAX_MISMATCHES) out.mismatches.push(c.mismatch);
+}
+
+/** Copies one attempt and returns what it did. Counts are sums, so the order does not matter. */
 async function copyAttempt(
   db: Db,
   src: LogStore,
   store: LogStore,
   key: LogKey,
-  out: LogMigrationResult,
-): Promise<void> {
+): Promise<AttemptCounts> {
+  const c: AttemptCounts = { copied: 0, skipped: 0, chunks: 0, bytes: 0, verified: 0 };
   const want = await src.stat(key);
   // An attempt the source does not hold (another adapter walks every attempt) has nothing to copy.
   if (want.chunks === 0) {
-    out.skipped += 1;
-    return;
+    c.skipped = 1;
+    return c;
   }
   const have = await store.stat(key);
   if (have.chunks === want.chunks && have.size === want.size) {
     if (await attemptIsOver(db, key)) await store.finish(key);
-    out.skipped += 1;
-    out.verified += 1;
-    return;
+    c.skipped = 1;
+    c.verified = 1;
+    return c;
   }
   // A partly copied attempt skips the offsets the store already has: the table keeps a second
   // write at an offset as a second row, so copying them again would count them twice.
   const present = new Set<number>();
-  if (have.chunks > 0) for (const c of await store.read(key)) present.add(c.offset);
+  if (have.chunks > 0) for (const ch of await store.read(key)) present.add(ch.offset);
   let from = 0;
   // The database is read a page at a time; another adapter's log is read once and cut here.
   const all = src.kind === "sqlite" ? undefined : await src.read(key);
   for (;;) {
     const chunks = all
-      ? all.filter((c) => c.offset >= from).slice(0, PAGE_CHUNKS)
+      ? all.filter((x) => x.offset >= from).slice(0, PAGE_CHUNKS)
       : await readLogChunkPage(db, key, from, PAGE_CHUNKS);
     if (chunks.length === 0) break;
-    for (const c of chunks) {
-      if (present.has(c.offset)) continue;
-      await store.append(key, c.offset, c.bytes);
-      out.chunks += 1;
-      out.bytes += c.bytes.length;
+    for (const ch of chunks) {
+      if (present.has(ch.offset)) continue;
+      await store.append(key, ch.offset, ch.bytes);
+      c.chunks += 1;
+      c.bytes += ch.bytes.length;
     }
     from = (chunks.at(-1)?.offset ?? from) + 1;
     // Bound memory: a long log goes in batches.
@@ -158,12 +179,11 @@ async function copyAttempt(
   await store.flush();
   // An ended attempt is complete in the new adapter: let it compact or upload.
   if (await attemptIsOver(db, key)) await store.finish(key);
-  out.copied += 1;
+  c.copied = 1;
   const got = await store.stat(key);
-  if (got.chunks === want.chunks && got.size === want.size) out.verified += 1;
-  else if (out.mismatches.length < MAX_MISMATCHES) {
-    out.mismatches.push(
-      `${key.attemptId}: db ${want.chunks} chunks ${want.size} bytes, store ${got.chunks} chunks ${got.size} bytes`,
-    );
+  if (got.chunks === want.chunks && got.size === want.size) c.verified = 1;
+  else {
+    c.mismatch = `${key.attemptId}: db ${want.chunks} chunks ${want.size} bytes, store ${got.chunks} chunks ${got.size} bytes`;
   }
+  return c;
 }

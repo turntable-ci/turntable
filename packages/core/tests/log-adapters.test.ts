@@ -676,6 +676,74 @@ describe("log_store_migrate between adapters", () => {
     expect(serial).toMatchObject({ attempts: 6, copied: 6, verified: 6 });
   });
 
+  test("a failure on a later page returns the progress as `next` instead of throwing", async () => {
+    const x = await world();
+    const ids = [x.t.attemptId];
+    for (let n = 0; n < 101; n++) {
+      const a = (await createAttempt(x.db, x.t.scope, { jobId: x.t.jobId, provider: "test" }))!;
+      await appendLog(x.db, x.t.scope, a.id, 0, enc(`other ${n}\n`));
+      ids.push(a.id);
+    }
+    const sorted = [...ids].sort();
+    const bad = sorted[100] as string; // the first attempt of the second page of 100
+    const disk = new DiskLogStore(tmp());
+    const store = new Proxy(disk, {
+      get(target, prop) {
+        const v = Reflect.get(target, prop, target) as unknown;
+        if (prop !== "append") return typeof v === "function" ? (v as Function).bind(target) : v;
+        return async (k: LogKey, off: number, b: Uint8Array) => {
+          if (k.attemptId === bad) throw new Error("boom");
+          return target.append(k, off, b);
+        };
+      },
+    }) as LogStore;
+    const r = await migrateLogs(x.db, store, { days: 3650, now: Date.now(), limit: 1000 });
+    expect(r.attempts).toBe(100);
+    expect(r.next).toBe(sorted[99] as string);
+    expect(r.mismatches[0]).toContain(`${bad}: copy failed: boom`);
+    // With no progress at all the call still throws.
+    const none = migrateLogs(x.db, store, {
+      days: 3650,
+      now: Date.now(),
+      after: sorted[99] as string,
+    });
+    await expect(none).rejects.toThrow("boom");
+  });
+
+  test("totals count only the attempts at or before `next`", async () => {
+    const x = await world();
+    const ids = [x.t.attemptId];
+    for (let n = 0; n < 5; n++) {
+      const a = (await createAttempt(x.db, x.t.scope, { jobId: x.t.jobId, provider: "test" }))!;
+      await appendLog(x.db, x.t.scope, a.id, 0, enc(`other ${n}\n`));
+      ids.push(a.id);
+    }
+    const sorted = [...ids].sort();
+    const bad = sorted[1] as string;
+    const disk = new DiskLogStore(tmp());
+    const store = new Proxy(disk, {
+      get(target, prop) {
+        const v = Reflect.get(target, prop, target) as unknown;
+        if (prop !== "append") return typeof v === "function" ? (v as Function).bind(target) : v;
+        return async (k: LogKey, off: number, b: Uint8Array) => {
+          if (k.attemptId === bad) {
+            await new Promise((r) => setTimeout(r, 20));
+            throw new Error("boom");
+          }
+          return target.append(k, off, b);
+        };
+      },
+    }) as LogStore;
+    const r = await migrateLogs(x.db, store, {
+      days: 3650,
+      now: Date.now(),
+      limit: 5,
+      concurrency: 5,
+    });
+    // Attempts 3 to 5 finished, but they are past `next`: not counted, and the next call counts them.
+    expect(r).toMatchObject({ attempts: 1, copied: 1, verified: 1, next: sorted[0] as string });
+  });
+
   test("copying an adapter onto itself is refused", async () => {
     const x = await world();
     await expect(run(x.db, {})).rejects.toThrow(/both sqlite/);

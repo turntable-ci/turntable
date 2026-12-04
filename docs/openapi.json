@@ -22005,20 +22005,95 @@
       }
     },
     "/instance/db-stats": {
-      "get": {
+      "post": {
         "operationId": "instance_db_stats",
-        "summary": "Bytes and rows per table and index of the SQLite database, largest first.",
-        "description": "Reports the database file size, the WAL size, the page size, the page count and the freelist pages, then every table and index with its bytes and row count, largest first, for finding what fills the volume. Bytes come from the `dbstat` virtual table when this build has it (`source: dbstat`, exact); otherwise from the summed length of each table's columns (`source: length`, an estimate, and an index has null bytes). An index's rows are its table's. Counting rows scans each table, so on a large database it takes a while; it runs on a worker thread with a read-only connection, so the server keeps serving, but its read snapshot holds back WAL checkpoints while it runs. Names and numbers only, no row content. On Postgres it refuses. Only the instance administrator can call it. Read-only. Not an MCP tool.\n\nInstance administrator only: a `tti_` token minted on the host with `turntable token create --instance`. No org token of any role can call it. Not an MCP tool. Read-only.",
+        "summary": "Start a scan of table and index sizes of the SQLite database; returns a job id.",
+        "description": "Starts a background job and returns its `job_id` at once; read the result with `instance_db_job_status`. The result reports the database file size, the WAL size, the page size, the page count and the freelist pages, then every table and index with its bytes and row count, largest first, for finding what fills the volume. Bytes come from the `dbstat` virtual table when this build has it (`source: dbstat`, exact); otherwise from the summed length of each table's columns (`source: length`, an estimate, and an index has null bytes). An index's rows are its table's. Counting rows scans each table, so on a large database it takes a while; it runs on a worker thread with a read-only connection, so the server keeps serving, but its read snapshot holds back WAL checkpoints while it runs. Names and numbers only, no row content. On Postgres it refuses. Only the instance administrator can call it. Read-only. Not an MCP tool.\n\nInstance administrator only: a `tti_` token minted on the host with `turntable token create --instance`. No org token of any role can call it. Not an MCP tool. Read-only.",
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "limit": {
+                    "description": "How many tables and indexes to list, largest first (default 100).",
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1000
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "headers": {
+              "Turntable-Version": {
+                "$ref": "#/components/headers/TurntableVersion"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "job_id": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "type": "string",
+                      "enum": ["running", "done", "failed"]
+                    }
+                  },
+                  "required": ["job_id", "state"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-turntable-effect": "read",
+        "x-turntable-instance-only": true,
+        "x-turntable-untrusted-output": false
+      }
+    },
+    "/instance/db-jobs/{job_id}": {
+      "get": {
+        "operationId": "instance_db_job_status",
+        "summary": "State and result of a database job (stats scan or vacuum) by job id.",
+        "description": "Reads a job started by `instance_db_stats` or `instance_db_vacuum`: `state` is `running`, `done` or `failed`, `phase` says what it is doing, and `result` holds the job's output once it is done (for a vacuum: the mode, the database and WAL bytes before and after, and the bytes freed; for a stats scan: the table and index sizes). `error` holds the reason when it failed. Jobs are kept in the server's memory, the last 20 finished ones: after a restart the id is unknown and the op says so (a vacuum that was interrupted is rolled back, nothing is half done). Poll it every few seconds. Only the instance administrator can call it. Read-only. Not an MCP tool.\n\nInstance administrator only: a `tti_` token minted on the host with `turntable token create --instance`. No org token of any role can call it. Not an MCP tool. Read-only.",
         "parameters": [
           {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "description": "How many tables and indexes to list, largest first (default 100).",
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "description": "The `job_id` the starting op returned.",
             "schema": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 1000
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
             }
           }
         ],
@@ -22035,93 +22110,63 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "source": {
+                    "job_id": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string"
+                    },
+                    "state": {
                       "type": "string",
-                      "enum": ["dbstat", "length"]
+                      "enum": ["running", "done", "failed"]
                     },
-                    "db_bytes": {
+                    "phase": {
+                      "type": "string"
+                    },
+                    "started_at": {
                       "type": "integer",
                       "minimum": -9007199254740991,
                       "maximum": 9007199254740991
                     },
-                    "wal_bytes": {
-                      "type": "integer",
-                      "minimum": -9007199254740991,
-                      "maximum": 9007199254740991
-                    },
-                    "page_size": {
-                      "type": "integer",
-                      "minimum": -9007199254740991,
-                      "maximum": 9007199254740991
-                    },
-                    "page_count": {
-                      "type": "integer",
-                      "minimum": -9007199254740991,
-                      "maximum": 9007199254740991
-                    },
-                    "freelist_pages": {
-                      "type": "integer",
-                      "minimum": -9007199254740991,
-                      "maximum": 9007199254740991
-                    },
-                    "freelist_bytes": {
-                      "type": "integer",
-                      "minimum": -9007199254740991,
-                      "maximum": 9007199254740991
-                    },
-                    "objects_total": {
-                      "type": "integer",
-                      "minimum": -9007199254740991,
-                      "maximum": 9007199254740991
-                    },
-                    "objects": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "name": {
-                            "type": "string"
-                          },
-                          "kind": {
-                            "type": "string",
-                            "enum": ["table", "index"]
-                          },
-                          "table": {
-                            "type": "string"
-                          },
-                          "bytes": {
-                            "anyOf": [
-                              {
-                                "type": "integer",
-                                "minimum": -9007199254740991,
-                                "maximum": 9007199254740991
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ]
-                          },
-                          "rows": {
-                            "type": "integer",
-                            "minimum": -9007199254740991,
-                            "maximum": 9007199254740991
-                          }
+                    "finished_at": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
                         },
-                        "required": ["name", "kind", "table", "bytes", "rows"],
-                        "additionalProperties": false
-                      }
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "result": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "propertyNames": {
+                            "type": "string"
+                          },
+                          "additionalProperties": {}
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "error": {
+                      "type": ["string", "null"]
                     }
                   },
                   "required": [
-                    "source",
-                    "db_bytes",
-                    "wal_bytes",
-                    "page_size",
-                    "page_count",
-                    "freelist_pages",
-                    "freelist_bytes",
-                    "objects_total",
-                    "objects"
+                    "job_id",
+                    "kind",
+                    "state",
+                    "phase",
+                    "started_at",
+                    "finished_at",
+                    "result",
+                    "error"
                   ],
                   "additionalProperties": false
                 }
@@ -22147,6 +22192,89 @@
           }
         ],
         "x-turntable-effect": "read",
+        "x-turntable-instance-only": true,
+        "x-turntable-untrusted-output": false
+      }
+    },
+    "/instance/db-vacuum": {
+      "post": {
+        "operationId": "instance_db_vacuum",
+        "summary": "Start a vacuum of the SQLite file as a background job; returns a job id (instance administrator only).",
+        "description": "Returns the space freed by deleted rows (for example after `log_store_reclaim`) to the disk. It starts a job on a worker thread and returns its `job_id` at once; read the outcome with `instance_db_job_status`. With `auto_vacuum = INCREMENTAL` it runs `PRAGMA incremental_vacuum` in slices, holding the write lock for one slice at a time. Otherwise it runs `VACUUM`, which writes a full copy of the database and holds an exclusive lock for its whole run, so writers wait (up to the busy timeout) and the instance is effectively paused. Refused while attempts are running unless `force` is true, and refused unless the free space on the database's volume is at least the database size times 1.1. One vacuum at a time. The result reports the database and WAL bytes before and after. Take a `db_backup` first. On Postgres it refuses: use `VACUUM FULL` or `pg_repack` on the host. Only the instance administrator can call it. Not an MCP tool.\n\nInstance administrator only: a `tti_` token minted on the host with `turntable token create --instance`. No org token of any role can call it. Not an MCP tool. Side effects: write; audited.",
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "force": {
+                    "description": "Run even while attempts are running. Default false: it is refused.",
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "headers": {
+              "Turntable-Version": {
+                "$ref": "#/components/headers/TurntableVersion"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "job_id": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "type": "string",
+                      "enum": ["running", "done", "failed"]
+                    },
+                    "db_bytes": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "free_bytes": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": ["job_id", "state", "db_bytes", "free_bytes"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-turntable-effect": "write",
         "x-turntable-instance-only": true,
         "x-turntable-untrusted-output": false
       }
@@ -24221,6 +24349,136 @@
                     "bytes",
                     "verified",
                     "mismatches"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-turntable-effect": "write",
+        "x-turntable-instance-only": true,
+        "x-turntable-untrusted-output": false
+      }
+    },
+    "/instance/log-store-reclaim": {
+      "post": {
+        "operationId": "log_store_reclaim",
+        "summary": "Delete log_chunks rows already copied to the configured log adapter (instance administrator only).",
+        "description": "After `log_store_migrate`, deletes the `log_chunks` rows of each attempt whose log the configured `log_store` adapter holds with the same chunk count and size. The check runs twice, the second time right before the delete, and only for an attempt that is over: a running attempt is never touched. An attempt whose copy is missing or differs keeps its rows (`missing`, `differs`). An attempt the adapter holds MORE of than the database (new chunks went to the adapter after the switch) is `diverged`: its rows are left, and so is the adapter's copy. Nothing is deleted from the adapter. It works in batches of `limit` attempts (default 100): call it again with `after` set to the returned `next` until `next` is null. The deleted rows free pages inside the SQLite file; `instance_db_vacuum` gives the space back to the disk. Refused when `log_store` is `sqlite`, because the rows are then the only copy. Only the instance administrator can call it. Not an MCP tool.\n\nInstance administrator only: a `tti_` token minted on the host with `turntable token create --instance`. No org token of any role can call it. Not an MCP tool. Side effects: write; audited.",
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "limit": {
+                    "description": "Most attempts looked at in this call. Default 100.",
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1000
+                  },
+                  "after": {
+                    "description": "Continue after this attempt id (the `next` of the last call).",
+                    "type": "string",
+                    "maxLength": 64
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "headers": {
+              "Turntable-Version": {
+                "$ref": "#/components/headers/TurntableVersion"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "next": {
+                      "description": "Pass as `after` to continue; null when the walk reached the end.",
+                      "type": ["string", "null"]
+                    },
+                    "examined": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "reclaimed": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "chunks": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "bytes": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "running": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "missing": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "differs": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "diverged": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "next",
+                    "examined",
+                    "reclaimed",
+                    "chunks",
+                    "bytes",
+                    "running",
+                    "missing",
+                    "differs",
+                    "diverged"
                   ],
                   "additionalProperties": false
                 }

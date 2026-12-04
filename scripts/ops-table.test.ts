@@ -70,6 +70,10 @@ const MCP_OFF: Record<string, string> = {
     "instance administrator ops are REST only: cross-tenant cache sizes are the operator's view, never an agent's",
   instance_db_stats:
     "instance administrator ops are REST only: table sizes of the instance database are the operator's view, never an agent's",
+  instance_db_vacuum:
+    "instance administrator ops are REST only: vacuuming the instance database pauses writers and is the operator's call, never an agent's",
+  instance_db_job_status:
+    "instance administrator ops are REST only: the outcome of the operator's database jobs, never an agent's",
   instance_usage_report:
     "instance administrator ops are REST only: cross-tenant usage and cost are the operator's view, never an agent's",
   instance_ingest_status:
@@ -80,6 +84,8 @@ const MCP_OFF: Record<string, string> = {
     "instance administrator ops are REST only: probe timings are the operator's view; agents read network_status",
   log_store_migrate:
     "instance administrator ops are REST only: copying logs between stores is the operator's job, never an agent's",
+  log_store_reclaim:
+    "instance administrator ops are REST only: deleting copied log rows is the operator's job, never an agent's",
   instance_runtime_health:
     "instance administrator ops are REST only: process health is the operator's view, never an agent's",
   instance_audit_verify:

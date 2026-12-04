@@ -21,6 +21,7 @@ import { getPrApprovalLabelOp, setPrApprovalLabelOp } from "./definitions/pr-app
 import { getApprovalPolicyOp, setApprovalPolicyOp } from "./definitions/approval-policy";
 import { dbBackupOp } from "./definitions/db-backup";
 import { logStoreMigrateOp } from "./definitions/log-store-migrate";
+import { logStoreReclaimOp } from "./definitions/log-store-reclaim";
 import { instanceDbCopyOp } from "./definitions/instance-db-copy";
 import {
   instanceProviderDrainOp,
@@ -184,6 +185,8 @@ import { instanceNetworkStatusOp, networkStatusOp } from "./definitions/network-
 import { instanceIngestStatusOp } from "./definitions/instance-ingest-status";
 import { instanceCacheUsageOp } from "./definitions/instance-cache-usage";
 import { instanceDbStatsOp } from "./definitions/instance-db-stats";
+import { instanceDbJobStatusOp } from "./definitions/instance-db-job-status";
+import { instanceDbVacuumOp } from "./definitions/instance-db-vacuum";
 import { instanceRuntimeHealthOp } from "./definitions/instance-runtime-health";
 import { feedbackListOp, feedbackSendOp, feedbackTriageOp } from "./definitions/feedback";
 import { jobCuts } from "./definitions/job-cuts";
@@ -294,6 +297,8 @@ export const registry = createRegistry([
   instanceIngestStatusOp,
   instanceCacheUsageOp,
   instanceDbStatsOp,
+  instanceDbJobStatusOp,
+  instanceDbVacuumOp,
   instanceNetworkStatusOp,
   instanceListProvidersOp,
   instanceAuditListOp,
@@ -313,6 +318,7 @@ export const registry = createRegistry([
   bootstrapApprover,
   dbBackupOp,
   logStoreMigrateOp,
+  logStoreReclaimOp,
   instanceDbCopyOp,
   acceptActionMoveOp,
   setSecretOp,

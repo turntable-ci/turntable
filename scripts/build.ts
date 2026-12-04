@@ -59,6 +59,7 @@ for (const target of targets) {
       entry,
       join(root, "packages/core/src/db/backup-worker.ts"),
       join(root, "packages/core/src/db/db-stats-worker.ts"),
+      join(root, "packages/core/src/db/db-vacuum-worker.ts"),
     ],
     root,
     compile: { target: target as (typeof TARGETS)[number], outfile },

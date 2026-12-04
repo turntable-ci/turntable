@@ -62,3 +62,25 @@ export function readLogChunkPage(
       .limit(limit),
   );
 }
+
+/**
+ * Deletes an attempt's `log_chunks` rows that end before `size` (the size that was verified in
+ * the adapter), so a chunk that arrived after the check is never deleted with the verified ones.
+ * Returns the number of rows removed.
+ */
+export async function deleteChunksBelow(db: Db, key: LogKey, size: number): Promise<number> {
+  const rows = await db.run((h) =>
+    h.orm
+      .delete(s.logChunks)
+      .where(
+        and(
+          sql`${s.logChunks.orgId} = ${key.orgId}`,
+          sql`${s.logChunks.projectId} = ${key.projectId}`,
+          sql`${s.logChunks.attemptId} = ${key.attemptId}`,
+          sql`${s.logChunks.offset} < ${size}`,
+        ),
+      )
+      .returning({ offset: s.logChunks.offset }),
+  );
+  return rows.length;
+}
