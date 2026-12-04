@@ -262,6 +262,7 @@ export function openPostgres(target: PgTarget, opts: { fresh?: boolean } = {}): 
           throw err;
         }
       },
+      exclusive: async (fn) => fn(),
       afterCommit: (fn) => {
         if (open) hooks.push(fn);
       },
@@ -278,6 +279,7 @@ export function openPostgres(target: PgTarget, opts: { fresh?: boolean } = {}): 
     run: (fn) => active.run(held, () => fn(held)),
     transaction: () =>
       Promise.reject(new Error("cannot start a transaction inside a repo call (shared gate held)")),
+    exclusive: async (fn) => fn(),
     afterCommit: (fn) => fn(),
     close: () => {},
   };
@@ -300,6 +302,7 @@ export function openPostgres(target: PgTarget, opts: { fresh?: boolean } = {}): 
       // so a long queue never starves the pool of the connection its head needs.
       return opts?.lock === undefined ? runRoot(fn) : keyed.run(opts.lock, () => runRoot(fn));
     },
+    exclusive: async (fn) => fn(),
     afterCommit: (fn) => {
       const ctx = active.getStore();
       if (ctx) ctx.afterCommit(fn);

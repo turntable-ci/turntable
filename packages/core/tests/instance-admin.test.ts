@@ -284,6 +284,7 @@ describe("no org principal reaches an instance op, and the instance token reache
       "instance_bind_installation",
       "instance_cache_usage",
       "instance_db_copy",
+      "instance_db_stats",
       "instance_doctor",
       "instance_drain",
       "instance_drain_status",
