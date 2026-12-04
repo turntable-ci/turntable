@@ -750,6 +750,60 @@ export const preemptWindowMinutesSetting = defineSetting({
   toml: "scheduler.preempt_window_minutes",
 });
 
+/**
+ * Trial caps (#746): an unverified org (`orgs.verified_at` unset) younger than `trial_days` runs
+ * under these limits. `verify_org` is the verification step; an unverified org past the window is
+ * held. 0 days, the default, turns the trial off.
+ */
+function trialSetting(
+  key: string,
+  def: number,
+  max: number,
+  what: string,
+  min = 1,
+): ReturnType<typeof defineSetting<z.ZodInt>> {
+  return defineSetting({
+    key,
+    scope: "instance",
+    type: z.int().min(min).max(max),
+    default: def,
+    role: "instance_admin",
+    instanceAdminOnly: true,
+    mcpEditable: false,
+    mcpReason: "it bounds what a new tenant may spend, so only a person changes it",
+    description: what,
+    env: [`TURNTABLE_${key.toUpperCase()}`],
+    envParse: (raw) => (/^\d+$/.test(raw) ? Number(raw) : raw),
+    toml: `trial.${key.replace(/^trial_/, "")}`,
+  });
+}
+
+export const trialDaysSetting = trialSetting(
+  "trial_days",
+  0,
+  3650,
+  "How many days after its creation an org is on the trial caps (0 to 3650). 0, the default, turns trial caps off. An org the instance operator has not verified runs under the trial caps for this many days, then its new work is held (`trial_expired`) until the operator verifies it (`verify_org` or `turntable quotas verify`); setting a quota does not verify. Orgs that exist when verification is added are verified already, so only orgs created after that are on the trial, including the operator's own new orgs: verify those. The system org is exempt. One person gets one trial budget: when an owner has several unverified orgs, only the oldest runs, and the later ones are held (`trial_person_budget`) until verified. Refusals are audited (`trial_cap_refusal`) and raise a `quota.reached` event with `trial: true`. Caps stop new claims only: running attempts finish, so sandbox minutes can pass the cap by up to the running attempts' remaining time, bounded by the job's maximum duration.",
+  0,
+);
+export const trialMaxConcurrentSetting = trialSetting(
+  "trial_max_concurrent",
+  2,
+  10_000,
+  "Most attempts a trial org may run at once (1 to 10000). Used only while `trial_days` is 1 or more.",
+);
+export const trialMaxRunsPerHourSetting = trialSetting(
+  "trial_max_runs_per_hour",
+  20,
+  100_000,
+  "Most runs a trial org may start per hour (1 to 100000). Used only while `trial_days` is 1 or more.",
+);
+export const trialMaxSandboxMinutesPerDaySetting = trialSetting(
+  "trial_max_sandbox_minutes_per_day",
+  120,
+  1_000_000,
+  "Most sandbox minutes a trial org may use per 24 hours (1 to 1000000). Used only while `trial_days` is 1 or more. The cap is checked when a claim is made, so it can overshoot by up to `trial_max_concurrent` times the longest a job may run (the job time limit).",
+);
+
 /** Who may create an org for themselves from the web (`self_serve_orgs`). */
 export const SELF_SERVE_ORGS = ["off", "allowlist", "any"] as const;
 export type SelfServeOrgs = (typeof SELF_SERVE_ORGS)[number];
@@ -1355,6 +1409,10 @@ export const settingsRegistry = createSettingsRegistry([
   reservedSlotsNewRunsSetting,
   preemptMaxPerJobSetting,
   preemptWindowMinutesSetting,
+  trialDaysSetting,
+  trialMaxConcurrentSetting,
+  trialMaxRunsPerHourSetting,
+  trialMaxSandboxMinutesPerDaySetting,
   drainTimeoutSecondsSetting,
   schedulerGlobalCapSetting,
   schedulerOrgCapSetting,

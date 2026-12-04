@@ -1,10 +1,11 @@
 // Per-org quotas (#52): the limits, the usage they are measured against, and the 80% and 100%
 // notices. Instance-level reads (the claim loop asks about orgs before it has a scope), so these
 // take an org id; the ops that expose them are org-scoped.
-import { and, eq, gte, isNotNull, sql } from "drizzle-orm";
+import { and, eq, gte, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import type { Db } from "..";
 import * as s from "../schema";
 import { externalLogStore, logStoreFor } from "../../logstore/registry";
+import { appendAudit } from "./audit";
 import { appendEvent } from "./events";
 import { sandboxSeconds } from "./usage";
 
@@ -23,6 +24,133 @@ export const NO_QUOTAS: OrgQuotas = {
   maxLogBytes: null,
   maxStoredBytes: null,
 };
+
+/** The trial caps (#746), from the `trial_*` settings. `days` 0 means no trial. */
+export type TrialCaps = {
+  days: number;
+  maxConcurrent: number;
+  maxRunsPerHour: number;
+  maxSandboxMinutesPerDay: number;
+};
+
+/** The system org (`audit/failures.ts`) holds the instance's own audit chain and never runs trial work. */
+const SYSTEM_ORG_SLUG = "_system";
+
+export type TrialOrgs = {
+  /** Unverified orgs inside the trial window, with the trial caps as their quotas. */
+  capped: Map<string, OrgQuotas>;
+  /** Unverified orgs past the window: their work is held (`trial_expired`) until verified. */
+  expired: Set<string>;
+  /**
+   * Unverified orgs whose owner already has an older unverified org: one person gets one trial
+   * budget, so these are held (`trial_person_budget`) until verified.
+   */
+  person: Set<string>;
+};
+
+/**
+ * Orgs on the trial (#746): those the instance operator has not verified (`orgs.verified_at`, set
+ * by `verify_org`). Setting a quota does not verify. An unverified org gets the trial caps inside
+ * `days`; once the window ends it is held until verified, so waiting never earns more compute than
+ * the trial allowed. Orgs that existed when the column was added are backfilled as verified.
+ */
+export async function trialOrgQuotas(
+  db: Db,
+  trial: TrialCaps | undefined,
+  now: number,
+  onlyOrg?: string,
+): Promise<TrialOrgs> {
+  const out: TrialOrgs = { capped: new Map(), expired: new Set(), person: new Set() };
+  if (!trial || trial.days <= 0) return out;
+  const { rows, owners } = await db.run(async (h) => ({
+    rows: await h.orm
+      .select({ id: s.orgs.id, createdAt: s.orgs.createdAt })
+      .from(s.orgs)
+      .where(and(isNull(s.orgs.verifiedAt), ne(s.orgs.slug, SYSTEM_ORG_SLUG))),
+    owners: await h.orm
+      .select({ orgId: s.orgMembers.orgId, userId: s.orgMembers.userId })
+      .from(s.orgMembers)
+      .innerJoin(s.orgs, eq(s.orgs.id, s.orgMembers.orgId))
+      .where(and(eq(s.orgMembers.role, "owner"), isNull(s.orgs.verifiedAt))),
+  }));
+  // The oldest unverified org of each person holds that person's trial budget. Orgs the person
+  // made later are held, so opening orgs never multiplies the caps, and a trial that ran out
+  // does not start over in a new org.
+  const order = new Map(rows.map((r) => [r.id, `${String(r.createdAt).padStart(16, "0")}${r.id}`]));
+  const oldestOf = new Map<string, string>();
+  for (const o of owners) {
+    const key = order.get(o.orgId);
+    if (key === undefined) continue;
+    const cur = oldestOf.get(o.userId);
+    if (cur === undefined || key < cur) oldestOf.set(o.userId, key);
+  }
+  const personHeld = new Set<string>();
+  for (const o of owners) {
+    const key = order.get(o.orgId);
+    if (key !== undefined && key > oldestOf.get(o.userId)!) personHeld.add(o.orgId);
+  }
+  for (const r of rows) {
+    if (onlyOrg && r.id !== onlyOrg) continue;
+    if (r.createdAt < now - trial.days * DAY_MS) {
+      out.expired.add(r.id);
+      continue;
+    }
+    if (personHeld.has(r.id)) {
+      out.person.add(r.id);
+      continue;
+    }
+    out.capped.set(r.id, trialQuotasOf(trial));
+  }
+  return out;
+}
+
+/** An unverified org's limits: the trial caps, with any limit the operator stored for it on top. */
+export function withTrialCaps(trialCaps: OrgQuotas, stored: OrgQuotas | undefined): OrgQuotas {
+  if (!stored) return trialCaps;
+  return {
+    maxConcurrent: stored.maxConcurrent ?? trialCaps.maxConcurrent,
+    maxRunsPerHour: stored.maxRunsPerHour ?? trialCaps.maxRunsPerHour,
+    maxSandboxMinutesPerDay: stored.maxSandboxMinutesPerDay ?? trialCaps.maxSandboxMinutesPerDay,
+    maxLogBytes: stored.maxLogBytes,
+    maxStoredBytes: stored.maxStoredBytes,
+  };
+}
+
+/** Marks an org verified (ends its trial). Returns false when it already was. */
+export function verifyOrg(db: Db, orgId: string, now: number): Promise<boolean> {
+  return db.run(async (h) => {
+    const r = await h.orm
+      .update(s.orgs)
+      .set({ verifiedAt: now })
+      .where(and(eq(s.orgs.id, orgId), isNull(s.orgs.verifiedAt)))
+      .returning({ id: s.orgs.id });
+    return r.length > 0;
+  });
+}
+
+export function trialQuotasOf(trial: TrialCaps): OrgQuotas {
+  return {
+    ...NO_QUOTAS,
+    maxConcurrent: trial.maxConcurrent,
+    maxRunsPerHour: trial.maxRunsPerHour,
+    maxSandboxMinutesPerDay: trial.maxSandboxMinutesPerDay,
+  };
+}
+
+/** One org's trial state, for `get_quotas`: undefined when verified, off, or the system org. */
+export async function trialStateOf(
+  db: Db,
+  orgId: string,
+  trial: TrialCaps | undefined,
+  now: number,
+): Promise<{ caps: OrgQuotas; expired: boolean; person?: boolean } | undefined> {
+  if (!trial || trial.days <= 0) return undefined;
+  const r = await trialOrgQuotas(db, trial, now, orgId);
+  if (r.capped.has(orgId)) return { caps: r.capped.get(orgId)!, expired: false };
+  if (r.expired.has(orgId)) return { caps: trialQuotasOf(trial), expired: true };
+  if (r.person.has(orgId)) return { caps: trialQuotasOf(trial), expired: false, person: true };
+  return undefined;
+}
 
 export const HOUR_MS = 3_600_000;
 export const DAY_MS = 86_400_000;
@@ -276,11 +404,14 @@ export async function emitQuotaNotices(
   orgId: string,
   statuses: readonly QuotaStatus[],
   now: number,
+  trial = false,
 ): Promise<void> {
   for (const st of statuses) {
-    if (st.metric === "concurrent" || st.limit === null) continue;
+    // The concurrency cap is not a window metric, so only a trial org's refusals at it are
+    // recorded (once an hour): there the cap is the verification gate.
+    if (st.limit === null || (st.metric === "concurrent" && !trial)) continue;
     const window =
-      st.metric === "runs_per_hour"
+      st.metric === "runs_per_hour" || st.metric === "concurrent"
         ? `h${Math.floor(now / HOUR_MS)}`
         : st.metric === "sandbox_minutes"
           ? `d${Math.floor(now / DAY_MS)}`
@@ -308,6 +439,21 @@ export async function emitQuotaNotices(
         return r.length > 0;
       });
       if (fresh) {
+        // A trial refusal also goes in the org's audit chain: who was held, at which cap.
+        if (trial && level === "reached") {
+          await appendAudit(
+            db,
+            { orgId },
+            {
+              principalKind: "system",
+              principalId: "scheduler",
+              op: "trial_cap_refusal",
+              effect: "write",
+              outcome: "refused",
+              input: { metric: st.metric, used: st.used, limit: st.limit },
+            },
+          );
+        }
         await appendEvent(
           db,
           { orgId },
@@ -318,6 +464,7 @@ export async function emitQuotaNotices(
               used: st.used,
               limit: st.limit,
               percent: pct,
+              ...(trial ? { trial: true } : {}),
             },
           },
         );

@@ -2,6 +2,8 @@
 // able to call the instance operations and nothing else, and unreachable by any org token.
 import { beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import * as s from "../src/db/schema";
+import { eq } from "drizzle-orm";
 import { systemOrgId } from "../src/audit/failures";
 import {
   type Db,
@@ -155,6 +157,37 @@ describe("what the instance administrator can do", () => {
     // null removes a limit
     await asInstance("set_quotas", { target_org: "org-a", max_runs_per_hour: null });
     expect((await getOrgQuotas(db, a.orgId)).maxRunsPerHour).toBeNull();
+  });
+
+  test("verify_org verifies an org once, audited in the system chain and in the org's; set_quotas does not verify", async () => {
+    const verifiedAt = async () =>
+      (await db.run((h) => h.orm.select().from(s.orgs).where(eq(s.orgs.id, a.orgId))))[0]!
+        .verifiedAt;
+    await db.run((h) =>
+      h.orm.update(s.orgs).set({ verifiedAt: null }).where(eq(s.orgs.id, a.orgId)),
+    );
+    await asInstance("set_quotas", { target_org: "org-a", max_log_bytes: 9 });
+    expect(await verifiedAt()).toBeNull();
+    const r = await asInstance("verify_org", { target_org: "org-a" });
+    expect(r.ok && r.output).toMatchObject({ slug: "org-a", verified: true, changed: true });
+    expect(await verifiedAt()).not.toBeNull();
+    const again = await asInstance("verify_org", { target_org: "org-a" });
+    expect(again.ok && (again.output as { changed: boolean }).changed).toBe(false);
+    const sys = await systemOrgId(db);
+    for (const org of [sys, a.orgId]) {
+      const rows = (await listAudit(db, { orgId: org }, { limit: 100 })).filter(
+        (x) => x.op === "verify_org",
+      );
+      // The system chain records every call; the org's own chain only the call that changed it.
+      expect(rows).toHaveLength(org === sys ? 2 : 1);
+      expect(rows[0]).toMatchObject({
+        principalKind: "instance",
+        principalId: tokenId,
+        outcome: "ok",
+      });
+    }
+    const missing = await asInstance("verify_org", { target_org: "nope" });
+    expect(!missing.ok && missing.error.code).toBe("not_found");
   });
 
   test("max_concurrent can only lower the instance cap: above it is refused, at it and none are fine", async () => {
@@ -324,6 +357,7 @@ describe("no org principal reaches an instance op, and the instance token reache
       "set_project_settings",
       "set_project_var_instance",
       "set_quotas",
+      "verify_org",
     ]);
     expect((await listProjects(db, { orgId: a.orgId })).map((p) => p.slug)).toEqual(["app"]);
   });

@@ -139,6 +139,11 @@ export const orgs = pgTable("orgs", {
   frozenAt: bigint("frozen_at", { mode: "number" }),
   frozenReason: text("frozen_reason"),
   frozenBy: text("frozen_by"),
+  /**
+   * When the instance operator verified the org (`verify_org`). An org with no value is on the trial
+   * caps (#746) while `trial_days` is set. Every org that existed at the migration is backfilled.
+   */
+  verifiedAt: bigint("verified_at", { mode: "number" }),
   createdAt: createdAt(),
 });
 
