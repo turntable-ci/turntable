@@ -266,6 +266,9 @@ export async function startChannel(o: ChannelOptions): Promise<RunningChannel> {
           const have = cfg.lane.pinnedRepo(orgId, projectId!);
           if (have !== undefined && have !== want)
             return json(403, { ok: false, reason: "lane_cli_only" });
+          // With TURNTABLE_RELEASE_REPO_PINS set, the environment is the only source of pins.
+          if (cfg.lane.repoPinsFromEnv && have !== want)
+            return json(403, { ok: false, reason: "lane_cli_only" });
           return done({ repo: cfg.lane.pinRepo(orgId, projectId!, String(a.repo ?? "")) });
         }
         case "target_set": {
@@ -279,13 +282,24 @@ export async function startChannel(o: ChannelOptions): Promise<RunningChannel> {
         }
         case "target_delete":
           return done({ removed: cfg.lane.removeTarget(orgId, projectId!, String(a.key ?? "")) });
-        case "cosign_set":
+        case "cosign_set": {
+          // The first key of a name may come from main; changing one that exists may not, or main
+          // could swap the key a release is co-signed under. That is the lane's own CLI.
+          const name = String((a.key as { name?: unknown } | null)?.name ?? "");
+          const have = cfg.lane.listCosignKeys(orgId, projectId!).find((k) => k.name === name);
+          if (have !== undefined) return json(403, { ok: false, reason: "lane_cli_only" });
           // Public material only; the lane validates it again and bumps its config version.
           return done({ key: cfg.lane.setCosignKey(orgId, projectId!, a.key) });
-        case "cosign_remove":
+        }
+        case "cosign_remove": {
+          // Removing a co-signing requirement weakens the release: never over the channel.
+          const name = String(a.name ?? "");
+          if (cfg.lane.listCosignKeys(orgId, projectId!).some((k) => k.name === name))
+            return json(403, { ok: false, reason: "lane_cli_only" });
           return done({
-            removed: cfg.lane.removeCosignKey(orgId, projectId!, String(a.name ?? "")),
+            removed: false,
           });
+        }
         case "cosign_list":
           return done({ keys: cfg.lane.listCosignKeys(orgId, projectId!) });
         case "secret_set":

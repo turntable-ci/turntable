@@ -8,7 +8,13 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { ApprovalPolicyMap } from "../approvals/policy-setting";
 import { BUSY_TIMEOUT_MS, enableWal } from "../db/sqlite-wal";
-import { checkCosignSet, parseCosignKey, type CosignExpectation, type CosignKey } from "./cosign";
+import {
+  checkCosignSet,
+  CosignConfigError,
+  parseCosignKey,
+  type CosignExpectation,
+  type CosignKey,
+} from "./cosign";
 import { parseTarget } from "./publish/config";
 import type { PublishTarget } from "./publish/types";
 
@@ -41,6 +47,8 @@ export type AttestCheck = { state: "new" } | { state: "same" } | { state: "misma
 
 export class AttestationStore {
   readonly #db: Database;
+  /** Co-signing keys the operator's variables pin, by `<org id>/<project id>` (env-pins.ts). Not stored. */
+  #envCosign = new Map<string, CosignKey[]>();
 
   constructor(path: string) {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
@@ -540,10 +548,24 @@ export class AttestationStore {
     return a !== undefined && a.configVersion !== this.configVersion();
   }
 
+  /** Sets the co-signing keys the environment pins. They win over a stored key of the same name. */
+  setEnvCosignKeys(keys: ReadonlyMap<string, CosignKey[]>): void {
+    this.#envCosign = new Map(keys);
+  }
+
+  /** True when the environment pins a co-signing key of this name for the project. */
+  isEnvCosignKey(orgId: string, projectId: string, name: string): boolean {
+    return (this.#envCosign.get(`${orgId}/${projectId}`) ?? []).some((k) => k.name === name);
+  }
+
   /** Sets (or replaces) one co-signing key. Validated here; a set that repeats a name, signed file or output name is refused. */
   setCosignKey(orgId: string, projectId: string, raw: unknown, now: number): CosignKey {
     const key = parseCosignKey(raw);
     checkCosignSet([...this.cosignKeys(orgId, projectId).filter((k) => k.name !== key.name), key]);
+    if (this.isEnvCosignKey(orgId, projectId, key.name))
+      throw new CosignConfigError(
+        "that co-signing key is pinned by the release service's variables",
+      );
     this.#db
       .query(
         "INSERT INTO cosign_keys VALUES (?, ?, ?, ?, ?) ON CONFLICT (org_id, project_id, name) DO UPDATE SET config = excluded.config, set_at = excluded.set_at",
@@ -556,6 +578,10 @@ export class AttestationStore {
   }
 
   removeCosignKey(orgId: string, projectId: string, name: string): boolean {
+    if (this.isEnvCosignKey(orgId, projectId, name))
+      throw new CosignConfigError(
+        "that co-signing key is pinned by the release service's variables",
+      );
     const gone =
       this.#db
         .query("DELETE FROM cosign_keys WHERE org_id = ? AND project_id = ? AND name = ?")
@@ -569,12 +595,16 @@ export class AttestationStore {
    * that needs a co-signature must never go through because its requirement could not be read.
    */
   cosignKeys(orgId: string, projectId: string): CosignKey[] {
-    return this.#db
+    const env = this.#envCosign.get(`${orgId}/${projectId}`) ?? [];
+    const names = new Set(env.map((k) => k.name));
+    const filed = this.#db
       .query<{ config: string }, [string, string]>(
         "SELECT config FROM cosign_keys WHERE org_id = ? AND project_id = ? ORDER BY name",
       )
       .all(orgId, projectId)
-      .map((r) => parseCosignKey(JSON.parse(r.config)));
+      .map((r) => parseCosignKey(JSON.parse(r.config)))
+      .filter((k) => !names.has(k.name));
+    return [...filed, ...env].sort((a, b) => a.name.localeCompare(b.name));
   }
 
   saveVerifiedCosignatures(

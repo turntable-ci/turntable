@@ -4,6 +4,7 @@
 // here prints a value.
 import { join } from "node:path";
 import { keyFiles, mk, roleCheck, roleStanding, set } from "../doctor/split";
+import { envSecretNames } from "./env-secrets";
 import type { DoctorCheck, DoctorInputs } from "../doctor/types";
 
 /** The release service: its key, its own volume, its artifact source, a limited database role. */
@@ -108,5 +109,20 @@ export async function checkReleaseSplit(i: DoctorInputs): Promise<DoctorCheck[]>
       ),
     );
   }
+  const fromEnv = envSecretNames(e);
+  out.push(
+    fromEnv.length > 0
+      ? mk(
+          "pass",
+          "release_secrets_env",
+          `lane publish secrets from this service's variables (names only): ${fromEnv.join(", ")}`,
+        )
+      : mk(
+          "warn",
+          "release_secrets_env",
+          "no lane publish secret comes from this service's variables: they pass through the main service over the config channel",
+          "Set TURNTABLE_RELEASE_SECRETS or TURNTABLE_RELEASE_SECRET_<NAME> on this service to keep them off the main service. See docs/hosted.mdx.",
+        ),
+  );
   return [...out, ...roleCheck("release", await roleStanding(i))];
 }

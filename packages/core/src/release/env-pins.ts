@@ -4,9 +4,17 @@
 // variables are a third path that the main service cannot write: the operator sets them on the
 // release service, and the lane reads them once at boot.
 //
-//   TURNTABLE_RELEASE_APPROVERS         JSON list of approver keys (see `release approver export`)
-//   TURNTABLE_RELEASE_APPROVAL_POLICY   JSON {required, author_may_approve, key_policy}
-//   TURNTABLE_RELEASE_REPO_PINS         JSON {project: owner/name}
+//   TURNTABLE_RELEASE_APPROVERS         JSON list of approver keys (see `release approver export`),
+//                                       or {org slug: list} to pin keys for one org each
+//   TURNTABLE_RELEASE_APPROVAL_POLICY   JSON {required, author_may_approve, key_policy}, or
+//                                       {org slug: that} to set a policy for one org each
+//   TURNTABLE_RELEASE_REPO_PINS         JSON {org/project: owner/name}; when set it is the only
+//                                       source of repository pins (the channel refuses the first pin)
+//   TURNTABLE_RELEASE_COSIGN_KEYS       JSON {org slug: {project slug: [co-signing key]}}, each key
+//                                       as `release cosign set` takes it (public PEM only)
+//
+// A list or a policy that is not scoped applies to every org the lane serves. A scoped one applies
+// to that org only: an approver pinned for one org cannot approve another org's release.
 //
 // They are authoritative when set: the lane's pinned approvers and policy are merged with them
 // (an environment key wins over a file pin of the same id, an environment policy replaces the
@@ -17,10 +25,12 @@ import { z } from "zod";
 import { normalizeAaguid, PRESET_NAMES } from "../approvals/key-policy";
 import { envPolicyEntry, type EnvPolicyEntry } from "../approvals/policy-setting";
 import type { PinnedApprover } from "./attest";
+import { CosignConfigError, cosignKeyId, parseCosignKey, type CosignKey } from "./cosign";
 
 export const RELEASE_APPROVERS_ENV = "TURNTABLE_RELEASE_APPROVERS";
 export const RELEASE_APPROVAL_POLICY_ENV = "TURNTABLE_RELEASE_APPROVAL_POLICY";
 export const RELEASE_REPO_PINS_ENV = "TURNTABLE_RELEASE_REPO_PINS";
+export const RELEASE_COSIGN_KEYS_ENV = "TURNTABLE_RELEASE_COSIGN_KEYS";
 
 /** A bad pin variable: names the variable and what is wrong, never echoes a value. */
 export class EnvPinError extends Error {}
@@ -64,10 +74,21 @@ export type EnvApprovalPolicy = {
 
 export type EnvRepoPin = { project: string; repo: string };
 
+/** The co-signing keys one project is pinned to by the environment. */
+export type EnvCosignPin = { project: string; keys: CosignKey[] };
+
 export type EnvPins = {
+  /** Approver keys that apply to every org. */
   approvers: PinnedApprover[];
+  /** Approver keys by org slug: each counts for that org only. */
+  orgApprovers: Record<string, PinnedApprover[]>;
+  /** The policy for every org without one of its own. */
   policy: EnvApprovalPolicy | undefined;
+  /** Policies by org slug. */
+  orgPolicies: Record<string, EnvApprovalPolicy>;
   repoPins: EnvRepoPin[];
+  /** Co-signing keys by `<org slug>/<project slug>`. */
+  cosignKeys: EnvCosignPin[];
   /** A hash over the three variables as parsed: it moves when any of them changes ("" when none is set). */
   digest: string;
 };
@@ -119,57 +140,120 @@ export function approverFromEntry(e: ApproverEntry, label: string): PinnedApprov
   };
 }
 
+function parseApproverList(raw: unknown, scope: string): PinnedApprover[] {
+  const list = z.array(z.unknown()).safeParse(raw);
+  if (!list.success)
+    throw new EnvPinError(`${RELEASE_APPROVERS_ENV}${scope} must be a JSON list of keys`);
+  const approvers: PinnedApprover[] = [];
+  list.data.forEach((item, i) => {
+    const p = entrySchema.safeParse(item);
+    const label = `${scope ? `${scope.trim()} ` : ""}entry ${i + 1}`;
+    if (!p.success) {
+      const where = p.error.issues[0]?.path.join(".") || "entry";
+      throw new EnvPinError(`${RELEASE_APPROVERS_ENV}: ${label}: invalid ${where}`);
+    }
+    const a = approverFromEntry(p.data, label);
+    if (approvers.some((x) => x.id === a.id))
+      throw new EnvPinError(`${RELEASE_APPROVERS_ENV}: ${label}: duplicate approver id`);
+    approvers.push(a);
+  });
+  return approvers;
+}
+
+function parsePolicy(raw: unknown): EnvApprovalPolicy {
+  const p = policySchema.safeParse(raw);
+  if (!p.success) {
+    const where = p.error.issues[0]?.path.join(".") || "value";
+    throw new EnvPinError(`${RELEASE_APPROVAL_POLICY_ENV}: invalid ${where}`);
+  }
+  for (const n of p.data.presets)
+    if (!PRESET_NAMES.includes(n))
+      throw new EnvPinError(`${RELEASE_APPROVAL_POLICY_ENV}: unknown preset ${n}`);
+  if (p.data.aaguids.some((a) => normalizeAaguid(a) === null))
+    throw new EnvPinError(`${RELEASE_APPROVAL_POLICY_ENV}: an aaguid is not a UUID`);
+  if (p.data.key_policy === "hardware" && p.data.presets.length + p.data.aaguids.length === 0)
+    throw new EnvPinError(
+      `${RELEASE_APPROVAL_POLICY_ENV}: key_policy hardware needs presets or aaguids, or no key would count`,
+    );
+  return {
+    entry: {
+      required: p.data.required,
+      allow_author_approval: p.data.author_may_approve,
+      key_policy: p.data.key_policy,
+    },
+    keyPolicy: {
+      mode: p.data.key_policy,
+      presets: p.data.presets,
+      aaguids: p.data.aaguids.map((a) => normalizeAaguid(a)!),
+    },
+  };
+}
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+function parseCosignKeys(raw: unknown): EnvCosignPin[] {
+  const bad = (why: string): EnvPinError => new EnvPinError(`${RELEASE_COSIGN_KEYS_ENV}: ${why}`);
+  if (!isPlainObject(raw))
+    throw bad("must be a JSON object of org slug to project slug to a list of keys");
+  const out: EnvCosignPin[] = [];
+  for (const [org, projects] of Object.entries(raw)) {
+    if (!isPlainObject(projects)) throw bad("each org maps project slugs to a list of keys");
+    for (const [project, list] of Object.entries(projects)) {
+      if (!Array.isArray(list) || list.length === 0)
+        throw bad("each project needs a non-empty list of keys");
+      const keys: CosignKey[] = list.map((item, i) => {
+        const label = `${org}/${project} entry ${i + 1}`;
+        try {
+          const key = parseCosignKey(item);
+          const id = isPlainObject(item) ? item.key_id : undefined;
+          if (id !== undefined && id !== cosignKeyId(key.public_key_pem))
+            throw bad(`${label}: key_id is not the id of its public_key_pem`);
+          return key;
+        } catch (e) {
+          if (e instanceof CosignConfigError) throw bad(`${label}: ${e.message}`);
+          throw e;
+        }
+      });
+      if (new Set(keys.map((k) => k.name)).size !== keys.length)
+        throw bad(`${org}/${project}: duplicate key name`);
+      out.push({ project: `${org}/${project}`, keys });
+    }
+  }
+  return out.sort((a, b) => a.project.localeCompare(b.project));
+}
+
 export function parseEnvPins(env: Record<string, string | undefined>): EnvPins {
   const approversRaw = env[RELEASE_APPROVERS_ENV]?.trim();
   const policyRaw = env[RELEASE_APPROVAL_POLICY_ENV]?.trim();
   const reposRaw = env[RELEASE_REPO_PINS_ENV]?.trim();
+  const cosignRaw = env[RELEASE_COSIGN_KEYS_ENV]?.trim();
 
-  const approvers: PinnedApprover[] = [];
+  let approvers: PinnedApprover[] = [];
+  const orgApprovers: Record<string, PinnedApprover[]> = {};
   if (approversRaw) {
-    const list = z.array(z.unknown()).safeParse(json(RELEASE_APPROVERS_ENV, approversRaw));
-    if (!list.success) throw new EnvPinError(`${RELEASE_APPROVERS_ENV} must be a JSON list`);
-    list.data.forEach((raw, i) => {
-      const p = entrySchema.safeParse(raw);
-      const label = `entry ${i + 1}`;
-      if (!p.success) {
-        const where = p.error.issues[0]?.path.join(".") || "entry";
-        throw new EnvPinError(`${RELEASE_APPROVERS_ENV}: ${label}: invalid ${where}`);
+    const v = json(RELEASE_APPROVERS_ENV, approversRaw);
+    if (isPlainObject(v)) {
+      for (const [org, list] of Object.entries(v)) {
+        if (!list || !Array.isArray(list))
+          throw new EnvPinError(`${RELEASE_APPROVERS_ENV}: each org maps to a list of keys`);
+        orgApprovers[org] = parseApproverList(list, ` for ${org}`);
       }
-      const a = approverFromEntry(p.data, label);
-      if (approvers.some((x) => x.id === a.id))
-        throw new EnvPinError(`${RELEASE_APPROVERS_ENV}: ${label}: duplicate approver id`);
-      approvers.push(a);
-    });
+    } else {
+      approvers = parseApproverList(v, "");
+    }
   }
 
   let policy: EnvApprovalPolicy | undefined;
+  const orgPolicies: Record<string, EnvApprovalPolicy> = {};
   if (policyRaw) {
-    const p = policySchema.safeParse(json(RELEASE_APPROVAL_POLICY_ENV, policyRaw));
-    if (!p.success) {
-      const where = p.error.issues[0]?.path.join(".") || "value";
-      throw new EnvPinError(`${RELEASE_APPROVAL_POLICY_ENV}: invalid ${where}`);
+    const v = json(RELEASE_APPROVAL_POLICY_ENV, policyRaw);
+    // A policy has `required`; a map of org slug to policy does not.
+    if (isPlainObject(v) && !("required" in v)) {
+      for (const [org, p] of Object.entries(v)) orgPolicies[org] = parsePolicy(p);
+    } else {
+      policy = parsePolicy(v);
     }
-    for (const n of p.data.presets)
-      if (!PRESET_NAMES.includes(n))
-        throw new EnvPinError(`${RELEASE_APPROVAL_POLICY_ENV}: unknown preset ${n}`);
-    if (p.data.aaguids.some((a) => normalizeAaguid(a) === null))
-      throw new EnvPinError(`${RELEASE_APPROVAL_POLICY_ENV}: an aaguid is not a UUID`);
-    if (p.data.key_policy === "hardware" && p.data.presets.length + p.data.aaguids.length === 0)
-      throw new EnvPinError(
-        `${RELEASE_APPROVAL_POLICY_ENV}: key_policy hardware needs presets or aaguids, or no key would count`,
-      );
-    policy = {
-      entry: {
-        required: p.data.required,
-        allow_author_approval: p.data.author_may_approve,
-        key_policy: p.data.key_policy,
-      },
-      keyPolicy: {
-        mode: p.data.key_policy,
-        presets: p.data.presets,
-        aaguids: p.data.aaguids.map((a) => normalizeAaguid(a)!),
-      },
-    };
   }
 
   const repoPins: EnvRepoPin[] = [];
@@ -191,10 +275,37 @@ export function parseEnvPins(env: Record<string, string | undefined>): EnvPins {
     repoPins.sort((a, b) => a.project.localeCompare(b.project));
   }
 
-  const sortedApprovers = [...approvers].sort((a, b) => a.id.localeCompare(b.id));
-  const digest =
-    approvers.length === 0 && !policy && repoPins.length === 0
-      ? ""
-      : sha256Hex(JSON.stringify({ approvers: sortedApprovers, policy, repoPins }));
-  return { approvers, policy, repoPins, digest };
+  const cosignKeys = cosignRaw ? parseCosignKeys(json(RELEASE_COSIGN_KEYS_ENV, cosignRaw)) : [];
+
+  const byId = (a: PinnedApprover, b: PinnedApprover): number => a.id.localeCompare(b.id);
+  const sortedApprovers = [...approvers].sort(byId);
+  const scopedApprovers = Object.fromEntries(
+    Object.entries(orgApprovers)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([org, list]) => [org, [...list].sort(byId)]),
+  );
+  const scopedPolicies = Object.fromEntries(
+    Object.entries(orgPolicies).sort(([a], [b]) => a.localeCompare(b)),
+  );
+  const empty =
+    approvers.length === 0 &&
+    Object.keys(orgApprovers).length === 0 &&
+    !policy &&
+    Object.keys(orgPolicies).length === 0 &&
+    repoPins.length === 0 &&
+    cosignKeys.length === 0;
+  const digest = empty
+    ? ""
+    : sha256Hex(
+        JSON.stringify({
+          approvers: sortedApprovers,
+          policy,
+          repoPins,
+          // New fields enter the digest only when used, so a lane that never scopes is not bumped.
+          ...(Object.keys(scopedApprovers).length ? { orgApprovers: scopedApprovers } : {}),
+          ...(Object.keys(scopedPolicies).length ? { orgPolicies: scopedPolicies } : {}),
+          ...(cosignKeys.length ? { cosignKeys } : {}),
+        }),
+      );
+  return { approvers, orgApprovers, policy, orgPolicies, repoPins, cosignKeys, digest };
 }

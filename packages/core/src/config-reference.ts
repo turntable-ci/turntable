@@ -1251,19 +1251,37 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
     name: "TURNTABLE_RELEASE_APPROVERS",
     area: "Release lane",
     description:
-      "On the release service: a JSON list of approver keys the lane trusts, `{name, kind, public_key, public_key_sha256, credential_id?}` (optional `id`, `forge_login`, `alg`, `aaguid`, `attested`), as `turntable release approver export` prints them. Read at boot, authoritative, and not writable over the config channel. A key whose `public_key_sha256` is not the sha256 of its `public_key` stops the boot. A change bumps the config version. See [Hosted](/hosted#5b-pin-the-approvers-and-the-policy-in-the-release-service).",
+      'On the release service: a JSON list of approver keys the lane trusts, `{name, kind, public_key, public_key_sha256, credential_id?}` (optional `id`, `forge_login`, `alg`, `aaguid`, `attested`), as `turntable release approver export` prints them. Scope it per org with `{"<org slug>": [...]}`: a key pinned for one org cannot approve another org\'s release. Read at boot, authoritative, and not writable over the config channel. A key whose `public_key_sha256` is not the sha256 of its `public_key` stops the boot. A change bumps the config version. See [Hosted](/hosted#5b-pin-the-approvers-and-the-policy-in-the-release-service).',
   },
   {
     name: "TURNTABLE_RELEASE_APPROVAL_POLICY",
     area: "Release lane",
     description:
-      'On the release service: the lane\'s approval policy as JSON `{required, author_may_approve, key_policy}` (`key_policy` is `any` or `hardware`, which also needs `presets` or `aaguids`). A one-person project uses `{"required":1,"author_may_approve":true}`. Replaces the policy in the lane\'s file.',
+      'On the release service: the lane\'s approval policy as JSON `{required, author_may_approve, key_policy}` (`key_policy` is `any` or `hardware`, which also needs `presets` or `aaguids`). A one-person project uses `{"required":1,"author_may_approve":true}`. Scope it per org with `{"<org slug>": {...}}`. Replaces the policy in the lane\'s file.',
   },
   {
     name: "TURNTABLE_RELEASE_REPO_PINS",
     area: "Release lane",
     description:
-      'On the release service: JSON `{"<org slug>/<project slug>": "owner/name"}`, the repository the lane asks the forge about for each project. Written at boot.',
+      'On the release service: JSON `{"<org slug>/<project slug>": "owner/name"}`, the repository the lane asks the forge about for each project. Written at boot. When set, it is the only source of repository pins: the config channel refuses the first pin.',
+  },
+  {
+    name: "TURNTABLE_RELEASE_COSIGN_KEYS",
+    area: "Release lane",
+    description:
+      'On the release service: JSON `{"<org slug>": {"<project slug>": [{name, public_key_pem, signs, output_name, format, manifest?, key_id?}]}}`, the co-signing keys pinned for a project (public PEM only; `key_id` is checked against the key). They win over a key of the same name in the lane\'s file, and neither the config channel nor the lane CLI can change or remove them. The channel also refuses to change or remove any existing co-signing key.',
+  },
+  {
+    name: "TURNTABLE_RELEASE_SECRETS",
+    area: "Release lane",
+    description:
+      'On the release service: lane publish secrets as JSON `{"<org slug>": {"<project slug>": {"<name>": "<value>"}}}` (an npm or registry token), so they never pass through the main service. They win over a vault secret of the same name, the config channel cannot overwrite them, and a value goes only to the host a publish target that names it declares. Removed from the environment at boot. `turntable doctor --roles release` lists the names, never the values.',
+  },
+  {
+    name: "TURNTABLE_RELEASE_SECRET_<NAME>",
+    area: "Release lane",
+    description:
+      "On the release service: one lane publish secret, for the secret NAME (upper case, other characters as `_`; the secret `NPM_TOKEN` is the variable that ends in `_NPM_TOKEN`) of every project on this lane. Same rules as `TURNTABLE_RELEASE_SECRETS`.",
   },
   {
     name: "TURNTABLE_RELEASE_CHANNEL_TLS_CERT_PEM",
@@ -1446,6 +1464,7 @@ export const NOT_CONFIGURATION: readonly string[] = [
   "TURNTABLE_CHANGED_FILES", // set in each job: the changed-file list path (see compatibility docs)
   "TURNTABLE_CHANGED_FILES_STATUS", // set in each job: ok, truncated or unknown
   "TURNTABLE_RELEASE", // the prefix of the release lane variables
+  "TURNTABLE_RELEASE_SECRET", // the prefix of the per-secret lane variables (TURNTABLE_RELEASE_SECRET_<NAME>)
   "TURNTABLE_CHECKOUT", // the prefix of the checkout variables
   "TURNTABLE_LANE_CHILD", // set by the supervisor on the release lane child it starts, never by an operator
   "TURNTABLE_LANE_WAIT_FOR_PARENT", // set by the supervisor on an isolated lane child: wait for the parent's `go`

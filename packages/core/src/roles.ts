@@ -13,6 +13,7 @@
 import { readFileSync } from "node:fs";
 import { LANE_CHANNEL_MATERIAL, materializeEnvFiles } from "./release/env-material";
 import { type EnvPins, parseEnvPins } from "./release/env-pins";
+import { type ParsedEnvSecrets, takeEnvSecrets } from "./release/env-secrets";
 import { loadMasterKey } from "./secrets/crypto";
 import { parseMasterKeyValue } from "./secrets/master-key";
 export const ROLES = ["web", "worker", "poller", "release"] as const;
@@ -115,6 +116,8 @@ export interface ReleaseConfig {
     | undefined;
   /** The operator's pins from this service's variables (env-pins.ts): approvers, policy, repositories. */
   envPins: EnvPins;
+  /** Lane secrets from this service's variables (removed from the environment). */
+  envSecrets: ParsedEnvSecrets;
   /**
    * How the worker asks the lane for a publish job's proxy credential. Needs the proxy. A unix
    * socket by default; TCP with mutual TLS when the worker is on another host.
@@ -306,6 +309,7 @@ export function releaseConfigFromEnv(env: Record<string, string | undefined>): R
   }
   return {
     envPins: parseEnvPins(env),
+    envSecrets: takeEnvSecrets(env),
     ...(masterKey
       ? { masterKey }
       : { masterKeyFile: keyFile || need("TURNTABLE_RELEASE_MASTER_KEY_FILE") }),

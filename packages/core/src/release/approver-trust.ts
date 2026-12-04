@@ -10,38 +10,65 @@ import type { ApprovalTrust } from "../approvals/verifier";
 import type { ApprovalPolicyMap, EnvPolicyEntry } from "../approvals/policy-setting";
 import type { KeyPolicy } from "../approvals/key-policy";
 import { toPolicy, type EnvPolicy } from "../db/repos";
-import type { AttestationStore } from "./attest";
+import type { AttestationStore, PinnedApprover } from "./attest";
 import type { EnvPins } from "./env-pins";
+
+/** The pins that apply to one org: the unscoped ones, then that org's own (its own policy wins). */
+export function envPinsForOrg(
+  envPins: Pick<EnvPins, "approvers" | "orgApprovers" | "policy" | "orgPolicies"> | undefined,
+  orgIds: ReadonlyMap<string, string> | undefined,
+  orgId: string,
+): { approvers: PinnedApprover[]; policy: EnvPins["policy"] } {
+  let approvers = [...(envPins?.approvers ?? [])];
+  let policy = envPins?.policy;
+  for (const [slug, id] of orgIds ?? []) {
+    if (id !== orgId) continue;
+    const scoped = envPins?.orgApprovers[slug];
+    if (scoped)
+      approvers = [...approvers.filter((a) => !scoped.some((s) => s.id === a.id)), ...scoped];
+    policy = envPins?.orgPolicies[slug] ?? policy;
+  }
+  return { approvers, policy };
+}
 
 /**
  * `envPins` are the operator's variables on this service (env-pins.ts). They are authoritative:
  * an environment key wins over a file pin of the same id (the file's revoke still denies it), and
- * an environment policy replaces the file's. They apply to every org the lane serves.
+ * an environment policy replaces the file's. Unscoped ones apply to every org; scoped ones (by org
+ * slug, resolved to `orgIds` at boot) apply to that org only, so a key pinned for one org is
+ * unknown to every other.
  */
 export function pinnedApprovalTrust(
   attest: AttestationStore,
-  envPins?: Pick<EnvPins, "approvers" | "policy">,
+  envPins?: Pick<EnvPins, "approvers" | "orgApprovers" | "policy" | "orgPolicies">,
+  orgIds?: ReadonlyMap<string, string>,
 ): ApprovalTrust {
-  const fromEnv = new Map((envPins?.approvers ?? []).map((a) => [a.id, a]));
-  const envPolicy = envPins?.policy;
   return {
-    keys: (orgId) => ({
-      async lookup(id) {
-        const filed = attest.pinnedApprover(orgId, id);
-        const env = fromEnv.get(id);
-        if (env) return { ...env, signCount: 0, revoked: filed?.revoked === true };
-        if (!filed) return undefined;
-        return { ...filed, signCount: 0 };
-      },
-    }),
-    envPolicy: (orgId, environment) =>
-      laneEnvPolicy(
+    keys: (orgId) => {
+      const fromEnv = new Map(
+        envPinsForOrg(envPins, orgIds, orgId).approvers.map((a) => [a.id, a]),
+      );
+      return {
+        async lookup(id) {
+          const filed = attest.pinnedApprover(orgId, id);
+          const env = fromEnv.get(id);
+          if (env) return { ...env, signCount: 0, revoked: filed?.revoked === true };
+          if (!filed) return undefined;
+          return { ...filed, signCount: 0 };
+        },
+      };
+    },
+    envPolicy: (orgId, environment) => {
+      const envPolicy = envPinsForOrg(envPins, orgIds, orgId).policy;
+      return laneEnvPolicy(
         environment,
         envPolicy
           ? { [environment]: envPolicy.entry }
           : (attest.pinnedPolicy(orgId)?.environments ?? {}),
-      ),
+      );
+    },
     keyPolicy: (orgId): KeyPolicy => {
+      const envPolicy = envPinsForOrg(envPins, orgIds, orgId).policy;
       if (envPolicy) return { ...envPolicy.keyPolicy };
       const p = attest.pinnedPolicy(orgId)?.keyPolicy;
       return p

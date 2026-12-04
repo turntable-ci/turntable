@@ -33,7 +33,7 @@ import { ensureDraft } from "./publish/github-release";
 export interface ReleaseProxyOptions {
   db: Db;
   /** The release lane's vault (`lane: "release"`). */
-  vault: SecretVault;
+  vault: Pick<SecretVault, "usePublishCredential">;
   attest: AttestationStore;
   forge: ForgeFacts;
   /** The artifact bytes, to derive the npm publish document from the verified tarball. */

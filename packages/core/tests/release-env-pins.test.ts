@@ -135,14 +135,14 @@ describe("approver, policy and repository pins from the release service's variab
   test("a change to the variables bumps the config version, and a restart does not", async () => {
     const env = parseEnvPins({ TURNTABLE_RELEASE_APPROVERS: JSON.stringify([entry]) });
     const v0 = empty.configVersion();
-    expect(await applyEnvPins({ pins: parseEnvPins({}), attest: empty, db })).toEqual({
+    expect(await applyEnvPins({ pins: parseEnvPins({}), attest: empty, db })).toMatchObject({
       changed: false,
     });
     expect(empty.configVersion()).toBe(v0);
-    expect(await applyEnvPins({ pins: env, attest: empty, db })).toEqual({ changed: true });
+    expect(await applyEnvPins({ pins: env, attest: empty, db })).toMatchObject({ changed: true });
     const v1 = empty.configVersion();
     expect(v1).toBeGreaterThan(v0);
-    expect(await applyEnvPins({ pins: env, attest: empty, db })).toEqual({ changed: false });
+    expect(await applyEnvPins({ pins: env, attest: empty, db })).toMatchObject({ changed: false });
     expect(empty.configVersion()).toBe(v1);
     const policy = parseEnvPins({
       TURNTABLE_RELEASE_APPROVERS: JSON.stringify([entry]),
@@ -164,7 +164,7 @@ describe("approver, policy and repository pins from the release service's variab
 
   test("a revoke over the channel denies an environment key, and it stays revoked", async () => {
     const pins = parseEnvPins({ TURNTABLE_RELEASE_APPROVERS: JSON.stringify([entry]) });
-    const cfg = new LaneConfig({ attest: empty, envApprovers: pins.approvers });
+    const cfg = new LaneConfig({ attest: empty, envApprovers: () => pins.approvers });
     expect(cfg.listApprovers(world.orgId)).toMatchObject([{ source: "env", revoked: false }]);
     expect(cfg.revokeApprover(world.orgId, String(entry.id))).toBe(true);
     expect(cfg.listApprovers(world.orgId)).toMatchObject([{ source: "env", revoked: true }]);
