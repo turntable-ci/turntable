@@ -8,6 +8,7 @@
 // lane recomputes the digest of every byte it gets, as it does from a directory, and compares it
 // with the recorded one and with what the build produced. A main service that serves wrong bytes
 // makes a refusal, never a signature.
+import { createHttpClient, type SafeFetch } from "@turntable/net";
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { ArtifactBytes } from "./artifacts";
 import type { ArtifactBlobs } from "../ops/define";
@@ -110,7 +111,7 @@ function plainHttpOk(host: string): boolean {
 export function httpArtifacts(o: {
   baseUrl: string;
   token: string;
-  fetch?: typeof fetch;
+  fetch?: SafeFetch;
   maxBytes?: number;
 }): ArtifactBytes {
   const base = new URL(o.baseUrl);
@@ -123,8 +124,19 @@ export function httpArtifacts(o: {
     throw new Error("TURNTABLE_RELEASE_ARTIFACT_URL must not carry credentials");
   }
   const token = checkFetchToken(o.token);
-  const f = o.fetch ?? fetch;
   const max = o.maxBytes ?? MAX_FETCH_BYTES;
+  // The control plane's one outbound client: addresses validated and pinned, redirects refused
+  // (the token goes only where the configured URL names), the body capped. Only the main
+  // service's own host, from the configured URL, may be a private-network address.
+  const f: SafeFetch =
+    o.fetch ??
+    createHttpClient({
+      allowHosts: [base.hostname.replace(/^\[|\]$/g, "")],
+      maxRedirects: 0,
+      maxBytes: max,
+      timeoutMs: 300_000,
+      userAgent: "turntable",
+    }).fetch;
   return {
     async read(runId, name) {
       if (!RUN_ID.test(runId) || !NAME.test(name)) return undefined;
@@ -137,6 +149,7 @@ export function httpArtifacts(o: {
         res = await f(url, {
           headers: { authorization: `Bearer ${token}` },
           redirect: "manual",
+          maxBytes: max,
           signal: AbortSignal.timeout(300_000),
         });
       } catch {
@@ -147,10 +160,14 @@ export function httpArtifacts(o: {
       if (Number.isFinite(declared) && declared > max) return undefined;
       const chunks: Uint8Array[] = [];
       let size = 0;
-      for await (const c of res.body as unknown as AsyncIterable<Uint8Array>) {
-        size += c.length;
-        if (size > max) return undefined;
-        chunks.push(c);
+      try {
+        for await (const c of res.body as unknown as AsyncIterable<Uint8Array>) {
+          size += c.length;
+          if (size > max) return undefined;
+          chunks.push(c);
+        }
+      } catch {
+        return undefined;
       }
       return Buffer.concat(chunks);
     },

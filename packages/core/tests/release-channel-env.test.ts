@@ -221,16 +221,19 @@ d("the config channel with its material in environment variables", () => {
     expect(
       await wrongKey.call("version", { orgId: world.orgId, projectId: world.projectId }),
     ).toMatchObject({ ok: false, kind: "refused" });
+    // a client certificate from some other CA is not served at all
+    mkdirSync(join(tmp, "pki2"), { recursive: true });
+    const other = await pki(join(tmp, "pki2"));
+    const stranger = createLaneConfigClient({
+      key: configKey,
+      target: {
+        url: `https://localhost:${port}`,
+        tls: { cert: other.mainCert, key: other.mainKey, ca: m.ca },
+      },
+    });
     expect(
-      await fetch(`https://localhost:${port}/v1/config`, {
-        method: "POST",
-        body: "{}",
-        tls: { ca: m.ca },
-      }).then(
-        (r) => r.status,
-        () => "refused",
-      ),
-    ).toBe("refused");
+      await stranger.call("version", { orgId: world.orgId, projectId: world.projectId }),
+    ).toMatchObject({ ok: false, kind: "unreachable" });
 
     // The lane's own key, made in the lane's process environment, and the bytes it will check.
     const init = Bun.spawn(
