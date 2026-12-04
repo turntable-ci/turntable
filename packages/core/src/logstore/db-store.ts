@@ -82,6 +82,10 @@ export class DbLogStore implements LogStore {
     return { start, bytes: await this.range(key, start, size) };
   }
 
+  durableStat(key: LogKey): Promise<{ chunks: number; size: number }> {
+    return this.stat(key);
+  }
+
   async stat(key: LogKey): Promise<{ chunks: number; size: number }> {
     // The size comes from the last chunk by primary key, not an aggregate over every chunk.
     const [[count], [last]] = await Promise.all([

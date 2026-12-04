@@ -43,6 +43,11 @@ export interface LogStore {
   /** Chunk count and total bytes (the end of the highest chunk). */
   stat(key: LogKey): Promise<{ chunks: number; size: number }>;
   /**
+   * Like `stat`, but counts only what the durable backend holds right now: no local spool, no
+   * queued writes, no cache. Reclaim trusts this and nothing else before it deletes database rows.
+   */
+  durableStat(key: LogKey): Promise<{ chunks: number; size: number }>;
+  /**
    * Chunks that contain the pattern, from a cursor, with bounded work per call. A match that
    * spans two chunks is not found here: this is a prefilter, and line matching reads the range.
    */

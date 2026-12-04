@@ -138,6 +138,8 @@ logs from one adapter to another:
 - `from` (default `sqlite`) and `to` (default the configured `log_store`) each name an adapter. Each
   is opened from its own settings, so to move `disk` to `s3` set `TURNTABLE_LOG_STORE=s3` with the
   bucket settings, keep `TURNTABLE_LOG_DIR`, and call it with `from: "disk"`.
+- Attempts in a call are copied `concurrency` at a time (default 8, most 32). `next` is the highest
+  id before which every attempt finished, so a failed attempt is retried by the next call.
 - It works in batches. `limit` (default 100) attempts per call and `days` (default
   `TURNTABLE_LOG_MIGRATE_DAYS`, 14) back. The answer has `attempts`, `copied`, `skipped`, `verified`,
   `mismatches` and `next`. Call it again with `after` set to `next` until `next` is null.
@@ -148,27 +150,49 @@ logs from one adapter to another:
 
 ## Reclaim SQLite space afterwards
 
-After moving off `sqlite`, delete the rows you no longer need: `DELETE FROM log_chunks WHERE
-attempt_id IN (...)` for the attempts you copied, or all of them once `log_store_migrate` reports no
-`mismatches` and you have checked the new adapter. Deleting rows frees pages inside the file but
-does not shrink it. SQLite reuses them, so a running server needs nothing more. To give the space
-back, for a smaller file and smaller backups:
+After `log_store_migrate` reports no `mismatches`, free the copied rows in two steps. Both are
+instance-administrator operations over REST, so they work on a host with no shell.
 
-1. Take a backup (`db_backup`) and check for free disk about the size of the database: `VACUUM`
-   writes a full copy before it replaces the file.
-2. Stop the server. `VACUUM` takes an exclusive lock and runs for minutes on a large file.
-3. Run `sqlite3 <data-dir>/turntable.db 'VACUUM;'`.
-4. Start the server and check the file size.
+1. **Delete the copied rows with `log_store_reclaim`.** It deletes `log_chunks` rows only for an
+   attempt that is over and that the configured adapter durably holds (for `s3`, in the bucket, not only in the spool) with the same chunk count and size.
+   It checks twice, the second time right before the delete, and a chunk that arrives after the
+   check is kept. It works in batches: `limit` (default 100) attempts per call, then call it again
+   with `after` set to `next` until `next` is null. The answer has `reclaimed`, `chunks`, `bytes`
+   and three lists to look at:
+   - `missing`: the adapter has nothing for the attempt. Run `log_store_migrate` again.
+   - `differs`: the adapter has fewer chunks or bytes. Run `log_store_migrate` again.
+   - `diverged`: the adapter holds more than the database, which is the cutover case where new
+     chunks went to the adapter after the switch. Its rows are left in place.
 
-To avoid a long stop later, enable incremental vacuum once, in the same window:
+   `running` counts attempts skipped because they are not over. It is refused when `log_store` is
+   `sqlite`, because then the rows are the only copy. It never deletes from the adapter.
 
-```sh
-sqlite3 <data-dir>/turntable.db 'PRAGMA auto_vacuum = INCREMENTAL; VACUUM;'
-```
+   Deleting rows frees pages inside the file but does not shrink it. SQLite reuses them, so a
+   running server needs nothing more. To give the space back, for a smaller file and smaller
+   backups, go on to step 2.
 
-After that, `PRAGMA incremental_vacuum(1000);` returns up to 1000 free pages each time and holds the
-lock only that long. On Postgres, autovacuum makes freed space reusable at once; to return it to the
-operating system run `VACUUM FULL log_chunks;` in a quiet window, or use `pg_repack`.
+2. **Return the space to the disk with `instance_db_vacuum`.** Take a backup first (`db_backup`).
+   It starts a job on a worker thread and returns a `job_id` at once, so the request does not wait.
+   Read the outcome with `instance_db_job_status`: `state`, then `result` with the database and WAL
+   bytes before and after and the bytes freed. It is refused:
+   - while attempts are running, unless you pass `force`;
+   - unless free disk on the database volume is at least 1.1 times the database size (`VACUUM`
+     writes a full copy before it replaces the file);
+   - while another vacuum runs, and on Postgres.
 
-Check the result: `SELECT count(*) FROM log_chunks;` should be close to the number of running
-attempts, and the next backup should be smaller by about the size of the logs that moved.
+   A plain `VACUUM` holds an exclusive lock for its whole run, so writers wait and the instance is
+   effectively paused for minutes on a large file. Pick a quiet window. To avoid that later, enable
+   incremental vacuum once in the same window (`PRAGMA auto_vacuum = INCREMENTAL;` then a
+   `VACUUM`). After that `instance_db_vacuum` runs `PRAGMA incremental_vacuum` in slices of 10000
+   pages and holds the lock for one slice at a time.
+
+To see what fills the file before and after, use `instance_db_stats`. It also runs as a job: it
+returns a `job_id` at once and `instance_db_job_status` returns the table and index sizes when the
+scan is done. Jobs live in the server's memory, so a restart forgets them. A vacuum that was
+interrupted is rolled back by SQLite and leaves the file as it was.
+
+On Postgres, autovacuum makes freed space reusable at once; to return it to the operating system
+run `VACUUM FULL log_chunks;` in a quiet window, or use `pg_repack`.
+
+Check the result: `instance_db_stats` should show `log_chunks` close to empty (only running and
+`diverged` attempts), and the next backup should be smaller by about the size of the logs that moved.

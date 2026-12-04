@@ -4,7 +4,7 @@
 import { z } from "zod";
 import { DbLogStore } from "../../logstore/db-store";
 import { migrateDaysFromEnv } from "../../logstore/config";
-import { migrateLogs } from "../../logstore/migrate";
+import { DEFAULT_CONCURRENCY, migrateLogs } from "../../logstore/migrate";
 import { externalLogStore, openAdapter } from "../../logstore/registry";
 import { LOG_STORE_KINDS, type LogStore, type LogStoreKind } from "../../logstore/types";
 import { defineOp } from "../define";
@@ -19,7 +19,8 @@ export const logStoreMigrateOp = defineOp({
     "`log_store`), then compares chunk count and size per attempt. Each adapter is opened from its own settings, " +
     "so to move disk to s3 set `log_store=s3` with the bucket settings, keep `log_dir`, and call it with `from=disk`. " +
     "It works in batches of `limit` attempts (default 100): call it again with `after` set to the returned `next` " +
-    "until `next` is null. It is idempotent: an attempt already copied is skipped, and a second run changes nothing. " +
+    "until `next` is null. Attempts are copied `concurrency` at a time (default 8, most 32); `next` is the highest id " +
+    "before which every attempt finished, so a failed attempt is retried by the next call. It is idempotent: an attempt already copied is skipped, and a second run changes nothing. " +
     "The source is never deleted; after moving off `sqlite`, reclaim the database space (see the Storage adapters page). " +
     "Only the instance administrator can call it. Not an MCP tool.",
   input: z.object({
@@ -35,6 +36,12 @@ export const logStoreMigrateOp = defineOp({
       .max(1000)
       .optional()
       .describe("Most attempts looked at in this call. Default 100."),
+    concurrency: z
+      .int()
+      .min(1)
+      .max(32)
+      .optional()
+      .describe("Attempts copied at once within the call. Default 8, most 32."),
     after: z
       .string()
       .max(64)
@@ -95,6 +102,7 @@ export const logStoreMigrateOp = defineOp({
       now: ctx.now(),
       limit: i.limit ?? 100,
       after: i.after ?? "",
+      concurrency: i.concurrency ?? DEFAULT_CONCURRENCY,
     });
   },
 });

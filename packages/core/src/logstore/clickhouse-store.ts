@@ -451,6 +451,17 @@ export class ClickHouseLogStore implements LogStore {
     return { start, bytes: await this.range(key, start, size) };
   }
 
+  /** Rows the server returns after a flush; a queued entry never counts. Throws if the flush fails. */
+  async durableStat(key: LogKey): Promise<{ chunks: number; size: number }> {
+    await this.flush();
+    const w = this.#where(key);
+    const [row] = await this.#select(
+      `SELECT uniqExact(offset) AS c, max(offset + length(bytes)) AS s FROM ${this.#table} WHERE ${w.sql}`,
+      w.params,
+    );
+    return { chunks: Number(row?.c ?? 0), size: Number(row?.s ?? 0) };
+  }
+
   async stat(key: LogKey): Promise<{ chunks: number; size: number }> {
     // Snapshot first (see read). One statement returns the stored count and size together with
     // which of the snapshot's offsets are stored, so the three answers describe the same moment.

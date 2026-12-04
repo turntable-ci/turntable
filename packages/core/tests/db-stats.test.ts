@@ -26,8 +26,25 @@ sqliteOnly("instance_db_stats", () => {
     backup: { dialect: "sqlite", dataDir: dir, dbPath, keep: 10 },
     ...over,
   });
-  const call = (input: Record<string, unknown> = {}, e: DispatchEnv = env()) =>
+  const start = (input: Record<string, unknown> = {}, e: DispatchEnv = env()) =>
     dispatch(e, { kind: "bearer", token: secret }, "instance_db_stats", input);
+  // Starts the job and polls the status op until it is done, as a client does.
+  const call = async (input: Record<string, unknown> = {}, e: DispatchEnv = env()) => {
+    const r = await start(input, e);
+    if (!r.ok) return r;
+    const { job_id } = r.output as { job_id: string };
+    for (let i = 0; i < 200; i++) {
+      const st = await dispatch(e, { kind: "bearer", token: secret }, "instance_db_job_status", {
+        job_id,
+      });
+      if (!st.ok) return st;
+      const o = st.output as { state: string; result: unknown; error: string | null };
+      if (o.state === "done") return { ok: true as const, output: o.result };
+      if (o.state === "failed") return { ok: false as const, error: o.error };
+      await new Promise((res) => setTimeout(res, 25));
+    }
+    throw new Error("the stats job did not finish");
+  };
 
   beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), "tt-dbstats-"));
@@ -83,6 +100,45 @@ sqliteOnly("instance_db_stats", () => {
     expect(s.objects[0]!.name).toBe("fat");
   });
 
+  test("start returns a job id at once, status says running then returns the result", async () => {
+    const r = await start();
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const out = r.output as { job_id: string; state: string };
+    expect(out.job_id).toMatch(/^job_/);
+    expect(out.state).toBe("running"); // the scan has not finished when the request is answered
+    const first = await dispatch(
+      env(),
+      { kind: "bearer", token: secret },
+      "instance_db_job_status",
+      {
+        job_id: out.job_id,
+      },
+    );
+    expect(first.ok).toBe(true);
+    let done: any;
+    for (let i = 0; i < 200 && done?.state !== "done"; i++) {
+      await new Promise((res) => setTimeout(res, 25));
+      done = (
+        (await dispatch(env(), { kind: "bearer", token: secret }, "instance_db_job_status", {
+          job_id: out.job_id,
+        })) as any
+      ).output;
+    }
+    expect(done.state).toBe("done");
+    expect(done.result.objects[0].name).toBe("fat");
+    expect(done.error).toBeNull();
+    const unknown = await dispatch(
+      env(),
+      { kind: "bearer", token: secret },
+      "instance_db_job_status",
+      {
+        job_id: "job_nope",
+      },
+    );
+    expect(unknown.ok).toBe(false);
+  });
+
   test("the event loop keeps turning while the stats are read", async () => {
     let ticks = 0;
     const timer = setInterval(() => ticks++, 1);
@@ -98,7 +154,7 @@ sqliteOnly("instance_db_stats", () => {
     expect(rows.some((a) => a.op === "instance_db_stats" && a.effect === "read")).toBe(true);
     const op = registry.ops.find((o) => o.name === "instance_db_stats")!;
     expect(op.mcp).toBe(false);
-    expect(op.http).toEqual({ method: "GET", path: "/instance/db-stats" });
+    expect(op.http).toEqual({ method: "POST", path: "/instance/db-stats" });
     const anon = await dispatch(
       env(),
       { kind: "bearer", token: "tti_nope" },

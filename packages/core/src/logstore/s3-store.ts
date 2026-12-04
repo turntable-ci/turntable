@@ -391,6 +391,16 @@ export class S3LogStore implements LogStore {
     return { start, bytes: await this.range(key, start, size) };
   }
 
+  /**
+   * The object's own index, read from the bucket now: a HEAD and a ranged GET that bypass the
+   * spool and the index cache. A log held only in the spool has no object and counts as empty.
+   */
+  async durableStat(key: LogKey): Promise<{ chunks: number; size: number }> {
+    this.#indexes.delete(objectKeyOf(key));
+    const have = await this.#index(key);
+    return have ? { chunks: have.index.chunks, size: have.index.size } : { chunks: 0, size: 0 };
+  }
+
   async stat(key: LogKey): Promise<{ chunks: number; size: number }> {
     const mode = await this.#mode(key);
     if (mode === "spool") return this.spool.stat(key);
