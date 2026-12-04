@@ -442,6 +442,11 @@ Every environment variable Turntable reads, grouped by area. A variable that sta
 | `TURNTABLE_PUBLISH_CHANNEL_TLS_CERT_FILE` |  |  | On the worker: its client certificate for the release channel. |
 | `TURNTABLE_PUBLISH_CHANNEL_TLS_KEY_FILE` |  |  | On the worker: the private key of that certificate. |
 | `TURNTABLE_PUBLISH_CHANNEL_TLS_CA_FILE` |  |  | On the worker: the CA that signed the lane's certificate. |
+| `TURNTABLE_PUBLISH_CHANNEL_KEY` |  |  | On the main service or a worker: the request key itself, instead of `TURNTABLE_PUBLISH_CHANNEL_KEY_FILE` (for a host with no shell). Written at boot to a private 0600 file in a 0700 temporary directory and removed from the environment; never logged. Not with the `_FILE` form. |
+| `TURNTABLE_PUBLISH_CHANNEL_TLS_CERT_PEM` |  |  | On the main service: the client certificate as PEM text, instead of `_TLS_CERT_FILE`. Handled like `TURNTABLE_PUBLISH_CHANNEL_KEY`. |
+| `TURNTABLE_PUBLISH_CHANNEL_TLS_KEY_PEM` |  |  | On the main service: the private key of that certificate as PEM text, instead of `_TLS_KEY_FILE`. |
+| `TURNTABLE_PUBLISH_CHANNEL_TLS_CA_PEM` |  |  | On the main service: the CA certificate that signed the lane's certificate, as PEM text, instead of `_TLS_CA_FILE`. |
+| `TURNTABLE_PUBLISH_CONFIG_KEY` |  |  | On the main service: the lane's config key itself, instead of `TURNTABLE_PUBLISH_CONFIG_KEY_FILE`. Handled like `TURNTABLE_PUBLISH_CHANNEL_KEY`. See [Hosted](/hosted). |
 | `TURNTABLE_RELEASE_CHANNEL_KEY_FILE` |  |  | On the lane: the request key shared with the worker. Needs the release proxy (`TURNTABLE_RELEASE_PROXY_PORT`). |
 | `TURNTABLE_RELEASE_CHANNEL_CONFIG_KEY_FILE` |  |  | On the lane: the key under which the main process may change the lane's configuration over the channel (pin, publish targets, lane secrets: the instance's `release_*` ops). A different file from the worker's key, which never opens it. Unset: the config endpoint is off and those ops are refused. See [Hosted setup (no shell)](/release-lane#hosted-setup-no-shell). |
 | `TURNTABLE_PUBLISH_CONFIG_KEY_FILE` |  |  | On the main (API) process: the lane's config key (`TURNTABLE_RELEASE_CHANNEL_CONFIG_KEY_FILE` on the lane), enabling the instance's `release_*` configuration ops. The channel is reached through `TURNTABLE_PUBLISH_CHANNEL_SOCKET` or `_URL` (same prefix). Never set it on a worker. |
@@ -450,6 +455,11 @@ Every environment variable Turntable reads, grouped by area. A variable that sta
 | `TURNTABLE_RELEASE_CHANNEL_TLS_CERT_FILE` |  |  | On the lane: its server certificate for the TCP channel. |
 | `TURNTABLE_RELEASE_CHANNEL_TLS_KEY_FILE` |  |  | On the lane: the private key of that certificate. |
 | `TURNTABLE_RELEASE_CHANNEL_TLS_CA_FILE` |  |  | On the lane: the CA that signs the worker's client certificate. |
+| `TURNTABLE_RELEASE_CHANNEL_KEY` |  |  | On the lane: the worker's request key itself, instead of `TURNTABLE_RELEASE_CHANNEL_KEY_FILE`. Removed from the environment at boot. Needs the release proxy. |
+| `TURNTABLE_RELEASE_CHANNEL_CONFIG_KEY` |  |  | On the lane: the config key itself, instead of `TURNTABLE_RELEASE_CHANNEL_CONFIG_KEY_FILE`. Removed from the environment at boot. With it set, the channel needs no release proxy: a lane that only takes configuration and approval questions runs without one. |
+| `TURNTABLE_RELEASE_CHANNEL_TLS_CERT_PEM` |  |  | On the lane: its server certificate as PEM text, instead of `_TLS_CERT_FILE`. Written at boot to a private 0600 file in a 0700 temporary directory and removed from the environment; never logged. |
+| `TURNTABLE_RELEASE_CHANNEL_TLS_KEY_PEM` |  |  | On the lane: the private key of that certificate as PEM text, instead of `_TLS_KEY_FILE`. |
+| `TURNTABLE_RELEASE_CHANNEL_TLS_CA_PEM` |  |  | On the lane: the CA certificate that signs the main service's client certificate, as PEM text, instead of `_TLS_CA_FILE`. |
 | `TURNTABLE_RELEASE_PROXY_PORT` |  |  | On the lane: the port of its release proxy (`0` for any free port). Setting it turns the proxy on. |
 | `TURNTABLE_RELEASE_PROXY_BIND` |  | `127.0.0.1` | On the lane: the interface the release proxy binds. |
 | `TURNTABLE_RELEASE_PROXY_ADVERTISE_HOST` |  |  | On the lane: how the worker's sandboxes name the release proxy. |

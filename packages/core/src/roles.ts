@@ -11,6 +11,7 @@
 // worker) has no signer to call and no key to read, whatever its database access. Nothing outside
 // `releaseConfigFromEnv`, which only the release role calls, looks at those variables.
 import { readFileSync } from "node:fs";
+import { LANE_CHANNEL_MATERIAL, materializeEnvFiles } from "./release/env-material";
 import { loadMasterKey } from "./secrets/crypto";
 import { parseMasterKeyValue } from "./secrets/master-key";
 export const ROLES = ["web", "worker", "poller", "release"] as const;
@@ -150,7 +151,8 @@ function channelConfig(
     if (!m || Number(m[2]) > 65535)
       throw new Error("TURNTABLE_RELEASE_CHANNEL_TCP must be host:port");
     parsed = {
-      host: m[1]!,
+      // `[::]:7443` and `:::7443` both listen on every IPv6 address (a private network is often IPv6 only).
+      host: m[1]!.replace(/^\[(.*)\]$/, "$1"),
       port: Number(m[2]),
       certFile: need("TURNTABLE_RELEASE_CHANNEL_TLS_CERT_FILE"),
       keyFile: need("TURNTABLE_RELEASE_CHANNEL_TLS_KEY_FILE"),
@@ -188,6 +190,9 @@ function channelConfig(
  * is chosen: a main process never calls it, so these variables do nothing there even when set.
  */
 export function releaseConfigFromEnv(env: Record<string, string | undefined>): ReleaseConfig {
+  // The channel's certificate, key and CA may come as variables (a host with no shell): they are
+  // written to private files and the variables removed, before anything else can fail.
+  materializeEnvFiles(env, LANE_CHANNEL_MATERIAL);
   // First, before anything can fail or start: the key variables are read and removed.
   const keyValue = env[RELEASE_KEY_ENV]?.trim();
   const prevValue = env[RELEASE_KEY_PREVIOUS_ENV]?.trim();
@@ -256,8 +261,13 @@ export function releaseConfigFromEnv(env: Record<string, string | undefined>): R
       "TURNTABLE_RELEASE_CHANNEL_KEY and TURNTABLE_RELEASE_CHANNEL_KEY_FILE are both set: use one",
     );
   }
-  const hasChannel = Boolean(channelKeyFile || channelKeyValue);
-  if (hasChannel && !env.TURNTABLE_RELEASE_PROXY_PORT?.trim()) {
+  const hasWorkerKey = Boolean(channelKeyFile || channelKeyValue);
+  // A channel for configuration only (no worker key) needs no proxy: a lane that publishes
+  // nothing through the compat proxy is still configured and asked about approvals over it.
+  const hasChannel = Boolean(
+    hasWorkerKey || channelConfigKeyValue || env.TURNTABLE_RELEASE_CHANNEL_CONFIG_KEY_FILE?.trim(),
+  );
+  if (hasWorkerKey && !env.TURNTABLE_RELEASE_PROXY_PORT?.trim()) {
     throw new Error(
       "the release channel key needs the release proxy (TURNTABLE_RELEASE_PROXY_PORT)",
     );

@@ -1155,6 +1155,36 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
     description: "On the worker: the CA that signed the lane's certificate.",
   },
   {
+    name: "TURNTABLE_PUBLISH_CHANNEL_KEY",
+    area: "Release lane",
+    description:
+      "On the main service or a worker: the request key itself, instead of `TURNTABLE_PUBLISH_CHANNEL_KEY_FILE` (for a host with no shell). Written at boot to a private 0600 file in a 0700 temporary directory and removed from the environment; never logged. Not with the `_FILE` form.",
+  },
+  {
+    name: "TURNTABLE_PUBLISH_CHANNEL_TLS_CERT_PEM",
+    area: "Release lane",
+    description:
+      "On the main service: the client certificate as PEM text, instead of `_TLS_CERT_FILE`. Handled like `TURNTABLE_PUBLISH_CHANNEL_KEY`.",
+  },
+  {
+    name: "TURNTABLE_PUBLISH_CHANNEL_TLS_KEY_PEM",
+    area: "Release lane",
+    description:
+      "On the main service: the private key of that certificate as PEM text, instead of `_TLS_KEY_FILE`.",
+  },
+  {
+    name: "TURNTABLE_PUBLISH_CHANNEL_TLS_CA_PEM",
+    area: "Release lane",
+    description:
+      "On the main service: the CA certificate that signed the lane's certificate, as PEM text, instead of `_TLS_CA_FILE`.",
+  },
+  {
+    name: "TURNTABLE_PUBLISH_CONFIG_KEY",
+    area: "Release lane",
+    description:
+      "On the main service: the lane's config key itself, instead of `TURNTABLE_PUBLISH_CONFIG_KEY_FILE`. Handled like `TURNTABLE_PUBLISH_CHANNEL_KEY`. See [Hosted](/hosted).",
+  },
+  {
     name: "TURNTABLE_RELEASE_CHANNEL_KEY_FILE",
     area: "Release lane",
     description:
@@ -1198,6 +1228,36 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
     name: "TURNTABLE_RELEASE_CHANNEL_TLS_CA_FILE",
     area: "Release lane",
     description: "On the lane: the CA that signs the worker's client certificate.",
+  },
+  {
+    name: "TURNTABLE_RELEASE_CHANNEL_KEY",
+    area: "Release lane",
+    description:
+      "On the lane: the worker's request key itself, instead of `TURNTABLE_RELEASE_CHANNEL_KEY_FILE`. Removed from the environment at boot. Needs the release proxy.",
+  },
+  {
+    name: "TURNTABLE_RELEASE_CHANNEL_CONFIG_KEY",
+    area: "Release lane",
+    description:
+      "On the lane: the config key itself, instead of `TURNTABLE_RELEASE_CHANNEL_CONFIG_KEY_FILE`. Removed from the environment at boot. With it set, the channel needs no release proxy: a lane that only takes configuration and approval questions runs without one.",
+  },
+  {
+    name: "TURNTABLE_RELEASE_CHANNEL_TLS_CERT_PEM",
+    area: "Release lane",
+    description:
+      "On the lane: its server certificate as PEM text, instead of `_TLS_CERT_FILE`. Written at boot to a private 0600 file in a 0700 temporary directory and removed from the environment; never logged.",
+  },
+  {
+    name: "TURNTABLE_RELEASE_CHANNEL_TLS_KEY_PEM",
+    area: "Release lane",
+    description:
+      "On the lane: the private key of that certificate as PEM text, instead of `_TLS_KEY_FILE`.",
+  },
+  {
+    name: "TURNTABLE_RELEASE_CHANNEL_TLS_CA_PEM",
+    area: "Release lane",
+    description:
+      "On the lane: the CA certificate that signs the main service's client certificate, as PEM text, instead of `_TLS_CA_FILE`.",
   },
   {
     name: "TURNTABLE_RELEASE_PROXY_PORT",
@@ -1367,8 +1427,6 @@ export const NOT_CONFIGURATION: readonly string[] = [
   "TURNTABLE_LANE_WAIT_FOR_PARENT", // set by the supervisor on an isolated lane child: wait for the parent's `go`
   "TURNTABLE_LANE_SOCKET_GROUP", // set by the supervisor on an isolated lane child: group-writable channel socket
   "TURNTABLE_LANE_LAUNCHED", // set by the root launcher on the server it starts: the channel to the lane (socket and keys)
-  "TURNTABLE_RELEASE_CHANNEL_KEY", // the inline form of the documented _KEY_FILE variable; the supervisor sets it for its child
-  "TURNTABLE_RELEASE_CHANNEL_CONFIG_KEY", // the inline form of the documented _CONFIG_KEY_FILE variable
   "TURNTABLE_RELEASE_CHANNEL", // the prefix of the release channel variables
   "TURNTABLE_PUBLISH_CHANNEL", // the prefix of the publish channel variables
   "TURNTABLE_CI", // an example project var name in the `policy set --var` help text

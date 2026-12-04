@@ -19,3 +19,5 @@ packages/core/tests/release-cosign-hold.test.ts
 packages/core/tests/release-artifact-fetch.test.ts
 packages/core/tests/release-split.test.ts
 packages/core/tests/db-roles-sql.test.ts
+packages/core/tests/release-env-material.test.ts
+packages/core/tests/release-channel-env.test.ts

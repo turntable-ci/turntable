@@ -10,6 +10,7 @@ import type { ProxyEndpoint } from "@turntable/provider-sdk";
 import { parseTrust } from "../db/repos/approve";
 import type { ProxyAccess } from "../proxy";
 import type { AttemptContext, AttemptOutcome, AttemptRunner } from "../scheduler/types";
+import { MAIN_CHANNEL_MATERIAL, materializeEnvFiles } from "./env-material";
 import { channelMac, configFields, registerFields, type ConfigAction } from "./channel";
 
 export type ChannelRegister = { ok: true; access: ProxyAccess } | { ok: false; reason: string };
@@ -179,6 +180,9 @@ export function createLaneConfigClient(o: {
 export function laneConfigClientFromEnv(
   env: Record<string, string | undefined>,
 ): LaneConfigClient | undefined {
+  // Keys and certificates may come as variables (`*_PEM`, `TURNTABLE_PUBLISH_CONFIG_KEY`): they
+  // become private 0600 files first, and the variables are removed from `env`.
+  materializeEnvFiles(env, MAIN_CHANNEL_MATERIAL);
   const keyFile = env.TURNTABLE_PUBLISH_CONFIG_KEY_FILE?.trim();
   if (!keyFile) return undefined;
   const need = (name: string): string => {

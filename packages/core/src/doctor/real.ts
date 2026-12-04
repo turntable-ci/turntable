@@ -27,6 +27,7 @@ import { createProvider } from "../scheduler/providers";
 import { resolveProviderConfig } from "../serve-config";
 import { channelMac } from "../release/channel";
 import { laneConfigClientFromEnv } from "../release/channel-client";
+import { MAIN_CHANNEL_MATERIAL, materializeEnvFiles } from "../release/env-material";
 import { MISSING_DATABASE } from "./checks";
 import type {
   ChannelProbe,
@@ -313,6 +314,9 @@ export interface RealOptions {
 }
 
 export function realInputs(o: RealOptions): { inputs: DoctorInputs; close(): void } {
+  // Channel keys and certificates given as variables become private files first, so the checks
+  // below see the same `*_FILE` variables a file-based setup has.
+  materializeEnvFiles(o.env, MAIN_CHANNEL_MATERIAL);
   const dir = resolve(o.dataDir);
   let reader = o.db;
   let openError: string | undefined;

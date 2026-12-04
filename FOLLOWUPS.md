@@ -13,7 +13,6 @@
 - For stable (#352): the lane verifies a signed approval statement over each config change itself, instead of trusting the main process's step-up check.
 - When `docs/releasing.mdx` lands, update its CLI-only note to point at the hosted setup operations in `docs/release-lane.mdx` ("Hosted setup (no shell)").
 - The config version is recorded when the lane approves a release (when it signs), not when the human's approval statement was given in the main database. Carrying the version into the approval request itself would also cover a change between the human approval and the lane's signing.
-- The config channel needs the release proxy and channel to be on (`TURNTABLE_RELEASE_PROXY_PORT` and `TURNTABLE_RELEASE_CHANNEL_KEY_FILE`); a lane that publishes only in strict mode with no proxy cannot be configured this way yet.
 - A refused lane call (lane down, bad key) happens after the step-up is spent. A preflight that checks the lane is reachable before the dispatcher spends it would save the approver a second tap.
 
 ## Read-acknowledged output cap (#690)
@@ -38,3 +37,7 @@ OAuth grants are reader only. Offer `operator` once the consent page can ask for
 - `OAUTH_ROLES` in `packages/core/src/auth/mcp-oauth.ts` gains `operator`, and the role select offers it.
 - Submitting `operator` without a fresh step-up is refused; a test covers both.
 - `docs/agent-interface.mdx` and the "Reader only" bullet in `docs/security.mdx` are updated.
+
+## Release split (#352)
+
+- Row security on the vault by trust class. `vault_secrets` and `vault_secret_versions` are shared by both database roles: the main role can read the sealed bytes of release-class secrets, which it cannot open because the release key exists only on the release service. Acceptance: the main role cannot select release-class rows (a policy by trust class, pinned by the roles test on Postgres), and the lane's role can.

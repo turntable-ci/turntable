@@ -148,6 +148,7 @@ import {
   laneConfigClientFromEnv,
   withReleaseChannel,
 } from "./release/channel-client";
+import { MAIN_CHANNEL_MATERIAL, materializeEnvFiles } from "./release/env-material";
 import {
   DEFAULT_DRAIN_TIMEOUT_SECONDS,
   drainTimeoutSecondsSetting,
@@ -534,6 +535,8 @@ async function startBackground(
         : undefined;
     // Compat publishing: a release-class job may ask the release lane for a release-proxy
     // credential. This process holds only the request key, never a publish credential.
+    // Keys and certificates may be given as variables: private 0600 files, variables removed.
+    materializeEnvFiles(process.env, MAIN_CHANNEL_MATERIAL);
     const channelKey = process.env.TURNTABLE_PUBLISH_CHANNEL_KEY_FILE?.trim();
     const publishChannel = extras.laneChannel
       ? extras.laneChannel

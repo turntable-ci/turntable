@@ -10,7 +10,7 @@
 // release class in the run's job, the lane signed the run, the pin, the tag, no freeze), and the
 // facts that matter most come from the lane's own file, not from rows the worker can write.
 import { dirname } from "node:path";
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, mkdirSync, rmSync } from "node:fs";
 import { and, eq } from "drizzle-orm";
 import { canonicalJson } from "../audit/chain";
@@ -82,9 +82,10 @@ export type ChannelListen =
 
 export interface ChannelOptions {
   db: Db;
-  proxy: ReleaseProxy;
-  /** The shared request key. */
-  key: Buffer | string;
+  /** The release proxy. Absent on a lane that only takes configuration: a register is refused. */
+  proxy?: ReleaseProxy | undefined;
+  /** The shared request key. Absent on a configuration-only channel: no request is authentic. */
+  key?: Buffer | string | undefined;
   listen: ChannelListen;
   /**
    * Lane configuration over the channel (#541), under its OWN request key: the worker's key lets
@@ -143,6 +144,8 @@ async function attemptIsReleaseRunning(
 export async function startChannel(o: ChannelOptions): Promise<RunningChannel> {
   const now = o.now ?? Date.now;
   const seen = new Map<string, number>();
+  // With no worker key, a random one nobody holds: every worker request fails its MAC.
+  const requestKey = o.key ?? randomBytes(32);
   const fresh = (mac: string, at: number): boolean => {
     for (const [m, t] of seen) if (now() - t > 2 * MAX_SKEW_MS) seen.delete(m);
     if (seen.has(mac)) return false;
@@ -152,7 +155,7 @@ export async function startChannel(o: ChannelOptions): Promise<RunningChannel> {
   const authentic = (op: ChannelOp, fields: string[], ts: number, mac: unknown): boolean => {
     if (typeof mac !== "string" || !/^[0-9a-f]{64}$/.test(mac)) return false;
     if (!Number.isFinite(ts) || Math.abs(now() - ts) > MAX_SKEW_MS) return false;
-    const want = Buffer.from(channelMac(o.key, op, fields, ts), "hex");
+    const want = Buffer.from(channelMac(requestKey, op, fields, ts), "hex");
     return timingSafeEqual(want, Buffer.from(mac, "hex"));
   };
 
@@ -294,7 +297,7 @@ export async function startChannel(o: ChannelOptions): Promise<RunningChannel> {
       if (!attemptId) return json(400, { ok: false, reason: "malformed" });
       if (!authentic("revoke", [attemptId], ts, b.mac))
         return json(401, { ok: false, reason: "bad_mac" });
-      o.proxy.release(attemptId);
+      o.proxy?.release(attemptId);
       return json(200, { ok: true });
     }
     const orgId = str("orgId");
@@ -312,6 +315,7 @@ export async function startChannel(o: ChannelOptions): Promise<RunningChannel> {
     // The lane's own checks, from the database and its own file; nothing the worker says counts.
     if (!(await attemptIsReleaseRunning(o.db, ids)))
       return json(403, { ok: false, reason: "attempt_not_release_running" });
+    if (!o.proxy) return json(403, { ok: false, reason: "no_proxy" });
     const r = await o.proxy.register({ ...ids, ttlMs: o.ttlMs ?? 2 * 3600 * 1000 });
     if (!r.ok) return json(403, { ok: false, reason: r.reason });
     return json(200, {

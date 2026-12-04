@@ -72,10 +72,10 @@ async function hasInstance(db: Db): Promise<boolean> {
   return row !== undefined;
 }
 
-/** The worker's request key: the value a supervising parent gave, else the key file. */
-function channelKey(c: NonNullable<ReleaseConfig["channel"]>): string {
+/** The worker's request key: the value a supervising parent gave, else the key file, else none. */
+function channelKey(c: NonNullable<ReleaseConfig["channel"]>): string | undefined {
   if (c.key) return c.key;
-  if (!c.keyFile) throw new Error("the release channel has no key");
+  if (!c.keyFile) return undefined;
   return readFileSync(c.keyFile, "utf8").trim();
 }
 
@@ -191,43 +191,42 @@ export async function serveRelease(
         ? readFileSync(cfg.channel.configKeyFile, "utf8").trim()
         : undefined))
     : undefined;
-  const channel =
-    proxy && cfg.channel
-      ? await startChannel({
-          db,
-          proxy,
-          key: channelKey(cfg.channel),
-          ...(configKey
-            ? {
-                config: {
-                  key: configKey,
-                  lane: new LaneConfig({
-                    attest,
-                    vault,
-                    db,
-                    githubCredential: cfg.githubPublishToken !== undefined,
-                    keys: fileKeyVault(keysDir(resolve(cfg.dataDir)), masterKey),
-                  }),
+  const channel = cfg.channel
+    ? await startChannel({
+        db,
+        proxy,
+        key: channelKey(cfg.channel),
+        ...(configKey
+          ? {
+              config: {
+                key: configKey,
+                lane: new LaneConfig({
+                  attest,
+                  vault,
+                  db,
+                  githubCredential: cfg.githubPublishToken !== undefined,
+                  keys: fileKeyVault(keysDir(resolve(cfg.dataDir)), masterKey),
+                }),
+              },
+            }
+          : {}),
+        listen: cfg.channel.tcp
+          ? {
+              tcp: {
+                host: cfg.channel.tcp.host,
+                port: cfg.channel.tcp.port,
+                tls: {
+                  cert: readFileSync(cfg.channel.tcp.certFile, "utf8"),
+                  key: readFileSync(cfg.channel.tcp.keyFile, "utf8"),
+                  ca: readFileSync(cfg.channel.tcp.caFile, "utf8"),
                 },
-              }
-            : {}),
-          listen: cfg.channel.tcp
-            ? {
-                tcp: {
-                  host: cfg.channel.tcp.host,
-                  port: cfg.channel.tcp.port,
-                  tls: {
-                    cert: readFileSync(cfg.channel.tcp.certFile, "utf8"),
-                    key: readFileSync(cfg.channel.tcp.keyFile, "utf8"),
-                    ca: readFileSync(cfg.channel.tcp.caFile, "utf8"),
-                  },
-                },
-              }
-            : { unix: cfg.channel.socket || join(resolve(cfg.dataDir), "channel.sock") },
-          log,
-          socketGroup: env[LANE_SOCKET_GROUP_ENV] === "1",
-        })
-      : undefined;
+              },
+            }
+          : { unix: cfg.channel.socket || join(resolve(cfg.dataDir), "channel.sock") },
+        log,
+        socketGroup: env[LANE_SOCKET_GROUP_ENV] === "1",
+      })
+    : undefined;
   if (channel) log("release channel listening");
   // A freeze revokes the credentials of running publish jobs, not only the next request.
   const sweep = proxy

@@ -49,10 +49,16 @@ export interface SplitWorld {
 }
 
 /**
- * `attest` is the lane's own file. The approval binds the lane's configuration version (its repo
+ * `lane` is the lane's own file, or a client of its config channel. The approval binds the lane's configuration version (its repo
  * pin), so the lane's pin for the project is made here, before anyone approves.
  */
-export async function seedSplitWorld(owner: Db, attest: AttestationStore): Promise<SplitWorld> {
+export async function seedSplitWorld(
+  owner: Db,
+  lane: AttestationStore | LaneConfigClient,
+): Promise<SplitWorld> {
+  // Given the lane's file, the lane is read in-process; given a config client, every pin and the
+  // version an approval binds travel over the lane's real channel.
+  const laneClient: LaneConfigClient = "call" in lane ? lane : laneVersionOf(lane);
   const suffix = randomBytes(3).toString("hex");
   const org = await createOrg(owner, { slug: `acme-${suffix}`, name: "Acme" });
   const project = await createProject(owner, { orgId: org.id }, { slug: "web", name: "Web" });
@@ -65,7 +71,16 @@ export async function seedSplitWorld(owner: Db, attest: AttestationStore): Promi
     by: "test",
     now: Date.now(),
   });
-  attest.pinRepo(org.id, project.id, "acme/web", Date.now());
+  if ("call" in lane) {
+    const pinned = await lane.call("pin_repo", {
+      orgId: org.id,
+      projectId: project.id,
+      repo: "acme/web",
+    });
+    if (!pinned.ok) throw new Error(`pin_repo over the channel: ${pinned.reason}`);
+  } else {
+    lane.pinRepo(org.id, project.id, "acme/web", Date.now());
+  }
   const releaseToken = (
     await mintToken(owner, { orgId: org.id }, "release_operator", { kind: "person" })
   ).secret;
@@ -143,7 +158,7 @@ export async function seedSplitWorld(owner: Db, attest: AttestationStore): Promi
   );
   const operatorToken = (await mintToken(owner, { orgId: org.id }, "operator", { kind: "person" }))
     .secret;
-  const env = { registry, db: owner, releaseConfig: laneVersionOf(attest) };
+  const env = { registry, db: owner, releaseConfig: laneClient };
   const challenge = await dispatch(
     env,
     { kind: "bearer", token: operatorToken },
@@ -165,7 +180,7 @@ export async function seedSplitWorld(owner: Db, attest: AttestationStore): Promi
   await setRunStatus(owner, scope, runId, "running");
   await setRunStatus(owner, scope, runId, "success");
   return {
-    laneVersion: laneVersionOf(attest),
+    laneVersion: laneClient,
     orgId: org.id,
     orgSlug: org.slug,
     projectId: project.id,
