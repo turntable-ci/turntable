@@ -518,6 +518,28 @@ function dockerReason(job: Obj, readFile: (p: string) => string | undefined): st
   return undefined;
 }
 
+/** Step keys GitHub added for parallel steps in 2026. The pinned act runs steps one at a time. */
+const PARALLEL_STEP_KEYS = ["background", "wait", "wait-all", "cancel", "parallel"] as const;
+
+/**
+ * Why a job uses parallel steps (`background: true`, `wait`, `wait-all`, `cancel` or a `parallel`
+ * group), or undefined. act would run them in order and ignore the keys, so the job is refused at
+ * plan time with a reason instead of running with different ordering and results than on GitHub.
+ */
+function parallelStepsReason(job: Obj): string | undefined {
+  for (const [i, s] of stepsOf(job).entries()) {
+    const key = PARALLEL_STEP_KEYS.find(
+      (k) => s[k] !== undefined && !(k === "background" && s[k] === false),
+    );
+    if (key) {
+      const named = typeof s.name === "string" ? labelText(s.name).trim() : "";
+      const label = named || `#${i + 1}`;
+      return `step ${label} uses ${key}, and parallel steps are not supported yet`;
+    }
+  }
+  return undefined;
+}
+
 /** A label with a macOS or Windows meaning (`macos-14`, `macOS`, `windows-2022`, `Windows`). */
 const OS_LABEL = /^(macos|windows)/i;
 
@@ -931,6 +953,7 @@ function planWorkflowInner(
       // the expansion (see `expandDynamicMatrix`).
       let unsupported: string | undefined =
         dockerReason(job, opts.readFile) ??
+        parallelStepsReason(job) ??
         (job.uses !== undefined ? "calls a reusable workflow (uses:)" : undefined) ??
         (dynamicMatrix ? undefined : runsOnReason(job["runs-on"], ctx));
       // The split refuses these at run time; say so in the plan and the preview instead. A dynamic

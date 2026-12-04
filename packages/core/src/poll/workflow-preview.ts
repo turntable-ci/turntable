@@ -42,6 +42,9 @@ export const FIX_BY_KIND: Readonly<Record<RefusalKind, string>> = {
 
 /** Which refusal a planner `unsupported` text is. Keyed on the planner's own fixed phrases. */
 export function refusalKind(why: string): RefusalKind {
+  // The step name in this text is workflow-controlled, so check the fixed phrase before any regex
+  // that could match the name ("docker build", "check if: ok").
+  if (/, and parallel steps are not supported yet$/.test(why)) return "other";
   if (/runner \(`/.test(why) && /macOS|Windows/.test(why)) return "other_os";
   if (/arm64 runner/.test(why)) return "arm";
   if (/reusable workflow/.test(why)) return "reusable";
