@@ -18,6 +18,7 @@ import {
   signingKeyUsedByOtherOrg,
   getRun,
   getRunArtifactsByName,
+  listAuditByOp,
   listRunArtifacts,
   listRunAttempts,
   parseTrust,
@@ -72,12 +73,33 @@ export interface SignRequest {
          * does not count (the pin, targets or secrets changed since the approver looked).
          */
         configVersion?: number | undefined;
+        /**
+         * The co-signature assets the lane verified (#593): each becomes a subject of the
+         * statement (its name is the release asset, its digest the signature's), annotated with the
+         * pinned key's id and name, so the lane's own signature covers exactly which co-signatures
+         * were published. Names must not repeat a file subject.
+         */
+        cosignatures?:
+          readonly { name: string; sha256: string; keyId: string; key: string }[] | undefined;
+        /**
+         * The statement made AFTER co-signing for a release this service already signed: no
+         * approval is read or spent again. Allowed only when the audit trail holds an earlier
+         * signature of this run and manifest.
+         */
+        afterCosign?: boolean | undefined;
       }
     | undefined;
 }
 
 export type SignOutcome =
-  | { ok: true; envelope: DsseEnvelope; keyid: string; subjects: Artifact[] }
+  | {
+      ok: true;
+      envelope: DsseEnvelope;
+      keyid: string;
+      subjects: Artifact[];
+      /** The co-signature subjects bound in the statement, as signed. */
+      cosignatures?: Artifact[];
+    }
   | { ok: false; reason: SigningDenial; detail?: string };
 
 /**
@@ -181,8 +203,30 @@ export class SigningService {
               ? { laneConfigVersion: req.verified.configVersion }
               : {}),
           };
+    const after = req.verified?.afterCosign === true;
+    // A statement after co-signing needs no approval of its own: the first signature spent it.
+    // It is made only for a run and manifest this service signed before, on the record.
+    let signedBefore = false;
+    if (after && manifest !== undefined) {
+      const prior = await listAuditByOp(db, scope, {
+        op: "sign_release",
+        outcome: "ok",
+        limit: 500,
+      });
+      signedBefore = prior.some((row) => {
+        try {
+          const input = JSON.parse(row.input) as Record<string, unknown>;
+          return input.runId === run.id && input.manifest_sha256 === manifest;
+        } catch {
+          return false;
+        }
+      });
+    }
+    if (after && !signedBefore) return deny("no_approval", "no earlier signature of this release");
     const approval =
-      subject === undefined ? undefined : await this.#o.approvals.verify(subject, environment);
+      after || subject === undefined
+        ? undefined
+        : await this.#o.approvals.verify(subject, environment);
     const decision = decideSigning({
       klass: parseTrust(run)?.class,
       status: run.status,
@@ -192,7 +236,7 @@ export class SigningService {
       signingKey: project.signingKey,
       requested: req.artifacts,
       recorded: recorded.map((a) => a.name),
-      approvalOk: approval?.approved === true,
+      approvalOk: after || approval?.approved === true,
     });
     if (!decision.ok) {
       // A classified reason for a release approval that exists but does not cover these bytes.
@@ -239,6 +283,11 @@ export class SigningService {
       const sameSha = run.sha !== null && run.sha.toLowerCase() === v.sha.toLowerCase();
       const sameRepo = run.repo !== null && run.repo.toLowerCase() === v.repo.toLowerCase();
       const sameRef = run.ref === v.ref;
+      const cosigNames = (v.cosignatures ?? []).map((c) => c.name);
+      const cosigClash =
+        new Set(cosigNames).size !== cosigNames.length ||
+        cosigNames.some((n) => subjectNames.has(n) || own.has(n));
+      if (cosigClash) return deny("verification_mismatch", "co-signature names");
       if (!sameSha || !sameRepo || !sameRef || !sameSubjects) {
         return deny(
           "verification_mismatch",
@@ -280,6 +329,11 @@ export class SigningService {
       ? req.verified.subjects.map((a) => ({ name: a.name, sha256: a.sha256 }))
       : recorded.map((a) => ({ name: a.name, sha256: a.sha256 }));
     const chosen = new Set(subjects.map((s) => s.name));
+    const cosigned: Artifact[] = (req.verified?.cosignatures ?? []).map((c) => ({
+      name: c.name,
+      sha256: c.sha256,
+      annotations: { cosign_key_id: c.keyId, cosign_key: c.key },
+    }));
     // A statement signed for a caller that verified the facts itself (the release lane) carries
     // only what that caller verified. The other recorded artifacts and the pinned actions are
     // plain reads of rows nobody re-checked, so they are left out, not vouched for.
@@ -303,7 +357,7 @@ export class SigningService {
       inputs: {},
       environment,
       actions,
-      subjects,
+      subjects: [...subjects, ...cosigned],
       byproducts,
       startedOn: run.startedAt === null ? undefined : new Date(run.startedAt).toISOString(),
       finishedOn: run.finishedAt === null ? undefined : new Date(run.finishedAt).toISOString(),
@@ -311,15 +365,30 @@ export class SigningService {
     const envelope = await signEnvelope(PAYLOAD_TYPE, statementBytes(statement), signer, keyRef);
     const keyid = envelope.signatures[0]!.keyid;
     // The signature is returned only after the record of it is written.
-    await this.#audit(scope, "ok", {
+    await this.#audit(scope, after ? "ok:cosigned" : "ok", {
       runId: run.id,
       environment,
       keyid,
       artifacts: subjects,
+      ...(cosigned.length > 0
+        ? {
+            cosignatures: cosigned.map((c) => ({
+              name: c.name,
+              sha256: c.sha256,
+              key_id: c.annotations!.cosign_key_id,
+            })),
+          }
+        : {}),
       approvers: approval?.approved ? approval.approvals.map((a) => a.person) : [],
       manifest_sha256: manifest,
     });
-    return { ok: true, envelope, keyid, subjects };
+    return {
+      ok: true,
+      envelope,
+      keyid,
+      subjects,
+      ...(cosigned.length > 0 ? { cosignatures: cosigned } : {}),
+    };
   }
 
   /** The actions every attempt of the run pinned, from the plans stored when they started. */

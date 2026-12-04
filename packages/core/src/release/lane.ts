@@ -57,10 +57,21 @@ export interface ReleaseSigner {
         archives?: readonly { name: string; sha256: string }[];
         /** The lane's own configuration version, read before signing: an approval must name it. */
         configVersion?: number;
+        /** The co-signature assets verified (#593): bound as subjects of the statement. */
+        cosignatures?: readonly { name: string; sha256: string; keyId: string; key: string }[];
+        /** The statement after co-signing of a release already signed: no approval is read. */
+        afterCosign?: boolean;
       };
     },
   ): Promise<
-    | { ok: true; envelope: unknown; keyid: string; subjects: { name: string; sha256: string }[] }
+    | {
+        ok: true;
+        envelope: unknown;
+        keyid: string;
+        subjects: { name: string; sha256: string }[];
+        /** What the signer bound for the co-signatures: the lane checks it is what it sent. */
+        cosignatures?: { name: string; sha256: string; annotations?: Record<string, string> }[];
+      }
     | { ok: false; reason: string; detail?: string }
   >;
 }
@@ -173,6 +184,35 @@ type Decision =
     }
   | { status: "refused"; reason: LaneDenial; detail?: string; facts: Record<string, unknown> };
 
+/** The co-signature assets as subjects the signer binds: asset name, signature digest, key. */
+const boundCosignatures = (
+  cosigs: readonly VerifiedCosign[],
+): { name: string; sha256: string; keyId: string; key: string }[] =>
+  cosigs.map((c) => ({
+    name: c.outputName,
+    sha256: c.signatureSha256,
+    keyId: c.keyId,
+    key: c.key,
+  }));
+
+/**
+ * What the signer reports it bound must be exactly the co-signatures the lane verified, each
+ * with the pinned key's id: a statement that leaves one out or lists another is not accepted.
+ * Returns the problem, or undefined.
+ */
+function checkSigned(
+  out: { cosignatures?: { name: string; sha256: string; annotations?: Record<string, string> }[] },
+  cosigs: readonly VerifiedCosign[],
+): string | undefined {
+  const got = (out.cosignatures ?? []).map(
+    (c) => `${c.name}:${c.sha256}:${c.annotations?.cosign_key_id ?? ""}`,
+  );
+  const want = cosigs.map((c) => `${c.outputName}:${c.signatureSha256}:${c.keyId}`);
+  return JSON.stringify(got.toSorted()) === JSON.stringify(want.toSorted())
+    ? undefined
+    : "the signed statement does not bind the verified co-signatures";
+}
+
 const KIND_RANK: Record<string, number> = { "github-release": 0, npm: 1, "oci-image": 2 };
 
 /**
@@ -283,6 +323,11 @@ export class ReleaseLane {
       }
     }
     if (decision.status === "signed" && decision.verified.stage === "cosigned") {
+      // The provenance a later publish (finalize) attaches is the statement that lists the signatures.
+      this.#o.attest.replaceEnvelope(
+        { ...scope, runId: req.runId },
+        JSON.stringify(decision.verified.envelope),
+      );
       // The wait is over once every target took what it was waiting for.
       if (published.every((r) => ["published", "already", "pending"].includes(r.state))) {
         this.#o.attest.completeCosignHold({ ...scope, runId: req.runId }, now());
@@ -535,17 +580,32 @@ export class ReleaseLane {
         if (!this.#o.attest.isNewestApproved(runId))
           return refuse("superseded", "a newer release of this project was approved since");
         if ((await getFreeze(this.#o.db, scope)).frozen) return refuse("frozen");
-        const envelope = JSON.parse(approved.envelope) as {
-          signatures?: { keyid?: string }[];
-        };
         const subjects = Object.keys(digests).map((name) => ({ name, sha256: digests[name]! }));
+        // The statement made after co-signing: the same files, plus each accepted signature.
+        const out = await this.#o.signer.signRelease(scope, {
+          runId: req.runId,
+          artifacts: names,
+          verified: {
+            sha: tag.sha,
+            repo: pinned,
+            ref: `refs/tags/${req.tag}`,
+            subjects,
+            ...(files.archives.length > 0 ? { archives: files.archives } : {}),
+            configVersion: approved.configVersion,
+            cosignatures: boundCosignatures(cosigs),
+            afterCosign: true,
+          },
+        });
+        if (!out.ok) return refuse(`signer:${out.reason}`, out.detail);
+        const bad = checkSigned(out, cosigs);
+        if (bad) return refuse("signed_subjects_differ", bad);
         keep = true;
         return {
           status: "signed",
           result: {
-            keyid: envelope.signatures?.[0]?.keyid,
-            envelope,
-            subjects,
+            keyid: out.keyid,
+            envelope: out.envelope,
+            subjects: out.subjects,
             cosignatures: cosigs.map((x) => ({
               key: x.key,
               file: x.signs,
@@ -559,7 +619,7 @@ export class ReleaseLane {
             repo: pinned,
             sha: tag.sha,
             digests,
-            envelope,
+            envelope: out.envelope,
             cosignatures: cosigs,
             files,
             configVersion: approved.configVersion,
@@ -595,9 +655,12 @@ export class ReleaseLane {
           subjects,
           ...(files.archives.length > 0 ? { archives: files.archives } : {}),
           configVersion,
+          ...(cosigs.length > 0 ? { cosignatures: boundCosignatures(cosigs) } : {}),
         },
       });
       if (!out.ok) return refuse(`signer:${out.reason}`, out.detail);
+      const badBinding = checkSigned(out, cosigs);
+      if (badBinding) return refuse("signed_subjects_differ", badBinding);
       const got = [...out.subjects].toSorted((x, y) => x.name.localeCompare(y.name));
       const want = [...subjects].toSorted((x, y) => x.name.localeCompare(y.name));
       if (JSON.stringify(got) !== JSON.stringify(want)) {

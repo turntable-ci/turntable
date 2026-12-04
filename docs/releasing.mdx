@@ -240,6 +240,8 @@ The set must cover `manifest.json` and every binary the manifest lists: no extra
 
 **What gets published.** Each verified signature is attached to the GitHub release as raw bytes under its output name (`manifest.json.sig`, and `<filename>.sig` per binary), next to the provenance. The request result lists each co-signature's name, key id and signature digest.
 
+**The lane's statement binds the signatures.** The signed provenance lists every accepted co-signature asset as a subject, with the asset's name, its sha256 and the id of the pinned key that verified it (`annotations.cosign_key_id`, `annotations.cosign_key`). So the lane's own signature covers exactly which `.sig` files were published, and a `.sig` that differs from what was bound is detectable: `turntable verify manifest.json.sig --name manifest.json.sig --provenance provenance.intoto.json --pubkey release.pub` exits 1 for a changed file. When the request waited for the signatures (above), the lane signs a second statement after it verified them, with no approval read or spent again (the signing service makes it only for a run and manifest it signed before, on the audit record), and that statement replaces the first as the release's provenance asset.
+
 **See the status.** `get_release_request` returns `cosignatures`: one per file, each with its `key` and `file`, and a status `present` (carried, not yet checked), `verified`, `missing`, `invalid` or `unexpected`, with the key's public fingerprint only.
 
 ### Co-sign after the lane has signed (hold the draft)

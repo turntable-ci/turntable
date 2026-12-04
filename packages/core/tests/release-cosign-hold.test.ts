@@ -42,6 +42,7 @@ let a: Tenant;
 let attest: AttestationStore;
 let blobs: Map<string, Uint8Array>;
 let signed = 0;
+let signCalls: { afterCosign?: boolean | undefined; cosignatures: string[] }[] = [];
 let pair: Pair;
 let lane: ReleaseLane;
 let gh: {
@@ -77,11 +78,24 @@ async function tarball(): Promise<Uint8Array> {
 const signer: ReleaseSigner = {
   async signRelease(_scope, req) {
     signed += 1;
+    signCalls.push({
+      afterCosign: req.verified.afterCosign,
+      cosignatures: (req.verified.cosignatures ?? []).map((c) => c.name),
+    });
     return {
       ok: true,
       envelope: { payload: "eA==", signatures: [{ keyid: "k1", sig: "eQ==" }] },
       keyid: "k1",
       subjects: req.verified.subjects.map((x) => ({ ...x })),
+      ...(req.verified.cosignatures
+        ? {
+            cosignatures: req.verified.cosignatures.map((c) => ({
+              name: c.name,
+              sha256: c.sha256,
+              annotations: { cosign_key_id: c.keyId, cosign_key: c.key },
+            })),
+          }
+        : {}),
     };
   },
 };
@@ -195,6 +209,7 @@ beforeEach(async () => {
   ]);
   npmVersions = new Map();
   signed = 0;
+  signCalls = [];
   ghCalls = 0;
   clock = 1_800_000_000_000;
   latestTag = undefined;
@@ -370,7 +385,12 @@ describe("the signature upload op", () => {
     const sig = goodSig();
     const done = await submitAndRun(held, sig);
     expect(done).toMatchObject({ status: "signed" });
-    expect(signed).toBe(1); // the first signature covers it: nothing is signed again
+    // the first statement is signed before the signatures exist; the second, after them, binds
+    // each accepted .sig as a subject (#593) and spends no approval
+    expect(signCalls).toEqual([
+      { cosignatures: [] },
+      { afterCosign: true, cosignatures: ["manifest.json.sig"] },
+    ]);
     expect(gh.release?.draft).toBe(false);
     expect(heldAssets()).toEqual([
       "cli-linux",

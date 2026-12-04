@@ -43,7 +43,7 @@ export interface ProvenanceInput {
 
 export interface Statement {
   _type: typeof STATEMENT_TYPE;
-  subject: { name: string; digest: { sha256: string } }[];
+  subject: { name: string; digest: { sha256: string }; annotations?: Record<string, string> }[];
   predicateType: typeof PREDICATE_TYPE;
   predicate: {
     buildDefinition: {
@@ -78,7 +78,11 @@ export function buildStatement(i: ProvenanceInput): Statement {
     .toSorted((a, b) => `${a.repo}@${a.sha}`.localeCompare(`${b.repo}@${b.sha}`));
   return {
     _type: STATEMENT_TYPE,
-    subject: i.subjects.map((s) => ({ name: s.name, digest: { sha256: s.sha256 } })),
+    subject: i.subjects.map((s) => ({
+      name: s.name,
+      digest: { sha256: s.sha256 },
+      ...(s.annotations ? { annotations: { ...s.annotations } } : {}),
+    })),
     predicateType: PREDICATE_TYPE,
     predicate: {
       buildDefinition: {
