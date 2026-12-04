@@ -50,23 +50,23 @@ sqliteOnly("WAL upkeep (#1009)", () => {
     expect(read()).toBe(64 * MiB);
   });
 
-  test("a round truncates a WAL grown past the threshold when no reader is open", async () => {
+  test("a round truncates a WAL grown past the threshold when no reader is open", () => {
     grow(24);
     expect(walBytes(path)).toBeGreaterThan(16 * MiB);
-    const r = await walRound(db, path, cfg);
+    const r = walRound(db, path, cfg);
     expect(r.error).toBeUndefined();
     expect(r.truncated).toBe(true);
     expect(walBytes(path)).toBe(0);
   });
 
-  test("a reader holding a snapshot makes the round report busy without throwing or hanging", async () => {
+  test("a reader holding a snapshot makes the round report busy without throwing or hanging", () => {
     grow(24);
     const reader = new Database(path);
     reader.run("BEGIN");
     reader.query("SELECT count(*) FROM wal_t").get();
     grow(2); // writes after the reader's snapshot: the log cannot be reset past its mark
     const t0 = performance.now();
-    const r = await walRound(db, path, cfg);
+    const r = walRound(db, path, cfg);
     const took = performance.now() - t0;
     reader.run("COMMIT");
     reader.close();
@@ -81,37 +81,6 @@ sqliteOnly("WAL upkeep (#1009)", () => {
     expect(r.truncated).toBe(false);
     expect(statSync(`${path}-wal`).size).toBeGreaterThan(16 * MiB);
     // Once the reader is gone, the next round clears it.
-    expect((await walRound(db, path, cfg)).truncated).toBe(true);
-  });
-
-  test("a round during an open transaction waits for it instead of erroring or joining it (#1011)", async () => {
-    grow(24);
-    let release!: () => void;
-    const hold = new Promise<void>((r) => (release = r));
-    let inTx!: () => void;
-    const started = new Promise<void>((r) => (inTx = r));
-    const tx = db.transaction(async (t) => {
-      await t.orm.run(sql`INSERT INTO wal_t (v) VALUES (${Buffer.alloc(16, 2)})`);
-      inTx();
-      await hold;
-    });
-    await started;
-    let done = false;
-    const round = walRound(db, path, cfg).then((r) => {
-      done = true;
-      return r;
-    });
-    await Bun.sleep(50);
-    expect(done).toBe(false); // gated behind the transaction
-    release();
-    await tx;
-    const r = await round;
-    expect(r.error).toBeUndefined(); // a checkpoint inside the transaction would fail here
-    expect(r.truncated).toBe(true);
-    expect(walBytes(path)).toBe(0);
-  });
-
-  test("exclusive refuses inside a transaction rather than deadlocking", async () => {
-    await expect(db.transaction(async (t) => t.exclusive(() => 1))).rejects.toThrow(/gate/);
+    expect(walRound(db, path, cfg).truncated).toBe(true);
   });
 });

@@ -51,12 +51,8 @@ export function setJournalSizeLimit(db: Db, mb: number): void {
   db.orm.run(sql.raw(`PRAGMA journal_size_limit = ${Math.trunc(mb) * MiB}`));
 }
 
-/**
- * One round: PASSIVE, then TRUNCATE when the WAL is over the threshold. Never throws. It holds the
- * write gate (`db.exclusive`, no BEGIN), so it waits for an open transaction instead of running
- * inside it, and no repo call starts while it works (#1011).
- */
-export async function walRound(db: Db, path: string, cfg: WalConfig): Promise<WalRound> {
+/** One round: PASSIVE, then TRUNCATE when the WAL is over the threshold. Never throws. */
+export function walRound(db: Db, path: string, cfg: WalConfig): WalRound {
   const out: WalRound = {
     busy: false,
     logFrames: 0,
@@ -64,16 +60,6 @@ export async function walRound(db: Db, path: string, cfg: WalConfig): Promise<Wa
     walBytes: 0,
     truncated: false,
   };
-  try {
-    await db.exclusive(() => roundLocked(db, path, cfg, out));
-  } catch (e) {
-    out.error = String((e as Error).message ?? e);
-    out.walBytes = walBytes(path);
-  }
-  return out;
-}
-
-function roundLocked(db: Db, path: string, cfg: WalConfig, out: WalRound): void {
   try {
     let r = checkpoint(db, "PASSIVE");
     out.busy = r.busy === 1;
@@ -97,6 +83,7 @@ function roundLocked(db: Db, path: string, cfg: WalConfig, out: WalRound): void 
     out.error = String((e as Error).message ?? e);
     out.walBytes = walBytes(path);
   }
+  return out;
 }
 
 /** Starts the timer. Returns a stop function. A no-op on Postgres and for `:memory:`. */
@@ -120,9 +107,11 @@ export function startWalCheckpointer(
     }
     if (!stopped && cfg.intervalSeconds > 0) {
       try {
-        await db.exclusive(() => setJournalSizeLimit(db, cfg.journalLimitMb));
+        setJournalSizeLimit(db, cfg.journalLimitMb);
       } catch {}
-      const r = await walRound(db, path, cfg);
+      // Through the db gate: a transaction waiting on an await holds the write lock, and a
+      // checkpoint on the raw connection would fail with "table is locked" mid-transaction.
+      const r = await db.run(async () => walRound(db, path, cfg));
       rounds++;
       const overNow = r.walBytes > cfg.truncateMb * MiB;
       // A failed round says nothing about readers, so it neither adds to nor resets the count.

@@ -54,13 +54,6 @@ export type Db = {
    */
   transaction<T>(fn: (tx: Db) => Promise<T>, opts?: { lock?: string }): Promise<T>;
   /**
-   * Runs `fn` while holding the write gate, with no BEGIN: it waits for in-flight repo calls and
-   * open transactions, and blocks new ones until `fn` settles. For work that must not run inside
-   * a transaction (`PRAGMA wal_checkpoint`). On Postgres it just runs `fn`. Throws inside a
-   * transaction or repo call (it would wait on the gate that call holds).
-   */
-  exclusive<T>(fn: () => T | Promise<T>): Promise<T>;
-  /**
    * Runs `fn` once the outermost transaction commits, and never if it rolls back (a rolled-back
    * savepoint drops the hooks queued inside it). Outside a transaction it runs at once. Use it
    * for wake-ups that must not fire before the data is visible.
@@ -198,7 +191,6 @@ export function openDatabase(path: string): Db {
           inner.end();
         }
       },
-      exclusive: () => Promise.reject(new Error("cannot take the write gate inside a transaction")),
       afterCommit: (fn) => {
         if (open) hooks.push(fn);
       },
@@ -214,8 +206,6 @@ export function openDatabase(path: string): Db {
     run: (fn) => active.run(held, () => fn(held)),
     transaction: () =>
       Promise.reject(new Error("cannot start a transaction inside a repo call (shared gate held)")),
-    exclusive: () =>
-      Promise.reject(new Error("cannot take the write gate inside a repo call (shared gate held)")),
     afterCommit: (fn) => fn(), // statements outside a transaction are already committed
     close: () => {},
   };
@@ -257,16 +247,6 @@ export function openDatabase(path: string): Db {
         }
       } finally {
         end();
-        release();
-      }
-    },
-    exclusive: async (fn) => {
-      const ctx = active.getStore();
-      if (ctx) return ctx.exclusive(fn); // throws: this context already holds the gate
-      const release = await gate.exclusive();
-      try {
-        return await fn();
-      } finally {
         release();
       }
     },
