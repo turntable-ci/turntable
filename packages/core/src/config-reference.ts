@@ -1275,13 +1275,13 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
     name: "TURNTABLE_RELEASE_SECRETS",
     area: "Release lane",
     description:
-      'On the release service: lane publish secrets as JSON `{"<org slug>": {"<project slug>": {"<name>": "<value>"}}}` (an npm or registry token), so they never pass through the main service. They win over a vault secret of the same name, the config channel cannot overwrite them, and a value goes only to the host a publish target that names it declares. Removed from the environment at boot. `turntable doctor --roles release` lists the names, never the values.',
+      'On the release service: lane publish secrets as JSON `{"<org slug>": {"<project slug>": {"<name>": "<value>"}}}` (an npm or registry token), so they never pass through the main service. They win over a vault secret of the same name, the config channel cannot overwrite them, and a value goes only to the npm registry (an npm target) or to the registry hosts pinned in the variable with the `{\"value\": \"...\", \"hosts\": [\"ghcr.io\"]}` form: a host a publish target declares is not enough, because the main service sets targets. Removed from the environment at boot. `turntable doctor --roles release` lists the names, never the values.',
   },
   {
     name: "TURNTABLE_RELEASE_SECRET_<NAME>",
     area: "Release lane",
     description:
-      "On the release service: one lane publish secret, for the secret NAME (upper case, other characters as `_`; the secret `NPM_TOKEN` is the variable that ends in `_NPM_TOKEN`) of every project on this lane. Same rules as `TURNTABLE_RELEASE_SECRETS`.",
+      "On the release service: one lane publish secret, for the secret NAME (upper case, other characters as `_`; the secret `NPM_TOKEN` is the variable that ends in `_NPM_TOKEN`) of every project of every org on this lane (use it on a single-org lane only; it serves an npm target only). Same rules as `TURNTABLE_RELEASE_SECRETS`.",
   },
   {
     name: "TURNTABLE_RELEASE_CHANNEL_TLS_CERT_PEM",

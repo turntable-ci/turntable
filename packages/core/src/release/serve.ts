@@ -238,7 +238,7 @@ export async function serveRelease(
                   githubCredential: cfg.githubPublishToken !== undefined,
                   envApprovers: (orgId) =>
                     envPinsForOrg(cfg.envPins, pinned.orgIds, orgId).approvers,
-                  repoPinsFromEnv: cfg.envPins.repoPins.length > 0,
+                  repoPinsFromEnv: cfg.envPins.repoPinsSet,
                   envSecrets,
                   keys: fileKeyVault(keysDir(resolve(cfg.dataDir)), masterKey),
                 }),

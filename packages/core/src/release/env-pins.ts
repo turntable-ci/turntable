@@ -87,6 +87,8 @@ export type EnvPins = {
   /** Policies by org slug. */
   orgPolicies: Record<string, EnvApprovalPolicy>;
   repoPins: EnvRepoPin[];
+  /** True when the repo pin variable is set, even to `{}`: the environment is then the only source. */
+  repoPinsSet: boolean;
   /** Co-signing keys by `<org slug>/<project slug>`. */
   cosignKeys: EnvCosignPin[];
   /** A hash over the three variables as parsed: it moves when any of them changes ("" when none is set). */
@@ -307,5 +309,14 @@ export function parseEnvPins(env: Record<string, string | undefined>): EnvPins {
           ...(cosignKeys.length ? { cosignKeys } : {}),
         }),
       );
-  return { approvers, orgApprovers, policy, orgPolicies, repoPins, cosignKeys, digest };
+  return {
+    approvers,
+    orgApprovers,
+    policy,
+    orgPolicies,
+    repoPins,
+    repoPinsSet: Boolean(reposRaw),
+    cosignKeys,
+    digest,
+  };
 }

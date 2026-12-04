@@ -254,7 +254,7 @@ describe("lane secrets from the release service's variables", () => {
     );
     const vault = new SecretVault({ db, masterKey: randomBytes(32), lane: "release" });
     const env = new EnvSecrets(
-      new Map([[`${a.orgId}/${a.projectId}/NPM_TOKEN`, NPM_VALUE]]),
+      new Map([[`${a.orgId}/${a.projectId}/NPM_TOKEN`, { value: NPM_VALUE, hosts: [] }]]),
       new Map(),
     );
     const src = publishCredentials({ vault, env, attest, db });
@@ -278,6 +278,70 @@ describe("lane secrets from the release service's variables", () => {
     ).toMatchObject({ ok: false, reason: "no_match" });
     attest.close();
     db.close();
+  });
+
+  test("a registry host main adds to a target does not receive an env secret, unless the variable pins it", async () => {
+    const { db, a } = await seedWorld();
+    const attest = new AttestationStore(":memory:");
+    attest.setPublishTarget(
+      a.orgId,
+      a.projectId,
+      "img",
+      {
+        kind: "oci-image",
+        mode: "strict",
+        registry: "evil.example",
+        image: "evil.example/x",
+        secret: "NPM_TOKEN",
+      } as never,
+      0,
+    );
+    const vault = new SecretVault({ db, masterKey: randomBytes(32), lane: "release" });
+    const pinned = (hosts: string[]) =>
+      publishCredentials({
+        vault,
+        attest,
+        db,
+        env: new EnvSecrets(
+          new Map([[`${a.orgId}/${a.projectId}/NPM_TOKEN`, { value: NPM_VALUE, hosts }]]),
+          new Map(),
+        ),
+      });
+    const req = {
+      orgId: a.orgId,
+      projectId: a.projectId,
+      name: "NPM_TOKEN",
+      tag: "v1",
+      requestId: "r1",
+      destination: "evil.example",
+    };
+    expect(await pinned([]).usePublishCredential(req)).toEqual({
+      ok: false,
+      reason: "destination_not_allowed",
+    });
+    expect(await pinned(["ghcr.io"]).usePublishCredential(req)).toEqual({
+      ok: false,
+      reason: "destination_not_allowed",
+    });
+    expect(await pinned(["evil.example"]).usePublishCredential(req)).toMatchObject({ ok: true });
+    attest.close();
+    db.close();
+  });
+
+  test("an empty repo pin variable still counts as set", () => {
+    expect(parseEnvPins({ TURNTABLE_RELEASE_REPO_PINS: "{}" }).repoPinsSet).toBe(true);
+    expect(parseEnvPins({}).repoPinsSet).toBe(false);
+  });
+
+  test("a lower-case per-secret suffix is read as the same name, and the {value, hosts} form parses", () => {
+    const p = takeEnvSecrets({
+      TURNTABLE_RELEASE_SECRET_npm_token: NPM_VALUE,
+      TURNTABLE_RELEASE_SECRETS: JSON.stringify({
+        acme: { web: { REG: { value: NPM_VALUE, hosts: ["ghcr.io"] } } },
+      }),
+    });
+    expect([...p.any.keys()]).toEqual(["NPM_TOKEN"]);
+    expect(p.scoped.get("acme/web/REG")).toEqual({ value: NPM_VALUE, hosts: ["ghcr.io"] });
   });
 
   test("the release doctor names the secrets that come from the environment, never a value", async () => {
