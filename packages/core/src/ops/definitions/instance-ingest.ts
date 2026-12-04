@@ -39,7 +39,9 @@ const DEFERRED = [
   "GitHub webhook endpoint (signature verified, then 503 with Retry-After, nothing stored)",
   "poller (no polls, no run creation)",
   "audit checkpointer and aggregate flush",
-  "audit anchor export",
+  "audit anchor export (and its scheduled retries)",
+  "audit export to the jsonl and webhook sinks (TURNTABLE_AUDIT_EXPORT_DIR, TURNTABLE_AUDIT_WEBHOOK_URL)",
+  "unfinished webhook deliveries at boot (processed after the resume)",
 ];
 
 async function viewOf(ctx: { db: Parameters<typeof processIngest.snapshot>[0] }) {
@@ -93,10 +95,17 @@ export const instanceIngestResumeOp = defineOp({
     "Ends the pause. The poller catches up at once. Then, when a GitHub App is configured, " +
     "lists the App's deliveries since the pause (`GET /app/hook/deliveries`) and re-sends those " +
     "whose every attempt was non-2xx (`POST /app/hook/deliveries/{id}/attempts`), at most 200 per " +
-    "call and spaced out; `redelivery.truncated` says more remain (call again). A redelivery " +
+    "call and spaced out; `redelivery.truncated` says more remain: call again, and it continues for the last pause " +
+    "window (kept after the resume, or pass `since`), oldest first. The window opens 5 minutes " +
+    "before the pause start to allow for clock skew against GitHub. A redelivery " +
     "reuses its delivery id, so it is ingested once. Redelivery failures are reported, never " +
     "undo the resume. Only the instance administrator can call it. Not an MCP tool.",
-  input: z.object({}),
+  input: z.object({
+    since: z.iso
+      .datetime({ offset: true })
+      .optional()
+      .describe("Redeliver from this time (ISO 8601) instead of the last pause start."),
+  }),
   output: view.extend({
     was_paused: z.boolean(),
     redelivery: z.object({
@@ -120,7 +129,7 @@ export const instanceIngestResumeOp = defineOp({
     failed_found: o.redelivery.failed_found,
     errors: o.redelivery.errors,
   }),
-  async handler(ctx) {
+  async handler(ctx, i) {
     const was = await processIngest.resume(ctx.db, principalId(ctx.principal), ctx.now());
     const empty = {
       failed_found: 0,
@@ -130,10 +139,16 @@ export const instanceIngestResumeOp = defineOp({
       skipped_reason: null as string | null,
     };
     let redelivery = empty;
-    if (!was.paused) redelivery = { ...empty, skipped_reason: "ingest was not paused" };
+    // The window stays anchored at the last pause start, so a second call continues a truncated run.
+    const since = i.since
+      ? Date.parse(i.since)
+      : was.paused
+        ? (was.since ?? 0)
+        : await processIngest.lastPauseSince(ctx.db);
+    if (since === null) redelivery = { ...empty, skipped_reason: "no pause window recorded" };
     else if (!ctx.appAuth) redelivery = { ...empty, skipped_reason: "no GitHub App configured" };
     else {
-      redelivery = await redeliverSince(ctx.appAuth, was.since ?? 0, {
+      redelivery = await redeliverSince(ctx.appAuth, since, {
         fetch: ctx.appAuth.fetcher,
       });
     }

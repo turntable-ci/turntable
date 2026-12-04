@@ -1651,7 +1651,15 @@ async function serve(args: string[]): Promise<void> {
         "warning: TURNTABLE_TRUST_FORWARDED_FOR is no longer read; name your proxies in TURNTABLE_TRUSTED_PROXIES",
       );
     }
-    void webhooks.retryUnfinished().catch(() => {});
+    // Ingest pause (#1023): unfinished deliveries are processed (written) after the resume instead.
+    const wh = webhooks;
+    const retryUnfinished = (): void => void wh.retryUnfinished().catch(() => {});
+    if ((await processIngest.snapshot(db, 0)).paused) {
+      const off = processIngest.onResume(() => {
+        off();
+        retryUnfinished();
+      });
+    } else retryUnfinished();
     // Signed audit checkpoints need the store's key; export sinks are opt in. Each checkpoint
     // also sends the org's anchor to the off-instance sink, when `audit_anchor_sink_url` is set.
     const anchors = createAnchorExporter({ db, settings, secret: auditWebhookSecret });

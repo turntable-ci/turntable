@@ -883,7 +883,7 @@ export class Poller {
   catchUp(): number {
     if (!this.#running) return 0;
     let n = 0;
-    for (const repo of this.#repoNames(true)) {
+    for (const repo of this.#repoNames()) {
       if (this.#busy.has(repo)) {
         this.#again.add(repo);
         continue;

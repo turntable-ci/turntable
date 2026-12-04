@@ -7,6 +7,8 @@ import type { Db } from "../db";
 import { getStoredSetting, putStoredSetting, type SettingTarget } from "../db/repos/settings";
 
 export const INGEST_PAUSE_KEY = "ingest_pause";
+/** The last pause window ({since, until}), kept after a resume so a redelivery can be continued. */
+export const INGEST_LAST_PAUSE_KEY = "ingest_last_pause";
 const TARGET: SettingTarget = { kind: "instance", id: "", orgId: null };
 /** How long a read of the stored flag is believed: another process's change shows up within this. */
 export const INGEST_PAUSE_TTL_MS = 2_000;
@@ -56,6 +58,13 @@ export class IngestPause {
     return (await this.snapshot(db)).paused;
   }
 
+  /** The start of the most recent pause that ended (null when none): a redelivery window anchor. */
+  async lastPauseSince(db: Db): Promise<number | null> {
+    const row = await getStoredSetting(db, TARGET, INGEST_LAST_PAUSE_KEY);
+    const v = row?.value as { since?: unknown } | undefined;
+    return v && typeof v.since === "number" ? v.since : null;
+  }
+
   /** Pausing twice keeps the first time and reason. */
   async pause(db: Db, reason: string, by: string, now: number): Promise<IngestPauseSnapshot> {
     const cur = await this.snapshot(db, 0);
@@ -70,6 +79,14 @@ export class IngestPause {
   async resume(db: Db, by: string, now: number): Promise<IngestPauseSnapshot> {
     const was = await this.snapshot(db, 0);
     if (!was.paused) return was;
+    await putStoredSetting(
+      db,
+      TARGET,
+      INGEST_LAST_PAUSE_KEY,
+      { since: was.since ?? 0, until: now },
+      by,
+      now,
+    );
     await putStoredSetting(db, TARGET, INGEST_PAUSE_KEY, undefined, by, now);
     this.#snap = OFF;
     this.#at = Date.now();

@@ -130,7 +130,7 @@ export const instanceDbCopyOp = defineOp({
         );
       }
     }
-    if (!i.dry_run && !i.force && !(await processIngest.paused(ctx.db))) {
+    if (!i.dry_run && !i.force && !(await processIngest.snapshot(ctx.db, 0)).paused) {
       throw new OpError(
         "conflict",
         "pause ingest first (`instance_ingest_pause`), or pass force; webhooks, the poller and the audit checkpointer write during a copy and fail it",

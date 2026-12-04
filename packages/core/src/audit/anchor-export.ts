@@ -24,6 +24,9 @@ import { recordAnchorCutover } from "./anchor-cutover";
 import { systemOrgId } from "./failures";
 import { processIngest } from "../ingest/pause";
 
+/** How often a retry that came due during an ingest pause looks at the pause again. */
+const PAUSED_RETRY_MS = 10_000;
+
 /**
  * The exact keys of an exported anchor. `version` is fixed so a reader can tell the shape: v2
  * (#398) adds `key_id`, and a verifier checks the signature under that key only. The keyless v1
@@ -226,7 +229,13 @@ export function createAnchorExporter(o: AnchorExporterOptions): AnchorExporter {
 
   const retry = (orgId: string, st: OrgState): void => {
     st.cancel = undefined;
-    if (!stopped) void send(orgId);
+    if (stopped) return;
+    // Ingest pause (#1023): a retry scheduled before the pause waits it out (a success audits).
+    void processIngest.paused(o.db).then((paused) => {
+      if (stopped) return;
+      if (paused) st.cancel = setTimer(() => retry(orgId, st), PAUSED_RETRY_MS);
+      else void send(orgId);
+    });
   };
 
   const all = async (): Promise<void> => {

@@ -10,6 +10,9 @@ import { type Db, getDelivery, openDatabase } from "../src/db";
 import { type CopyTarget, setCopyTargetOpener } from "../src/db/copy-to-pg";
 import type { AppAuth } from "../src/github/app-auth";
 import { redeliverSince } from "../src/github/redeliver";
+import { Poller } from "../src/poll/poller";
+import { pollConfigSchema } from "../src/poll/config";
+import { startExporter, type AuditSink } from "../src/audit/export";
 import { WEBHOOK_PATH, createWebhookHandler } from "../src/github/webhook";
 import { INGEST_PAUSE_TTL_MS, processIngest } from "../src/ingest/pause";
 import { dispatch, registry } from "../src/ops";
@@ -185,6 +188,106 @@ sqliteDescribe("ingest pause", () => {
     const res = await redeliverSince(auth, 0, { fetch: fetcher, sleep: async () => {}, max: 2 });
     expect(posts).toBe(2);
     expect(res).toMatchObject({ failed_found: 5, redelivered: 2, truncated: true });
+  });
+
+  test("redelivery goes oldest first, opens a margin before the pause, and a second resume continues", async () => {
+    const w = await world();
+    const pausedAt = Date.parse("2026-12-01T10:00:00Z");
+    await processIngest.pause(w.db, "copy", "test", pausedAt);
+    expect(await processIngest.lastPauseSince(w.db)).toBeNull();
+    await processIngest.resume(w.db, "test", pausedAt + 60_000);
+    // the window outlives the resume
+    expect(await processIngest.lastPauseSince(w.db)).toBe(pausedAt);
+    const list = [
+      { id: 3, guid: "newest-000001", delivered_at: "2026-12-01T10:05:00Z", status_code: 503 },
+      { id: 2, guid: "oldest-000001", delivered_at: "2026-12-01T10:01:00Z", status_code: 503 },
+      // GitHub's clock ran 2 minutes behind: inside the margin
+      { id: 1, guid: "skewed-000001", delivered_at: "2026-12-01T09:58:00Z", status_code: 503 },
+      { id: 0, guid: "too-old-00001", delivered_at: "2026-12-01T09:00:00Z", status_code: 503 },
+    ];
+    const posts: string[] = [];
+    const fetcher = (async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        posts.push(url.replace("https://api.test/app/hook/deliveries/", ""));
+        return new Response("{}", { status: 202 });
+      }
+      return Response.json(list);
+    }) as never;
+    const auth = { apiBase: "https://api.test", appJwt: async () => "jwt" } as unknown as AppAuth;
+    const res = await redeliverSince(auth, pausedAt, {
+      fetch: fetcher,
+      sleep: async () => {},
+      max: 2,
+    });
+    expect(posts).toEqual(["1/attempts", "2/attempts"]);
+    expect(res).toMatchObject({ failed_found: 3, redelivered: 2, truncated: true });
+  });
+
+  test("a resume call after the pause ended redelivers for the stored window", async () => {
+    const w = await world();
+    await processIngest.pause(w.db, "copy", "test", Date.parse("2026-12-01T10:00:00Z"));
+    await processIngest.resume(w.db, "test", Date.now());
+    const r = (await w.call("instance_ingest_resume")) as { ok: boolean; value?: unknown };
+    expect(JSON.stringify(r)).toContain("no GitHub App configured");
+    expect(JSON.stringify(r)).not.toContain("not paused");
+  });
+
+  test("the audit exporter does not export while paused, and does after resume", async () => {
+    const w = await world();
+    // the pause op writes its own audit row, which an unpaused exporter would send
+    await w.call("instance_ingest_pause", { reason: "copy" });
+    const sent: number[] = [];
+    const sink: AuditSink = {
+      name: "spy",
+      async write(_slug, lines) {
+        sent.push(lines.length);
+      },
+    };
+    const before = counts(w.db);
+    const stop = startExporter(w.db, [sink], { intervalMs: 15, log: () => {} });
+    await Bun.sleep(150);
+    expect(sent).toEqual([]);
+    expect(counts(w.db)).toBe(before);
+    processIngest.reset();
+    await w.call("instance_ingest_resume");
+    await Bun.sleep(200);
+    stop();
+    expect(sent.length).toBeGreaterThan(0);
+  });
+
+  test("a paused poller makes no GitHub call; after resume catchUp polls", async () => {
+    const w = await world();
+    let fetches = 0;
+    const cfg = pollConfigSchema.parse({
+      allowUnauthenticated: true,
+      repos: [
+        {
+          repo: "acme/web",
+          workflow: ".github/workflows/ci.yml",
+          defaultBranch: "main",
+          prMode: "allowlist",
+          authors: ["octocat"],
+        },
+      ],
+    });
+    await processIngest.pause(w.db, "copy", "test", Date.now());
+    const poller = new Poller({
+      db: w.db,
+      config: cfg,
+      fetch: (async () => {
+        fetches++;
+        return new Response("[]", { status: 200 });
+      }) as never,
+      log: () => {},
+    });
+    poller.start();
+    await Bun.sleep(150);
+    expect(fetches).toBe(0);
+    await processIngest.resume(w.db, "test", Date.now());
+    expect(poller.catchUp()).toBe(1);
+    await Bun.sleep(300);
+    expect(fetches).toBeGreaterThan(0);
+    poller.stop();
   });
 
   test("the cache is short, so another process's change shows up", () => {

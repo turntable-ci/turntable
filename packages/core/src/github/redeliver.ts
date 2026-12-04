@@ -8,13 +8,19 @@ import { type SafeFetch, safeFetch } from "@turntable/net";
 export const REDELIVER_MAX = 200;
 export const REDELIVER_MAX_PAGES = 10;
 export const REDELIVER_GAP_MS = 250;
+/**
+ * GitHub stamps `delivered_at` with its own clock and the pause start is this server's, so the
+ * window opens this much earlier. A wider window is safe: a delivery that already succeeded is
+ * skipped, and a redelivery is deduped by delivery id.
+ */
+export const REDELIVER_MARGIN_MS = 5 * 60_000;
 
 export type RedeliverResult = {
   /** Failed deliveries found since the pause (distinct GUIDs with no 2xx). */
   failed_found: number;
   redelivered: number;
   errors: number;
-  /** True when the cap or the page bound stopped the run: run resume's redelivery again. */
+  /** True when the cap or the page bound stopped the run: call `instance_ingest_resume` again. */
   truncated: boolean;
   skipped_reason: string | null;
 };
@@ -75,7 +81,7 @@ export async function redeliverSince(
         break;
       }
       for (const d of items) {
-        if (Date.parse(d.delivered_at) < sinceMs) {
+        if (Date.parse(d.delivered_at) < sinceMs - REDELIVER_MARGIN_MS) {
           reachedSince = true;
           continue;
         }
@@ -89,7 +95,9 @@ export async function redeliverSince(
       cursor = decodeURIComponent(next[1] as string);
       if (pages === REDELIVER_MAX_PAGES - 1 && !reachedSince) out.truncated = true;
     }
-    const todo = [...failed].filter(([guid]) => !ok.has(guid));
+    // Oldest first, so a capped run sends the earliest ones and the next call continues after them
+    // (a redelivered GUID then has a 2xx attempt and drops out of the next listing).
+    const todo = [...failed].filter(([guid]) => !ok.has(guid)).sort((a, b) => a[1] - b[1]);
     out.failed_found = todo.length;
     for (const [, id] of todo.slice(0, max)) {
       const r = await f(`${auth.apiBase}/app/hook/deliveries/${id}/attempts`, {
