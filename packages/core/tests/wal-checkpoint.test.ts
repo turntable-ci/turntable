@@ -6,8 +6,15 @@ import { join } from "node:path";
 import { sql } from "drizzle-orm";
 import { DIALECT } from "../src/db/dialect";
 import { openDatabase, type Db } from "../src/db";
+import { within } from "../../../scripts/perf-bound";
 import { BUSY_TIMEOUT_MS } from "../src/db/sqlite-wal";
-import { MiB, setJournalSizeLimit, walBytes, walRound } from "../src/db/wal-checkpoint";
+import {
+  MiB,
+  TRUNCATE_BUSY_MS,
+  setJournalSizeLimit,
+  walBytes,
+  walRound,
+} from "../src/db/wal-checkpoint";
 
 const sqliteOnly = DIALECT === "sqlite" ? describe : describe.skip;
 
@@ -65,7 +72,12 @@ sqliteOnly("WAL upkeep (#1009)", () => {
     reader.close();
     expect(r.error).toBeUndefined();
     expect(r.busy).toBe(true);
-    expect(took).toBeLessThan(BUSY_TIMEOUT_MS);
+    within(took, BUSY_TIMEOUT_MS); // wall clock: asserted only in the nightly TT_PERF=1 run
+    // Deterministic bound: the wait is the connection's busy timeout, restored after the round.
+    expect(TRUNCATE_BUSY_MS).toBeLessThan(BUSY_TIMEOUT_MS);
+    expect(
+      Object.values((db.orm.all(sql`PRAGMA busy_timeout`) as Record<string, number>[])[0]!)[0],
+    ).toBe(BUSY_TIMEOUT_MS);
     expect(r.truncated).toBe(false);
     expect(statSync(`${path}-wal`).size).toBeGreaterThan(16 * MiB);
     // Once the reader is gone, the next round clears it.
