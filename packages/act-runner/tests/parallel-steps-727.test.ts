@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { refusalKind } from "../../core/src/poll/workflow-preview";
 import { planWorkflow } from "../src/workflow-plan";
 
 const push = { name: "push", ref: "refs/heads/main" } as const;
@@ -54,5 +55,18 @@ describe("background false and reason text (#727)", () => {
     expect(plan.jobs.find((j) => j.id === "a")?.unsupported).toBe(
       "step bg uses background, and parallel steps are not supported yet",
     );
+  });
+  test("a blank step name falls back to the step number", () => {
+    const plan = planWorkflow(wf('      - name: ""\n        wait-all: true'), push, { readFile });
+    expect(plan.jobs.find((j) => j.id === "a")?.unsupported).toBe(
+      "step #2 uses wait-all, and parallel steps are not supported yet",
+    );
+  });
+  test("a step name that looks like another refusal does not change the kind", () => {
+    const plan = planWorkflow(wf("      - name: docker build\n        wait-all: true"), push, {
+      readFile,
+    });
+    const why = plan.jobs.find((j) => j.id === "a")?.unsupported ?? "";
+    expect(refusalKind(why)).toBe("other");
   });
 });
