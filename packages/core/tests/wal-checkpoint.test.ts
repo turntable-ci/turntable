@@ -83,4 +83,36 @@ sqliteOnly("WAL upkeep (#1009)", () => {
     // Once the reader is gone, the next round clears it.
     expect(walRound(db, path, cfg).truncated).toBe(true);
   });
+
+  test("a round through the db gate during an open transaction waits for it instead of erroring", async () => {
+    grow(2);
+    const order: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let entered!: () => void;
+    const inside = new Promise<void>((r) => (entered = r));
+    const tx = db.transaction(async (t) => {
+      await t.run(async () => {
+        t.orm.run(sql`INSERT INTO wal_t (v) VALUES (${Buffer.alloc(16, 1)})`);
+      });
+      entered();
+      await gate; // the write lock is held while this awaits
+      order.push("tx-end");
+    });
+    await inside;
+    // The checkpointer's call shape (wal-checkpoint.ts): the round runs through db.run.
+    const round = db
+      .run(async () => walRound(db, path, cfg))
+      .then((r) => {
+        order.push("round");
+        return r;
+      });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(order).toEqual([]); // parked behind the transaction, not run inside it
+    release();
+    await tx;
+    const r = await round;
+    expect(order).toEqual(["tx-end", "round"]);
+    expect(r.error).toBeUndefined();
+  });
 });
