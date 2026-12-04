@@ -2,25 +2,27 @@
 // registry credentials of the lane normally go through the config channel from the main service,
 // which then sees them once. Set here instead, they never pass through the main service:
 //
-//   TURNTABLE_RELEASE_SECRETS        JSON {org slug: {project slug: {name: value}}}, where a value is
-//                                    a string or {"value": "...", "hosts": ["registry.example"]}
-//   TURNTABLE_RELEASE_SECRET_<NAME>  one value for the secret NAME (upper case, other characters
-//                                    as _) of EVERY project of EVERY org on this lane: use it on a
-//                                    single-org lane only
+//   TURNTABLE_RELEASE_SECRETS               JSON {org slug: {project slug: {name: {"value": "...",
+//                                           "hosts": ["registry.npmjs.org"]}}}}
+//   TURNTABLE_RELEASE_SECRET_<NAME>         one value for the secret NAME (upper case, other
+//                                           characters as _), with both of:
+//   TURNTABLE_RELEASE_SECRET_<NAME>_HOSTS   comma-separated hosts it may be sent to, and
+//   TURNTABLE_RELEASE_SECRET_<NAME>_SCOPE   `org` or `org/project`: who may use it
 //
-// They win over a vault secret of the same name and the channel cannot overwrite them. They are
-// used like the vault's publish credentials, only on the release lane, and each use is audited
-// (never the value). The values are removed from the process environment at boot so a child
-// never inherits them. The hosts a value may go to are fixed here and not by the publish targets,
-// which the main service sets over the channel: an npm secret goes to the npm registry only, and
-// a registry host (an oci-image target) needs the "hosts" form, else it is refused.
+// The hosts and the scope are fixed here, at boot. The publish targets (which the main service
+// sets over the channel) never widen them, so a compromised main cannot redirect a secret to a
+// host of its own: a use of a host that is not pinned is refused and audited (the secret's name,
+// never the value). A secret without hosts, or the per-secret form without a scope, stops the
+// boot. They win over a vault secret of the same name and the channel cannot overwrite them. They
+// are used only on the release lane. The values are removed from the process environment at boot
+// so a child never inherits them; the boot environment block (/proc/<pid>/environ) of the process
+// that started with them still holds them, like every release variable (see the launcher).
 import { z } from "zod";
 import type { Db } from "../db";
 import { appendAudit } from "../db/repos";
+import { getOrgBySlug } from "../db/repos";
 import { hostAllowed, type PublishUseRequest, type PublishUseResult } from "../secrets/vault";
 import type { SecretVault } from "../secrets/vault";
-import type { AttestationStore } from "./attest";
-import { destinationsFor } from "./config";
 import { EnvPinError } from "./env-pins";
 import { resolveProjectSlug } from "./env-pins-apply";
 
@@ -28,20 +30,28 @@ export const RELEASE_SECRETS_ENV = "TURNTABLE_RELEASE_SECRETS";
 const SINGLE_PREFIX = "TURNTABLE_RELEASE_SECRET_";
 const NAME = /^[A-Za-z][A-Za-z0-9_.-]{0,127}$/;
 
+type Held = { value: string; hosts: string[] };
+
 /** What the variables say, by slug. Nothing resolved yet. */
 export type ParsedEnvSecrets = {
-  /** `<org slug>/<project slug>/<name>` to value and the registry hosts pinned for it. */
-  scoped: Map<string, { value: string; hosts: string[] }>;
-  /** Variable suffix (upper case) to value: for every project. */
-  any: Map<string, string>;
+  /** `<org slug>/<project slug>/<name>` to value and pinned hosts. */
+  scoped: Map<string, Held>;
+  /** Variable suffix (upper case) to value, hosts and scope (`org` or `org/project`). */
+  single: Map<string, Held & { scope: string }>;
 };
 
 const key = (name: string): string => name.toUpperCase().replace(/[^A-Z0-9]/g, "_");
 
+const hostList = (hosts: string[], where: string): string[] => {
+  const out = hosts.map((h) => h.trim().toLowerCase()).filter((h) => h !== "");
+  if (out.length === 0) throw new EnvPinError(`${where} needs at least one host`);
+  return out;
+};
+
 /** Reads the variables and removes them from `env`. Throws EnvPinError on a bad one, never echoing a value. */
 export function takeEnvSecrets(env: Record<string, string | undefined>): ParsedEnvSecrets {
-  const scoped = new Map<string, { value: string; hosts: string[] }>();
-  const any = new Map<string, string>();
+  const scoped = new Map<string, Held>();
+  const single = new Map<string, Held & { scope: string }>();
   const raw = env[RELEASE_SECRETS_ENV]?.trim();
   delete env[RELEASE_SECRETS_ENV];
   if (raw) {
@@ -56,62 +66,89 @@ export function takeEnvSecrets(env: Record<string, string | undefined>): ParsedE
         z.string(),
         z.record(
           z.string(),
-          z.record(
-            z.string(),
-            z.union([z.string(), z.object({ value: z.string(), hosts: z.array(z.string()) })]),
-          ),
+          z.record(z.string(), z.object({ value: z.string(), hosts: z.array(z.string()) })),
         ),
       )
       .safeParse(v);
     if (!p.success)
       throw new EnvPinError(
-        `${RELEASE_SECRETS_ENV} must be a JSON object of org slug to project slug to name to a value or {value, hosts}`,
+        `${RELEASE_SECRETS_ENV} must be a JSON object of org slug to project slug to name to {value, hosts}`,
       );
     for (const [org, projects] of Object.entries(p.data))
       for (const [project, names] of Object.entries(projects))
-        for (const [name, value] of Object.entries(names)) {
+        for (const [name, o] of Object.entries(names)) {
           if (!NAME.test(name))
             throw new EnvPinError(`${RELEASE_SECRETS_ENV}: a secret name is not a valid name`);
-          const o = typeof value === "string" ? { value, hosts: [] } : value;
-          if (o.value !== "") scoped.set(`${org}/${project}/${name}`, o);
+          const hosts = hostList(o.hosts, `${RELEASE_SECRETS_ENV}: a secret`);
+          if (o.value !== "") scoped.set(`${org}/${project}/${name}`, { value: o.value, hosts });
         }
   }
+  const values = new Map<string, string>();
+  const hosts = new Map<string, string>();
+  const scopes = new Map<string, string>();
   for (const name of Object.keys(env)) {
     if (!name.startsWith(SINGLE_PREFIX) || name === SINGLE_PREFIX) continue;
     const value = env[name]?.trim();
     delete env[name];
-    if (value) any.set(name.slice(SINGLE_PREFIX.length).toUpperCase(), value);
+    const rest = name.slice(SINGLE_PREFIX.length).toUpperCase();
+    const into = rest.endsWith("_HOSTS") ? hosts : rest.endsWith("_SCOPE") ? scopes : values;
+    const k = into === values ? rest : rest.replace(/_(HOSTS|SCOPE)$/, "");
+    if (into.has(k)) throw new EnvPinError(`${name} is set twice (names are case-insensitive)`);
+    if (value) into.set(k, value);
   }
-  return { scoped, any };
+  for (const k of [...hosts.keys(), ...scopes.keys()])
+    if (!values.has(k))
+      throw new EnvPinError(
+        `${SINGLE_PREFIX}${k}_HOSTS or _SCOPE is set without ${SINGLE_PREFIX}${k}`,
+      );
+  for (const [k, value] of values) {
+    const h = hosts.get(k);
+    const sc = scopes.get(k);
+    if (h === undefined)
+      throw new EnvPinError(
+        `${SINGLE_PREFIX}${k} needs ${SINGLE_PREFIX}${k}_HOSTS (comma-separated)`,
+      );
+    if (sc === undefined)
+      throw new EnvPinError(
+        `${SINGLE_PREFIX}${k} needs ${SINGLE_PREFIX}${k}_SCOPE (org or org/project)`,
+      );
+    if (!/^[^/\s]+(\/[^/\s]+)?$/.test(sc))
+      throw new EnvPinError(`${SINGLE_PREFIX}${k}_SCOPE must be org or org/project`);
+    single.set(k, {
+      value,
+      hosts: hostList(h.split(","), `${SINGLE_PREFIX}${k}_HOSTS`),
+      scope: sc,
+    });
+  }
+  return { scoped, single };
 }
 
-/** The names the variables hold, for the doctor: `org/project/name` or the variable suffix. Never a value. */
+/** The names the variables hold, for the doctor: `org/project/name` or the variable suffix. Never a value. Throws EnvPinError on a bad setup. */
 export function envSecretNames(env: Record<string, string | undefined>): string[] {
-  try {
-    const p = takeEnvSecrets({ ...env });
-    return [...p.scoped.keys(), ...[...p.any.keys()].map((k) => `${SINGLE_PREFIX}${k}`)].sort();
-  } catch {
-    return [];
-  }
+  const p = takeEnvSecrets({ ...env });
+  return [...p.scoped.keys(), ...[...p.single.keys()].map((k) => `${SINGLE_PREFIX}${k}`)].sort();
 }
 
 /** The environment's lane secrets with slugs resolved to ids. */
 export class EnvSecrets {
-  readonly #byId: Map<string, { value: string; hosts: string[] }>;
-  readonly #any: Map<string, string>;
+  readonly #byId: Map<string, Held>;
+  readonly #single: Map<string, Held & { orgId: string; projectId?: string }>;
 
-  constructor(byId: Map<string, { value: string; hosts: string[] }>, any: Map<string, string>) {
+  constructor(
+    byId: Map<string, Held>,
+    single: Map<string, Held & { orgId: string; projectId?: string }> = new Map(),
+  ) {
     this.#byId = byId;
-    this.#any = any;
+    this.#single = single;
   }
 
   static none(): EnvSecrets {
-    return new EnvSecrets(new Map(), new Map());
+    return new EnvSecrets(new Map());
   }
 
-  /** Resolves each `<org slug>/<project slug>` against the main database; an unknown one stops the boot. */
+  /** Resolves each slug against the main database; an unknown one stops the boot. */
   static async resolve(db: Db, p: ParsedEnvSecrets): Promise<EnvSecrets> {
-    const byId = new Map<string, { value: string; hosts: string[] }>();
+    const byId = new Map<string, Held>();
     for (const [k, entry] of p.scoped) {
       const at = k.lastIndexOf("/");
       const { orgId, projectId } = await resolveProjectSlug(
@@ -121,19 +158,29 @@ export class EnvSecrets {
       );
       byId.set(`${orgId}/${projectId}/${k.slice(at + 1)}`, entry);
     }
-    return new EnvSecrets(byId, p.any);
+    const single = new Map<string, Held & { orgId: string; projectId?: string }>();
+    for (const [k, e] of p.single) {
+      const where = `${SINGLE_PREFIX}${k}_SCOPE`;
+      if (e.scope.includes("/")) {
+        const { orgId, projectId } = await resolveProjectSlug(db, e.scope, where);
+        single.set(k, { value: e.value, hosts: e.hosts, orgId, projectId });
+      } else {
+        const org = await getOrgBySlug(db, e.scope);
+        if (!org) throw new EnvPinError(`${where} is not the slug of an existing org`);
+        single.set(k, { value: e.value, hosts: e.hosts, orgId: org.id });
+      }
+    }
+    return new EnvSecrets(byId, single);
   }
 
-  /** The value and the registry hosts pinned for it (none for the per-secret form). */
-  get(
-    orgId: string,
-    projectId: string,
-    name: string,
-  ): { value: string; hosts: string[] } | undefined {
+  /** The value and the hosts pinned for it, for a project that is in its scope. */
+  get(orgId: string, projectId: string, name: string): Held | undefined {
     const one = this.#byId.get(`${orgId}/${projectId}/${name}`);
     if (one) return one;
-    const any = this.#any.get(key(name));
-    return any === undefined ? undefined : { value: any, hosts: [] };
+    const s = this.#single.get(key(name));
+    if (!s || s.orgId !== orgId) return undefined;
+    if (s.projectId !== undefined && s.projectId !== projectId) return undefined;
+    return s;
   }
 
   has(orgId: string, projectId: string, name: string): boolean {
@@ -143,14 +190,12 @@ export class EnvSecrets {
 
 /**
  * The lane's publish credential source: an environment secret first, the vault otherwise. An
- * environment secret goes only to a host a target of the project that names it declares.
+ * environment secret goes only to a host the environment pinned for it.
  */
 export function publishCredentials(o: {
   vault: SecretVault;
   env: EnvSecrets;
-  attest: AttestationStore;
   db: Db;
-  npmRegistry?: string;
 }): Pick<SecretVault, "usePublishCredential"> {
   return {
     async usePublishCredential(req: PublishUseRequest): Promise<PublishUseResult> {
@@ -158,15 +203,8 @@ export function publishCredentials(o: {
       if (held === undefined) return o.vault.usePublishCredential(req);
       const value = held.value;
       const scope = { orgId: req.orgId, projectId: req.projectId };
-      // Only the npm registry host comes from the targets (a fixed host). A registry host a target
-      // declares is main's to set, so it counts only when the environment pinned it.
-      const fromTargets = destinationsFor(
-        o.attest.publishTargets(req.orgId, req.projectId),
-        req.name,
-        o.npmRegistry ?? "https://registry.npmjs.org",
-      );
-      const npmHost = new URL(o.npmRegistry ?? "https://registry.npmjs.org").hostname;
-      const hosts = [...fromTargets.filter((h) => h === npmHost), ...held.hosts];
+      // The hosts are the environment's, fixed at boot: the publish targets (main's to set) never widen them.
+      const hosts = held.hosts;
       const ok = hostAllowed(hosts, req.destination);
       await appendAudit(o.db, scope, {
         principalKind: "system",

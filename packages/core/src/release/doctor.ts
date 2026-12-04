@@ -109,20 +109,48 @@ export async function checkReleaseSplit(i: DoctorInputs): Promise<DoctorCheck[]>
       ),
     );
   }
-  const fromEnv = envSecretNames(e);
-  out.push(
-    fromEnv.length > 0
-      ? mk(
-          "pass",
-          "release_secrets_env",
-          `lane publish secrets from this service's variables (names only): ${fromEnv.join(", ")}`,
-        )
-      : mk(
-          "warn",
-          "release_secrets_env",
-          "no lane publish secret comes from this service's variables: they pass through the main service over the config channel",
-          "Set TURNTABLE_RELEASE_SECRETS or TURNTABLE_RELEASE_SECRET_<NAME> on this service to keep them off the main service. See docs/hosted.mdx.",
-        ),
-  );
+  let fromEnv: string[] = [];
+  let bad: string | undefined;
+  try {
+    fromEnv = envSecretNames(e);
+  } catch (err) {
+    bad = err instanceof Error ? err.message : "invalid";
+  }
+  if (bad !== undefined) {
+    out.push(
+      mk(
+        "fail",
+        "release_secrets_env",
+        `the lane secret variables are invalid: ${bad}`,
+        "Each secret needs its hosts, and the per-secret form needs a scope. See docs/hosted.mdx.",
+      ),
+    );
+  } else if (
+    fromEnv.length > 0 &&
+    (set(e.TURNTABLE_MASTER_KEY) || set(e.TURNTABLE_MASTER_KEY_FILE))
+  ) {
+    out.push(
+      mk(
+        "warn",
+        "release_secrets_env",
+        `lane publish secrets (${fromEnv.join(", ")}) sit in the same environment as the main service's key: in one process, they are not kept off the main service`,
+        "Run the release lane as its own service with its own environment. See docs/hosted.mdx.",
+      ),
+    );
+  } else
+    out.push(
+      fromEnv.length > 0
+        ? mk(
+            "pass",
+            "release_secrets_env",
+            `lane publish secrets from this service's variables (names only): ${fromEnv.join(", ")}`,
+          )
+        : mk(
+            "warn",
+            "release_secrets_env",
+            "no lane publish secret comes from this service's variables: they pass through the main service over the config channel",
+            "Set TURNTABLE_RELEASE_SECRETS, or TURNTABLE_RELEASE_SECRET_<NAME> with _HOSTS and _SCOPE, on this service to keep them off the main service. See docs/hosted.mdx.",
+          ),
+    );
   return [...out, ...roleCheck("release", await roleStanding(i))];
 }

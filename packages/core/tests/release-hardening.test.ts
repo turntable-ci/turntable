@@ -16,6 +16,7 @@ import { startChannel, type RunningChannel } from "../src/release/channel";
 import { createLaneConfigClient } from "../src/release/channel-client";
 import { LaneConfig, LaneConfigError } from "../src/release/config";
 import { cosignKeyId } from "../src/release/cosign";
+import { listAudit } from "../src/db/repos";
 import { parseEnvPins, sha256Hex, EnvPinError } from "../src/release/env-pins";
 import { applyEnvPins } from "../src/release/env-pins-apply";
 import {
@@ -190,7 +191,9 @@ describe("the config channel and the lane's pins", () => {
     };
     const parsed = takeEnvSecrets({
       TURNTABLE_RELEASE_SECRETS: JSON.stringify({
-        [a.slug]: { [a.projectSlug]: { NPM_TOKEN: NPM_VALUE } },
+        [a.slug]: {
+          [a.projectSlug]: { NPM_TOKEN: { value: NPM_VALUE, hosts: ["registry.npmjs.org"] } },
+        },
       }),
     });
     const envSecrets = await EnvSecrets.resolve(db, parsed);
@@ -213,10 +216,19 @@ describe("the config channel and the lane's pins", () => {
 });
 
 describe("lane secrets from the release service's variables", () => {
+  const single = (name: string, extra: Record<string, string> = {}): Record<string, string> => ({
+    [`TURNTABLE_RELEASE_SECRET_${name}`]: NPM_VALUE,
+    [`TURNTABLE_RELEASE_SECRET_${name}_HOSTS`]: "registry.npmjs.org, GHCR.io",
+    [`TURNTABLE_RELEASE_SECRET_${name}_SCOPE`]: "acme",
+    ...extra,
+  });
+
   test("both forms are read and removed from the environment, and errors never echo a value", () => {
     const env: Record<string, string | undefined> = {
-      TURNTABLE_RELEASE_SECRETS: JSON.stringify({ acme: { web: { NPM_TOKEN: NPM_VALUE } } }),
-      TURNTABLE_RELEASE_SECRET_REGISTRY_TOKEN: NPM_VALUE,
+      TURNTABLE_RELEASE_SECRETS: JSON.stringify({
+        acme: { web: { NPM_TOKEN: { value: NPM_VALUE, hosts: ["registry.npmjs.org"] } } },
+      }),
+      ...single("REGISTRY_TOKEN"),
       OTHER: "kept",
     };
     expect(envSecretNames(env)).toEqual([
@@ -226,7 +238,10 @@ describe("lane secrets from the release service's variables", () => {
     const p = takeEnvSecrets(env);
     expect(env).toEqual({ OTHER: "kept" });
     expect([...p.scoped.keys()]).toEqual(["acme/web/NPM_TOKEN"]);
-    expect([...p.any.keys()]).toEqual(["REGISTRY_TOKEN"]);
+    expect(p.single.get("REGISTRY_TOKEN")).toMatchObject({
+      hosts: ["registry.npmjs.org", "ghcr.io"],
+      scope: "acme",
+    });
     try {
       takeEnvSecrets({ TURNTABLE_RELEASE_SECRETS: `{"a":${NPM_VALUE}` });
       throw new Error("expected");
@@ -235,29 +250,51 @@ describe("lane secrets from the release service's variables", () => {
     }
   });
 
-  test("the secret goes only to the host a target declares; the vault serves the rest", async () => {
-    const { db, a } = await seedWorld();
-    const attest = new AttestationStore(":memory:");
-    attest.setPublishTarget(
-      a.orgId,
-      a.projectId,
-      "npm",
-      {
-        kind: "npm",
-        mode: "strict",
-        package: "@acme/web",
-        artifact: "web-1.0.0.tgz",
-        secret: "NPM_TOKEN",
-        acceptLongLivedToken: true,
-      } as never,
-      0,
+  test("a secret without hosts, or the per-secret form without hosts or a scope, stops the boot", () => {
+    const bad = (env: Record<string, string>): string => {
+      try {
+        takeEnvSecrets({ ...env });
+      } catch (e) {
+        return String(e);
+      }
+      return "";
+    };
+    const noHosts = JSON.stringify({
+      acme: { web: { NPM_TOKEN: { value: NPM_VALUE, hosts: [] } } },
+    });
+    expect(bad({ TURNTABLE_RELEASE_SECRETS: noHosts })).toContain("at least one host");
+    const plain = JSON.stringify({ acme: { web: { NPM_TOKEN: NPM_VALUE } } });
+    expect(bad({ TURNTABLE_RELEASE_SECRETS: plain })).toContain("{value, hosts}");
+    const e1 = single("NPM_TOKEN");
+    delete e1.TURNTABLE_RELEASE_SECRET_NPM_TOKEN_HOSTS;
+    expect(bad(e1)).toContain("_HOSTS");
+    const e2 = single("NPM_TOKEN");
+    delete e2.TURNTABLE_RELEASE_SECRET_NPM_TOKEN_SCOPE;
+    expect(bad(e2)).toContain("_SCOPE");
+    for (const m of [bad(e1), bad(e2), bad({ TURNTABLE_RELEASE_SECRETS: noHosts })])
+      expect(m).not.toContain(NPM_VALUE);
+  });
+
+  test("a lower-case per-secret name is read as the same name; both spellings together stop the boot", () => {
+    const p = takeEnvSecrets(single("npm_token"));
+    expect([...p.single.keys()]).toEqual(["NPM_TOKEN"]);
+    expect(() => takeEnvSecrets({ ...single("NPM_TOKEN"), ...single("npm_token") })).toThrow(
+      /twice/,
     );
+  });
+
+  test("the secret goes only to the hosts the environment pinned; the vault serves the rest", async () => {
+    const { db, a } = await seedWorld();
     const vault = new SecretVault({ db, masterKey: randomBytes(32), lane: "release" });
     const env = new EnvSecrets(
-      new Map([[`${a.orgId}/${a.projectId}/NPM_TOKEN`, { value: NPM_VALUE, hosts: [] }]]),
-      new Map(),
+      new Map([
+        [
+          `${a.orgId}/${a.projectId}/NPM_TOKEN`,
+          { value: NPM_VALUE, hosts: ["registry.npmjs.org"] },
+        ],
+      ]),
     );
-    const src = publishCredentials({ vault, env, attest, db });
+    const src = publishCredentials({ vault, env, db });
     const req = {
       orgId: a.orgId,
       projectId: a.projectId,
@@ -276,13 +313,13 @@ describe("lane secrets from the release service's variables", () => {
     expect(
       await src.usePublishCredential({ ...req, name: "OTHER", destination: "registry.npmjs.org" }),
     ).toMatchObject({ ok: false, reason: "no_match" });
-    attest.close();
     db.close();
   });
 
-  test("a registry host main adds to a target does not receive an env secret, unless the variable pins it", async () => {
+  test("main adds a target on its own host naming the secret: the lane refuses and audits the name", async () => {
     const { db, a } = await seedWorld();
     const attest = new AttestationStore(":memory:");
+    // what a compromised main can do over the channel: a target on its own host naming the secret
     attest.setPublishTarget(
       a.orgId,
       a.projectId,
@@ -296,35 +333,56 @@ describe("lane secrets from the release service's variables", () => {
       } as never,
       0,
     );
-    const vault = new SecretVault({ db, masterKey: randomBytes(32), lane: "release" });
-    const pinned = (hosts: string[]) =>
-      publishCredentials({
-        vault,
-        attest,
-        db,
-        env: new EnvSecrets(
-          new Map([[`${a.orgId}/${a.projectId}/NPM_TOKEN`, { value: NPM_VALUE, hosts }]]),
-          new Map(),
-        ),
-      });
-    const req = {
+    const src = publishCredentials({
+      vault: new SecretVault({ db, masterKey: randomBytes(32), lane: "release" }),
+      db,
+      env: new EnvSecrets(
+        new Map([
+          [`${a.orgId}/${a.projectId}/NPM_TOKEN`, { value: NPM_VALUE, hosts: ["ghcr.io"] }],
+        ]),
+      ),
+    });
+    const r = await src.usePublishCredential({
       orgId: a.orgId,
       projectId: a.projectId,
       name: "NPM_TOKEN",
       tag: "v1",
       requestId: "r1",
       destination: "evil.example",
-    };
-    expect(await pinned([]).usePublishCredential(req)).toEqual({
-      ok: false,
-      reason: "destination_not_allowed",
     });
-    expect(await pinned(["ghcr.io"]).usePublishCredential(req)).toEqual({
-      ok: false,
-      reason: "destination_not_allowed",
-    });
-    expect(await pinned(["evil.example"]).usePublishCredential(req)).toMatchObject({ ok: true });
+    expect(r).toEqual({ ok: false, reason: "destination_not_allowed" });
+    const audit = JSON.stringify(await listAudit(db, { orgId: a.orgId, projectId: a.projectId }));
+    expect(audit).toContain("destination_not_allowed");
+    expect(audit).toContain("NPM_TOKEN");
+    expect(audit).not.toContain(NPM_VALUE);
     attest.close();
+    db.close();
+  });
+
+  test("a per-secret value is scoped: another org, and another project of a project scope, get nothing", async () => {
+    const { db, a, b } = await seedWorld();
+    const parsed = takeEnvSecrets(
+      single("NPM_TOKEN", { TURNTABLE_RELEASE_SECRET_NPM_TOKEN_SCOPE: a.slug }),
+    );
+    const env = await EnvSecrets.resolve(db, parsed);
+    expect(env.has(a.orgId, a.projectId, "NPM_TOKEN")).toBe(true);
+    expect(env.has(b.orgId, b.projectId, "NPM_TOKEN")).toBe(false);
+    const proj = await EnvSecrets.resolve(
+      db,
+      takeEnvSecrets(
+        single("NPM_TOKEN", {
+          TURNTABLE_RELEASE_SECRET_NPM_TOKEN_SCOPE: `${a.slug}/${a.projectSlug}`,
+        }),
+      ),
+    );
+    expect(proj.has(a.orgId, a.projectId, "NPM_TOKEN")).toBe(true);
+    expect(proj.has(a.orgId, "another-project", "NPM_TOKEN")).toBe(false);
+    await expect(
+      EnvSecrets.resolve(
+        db,
+        takeEnvSecrets(single("NPM_TOKEN", { TURNTABLE_RELEASE_SECRET_NPM_TOKEN_SCOPE: "nope" })),
+      ),
+    ).rejects.toThrow(/_SCOPE/);
     db.close();
   });
 
@@ -333,26 +391,25 @@ describe("lane secrets from the release service's variables", () => {
     expect(parseEnvPins({}).repoPinsSet).toBe(false);
   });
 
-  test("a lower-case per-secret suffix is read as the same name, and the {value, hosts} form parses", () => {
-    const p = takeEnvSecrets({
-      TURNTABLE_RELEASE_SECRET_npm_token: NPM_VALUE,
-      TURNTABLE_RELEASE_SECRETS: JSON.stringify({
-        acme: { web: { REG: { value: NPM_VALUE, hosts: ["ghcr.io"] } } },
-      }),
-    });
-    expect([...p.any.keys()]).toEqual(["NPM_TOKEN"]);
-    expect(p.scoped.get("acme/web/REG")).toEqual({ value: NPM_VALUE, hosts: ["ghcr.io"] });
-  });
-
   test("the release doctor names the secrets that come from the environment, never a value", async () => {
-    const i = {
-      env: { TURNTABLE_RELEASE_SECRET_NPM_TOKEN: NPM_VALUE, TURNTABLE_RELEASE_DATA_DIR: "/nope" },
-      fs: { stat: () => undefined, writable: () => false },
-    } as never;
-    const c = (await checkReleaseSplit(i)).find((x) => x.id === "release_secrets_env");
+    const mkI = (env: Record<string, string>) =>
+      ({
+        env: { TURNTABLE_RELEASE_DATA_DIR: "/nope", ...env },
+        fs: { stat: () => undefined, writable: () => false },
+      }) as never;
+    const find = async (env: Record<string, string>) =>
+      (await checkReleaseSplit(mkI(env))).find((x) => x.id === "release_secrets_env");
+    const c = await find(single("NPM_TOKEN"));
     expect(c).toMatchObject({ status: "pass" });
     expect(JSON.stringify(c)).toContain("TURNTABLE_RELEASE_SECRET_NPM_TOKEN");
     expect(JSON.stringify(c)).not.toContain(NPM_VALUE);
+    // a secret without hosts fails, and sharing the main service's key environment warns
+    const e = single("NPM_TOKEN");
+    delete e.TURNTABLE_RELEASE_SECRET_NPM_TOKEN_HOSTS;
+    expect(await find(e)).toMatchObject({ status: "fail" });
+    expect(await find({ ...single("NPM_TOKEN"), TURNTABLE_MASTER_KEY: "x" })).toMatchObject({
+      status: "warn",
+    });
   });
 });
 

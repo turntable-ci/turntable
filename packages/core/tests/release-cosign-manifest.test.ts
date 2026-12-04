@@ -938,7 +938,7 @@ describe("release_cosign_key_set / _remove / _list", () => {
       name: "pinned",
     });
     // Removing a co-signing requirement is the lane's own CLI, never the channel.
-    expect(!gone.ok && JSON.stringify(gone.error)).toContain("lane_refused");
+    expect(!gone.ok && JSON.stringify(gone.error)).toContain("lane_cli_only");
     expect(attest.cosignKeys(a.orgId, a.projectId).map((k) => k.name)).toEqual(["acme", "pinned"]);
   });
 

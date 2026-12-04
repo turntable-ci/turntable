@@ -1275,13 +1275,13 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
     name: "TURNTABLE_RELEASE_SECRETS",
     area: "Release lane",
     description:
-      'On the release service: lane publish secrets as JSON `{"<org slug>": {"<project slug>": {"<name>": "<value>"}}}` (an npm or registry token), so they never pass through the main service. They win over a vault secret of the same name, the config channel cannot overwrite them, and a value goes only to the npm registry (an npm target) or to the registry hosts pinned in the variable with the `{\"value\": \"...\", \"hosts\": [\"ghcr.io\"]}` form: a host a publish target declares is not enough, because the main service sets targets. Removed from the environment at boot. `turntable doctor --roles release` lists the names, never the values.',
+      'On the release service: lane publish secrets as JSON `{"<org slug>": {"<project slug>": {"<name>": {"value": "<value>", "hosts": ["registry.npmjs.org"]}}}}` (an npm or registry token), so they never pass through the main service. `hosts` is required: the hosts are fixed here at boot, and a publish target (which the main service sets) never widens them. A use of any other host is refused and audited by name. They win over a vault secret of the same name and the config channel cannot overwrite them. Removed from the environment at boot (the boot environment block `/proc/<pid>/environ` of the starting process still holds them, as with every release variable). `turntable doctor --roles release` lists the names, never the values.',
   },
   {
     name: "TURNTABLE_RELEASE_SECRET_<NAME>",
     area: "Release lane",
     description:
-      "On the release service: one lane publish secret, for the secret NAME (upper case, other characters as `_`; the secret `NPM_TOKEN` is the variable that ends in `_NPM_TOKEN`) of every project of every org on this lane (use it on a single-org lane only; it serves an npm target only). Same rules as `TURNTABLE_RELEASE_SECRETS`.",
+      "On the release service: one lane publish secret, for the secret NAME (case-insensitive, other characters as `_`; for the secret `NPM_TOKEN`, NAME is `NPM_TOKEN`). It needs `TURNTABLE_RELEASE_SECRET_<NAME>_HOSTS` (comma-separated hosts it may be sent to) and `TURNTABLE_RELEASE_SECRET_<NAME>_SCOPE` (`org` or `org/project`, the only projects that may use it); without either, the boot fails. Same rules as `TURNTABLE_RELEASE_SECRETS`.",
   },
   {
     name: "TURNTABLE_RELEASE_CHANNEL_TLS_CERT_PEM",

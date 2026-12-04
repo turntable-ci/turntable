@@ -111,6 +111,8 @@ describe("the release service", () => {
     TURNTABLE_RELEASE_ARTIFACT_URL: "https://main.example.com",
     TURNTABLE_RELEASE_ARTIFACT_TOKEN: "t",
     TURNTABLE_RELEASE_SECRET_NPM_TOKEN: "s",
+    TURNTABLE_RELEASE_SECRET_NPM_TOKEN_HOSTS: "registry.npmjs.org",
+    TURNTABLE_RELEASE_SECRET_NPM_TOKEN_SCOPE: "acme",
   };
   const volume: Files = {
     "/srv/release": { isDirectory: true },
@@ -119,7 +121,9 @@ describe("the release service", () => {
   };
 
   test("warns, by name only, when no publish secret comes from its own variables", async () => {
-    const { TURNTABLE_RELEASE_SECRET_NPM_TOKEN: _drop, ...bare } = good;
+    const bare = Object.fromEntries(
+      Object.entries(good).filter(([k]) => !k.startsWith("TURNTABLE_RELEASE_SECRET_")),
+    );
     const c = await checkReleaseSplit(inputs({ role: "release", env: bare, files: volume }));
     expect(c.find((x) => x.id === "release_secrets_env")?.status).toBe("warn");
   });

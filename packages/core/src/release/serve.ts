@@ -156,7 +156,7 @@ export async function serveRelease(
   // Publishing: the lane's own vault view (it alone can open release-class secrets) and its own
   // GitHub write credential. With no targets declared this does nothing.
   const vault = new SecretVault({ db, masterKey, lane: "release" });
-  const credentialSource = publishCredentials({ vault, env: envSecrets, attest, db });
+  const credentialSource = publishCredentials({ vault, env: envSecrets, db });
   const publish: PublishWiring = {
     credentials: {
       async secret(scope, name, destination, tag, requestId) {

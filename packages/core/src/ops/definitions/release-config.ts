@@ -66,7 +66,12 @@ async function toLane(
     "unavailable",
     `the release lane refused or could not be reached (${r.reason})`,
     {
-      reason: r.kind === "unreachable" ? "lane_unreachable" : "lane_refused",
+      reason:
+        r.kind === "unreachable"
+          ? "lane_unreachable"
+          : r.reason === "lane_cli_only"
+            ? "lane_cli_only"
+            : "lane_refused",
     },
   );
 }
