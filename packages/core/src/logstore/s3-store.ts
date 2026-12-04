@@ -9,7 +9,8 @@
 // the last member is the offset index: the chunk offsets each member covers and its byte range in
 // the object. The index's own position is in the object's `tt-index` metadata, so a read is one
 // HEAD, one ranged GET for the index (cached) and ranged GETs for only the members it needs.
-import { gunzipSync, gzipSync } from "node:zlib";
+import { gunzip as gunzipCb, gzip as gzipCb } from "node:zlib";
+import { promisify } from "node:util";
 import { chunkMatcher } from "./db-store";
 import type { DiskLogStore } from "./disk-store";
 import type { S3Client } from "./s3-client";
@@ -56,6 +57,9 @@ const MAX_DONE = 4096;
 const SAFE_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 /** The object key of an attempt's log. Ids are ULIDs, but anything unusual is refused. */
+const gzip = promisify(gzipCb);
+const gunzip = promisify(gunzipCb);
+
 export function objectKeyOf(key: LogKey): string {
   for (const part of [key.orgId, key.projectId, key.attemptId]) {
     if (!SAFE_ID.test(part)) throw new Error("log object key: unsafe id");
@@ -74,10 +78,10 @@ function decodeMember(text: Buffer): LogChunk[] {
 }
 
 /** Builds the object from chunks in offset order: gzip members of JSON lines, then the index. */
-export function buildObject(
+export async function buildObject(
   chunks: readonly LogChunk[],
   memberBytes: number,
-): { body: Buffer; index: ObjectIndex; indexAt: [number, number] } {
+): Promise<{ body: Buffer; index: ObjectIndex; indexAt: [number, number] }> {
   const parts: Buffer[] = [];
   const members: Member[] = [];
   let at = 0;
@@ -85,9 +89,9 @@ export function buildObject(
   let lines: string[] = [];
   let pending = 0;
   let cur: { f: number; l: number; e: number } | undefined;
-  const closeMember = (): void => {
+  const closeMember = async (): Promise<void> => {
     if (!cur) return;
-    const gz = gzipSync(Buffer.from(lines.join(""), "utf8"));
+    const gz = await gzip(Buffer.from(lines.join(""), "utf8"));
     members.push({ ...cur, s: at, n: gz.length });
     parts.push(gz);
     at += gz.length;
@@ -103,11 +107,11 @@ export function buildObject(
       : { f: c.offset, l: c.offset, e: end };
     pending += c.bytes.length;
     size = Math.max(size, end);
-    if (pending >= memberBytes) closeMember();
+    if (pending >= memberBytes) await closeMember();
   }
-  closeMember();
+  await closeMember();
   const index: ObjectIndex = { v: 1, chunks: chunks.length, size, members };
-  const gz = gzipSync(Buffer.from(`${JSON.stringify({ index })}\n`, "utf8"));
+  const gz = await gzip(Buffer.from(`${JSON.stringify({ index })}\n`, "utf8"));
   parts.push(gz);
   return { body: Buffer.concat(parts), index, indexAt: [at, gz.length] };
 }
@@ -157,7 +161,8 @@ export class S3LogStore implements LogStore {
     const raw = await this.s3.get(ok, [start, start + len - 1]);
     if (!raw || raw.length !== len)
       throw new Error("the log object is shorter than its index says");
-    const index = (JSON.parse(gunzipSync(raw).toString("utf8")) as { index: ObjectIndex }).index;
+    const index = (JSON.parse((await gunzip(raw)).toString("utf8")) as { index: ObjectIndex })
+      .index;
     const entry = { index, etag: head.etag };
     this.#indexes.set(ok, entry);
     while (this.#indexes.size > MAX_INDEXES) {
@@ -179,7 +184,7 @@ export class S3LogStore implements LogStore {
     const raw = await this.s3.get(ok, [m.s, m.s + m.n - 1]);
     if (!raw) throw new Error("the log object is missing from the bucket");
     if (raw.length !== m.n) throw new Error("the log object is shorter than its index says");
-    const chunks = decodeMember(gunzipSync(raw));
+    const chunks = decodeMember(await gunzip(raw));
     const bytes = chunks.reduce((n, c) => n + c.bytes.length, 0) + 64 * chunks.length;
     if (bytes <= this.#cacheMax) {
       this.#members.set(ck, { chunks, bytes });
@@ -264,7 +269,7 @@ export class S3LogStore implements LogStore {
       if (before.chunks === 0) return;
       const ok = objectKeyOf(key);
       const chunks = mergeChunks(await this.#objectChunks(key), await this.spool.read(key));
-      const built = buildObject(chunks, this.#memberBytes);
+      const built = await buildObject(chunks, this.#memberBytes);
       await this.s3.put(ok, built.body, { "tt-index": `${built.indexAt[0]}-${built.indexAt[1]}` });
       this.#forgetObject(key);
       await this.#opts.afterWrite?.();

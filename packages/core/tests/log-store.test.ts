@@ -891,3 +891,29 @@ describe("review fixes (#719)", () => {
     ).rejects.toThrow(/ClickHouse request failed/);
   });
 });
+
+describe("s3 finish does not block the event loop (#1012)", () => {
+  test("a timer fires while a large log is compressed and read back", async () => {
+    const x = s3World();
+    // Random bytes do not compress, so each gzip member costs real CPU time.
+    const chunk = 256 * 1024;
+    for (let i = 0; i < 24; i++) {
+      await x.store.append(
+        x.key,
+        i * chunk,
+        Buffer.from(crypto.getRandomValues(new Uint8Array(chunk))),
+      );
+    }
+    let ticks = 0;
+    const timer = setInterval(() => ticks++, 1);
+    try {
+      await x.store.finish(x.key);
+      const afterFinish = ticks;
+      expect(afterFinish).toBeGreaterThan(0);
+      const st = await x.store.stat(x.key);
+      expect(st?.size ?? 0).toBeGreaterThanOrEqual(24 * chunk);
+    } finally {
+      clearInterval(timer);
+    }
+  });
+});
