@@ -442,7 +442,25 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
     name: "TURNTABLE_RELEASE_ARTIFACT_DIR",
     area: "Release lane",
     description:
-      "Directory laid out `<run id>/<name>` that the lane reads artifact bytes from (read-only).",
+      "Directory laid out `<run id>/<name>` that the lane reads artifact bytes from (read-only). Needs a volume shared with the main service; a split deploy sets `TURNTABLE_RELEASE_ARTIFACT_URL` instead (exactly one of the two).",
+  },
+  {
+    name: "TURNTABLE_RELEASE_ARTIFACT_URL",
+    area: "Release lane",
+    description:
+      "Split deploy: the main service's base URL, from which the lane fetches artifact bytes (`GET /_release/artifacts/<run id>/<name>`, bearer token) instead of reading a shared directory. `https`, or plain `http` only for a loopback or private-network host (`.internal`, `.local`, `.svc`). Redirects are never followed. The lane recomputes every digest from the bytes it gets. Needs `TURNTABLE_RELEASE_ARTIFACT_TOKEN`. See [Hosted](/hosted).",
+  },
+  {
+    name: "TURNTABLE_RELEASE_ARTIFACT_TOKEN",
+    area: "Release lane",
+    description:
+      "The bearer token (32 characters or more) the lane presents to fetch artifact bytes, or `TURNTABLE_RELEASE_ARTIFACT_TOKEN_FILE`, not both. Read once and removed from the environment. The main service holds only its SHA-256 (`TURNTABLE_ARTIFACT_FETCH_TOKEN_SHA256`).",
+  },
+  {
+    name: "TURNTABLE_RELEASE_ARTIFACT_TOKEN_FILE",
+    area: "Release lane",
+    description:
+      "A file holding the artifact fetch token, as an alternative to `TURNTABLE_RELEASE_ARTIFACT_TOKEN`.",
   },
   {
     name: "TURNTABLE_RELEASE_BUILDER_ID",
@@ -758,6 +776,13 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
       "Postgres `statement_timeout` in milliseconds (1 to 3600000) for every pooled connection, so one slow statement cannot hold a connection forever. Unset or 0 leaves it off. Ignored on SQLite.",
   },
   {
+    name: "TURNTABLE_PG_MIGRATE",
+    area: "Server",
+    default: "on",
+    description:
+      "Set to `0` (or `off`) so this process never applies migrations on Postgres: it only checks that every migration this binary carries is applied and refuses to start on a database that is behind. For a split deploy, where the services connect as roles that own no table; the owner migrates with `turntable db migrate`. The release service never migrates, whatever this says. Ignored on SQLite. See [Hosted](/hosted).",
+  },
+  {
     name: "TURNTABLE_PG_REQUIRE_TLS",
     area: "Server",
     default: "off",
@@ -1056,6 +1081,12 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
     area: "Job cache",
     description:
       "The base URL jobs reach the control plane at for `actions/upload-artifact` and `download-artifact` (v4 and up), no trailing slash. Setting it turns the artifact store on. A job with open egress reaches it directly; one with egress `none` can upload through the secrets proxy (an `https` URL on a public address). Point `TURNTABLE_RELEASE_ARTIFACT_DIR` at `<data dir>/artifacts` for the release lane to sign from it. See [Compatibility](/compatibility#artifacts).",
+  },
+  {
+    name: "TURNTABLE_ARTIFACT_FETCH_TOKEN_SHA256",
+    area: "Job cache",
+    description:
+      "Split deploy: the hex SHA-256 of the token the release service presents to fetch artifact bytes from this one (`GET /_release/artifacts/<run id>/<name>`). Only the hash is held here, so a leaked environment or log cannot fetch anything. Needs the artifact store (`TURNTABLE_ARTIFACTS_URL`). Unset: the endpoint does not exist. See [Hosted](/hosted).",
   },
   {
     name: "TURNTABLE_ARTIFACT_MAX_GIB",

@@ -36,7 +36,7 @@ export async function releaseCommand(args: string[]): Promise<number> {
   if (!values.name || !values.org) throw new Error("--org <slug> and --name <key> are required");
   // The key is stored under the org's id: another org's project naming the same `builtin:<name>`
   // reaches its own key, never this one.
-  const db = openDatabase(resolveData(values["data-dir"]).dbPath);
+  const db = openDatabase(resolveData(values["data-dir"]).dbPath, { migrate: false });
   const org = await getOrgBySlug(db, values.org);
   db.close();
   if (!org) throw new Error(`no org with slug ${values.org}`);
@@ -75,7 +75,7 @@ async function pinRepo(args: string[]): Promise<number> {
   }
   validateRepo(values.repo);
   const cfg = releaseConfigFromEnv(process.env);
-  const db = openDatabase(resolveData(values["data-dir"]).dbPath);
+  const db = openDatabase(resolveData(values["data-dir"]).dbPath, { migrate: false });
   try {
     const org = await getOrgBySlug(db, values.org);
     if (!org) throw new Error(`no org with slug ${values.org}`);
@@ -145,7 +145,7 @@ async function publishTarget(args: string[]): Promise<number> {
     return 2;
   }
   const cfg = releaseConfigFromEnv(process.env);
-  const db = openDatabase(resolveData(values["data-dir"]).dbPath);
+  const db = openDatabase(resolveData(values["data-dir"]).dbPath, { migrate: false });
   try {
     const org = await getOrgBySlug(db, values.org);
     if (!org) throw new Error(`no org with slug ${values.org}`);
@@ -233,7 +233,7 @@ async function cosignKey(args: string[]): Promise<number> {
     return 2;
   }
   const cfg = releaseConfigFromEnv(process.env);
-  const db = openDatabase(resolveData(values["data-dir"]).dbPath);
+  const db = openDatabase(resolveData(values["data-dir"]).dbPath, { migrate: false });
   try {
     const org = await getOrgBySlug(db, values.org);
     if (!org) throw new Error(`no org with slug ${values.org}`);

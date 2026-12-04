@@ -103,6 +103,40 @@ export async function applyPgMigrations(orm: PgOrm, list: Migration[]): Promise<
 }
 
 /**
+ * Checks, without changing anything, that every migration this binary carries is applied. For a
+ * role that is not the table owner (the split deploy's `turntable_main` and `turntable_release`,
+ * see roles-sql.ts): it can read the migrations table but may not create or alter anything, so
+ * the owner applies them (`turntable db migrate`) and these processes only refuse to run on a
+ * database that is behind them.
+ */
+export async function verifyPgMigrations(orm: PgOrm, list: Migration[]): Promise<void> {
+  let rows: unknown;
+  try {
+    rows = await orm.execute(sql`select tag from __turntable_migrations`);
+  } catch (e) {
+    throw new Error(
+      `the database has no migrations table or it cannot be read (${String(e instanceof Error ? e.message : e).slice(0, 120)}): run \`turntable db migrate\` with the owner's URL first`,
+    );
+  }
+  const got = (Array.isArray(rows) ? rows : (rows as { rows: unknown[] }).rows) as {
+    tag: string;
+  }[];
+  const have = new Set(got.map((r) => r.tag));
+  const missing = list.filter((m) => !have.has(m.tag)).map((m) => m.tag);
+  if (missing.length > 0) {
+    throw new Error(
+      `the database is behind this binary (${missing.length} migration(s) not applied, first: ${missing[0]}): run \`turntable db migrate\` with the owner's URL before starting this process`,
+    );
+  }
+}
+
+/** `TURNTABLE_PG_MIGRATE=0` (or `off`): this process never migrates, it only verifies. */
+export function pgMigrateFromEnv(env: Record<string, string | undefined> = process.env): boolean {
+  const v = env.TURNTABLE_PG_MIGRATE?.trim().toLowerCase();
+  return !(v === "0" || v === "off" || v === "false");
+}
+
+/**
  * `schema` (tests): the handle lives in its own schema of a real server, through the connection's
  * search_path, so several databases can be open at once, each as isolated as a SQLite `:memory:`.
  */
@@ -229,12 +263,17 @@ async function reset(orm: PgOrm, schema = "public"): Promise<void> {
   });
 }
 
-export function openPostgres(target: PgTarget, opts: { fresh?: boolean } = {}): Db {
+export function openPostgres(
+  target: PgTarget,
+  opts: { fresh?: boolean; migrate?: boolean } = {},
+): Db {
   const { orm, close } = connect(target);
   const active = new AsyncLocalStorage<Db>();
+  const migrate = opts.migrate ?? pgMigrateFromEnv();
   const ready = (async () => {
     if (opts.fresh) await reset(orm, "schema" in target ? target.schema : undefined);
-    await applyPgMigrations(orm, migrations);
+    if (migrate) await applyPgMigrations(orm, migrations);
+    else await verifyPgMigrations(orm, migrations);
   })();
   // A failed boot is reported by whoever awaits it; this stops it also being an unhandled rejection.
   ready.catch(() => {});

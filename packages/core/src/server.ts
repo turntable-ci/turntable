@@ -8,6 +8,7 @@ import type { SettingsRuntime } from "./settings/resolve";
 import { createMcpOAuth } from "./auth/mcp-oauth";
 import { registry } from "./ops";
 import type { ArtifactBlobs, ImageRegistrar } from "./ops/define";
+import type { ArtifactFetchHandler } from "./release/artifact-fetch";
 import { buildOpenApi } from "./ops/openapi";
 import { createMcpHttp } from "./mcp/http";
 import {
@@ -189,6 +190,8 @@ export type ServeOptions = {
   releaseLane?: { availability(): LaneAvailability };
   /** The artifact store's reads (the artifact download ops); absent when artifacts are off. */
   artifactBlobs?: ArtifactBlobs;
+  /** The release service's bearer-token fetch of artifact bytes (split deploy, #352). */
+  artifactFetch?: ArtifactFetchHandler;
   /** The operator org (TURNTABLE_BOOTSTRAP_ORG, default `local`): its owners configure the release lane. */
   operatorOrgSlug?: string;
   /** The control-plane cache for jobs (`/_cache/...`), when a cache URL is configured. */
@@ -312,6 +315,8 @@ export function startServer(options: ServeOptions) {
     if (statusPage) return statusPage;
     const cached = await options.cache?.handle(req);
     if (cached) return cached;
+    const fetched = await options.artifactFetch?.handle(req);
+    if (fetched) return fetched;
     const artifact = await options.artifacts?.handle(req);
     if (artifact) return artifact;
     const upgraded = await realtime.handle(req, srv);

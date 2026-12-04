@@ -4,6 +4,8 @@ import { join, resolve } from "node:path";
 import { LocalSigner } from "@turntable/signer";
 import { createApprovalVerifier } from "../approvals/verifier";
 import { type Db, ensureInstance, openDatabase } from "../db";
+import { DIALECT } from "../db/dialect";
+import { schema } from "../db";
 import { getRunArtifactsByName } from "../db/repos";
 import { SecretVault } from "../secrets/vault";
 import { SigningService } from "../signing";
@@ -14,7 +16,8 @@ import { AttestationStore } from "./attest";
 import { LaneConfig } from "./config";
 import { resolveData } from "./lane-layout";
 import { LANE_SOCKET_GROUP_ENV } from "./supervisor";
-import { dirArtifacts } from "./artifacts";
+import { type ArtifactBytes, dirArtifacts } from "./artifacts";
+import { httpArtifacts } from "./artifact-fetch";
 import { type ForgeFacts, githubForge } from "./forge";
 import type { PublishWiring } from "./publish/types";
 import { fileKeyVault } from "./key-vault";
@@ -64,6 +67,11 @@ export const signingWiring: WiringFactory = ({ db, masterKey, dataDir, builderId
   };
 };
 
+async function hasInstance(db: Db): Promise<boolean> {
+  const [row] = await db.orm.select({ id: schema.instance.id }).from(schema.instance).limit(1);
+  return row !== undefined;
+}
+
 /** The worker's request key: the value a supervising parent gave, else the key file. */
 function channelKey(c: NonNullable<ReleaseConfig["channel"]>): string {
   if (c.key) return c.key;
@@ -83,8 +91,19 @@ export async function serveRelease(
   const masterKey = releaseMasterKey(cfg);
   const log = (m: string) => console.log(`[turntable release] ${m}`);
   // Requests come from the main database; everything the lane itself holds is in its own files.
-  const db = openDatabase(resolveData(values["data-dir"]).dbPath);
-  await ensureInstance(db);
+  // On Postgres the lane's role owns nothing and may not migrate: it only checks that the owner
+  // has (`turntable db migrate`). On SQLite it is the same file as before.
+  const db = openDatabase(resolveData(values["data-dir"]).dbPath, { migrate: false });
+  if (DIALECT === "pg") {
+    // The lane's role may not insert it: the main service made it at its first boot.
+    if (!(await hasInstance(db))) {
+      throw new Error(
+        "the database has no instance row: start the main service once (it creates it) before the release service",
+      );
+    }
+  } else {
+    await ensureInstance(db);
+  }
   // A rotation: all or nothing, before anything reads what the lane's key seals.
   if (cfg.previousMasterKey) {
     await rewrapReleaseKey({
@@ -99,6 +118,10 @@ export async function serveRelease(
       "the previous release key is set: once a clean boot is confirmed and a new backup is taken, remove it",
     );
   }
+  // Where the bytes come from: a directory (one volume), or the main service over HTTP (split).
+  const bytes: ArtifactBytes = cfg.artifactUrl
+    ? httpArtifacts({ baseUrl: cfg.artifactUrl, token: cfg.artifactToken! })
+    : dirArtifacts(cfg.artifactDir!);
   const attest = new AttestationStore(join(resolve(cfg.dataDir), "attested.db"));
   const { signer, records } = await wiring({
     db,
@@ -124,7 +147,7 @@ export async function serveRelease(
   const lane = new ReleaseLane({
     db,
     forge,
-    bytes: dirArtifacts(cfg.artifactDir),
+    bytes,
     records,
     attest,
     signer,
@@ -140,7 +163,7 @@ export async function serveRelease(
         vault,
         attest,
         forge,
-        bytes: dirArtifacts(cfg.artifactDir),
+        bytes,
         githubToken: async () => cfg.githubPublishToken,
         bindHost: cfg.proxy.bind,
         port: cfg.proxy.port,

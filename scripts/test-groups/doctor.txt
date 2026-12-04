@@ -1,3 +1,4 @@
 packages/core/tests/doctor.test.ts
 packages/core/tests/read-only.test.ts
 packages/core/tests/wal-checkpoint.test.ts
+packages/core/tests/doctor-split.test.ts

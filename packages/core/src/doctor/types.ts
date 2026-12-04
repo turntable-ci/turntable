@@ -99,6 +99,11 @@ export interface DoctorInputs {
    * so here rather than through `env`.
    */
   masterKeyEnv?: boolean;
+  /**
+   * Which service this is: `main` (the default) or `release` (`doctor --roles release`). The
+   * release service is checked against what it must hold, the main one against what it must not.
+   */
+  role?: "main" | "release" | undefined;
   /** The release lane's key file and data directory, when configured here. */
   releaseKey?: { file: string; dataDir: string | undefined } | undefined;
   /** Where the sealed audit anchor state lives; undefined without a master key (there is none). */

@@ -97,14 +97,15 @@ function scheduleSchemaCleanup(url: string, schema: string): void {
   schemasToDrop.set(url, list);
 }
 
-export function openDatabase(path: string): Db {
+export function openDatabase(path: string, opts: { migrate?: boolean } = {}): Db {
+  const pgOpts = opts.migrate === undefined ? {} : { migrate: opts.migrate };
   if (/^postgres(ql)?:\/\//i.test(path)) {
     if (DIALECT !== "pg") {
       throw new Error(
         "this process started on SQLite; start it with --database-url to use Postgres",
       );
     }
-    return openPostgres({ url: path });
+    return openPostgres({ url: path }, pgOpts);
   }
   if (DIALECT === "pg") {
     const t = testDb();
@@ -130,11 +131,11 @@ export function openDatabase(path: string): Db {
                 : {}),
             }
           : { url: t, schema },
-        { fresh },
+        { fresh, ...pgOpts },
       );
     }
     const url = databaseUrl();
-    if (url) return openPostgres({ url });
+    if (url) return openPostgres({ url }, pgOpts);
     throw new Error("the process runs on Postgres but no database was configured");
   }
   migrateLegacyDbFiles(path);

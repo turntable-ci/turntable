@@ -291,6 +291,8 @@ export interface RealOptions {
   env: Record<string, string | undefined>;
   dataDir: string;
   hosted: boolean;
+  /** `release` checks the release service (`doctor --roles release`); the default is the main service. */
+  role?: "main" | "release" | undefined;
   provider?: string | undefined;
   providerConfig?: string | undefined;
   observed?: ForwardedSnapshot | undefined;
@@ -334,6 +336,7 @@ export function realInputs(o: RealOptions): { inputs: DoctorInputs; close(): voi
   return {
     inputs: {
       env: o.env,
+      role: o.role,
       dataDir: dir,
       hosted: o.hosted,
       fs: realFs(),

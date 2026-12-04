@@ -10,6 +10,7 @@
 // shares no process with the other roles, so a process that runs untrusted code paths (web,
 // worker) has no signer to call and no key to read, whatever its database access. Nothing outside
 // `releaseConfigFromEnv`, which only the release role calls, looks at those variables.
+import { readFileSync } from "node:fs";
 import { loadMasterKey } from "./secrets/crypto";
 import { parseMasterKeyValue } from "./secrets/master-key";
 export const ROLES = ["web", "worker", "poller", "release"] as const;
@@ -20,6 +21,8 @@ export const RELEASE_KEY_PREVIOUS_ENV = "TURNTABLE_RELEASE_MASTER_KEY_PREVIOUS";
 /** The channel's keys by value, for a supervised lane: its parent makes them per boot and they never touch disk. */
 export const RELEASE_CHANNEL_KEY_ENV = "TURNTABLE_RELEASE_CHANNEL_KEY";
 export const RELEASE_CHANNEL_CONFIG_KEY_ENV = "TURNTABLE_RELEASE_CHANNEL_CONFIG_KEY";
+/** The token the lane presents when it fetches artifact bytes from the main service (#352). */
+export const RELEASE_ARTIFACT_TOKEN_ENV = "TURNTABLE_RELEASE_ARTIFACT_TOKEN";
 export const MAIN_ROLES: readonly Role[] = ["web", "worker", "poller"];
 
 /** Every environment variable that belongs to the release lane and to nothing else. */
@@ -79,8 +82,15 @@ export interface ReleaseConfig {
   dataDir: string;
   /** The release role's own forge credential, used only to re-check tags and shas. */
   githubToken: string;
-  /** Read-only directory of artifact bytes, `<dir>/<run id>/<name>`. */
-  artifactDir: string;
+  /** Read-only directory of artifact bytes, `<dir>/<run id>/<name>`. Absent when `artifactUrl` is used. */
+  artifactDir?: string | undefined;
+  /**
+   * Split deploy: the main service's base URL, from which the lane fetches artifact bytes with
+   * `artifactToken` (no shared volume). Exactly one of `artifactDir` and `artifactUrl` is set.
+   */
+  artifactUrl?: string | undefined;
+  /** The fetch token itself, removed from the environment at read. */
+  artifactToken?: string | undefined;
   /** The instance URL, as the provenance's builder id. */
   builderId: string;
   pollMs: number;
@@ -187,6 +197,8 @@ export function releaseConfigFromEnv(env: Record<string, string | undefined>): R
   delete env[RELEASE_KEY_PREVIOUS_ENV];
   delete env[RELEASE_CHANNEL_KEY_ENV];
   delete env[RELEASE_CHANNEL_CONFIG_KEY_ENV];
+  const artifactTokenValue = env[RELEASE_ARTIFACT_TOKEN_ENV]?.trim() || undefined;
+  delete env[RELEASE_ARTIFACT_TOKEN_ENV];
   const keyFile = env.TURNTABLE_RELEASE_MASTER_KEY_FILE?.trim();
   if (keyValue && keyFile) {
     throw new Error(
@@ -206,6 +218,32 @@ export function releaseConfigFromEnv(env: Record<string, string | undefined>): R
     if (!v) throw new Error(`the release role needs ${name}`);
     return v;
   };
+  const artifactDir = env.TURNTABLE_RELEASE_ARTIFACT_DIR?.trim() || undefined;
+  const artifactUrl = env.TURNTABLE_RELEASE_ARTIFACT_URL?.trim() || undefined;
+  const artifactTokenFile = env.TURNTABLE_RELEASE_ARTIFACT_TOKEN_FILE?.trim() || undefined;
+  if (artifactDir && artifactUrl) {
+    throw new Error(
+      "TURNTABLE_RELEASE_ARTIFACT_DIR and TURNTABLE_RELEASE_ARTIFACT_URL are both set: use one (a directory on this volume, or the main service's URL)",
+    );
+  }
+  if (!artifactDir && !artifactUrl) {
+    throw new Error(
+      "the release role needs TURNTABLE_RELEASE_ARTIFACT_DIR or TURNTABLE_RELEASE_ARTIFACT_URL",
+    );
+  }
+  if (artifactUrl && !artifactTokenValue && !artifactTokenFile) {
+    throw new Error(
+      `TURNTABLE_RELEASE_ARTIFACT_URL needs ${RELEASE_ARTIFACT_TOKEN_ENV} (or TURNTABLE_RELEASE_ARTIFACT_TOKEN_FILE)`,
+    );
+  }
+  if (artifactUrl && artifactTokenValue && artifactTokenFile) {
+    throw new Error(
+      `${RELEASE_ARTIFACT_TOKEN_ENV} and TURNTABLE_RELEASE_ARTIFACT_TOKEN_FILE are both set: use one`,
+    );
+  }
+  if (!artifactUrl && (artifactTokenValue || artifactTokenFile)) {
+    throw new Error("an artifact fetch token is set without TURNTABLE_RELEASE_ARTIFACT_URL");
+  }
   const pollMs = Number(env.TURNTABLE_RELEASE_POLL_MS ?? "5000");
   if (!Number.isInteger(pollMs) || pollMs < 100) {
     throw new Error(
@@ -237,7 +275,13 @@ export function releaseConfigFromEnv(env: Record<string, string | undefined>): R
     ...(previousMasterKey ? { previousMasterKey } : {}),
     dataDir: need("TURNTABLE_RELEASE_DATA_DIR"),
     githubToken: need("TURNTABLE_RELEASE_GITHUB_TOKEN"),
-    artifactDir: need("TURNTABLE_RELEASE_ARTIFACT_DIR"),
+    ...(artifactDir ? { artifactDir } : {}),
+    ...(artifactUrl
+      ? {
+          artifactUrl,
+          artifactToken: artifactTokenValue ?? readFileSync(artifactTokenFile!, "utf8").trim(),
+        }
+      : {}),
     builderId: need("TURNTABLE_RELEASE_BUILDER_ID"),
     githubPublishToken: env.TURNTABLE_RELEASE_GITHUB_PUBLISH_TOKEN?.trim() || undefined,
     ...(proxyPort

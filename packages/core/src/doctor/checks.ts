@@ -27,6 +27,8 @@ import {
   unpackedBudget,
 } from "../run/checkout-child";
 import { FULL_HISTORY_FACTOR } from "../run/git-fetch";
+import { checkReleaseSplit } from "../release/doctor";
+import { checkMainSplit } from "./split";
 import { type DoctorCheck, type DoctorInputs, report, type DoctorReport } from "./types";
 import { logStoreInfo } from "../logstore/registry";
 
@@ -1219,6 +1221,23 @@ export function checkCheckoutTmp(i: DoctorInputs): DoctorCheck {
   return pass("checkout_tmp", "limits", `checkout files in the data directory's tmp: ${size}`);
 }
 
+/** The release service's checks: what it must hold, on its own volume and database role. */
+async function runReleaseDoctor(
+  i: DoctorInputs,
+  safe: (
+    id: string,
+    area: string,
+    fn: () => DoctorCheck[] | Promise<DoctorCheck[]> | DoctorCheck | Promise<DoctorCheck>,
+  ) => Promise<DoctorCheck[]>,
+): Promise<DoctorReport> {
+  return report([
+    ...(await safe("privileges", "process", () => checkPrivileges(i))),
+    ...(await safe("release_key", "keys", () => checkReleaseKey(i))),
+    ...(await safe("database", "database", () => checkDatabase(i))),
+    ...(await safe("release_split", "release", () => checkReleaseSplit(i))),
+  ]);
+}
+
 /** Every check, in a fixed order. A check that throws is reported as a fail, never as a crash. */
 export async function runDoctor(i: DoctorInputs): Promise<DoctorReport> {
   const safe = async (
@@ -1241,10 +1260,12 @@ export async function runDoctor(i: DoctorInputs): Promise<DoctorReport> {
       ];
     }
   };
+  if (i.role === "release") return runReleaseDoctor(i, safe);
   const all = [
     ...(await safe("privileges", "process", () => checkPrivileges(i))),
     ...(await safe("master_key", "keys", () => checkMasterKey(i))),
     ...(await safe("release_key", "keys", () => checkReleaseKey(i))),
+    ...(await safe("release_split", "release", () => checkMainSplit(i))),
     ...(await safe("audit_anchor", "keys", () => checkAuditAnchors(i))),
     ...(await safe("audit_state_dir", "keys", () => checkAuditStateDir(i))),
     ...(await safe("database", "database", () => checkDatabase(i))),

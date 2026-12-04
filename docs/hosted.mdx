@@ -83,13 +83,105 @@ When the lane runs in the same process as the main service, give that process bo
 
 Keep the new key in your secrets manager as well as in the platform variable. Losing it loses every stored secret.
 
+## Splitting the release service from the main service
+
+The release lane signs and publishes, so its key and credentials must not share a service, an environment or a volume with the process that runs untrusted workflow code. This runbook moves a hosted instance from one service on SQLite to two services on one Postgres: the **main** service (web, worker, poller) and the **release** service (`serve --roles release`). It is the setup the first stable release is signed under. The order matters: logs leave SQLite first so the database is small, then Postgres, then the release service.
+
+What the split gives you, and where it stops:
+
+| | Main service | Release service |
+| --- | --- | --- |
+| Database role | `turntable_main`: reads and writes the control plane's tables. It may insert and read release requests, and insert approval records. It cannot write a request's claim or outcome, cannot spend or delete an approval record, owns no table and cannot create one. | `turntable_release`: reads the run, artifact, policy and approval rows it re-checks a request against, and writes only a request's outcome, the spend of an approval, the audit chain and the vault. It cannot read sessions, tokens, logs, events, users or the system secrets. |
+| Volume | Its own. No key. | Its own (`TURNTABLE_RELEASE_DATA_DIR`): the sealed signing keys and the lane's pins and targets. |
+| Keys | `TURNTABLE_MASTER_KEY`. No `TURNTABLE_RELEASE_*` variable, and `doctor` fails if one is present. | `TURNTABLE_RELEASE_MASTER_KEY`, generated on this service. Never the main key. |
+| Artifact bytes | Serves them to the release service with a bearer token, holding only the token's SHA-256. | Fetches them over HTTP and recomputes every digest, as it does from a directory. |
+
+A compromise of the main service's code or environment can enqueue a request (that is its job) and can edit rows the lane re-checks, but the lane signs only what the forge, the bytes and a human approval all agree on, and the main role cannot make a request look signed, spend an approval or reach the key. Two limits: the vault tables are shared (release-class secrets are rows there, sealed under the release key, which main does not have), and the lane's role can write them, because the lane configures and uses publish credentials.
+
+### 1. Move logs out of SQLite
+
+Follow [Log store](/log-store) first. Check `db_backup` is small before you copy: the copy's downtime window grows with the file.
+
+### 2. Move SQLite to Postgres
+
+1. Add a Postgres database on the platform (Railway: a Postgres service in the same project and region, private networking). Keep **two** connection URLs: the owner's, for this runbook only, and later one per role. **Never put the owner's URL in either service's environment.** It stays in your secrets manager and is used from a machine you control.
+2. Follow [SQLite to Postgres](/deploy/sqlite-to-postgres) for the cutover: back up, drain, `instance_db_copy` as a dry run then for real, switch with `TURNTABLE_DATABASE_URL` set to the **owner's** URL for now, verify. The window is the time from the drain to the restart on Postgres: plan it from a timed rehearsal on a restored snapshot, not a guess.
+3. Verify the counts: the copy's own result lists per-table row counts, key checksums and the audit chain walk. Compare the row counts of `orgs`, `runs`, `artifacts`, `audit_log` and `release_requests` with a `select count(*)` on both sides, and keep the pre-copy org anchors for `instance_audit_verify` afterwards.
+4. Rollback: unset `TURNTABLE_DATABASE_URL` and restart. The SQLite file was never modified. Anything written on Postgres after the switch is not on the file, so roll back before real traffic or accept the loss.
+
+### 3. Create the two database roles
+
+From a machine that can reach the database with the owner's URL (the platform's public proxy URL, or a CI job holding it as a secret):
+
+```sh
+turntable db migrate --database-url "$OWNER_URL"
+turntable db roles --database-url "$OWNER_URL" > roles.sql    # read it, then:
+psql "$OWNER_URL" -v ON_ERROR_STOP=1 -f roles.sql             # or: turntable db roles --apply --database-url "$OWNER_URL"
+psql "$OWNER_URL" -c "alter role turntable_main password '<generated 1>'" \
+                  -c "alter role turntable_release password '<generated 2>'"
+```
+
+The bootstrap sets no password and is safe to run again; run it after every upgrade that adds a table (`db migrate` first). It creates `turntable_main` and `turntable_release` as plain logins (no superuser, no create, no bypass of row security), takes back every earlier grant, and grants the table list in `packages/core/src/db/roles-sql.ts`. The release role's list is short and a test pins it, so a new table is unreachable for it until someone adds it on purpose.
+
+Roles that own nothing cannot migrate. Each service therefore runs with `TURNTABLE_PG_MIGRATE=0` (the release service never migrates), checks at boot that every migration its binary carries is applied, and refuses to start on a database that is behind. **Upgrade order:** run `turntable db migrate` and `turntable db roles --apply` with the owner's URL from your machine, then deploy both services.
+
+Switch the main service to `TURNTABLE_DATABASE_URL=<turntable_main URL, sslmode=require>` and `TURNTABLE_PG_MIGRATE=0`, restart, and check `turntable doctor`: it reports `this service connects as the limited database role turntable_main`.
+
+### 4. Create the release service
+
+In the same project, add a second service from the same image, with its **own volume** (mounted at `/data`) and no public domain. Start command: `serve --roles release --data-dir /data`. Variables:
+
+| Variable | Value |
+| --- | --- |
+| `TURNTABLE_ROLES` | `release` |
+| `TURNTABLE_DATABASE_URL` | the `turntable_release` URL, `sslmode=require`. Not the owner's, not the main role's. |
+| `TURNTABLE_RELEASE_MASTER_KEY` | 32 random bytes as base64, **generated for this service** (the platform's secret generator, or `openssl rand -base64 32` entered straight into this service's variable). Never set on the main service, never in a chat or a file, and also kept in your secrets manager: losing it loses every key sealed under it. |
+| `TURNTABLE_RELEASE_DATA_DIR` | `/data/release` |
+| `TURNTABLE_RELEASE_GITHUB_TOKEN` | read-only token for contents and refs of the release repository |
+| `TURNTABLE_RELEASE_GITHUB_PUBLISH_TOKEN` | only if publishing a GitHub release |
+| `TURNTABLE_RELEASE_BUILDER_ID` | the instance's public URL |
+| `TURNTABLE_RELEASE_ARTIFACT_URL` | the main service's private URL, for example `http://<main>.railway.internal:8080` |
+| `TURNTABLE_RELEASE_ARTIFACT_TOKEN` | a random token of 32 characters or more |
+
+On the **main** service add `TURNTABLE_ARTIFACT_FETCH_TOKEN_SHA256` = the token's SHA-256 (`printf %s "$TOKEN" | sha256sum`), and make sure `TURNTABLE_ARTIFACTS_URL` is set so the artifact store is on. The main service holds the hash, not the token. Plain `http` is accepted for a private-network host; use `https` for anything else.
+
+The release service must hold no `TURNTABLE_MASTER_KEY`. Start it, then run `turntable doctor --roles release` on it: it checks the key, the volume, the artifact source and the database role, and fails if the main key is present. Run `turntable doctor` on the main service: it fails if any `TURNTABLE_RELEASE_*` variable or any key file is there. The release service needs the main service to have started once (the instance row exists).
+
+**The config channel is not covered yet.** The main service reaches the lane's configuration (the `release_*` ops and the version a release approval binds) over a socket or mutual TLS made of files, and a shell-less host cannot create them. Until that has a variable form, set the lane's pins, targets and co-signing keys with `turntable release pin-repo`, `publish-target` and `cosign-key` on the release service (one-off command or SSH on the platform), and release approvals that bind the lane's configuration version need the channel; see the follow-up note in the release lane page.
+
+### 5. Generate the signing key on the release service
+
+On the release service (one-off command, so the key is made and sealed in its own environment on its own volume):
+
+```sh
+turntable release init-key --org <slug> --name release --data-dir /data
+```
+
+It prints the public key. Pin that key outside the server (the repository, the release notes) and use it with `turntable verify --pubkey`. The alpha key is retired: never reuse it, and keep its public key published as "alpha only" so alpha.1 still verifies. Point the project's signing key at `builtin:release` as before. A KMS backend (#427) comes later as a rotation of this key.
+
+### 6. Prove it with a dry run
+
+From a pipeline or operator token with `release_operator`, ask for a dry run on a finished tag run:
+
+```sh
+curl -sS -X POST "$URL/api/v1/release-requests" -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"run_id":"<run>","tag":"<tag>","artifacts":["<name>"],"dry_run":true}'
+# poll get_release_request until status is "verified"
+```
+
+`verified` means the release service, as `turntable_release`, claimed the request through the shared database, asked the forge about the tag, **fetched the bytes from the main service** and recomputed the digests, and found the signing key. It signed and published nothing and spent no approval. A refusal names the step: `artifact_bytes_missing` is the fetch (URL, token, hash, private networking), `forge_*` is the release service's GitHub token, `lane_error` with a `permission denied` detail is a missing grant (run `turntable db roles --apply` again). Then a real release: the statement verifies with the new key from step 5, and the main service never held it.
+
+### Alpha.1 and this split
+
+`v0.1.0-alpha.1` was signed by a lane co-located with the orchestrator, with a throwaway alpha-labelled key. Its notes say so. The split above is what a stable release is signed under.
+
 ## Running the release lane on one hosted service
 
 A single hosted service runs the lane as a supervised child process (option D below): set `TURNTABLE_LANE_SUPERVISED=1` and the lane's variables, and see [the release lane page](/release-lane#hosted-the-lane-as-a-supervised-child-process) for setup and the security boundary. On a platform that starts the container as root, also set `TURNTABLE_DROP_PRIVILEGES=<uid>:<gid>` and `TURNTABLE_LANE_UID=<another uid>`: the lane then runs under its own user, with the [volume layout](/release-lane#the-lane-under-its-own-uid) (`main/`, `lane/`, `run/` under the volume) that boot creates and checks. Isolation needs the container to start as root: remove a fixed user such as `RAILWAY_RUN_UID=65532`, or boot refuses. Move the key variable first (`TURNTABLE_MASTER_KEY_FILE=/data/main/master.key`): the first boot moves the key and its audit state into `main/`, and a variable that still names `/data/master.key` is refused before anything moves. Without `TURNTABLE_LANE_UID` the lane shares the server's uid and `turntable doctor` warns. The rest of this section explains why the other shapes do not work on one service. **Decision: D.** The maintainer chose it for the beta period, with C (two services and shared object storage) as the target before 0.1.0.
 
 **What works today.** `TURNTABLE_ROLES=release` selects the lane from the environment (every `serve` flag has a variable, so the entrypoint `serve --data-dir /data` needs no change). The lane runs alone: the role list `web,worker,release` is refused at boot, and a process with the release role starts no web server, API or UI. A service started that way serves nothing a person can reach, so nobody can call `request_release`. A main process (no `--roles`, or `web`, `worker`, `poller`) ignores every `TURNTABLE_RELEASE_*` variable and warns that they were ignored.
 
-**Why two services do not work on Railway yet.** The lane needs three things from the main service, and none is shared between two Railway services:
+**Why two services did not work on Railway before the split.** (Postgres, the artifact fetch and the database roles in [the runbook above](#splitting-the-release-service-from-the-main-service) now cover the first two rows; the third is still open.) The lane needs three things from the main service, and none is shared between two Railway services:
 
 | The lane needs | Why a second service cannot have it today |
 | --- | --- |

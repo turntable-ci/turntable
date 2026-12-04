@@ -763,6 +763,13 @@ describe("roles", () => {
         serveRelease({ "data-dir": join(tmp, "data") }, signingWiring, env),
       ).rejects.toThrow(/master key file not found/);
       initMasterKey(env.TURNTABLE_RELEASE_MASTER_KEY_FILE);
+      if (process.env.TURNTABLE_TEST_DB) {
+        // On Postgres the lane's role migrates nothing and makes no instance row: the main service
+        // (here, the owner's handle on the same test database) did both before it started.
+        const { openDatabase, ensureInstance } = await import("../src/db");
+        const main = openDatabase(join(tmp, "data", "turntable.db"));
+        await ensureInstance(main);
+      }
       const lane = await serveRelease({ "data-dir": join(tmp, "data") }, signingWiring, env);
       lane.stop();
     } finally {
