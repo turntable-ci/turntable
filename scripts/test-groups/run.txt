@@ -5,4 +5,5 @@ packages/core/tests/safe-read.test.ts
 packages/core/tests/log-cut.test.ts
 packages/core/tests/log-incomplete.test.ts
 packages/core/tests/log-store.test.ts
+packages/core/tests/log-adapters.test.ts
 packages/core/tests/log-large.test.ts

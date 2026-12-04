@@ -124,6 +124,7 @@ Every operation in the registry, as it is wired today. REST is the route under `
 | `instance_infra_errors` | none | no |  | read | admin | instance | Recent infra_error attempts across orgs, with a sanitized error message, for operators. |
 | `instance_ingest_status` | none | no |  | read | admin | instance | Poll health of every org's repos, for the instance administrator. |
 | `instance_cache_usage` | none | no |  | read | admin | instance | Job cache bytes per org and trust class, for the instance administrator. |
+| `instance_db_stats` | none | no |  | read | admin | instance | Bytes and rows per table and index of the SQLite database, largest first. |
 | `instance_network_status` | none | no |  | read | admin | instance | The instance's network state, recent degraded windows and the last probe's timings. |
 | `instance_list_providers` | none | no |  | read | admin | instance | The compute providers this instance runs jobs on, with config source, limits and health. |
 | `instance_audit_list` | none | no |  | read | admin | instance | List audit entries across orgs, newest first, for the instance administrator. |
@@ -142,7 +143,7 @@ Every operation in the registry, as it is wired today. REST is the route under `
 | `set_quotas` | none | no |  | write | admin | instance | Set an org's quotas (instance administrator only). |
 | `bootstrap_approver` | none | no |  | write | admin | instance | Enrol an org's first approver from an offline ed25519 public key (instance administrator only). |
 | `db_backup` | none | no | `turntable db backup` | write | admin | instance | Back up the SQLite database into the data dir (instance administrator only). |
-| `log_store_migrate` | none | no |  | write | admin | instance | Copy recent job logs into the external log store (instance administrator only). |
+| `log_store_migrate` | none | no |  | write | admin | instance | Copy job logs from one log adapter to another (instance administrator only). |
 | `instance_db_copy` | none | no |  | write | admin | instance | Copy the SQLite database into Postgres (instance administrator only). |
 | `accept_action_move` | `POST /api/v1/action-pins/accept-move` | no |  | write | operator | token | Accept a moved action tag: re-pin it to the commit it now points at. |
 | `set_secret` | `POST /api/v1/secrets` | no | `turntable secret set` | write | release_operator | token | Store a scoped secret value (new, or a new version of an existing scope). |

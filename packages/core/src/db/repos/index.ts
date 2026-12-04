@@ -12,7 +12,7 @@ import * as s from "../schema";
 import type { JobState } from "../schema";
 import { ulid } from "../ulid";
 import { ratchetApprovalDefault } from "./approval-default";
-import { logStoreFor } from "../../logstore/registry";
+import { externalLogStore, logStoreFor } from "../../logstore/registry";
 import type { LogKey } from "../../logstore/types";
 import { appendEvent, notifyLogAppended } from "./events";
 import { logKey, requireProject, type Scope, scoped } from "./scope";
@@ -819,6 +819,16 @@ export function updateAttempt(
           },
         });
       }
+    }
+    // The attempt is over: its log is complete. After the commit, so the adapter never works on an
+    // attempt that rolled back; a failure is the sweeper's to retry (it finds finished attempts).
+    if (patch.state && FINISHED_STATES.includes(patch.state)) {
+      const key = logKey({ orgId: cur.orgId, projectId: cur.projectId }, id);
+      h.afterCommit(() => {
+        void externalLogStore()
+          ?.finish(key)
+          .catch(() => {});
+      });
     }
     return getAttempt(h, scope, id);
   });

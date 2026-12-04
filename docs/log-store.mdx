@@ -1,18 +1,17 @@
 ---
-title: Log store
-description: Keep job logs in ClickHouse instead of the main database.
+title: ClickHouse log adapter
+description: Keep job logs in a ClickHouse service. Details of the clickhouse log adapter.
 ---
 
-Job logs are the largest data Turntable writes. By default they live in the main database, in
-`log_chunks`, so one binary needs nothing else. A hosted server can keep them in a dedicated
-**log store** instead. The first backend besides the database is ClickHouse. The main database
-keeps only metadata: cuts, notices and the incomplete flags.
+This page covers the `clickhouse` adapter. For the choice between adapters, the `disk` default,
+`s3`, retention and migration, see [Storage adapters](/storage-adapters). The main database keeps
+only metadata: cuts, notices and the incomplete flags.
 
-## Choose a store
+## Settings
 
 | Setting | Value |
 | --- | --- |
-| `TURNTABLE_LOG_STORE` | `db` (default) or `clickhouse` |
+| `TURNTABLE_LOG_STORE` | `clickhouse` |
 | `TURNTABLE_CLICKHOUSE_URL` | Base URL of the HTTP interface, for example `http://clickhouse:8123` |
 | `TURNTABLE_CLICKHOUSE_USER`, `TURNTABLE_CLICKHOUSE_PASSWORD` | Credentials, sent as headers |
 | `TURNTABLE_CLICKHOUSE_DATABASE` | Database for the table (the default database when unset) |
@@ -78,10 +77,6 @@ are lost; a clean stop gives the queue a few seconds to drain.
 
 ## Move existing logs
 
-`log_store_migrate` (instance administrator, REST only) copies the logs of attempts created in the
-last `days` days (default `TURNTABLE_LOG_MIGRATE_DAYS`, 14) from `log_chunks` into the store, then
-compares chunk count and size for each attempt and reports any difference. It is idempotent: an
-attempt that already matches is skipped, so run it again after an interruption. It does not delete
-database rows. Once the server runs on `clickhouse`, reads go to ClickHouse only: logs older than
-the window that were not copied are no longer served, so choose a window that covers what people
-still open before you switch.
+Use `log_store_migrate`, described in [Storage adapters](/storage-adapters#migrate-between-adapters).
+Once the server runs on `clickhouse`, reads go to ClickHouse first and fall through to `log_chunks`
+for attempts it does not hold.

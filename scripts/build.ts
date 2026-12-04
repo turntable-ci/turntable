@@ -55,7 +55,11 @@ for (const target of targets) {
   const result = await Bun.build({
     // The backup worker is its own entrypoint, embedded in the executable (#310). `root` makes its
     // path inside the binary `./packages/core/src/db/backup-worker.ts`, which backup.ts relies on.
-    entrypoints: [entry, join(root, "packages/core/src/db/backup-worker.ts")],
+    entrypoints: [
+      entry,
+      join(root, "packages/core/src/db/backup-worker.ts"),
+      join(root, "packages/core/src/db/db-stats-worker.ts"),
+    ],
     root,
     compile: { target: target as (typeof TARGETS)[number], outfile },
     minify: true,

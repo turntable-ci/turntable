@@ -1,0 +1,174 @@
+---
+title: Storage adapters
+description: Where Turntable keeps job logs, how to choose and configure an adapter, and how to move between them.
+---
+
+A **storage adapter** is the part of Turntable that holds one kind of bulk data behind a fixed
+interface, so the operator picks where it lives at setup and can change it later without code
+changes. The main database keeps only metadata. This page covers the first adapter family, job
+logs. Other families (artifacts, cache) will add their own sections here with their own settings.
+
+## Log adapters
+
+Job logs go through one interface: append a chunk at a byte offset, read, range, tail, stat, grep,
+delete, and `finish` when the attempt ends. Pick one adapter with `TURNTABLE_LOG_STORE` (the
+`log_store` setting, `log.store` in `turntable.toml`). It is read at boot.
+
+| Adapter | Holds logs in | Pick it when |
+| --- | --- | --- |
+| `disk` (default) | Files on a volume | One server, a volume mounted, nothing else to run. The Docker default. |
+| `s3` | An S3-compatible bucket (R2, S3, MinIO, GCS interop) | The server's disk is small or disposable, or logs should outlive the host. Cheap and durable. |
+| `clickhouse` | A ClickHouse service | You already run ClickHouse and want fast server-side search over a lot of logs. See [ClickHouse log adapter](/log-store). |
+| `sqlite` | `log_chunks` in the main database | Tests and very small installs. It was the only store before adapters, and it is no longer the default. |
+
+A wrong or unreachable setting stops the boot with a message that names it. The server never falls
+back to another adapter silently.
+
+### disk
+
+One append-only file per attempt, `<log dir>/<org>/<project>/<attempt>.log`, and a small sidecar
+index, `<attempt>.idx`, with each chunk's offset and position. `range`, `tail` and `grep` read only
+the chunks they need. The data is written before its index record, so a crash leaves at worst
+unindexed bytes. When an attempt ends, `finish` adds a `<attempt>.fin` marker, and its time starts
+the retention clock. Logs are stored as written, not compressed: use a compressing filesystem if
+that matters.
+
+The log directory is `TURNTABLE_LOG_DIR`, by default `logs` under the data directory. The server
+creates it and refuses to start when it is not writable.
+
+### s3
+
+An object store cannot append, so the open attempt is spooled to local disk (`<data dir>/log-spool`)
+and the live tail is served from the spool. When the attempt ends, `finish` uploads one gzip
+object, `logs/<org>/<project>/<attempt>.jsonl.gz`, checks its size and ETag, and only then deletes
+the spool. There is no database step.
+
+- The object is a run of gzip members (about 1 MiB each), so `gunzip` reads the whole file. The last
+  member is an offset index, and the object's `tt-index` metadata says where it is. A read does one
+  HEAD, one ranged GET for the index, and ranged GETs for only the members it needs, so a tail of a
+  large log is one member. Recently read members stay in memory (`TURNTABLE_LOG_CACHE_MIB`).
+- **Crash safety.** A crash before the upload leaves the spool, and a crash between the verified
+  upload and the spool delete leaves both. Reads merge the two without duplicates. A sweeper that
+  also runs at boot uploads every spool whose attempt has ended, so an interrupted move completes.
+  A chunk that arrives after the upload is merged by the next one.
+- The bucket is private. The server proxies every read and never gives out a presigned URL. Every
+  call goes through the outbound client, which lets only the bucket's own host be private or plain
+  http.
+- At boot the server writes, reads back and deletes a probe object. A missing setting, a bad
+  endpoint, wrong credentials or an unreachable bucket stops the boot.
+
+Example for Cloudflare R2 (the same variables work for AWS S3 with a real region, and for MinIO
+with `http://minio:9000`):
+
+```sh
+TURNTABLE_LOG_STORE=s3
+TURNTABLE_LOG_S3_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com
+TURNTABLE_LOG_S3_BUCKET=turntable-logs
+TURNTABLE_LOG_S3_REGION=auto
+TURNTABLE_LOG_S3_ACCESS_KEY_ID=...
+TURNTABLE_LOG_S3_SECRET_ACCESS_KEY=...
+```
+
+### clickhouse and sqlite
+
+`clickhouse` is the store from [ClickHouse log adapter](/log-store) behind the same interface.
+`sqlite` keeps chunks in `log_chunks`. For both, `finish` does nothing: ClickHouse expires chunks
+by its own TTL, and `sqlite` has no rotation, so reclaim space as described below.
+
+## Settings
+
+Environment beats `turntable.toml`, which beats the database, which beats the default. A value set
+in the environment or the file is locked in the settings UI. Credentials are environment only.
+
+| Environment variable | TOML | Setting | Default | Adapter |
+| --- | --- | --- | --- | --- |
+| `TURNTABLE_LOG_STORE` | `log.store` | `log_store` | `disk` | all |
+| `TURNTABLE_LOG_DIR` | `log.dir` | `log_dir` | `<data dir>/logs` | disk |
+| `TURNTABLE_LOG_RETENTION_DAYS` | `log.retention_days` | `log_retention_days` | 30 | disk, s3 (clickhouse: TTL, default 90) |
+| `TURNTABLE_LOG_MAX_BYTES` | `log.max_bytes` | `log_max_bytes` | 0 (no cap) | disk |
+| `TURNTABLE_LOG_S3_ENDPOINT` | `log.s3.endpoint` | `log_s3_endpoint` | unset | s3 |
+| `TURNTABLE_LOG_S3_BUCKET` | `log.s3.bucket` | `log_s3_bucket` | unset | s3 |
+| `TURNTABLE_LOG_S3_REGION` | `log.s3.region` | `log_s3_region` | `auto` | s3 |
+| `TURNTABLE_LOG_S3_ACCESS_KEY_ID` | none | none | unset | s3 |
+| `TURNTABLE_LOG_S3_SECRET_ACCESS_KEY` | none | none | unset | s3 |
+| `TURNTABLE_LOG_CACHE_MIB` | none | none | 64 | s3 |
+| `TURNTABLE_CLICKHOUSE_URL`, `_USER`, `_PASSWORD`, `_DATABASE` | none | none | unset | clickhouse |
+| `TURNTABLE_LOG_QUEUE_MIB` | none | none | 64 | clickhouse |
+| `TURNTABLE_LOG_MIGRATE_DAYS` | none | none | 14 | migration |
+
+`db` is still accepted for `sqlite` in `TURNTABLE_LOG_STORE`. The full list is in
+[Configuration](/configuration).
+
+## Retention and rotation
+
+A sweeper runs at boot and every minute.
+
+- **disk.** It removes finished attempts older than `log_retention_days`, then, while the total is
+  over `log_max_bytes`, the oldest finished attempts first. It never removes a running attempt. An
+  attempt with no `.fin` marker (the server crashed before it could finish) counts as finished only
+  after a whole retention period with no write.
+- **s3.** It deletes objects uploaded more than `log_retention_days` ago, a few pages at a time.
+  Set a lifecycle rule on the bucket for the same number of days as a backstop: it also removes an
+  object the server could not delete. Deleting a project or resetting an attempt deletes its
+  objects.
+- **clickhouse.** The table TTL does it.
+
+`doctor` reports the adapter, where logs go (a directory, a bucket URL or the database, never a
+credential), the bytes used and the retention, and warns when `disk` is within 10% of its cap.
+
+## Docker defaults
+
+The image runs `turntable serve --data-dir /data`, so with no log settings the `disk` adapter writes
+to `/data/logs` on the `/data` volume. Mount a volume there and nothing else is needed:
+
+```sh
+docker run -v turntable-data:/data <your turntable image>
+```
+
+To use a bucket instead, pass the `TURNTABLE_LOG_S3_*` variables above. The spool still lives under
+`/data/log-spool`, so keep the volume.
+
+## Migrate between adapters
+
+Changing `TURNTABLE_LOG_STORE` does not move old logs. Attempts the new adapter does not hold are
+still read from `log_chunks` (reads fall through to it), but logs in any other adapter are not
+served until you copy them. `log_store_migrate` (instance administrator, REST only) copies finished
+logs from one adapter to another:
+
+- `from` (default `sqlite`) and `to` (default the configured `log_store`) each name an adapter. Each
+  is opened from its own settings, so to move `disk` to `s3` set `TURNTABLE_LOG_STORE=s3` with the
+  bucket settings, keep `TURNTABLE_LOG_DIR`, and call it with `from: "disk"`.
+- It works in batches. `limit` (default 100) attempts per call and `days` (default
+  `TURNTABLE_LOG_MIGRATE_DAYS`, 14) back. The answer has `attempts`, `copied`, `skipped`, `verified`,
+  `mismatches` and `next`. Call it again with `after` set to `next` until `next` is null.
+- It is idempotent. An attempt that already matches (same chunk count and size) is skipped, a
+  partly copied one is completed, and an ended attempt is finished in the destination (uploaded, for
+  `s3`).
+- The source is never deleted. Retention removes it, or you do.
+
+## Reclaim SQLite space afterwards
+
+After moving off `sqlite`, delete the rows you no longer need: `DELETE FROM log_chunks WHERE
+attempt_id IN (...)` for the attempts you copied, or all of them once `log_store_migrate` reports no
+`mismatches` and you have checked the new adapter. Deleting rows frees pages inside the file but
+does not shrink it. SQLite reuses them, so a running server needs nothing more. To give the space
+back, for a smaller file and smaller backups:
+
+1. Take a backup (`db_backup`) and check for free disk about the size of the database: `VACUUM`
+   writes a full copy before it replaces the file.
+2. Stop the server. `VACUUM` takes an exclusive lock and runs for minutes on a large file.
+3. Run `sqlite3 <data-dir>/turntable.db 'VACUUM;'`.
+4. Start the server and check the file size.
+
+To avoid a long stop later, enable incremental vacuum once, in the same window:
+
+```sh
+sqlite3 <data-dir>/turntable.db 'PRAGMA auto_vacuum = INCREMENTAL; VACUUM;'
+```
+
+After that, `PRAGMA incremental_vacuum(1000);` returns up to 1000 free pages each time and holds the
+lock only that long. On Postgres, autovacuum makes freed space reusable at once; to return it to the
+operating system run `VACUUM FULL log_chunks;` in a quiet window, or use `pg_repack`.
+
+Check the result: `SELECT count(*) FROM log_chunks;` should be close to the number of running
+attempts, and the next backup should be smaller by about the size of the logs that moved.

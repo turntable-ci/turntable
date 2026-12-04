@@ -183,6 +183,7 @@ import { instanceListProvidersOp } from "./definitions/instance-list-providers";
 import { instanceNetworkStatusOp, networkStatusOp } from "./definitions/network-status";
 import { instanceIngestStatusOp } from "./definitions/instance-ingest-status";
 import { instanceCacheUsageOp } from "./definitions/instance-cache-usage";
+import { instanceDbStatsOp } from "./definitions/instance-db-stats";
 import { instanceRuntimeHealthOp } from "./definitions/instance-runtime-health";
 import { feedbackListOp, feedbackSendOp, feedbackTriageOp } from "./definitions/feedback";
 import { jobCuts } from "./definitions/job-cuts";
@@ -292,6 +293,7 @@ export const registry = createRegistry([
   instanceInfraErrorsOp,
   instanceIngestStatusOp,
   instanceCacheUsageOp,
+  instanceDbStatsOp,
   instanceNetworkStatusOp,
   instanceListProvidersOp,
   instanceAuditListOp,

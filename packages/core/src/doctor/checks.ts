@@ -28,6 +28,7 @@ import {
 } from "../run/checkout-child";
 import { FULL_HISTORY_FACTOR } from "../run/git-fetch";
 import { type DoctorCheck, type DoctorInputs, report, type DoctorReport } from "./types";
+import { logStoreInfo } from "../logstore/registry";
 
 /** `openError` value for a data directory with no database file yet. */
 export const MISSING_DATABASE = "missing";
@@ -869,6 +870,56 @@ export async function checkIncompleteLogs(i: DoctorInputs): Promise<DoctorCheck>
   );
 }
 
+const mib = (n: number): string => `${(n / (1024 * 1024)).toFixed(1)} MiB`;
+
+/** The log adapter, where logs go, the bytes held and the retention (#1012). */
+export async function checkLogStorage(): Promise<DoctorCheck> {
+  const area = "logs";
+  const pending = logStoreInfo();
+  if (!pending) {
+    return pass(
+      "log_storage",
+      area,
+      "log storage is reported by a running server, not this command",
+    );
+  }
+  const x = await pending;
+  const parts = [
+    `${x.adapter} at ${x.location}`,
+    x.bytes === undefined ? "bytes not counted" : `${mib(x.bytes)} used`,
+    x.retentionDays === undefined ? undefined : `kept ${x.retentionDays} days`,
+    x.maxBytes === undefined ? undefined : `capped at ${mib(x.maxBytes)}`,
+  ].filter(Boolean);
+  const summary = `logs: ${parts.join(", ")}`;
+  if (x.error) {
+    return {
+      ...warn(
+        "log_storage",
+        area,
+        `${summary} (usage could not be read)`,
+        "Check that the log directory or bucket is reachable from the server.",
+      ),
+      detail: x.error,
+    };
+  }
+  if (x.maxBytes !== undefined && x.bytes !== undefined && x.bytes > x.maxBytes * 0.9) {
+    return warn(
+      "log_storage",
+      area,
+      `${summary}: within 10% of the cap`,
+      "Raise `log_max_bytes`, shorten `log_retention_days`, or grow the volume. The oldest finished logs are removed first.",
+    );
+  }
+  if (x.adapter === "sqlite") {
+    return pass(
+      "log_storage",
+      area,
+      `${summary} (fine for small installs; large ones use disk or s3)`,
+    );
+  }
+  return pass("log_storage", area, summary);
+}
+
 export async function checkHumanApprovalApprovers(i: DoctorInputs): Promise<DoctorCheck> {
   const area = "approvals";
   const id = "human_approval_approvers";
@@ -1212,6 +1263,7 @@ export async function runDoctor(i: DoctorInputs): Promise<DoctorReport> {
     ...(await safe("checkout_tmp", "limits", () => checkCheckoutTmp(i))),
     ...(await safe("limit_locks", "limits", () => checkLimitLocks(i))),
     ...(await safe("incomplete_logs", "logs", () => checkIncompleteLogs(i))),
+    ...(await safe("log_storage", "logs", () => checkLogStorage())),
     ...(await safe("checkout_memory", "limits", () => checkCheckoutMemory(i))),
     ...(await safe("poll_health", "ingest", () => checkPollHealth())),
     ...(await safe("draining", "scheduler", () => checkDraining())),

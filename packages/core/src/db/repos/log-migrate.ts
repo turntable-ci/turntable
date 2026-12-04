@@ -5,12 +5,17 @@ import type { Db } from "..";
 import * as s from "../schema";
 import type { LogChunk, LogKey } from "../../logstore/types";
 
-/** Attempts created at or after `since`, with at least one chunk in the database, after `afterId`. */
+/**
+ * Attempts created at or after `since` after `afterId`, in id order. With `dbRowsOnly` only those
+ * with at least one chunk in `log_chunks`; otherwise every attempt (the source is another adapter,
+ * which `log_store_migrate` asks for each attempt's log).
+ */
 export function listLoggedAttempts(
   db: Db,
   since: number,
   afterId: string,
   limit: number,
+  dbRowsOnly = true,
 ): Promise<LogKey[]> {
   return db.run((h) =>
     h.orm
@@ -24,7 +29,9 @@ export function listLoggedAttempts(
         and(
           gte(s.jobAttempts.createdAt, since),
           gt(s.jobAttempts.id, afterId),
-          sql`exists (select 1 from ${s.logChunks} where ${s.logChunks.attemptId} = ${s.jobAttempts.id})`,
+          dbRowsOnly
+            ? sql`exists (select 1 from ${s.logChunks} where ${s.logChunks.attemptId} = ${s.jobAttempts.id})`
+            : undefined,
         ),
       )
       .orderBy(asc(s.jobAttempts.id))

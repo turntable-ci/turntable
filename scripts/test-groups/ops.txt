@@ -13,3 +13,4 @@ packages/core/tests/settings-boot.test.ts
 packages/core/tests/log-grep.test.ts
 packages/core/tests/green-via.test.ts
 packages/core/tests/feedback.test.ts
+packages/core/tests/db-stats.test.ts

@@ -88,6 +88,114 @@ export const walJournalSizeLimitSetting = defineSetting({
   toml: "wal.journal_limit_mb",
 });
 
+/** Days a finished attempt's log is kept by the disk and s3 adapters (#1012). */
+export const DEFAULT_LOG_RETENTION_DAYS = 30;
+
+const logSettingBase = {
+  scope: "instance",
+  role: "instance_admin",
+  mcpEditable: false,
+  mcpReason: "instance settings are changed by the instance administrator, never by an agent",
+} as const;
+
+const logUrl = z.string().refine(
+  (v) => {
+    if (v === "") return true;
+    try {
+      const u = new URL(v);
+      return (u.protocol === "https:" || u.protocol === "http:") && !u.username && !u.password;
+    } catch {
+      return false;
+    }
+  },
+  { message: "an http(s) URL with no username or password, or empty" },
+);
+
+/** Which adapter stores job logs. Read once at boot: a change takes effect on the next start. */
+export const logStoreSetting = defineSetting({
+  ...logSettingBase,
+  key: "log_store",
+  type: z.enum(["disk", "s3", "clickhouse", "sqlite"]),
+  default: "disk",
+  description:
+    "Where job logs are stored: `disk` (files under the log directory, the default), `s3` (an S3-compatible bucket, spooled on disk while an attempt runs), `clickhouse` or `sqlite` (the main database). Read at boot, so a change applies after a restart. Logs already in another adapter stay readable only while they are in the database; copy them with `log_store_migrate`.",
+  env: ["TURNTABLE_LOG_STORE"],
+  // `db` was the old name of `sqlite`.
+  envParse: (raw) => {
+    const v = raw.trim().toLowerCase();
+    return v === "db" ? "sqlite" : v;
+  },
+  toml: "log.store",
+});
+
+export const logDirSetting = defineSetting({
+  ...logSettingBase,
+  key: "log_dir",
+  type: z.string().max(1024),
+  default: "",
+  description:
+    "Directory of the `disk` adapter's log files. Empty means `logs` under the data directory. Read at boot.",
+  env: ["TURNTABLE_LOG_DIR"],
+  toml: "log.dir",
+});
+
+export const logRetentionDaysSetting = defineSetting({
+  ...logSettingBase,
+  key: "log_retention_days",
+  type: z.int().min(1).max(36500),
+  default: DEFAULT_LOG_RETENTION_DAYS,
+  description:
+    "Days the `disk` and `s3` adapters keep a finished attempt's log; a sweeper deletes older ones (a bucket lifecycle rule is the backstop for s3). A running attempt is never deleted.",
+  env: ["TURNTABLE_LOG_RETENTION_DAYS"],
+  envParse: (raw) => (/^\d+$/.test(raw) ? Number(raw) : raw),
+  toml: "log.retention_days",
+});
+
+export const logMaxBytesSetting = defineSetting({
+  ...logSettingBase,
+  key: "log_max_bytes",
+  type: z.int().min(0).max(Number.MAX_SAFE_INTEGER),
+  default: 0,
+  description:
+    "Most bytes the `disk` adapter keeps in total; when over, the oldest finished attempts go first. 0 means no cap. Running attempts are never removed.",
+  env: ["TURNTABLE_LOG_MAX_BYTES"],
+  envParse: (raw) => (/^\d+$/.test(raw) ? Number(raw) : raw),
+  toml: "log.max_bytes",
+});
+
+export const logS3EndpointSetting = defineSetting({
+  ...logSettingBase,
+  key: "log_s3_endpoint",
+  type: logUrl,
+  default: "",
+  description:
+    "Base URL of the S3-compatible API for the `s3` log adapter, for example `https://<account>.r2.cloudflarestorage.com` or `http://minio:9000`. No credentials in the URL. Read at boot.",
+  env: ["TURNTABLE_LOG_S3_ENDPOINT"],
+  toml: "log.s3.endpoint",
+});
+
+export const logS3BucketSetting = defineSetting({
+  ...logSettingBase,
+  key: "log_s3_bucket",
+  type: z.string().max(63),
+  default: "",
+  description:
+    "Name of the private bucket that holds the `s3` log adapter's objects. Read at boot.",
+  env: ["TURNTABLE_LOG_S3_BUCKET"],
+  toml: "log.s3.bucket",
+});
+
+export const logS3RegionSetting = defineSetting({
+  ...logSettingBase,
+  key: "log_s3_region",
+  type: z.string().max(40),
+  default: "auto",
+  description:
+    "Region used to sign requests to the `s3` log bucket: `auto` for Cloudflare R2, the real region (for example `eu-west-1`) for AWS S3. Read at boot.",
+  env: ["TURNTABLE_LOG_S3_REGION"],
+  toml: "log.s3.region",
+});
+
 /** Hours `create_org_token` waits, for an org that had a token, after its last token ended. */
 export const DEFAULT_ORG_TOKEN_REMINT_DELAY_HOURS = 24;
 export const MIN_ORG_TOKEN_REMINT_DELAY_HOURS = 1;
@@ -1211,6 +1319,13 @@ export const settingsRegistry = createSettingsRegistry([
   walCheckpointIntervalSetting,
   walTruncateThresholdSetting,
   walJournalSizeLimitSetting,
+  logStoreSetting,
+  logDirSetting,
+  logRetentionDaysSetting,
+  logMaxBytesSetting,
+  logS3EndpointSetting,
+  logS3BucketSetting,
+  logS3RegionSetting,
   deployNamePatternsSetting,
   jobLogGrepScanBytesSetting,
   jobLogGrepDeadlineSetting,
