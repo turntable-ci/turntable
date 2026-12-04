@@ -896,6 +896,43 @@ describe("a statement after co-signing (#593)", () => {
     await refused(second(f, { service: svc() }), "already co-signed");
   });
 
+  test("signatures prepended to the real one cannot buy a second statement", async () => {
+    const f = await first();
+    expect((await second(f)).ok).toBe(true);
+    const env = f.envelope as { payload: string; signatures: { keyid: string; sig: string }[] };
+    const padded = {
+      ...env,
+      signatures: [
+        { keyid: "decoy-1", sig: Buffer.from("one").toString("base64") },
+        { keyid: "decoy-2", sig: Buffer.from("two").toString("base64") },
+        ...env.signatures,
+      ],
+    };
+    await refused(second(f, { envelope: padded }), "already co-signed");
+    await refused(second(f, { envelope: padded, service: svc() }), "already co-signed");
+  });
+
+  test("the carried-signature path (no afterCosign) applies the same checks", async () => {
+    const run = await releaseRun();
+    const subjects = [{ name: SUBJECT, sha256: sha256Hex(BINARY) }];
+    const base = { sha: SHA, repo: "acme/web", ref: "refs/tags/v1.2.3", subjects };
+    const go = (c: ReturnType<typeof sig>) =>
+      svc().signRelease(a.scope, {
+        runId: run.id,
+        artifacts: [SUBJECT],
+        verified: { ...base, cosignatures: [c] },
+      });
+    for (const [c, why] of [
+      [sig({ name: "other.sig" }), "<file subject>.sig"],
+      [sig({ sha256: "C".repeat(64) }), "sha256"],
+      [sig({ keyId: "f".repeat(16) }), "not pinned"],
+    ] as const) {
+      const out = await go(c);
+      expect(out).toMatchObject({ ok: false, reason: "verification_mismatch" });
+      expect(out.ok ? "" : out.detail).toContain(why);
+    }
+  });
+
   test("a co-signature not named <file subject>.sig is refused", async () => {
     const f = await first();
     await refused(second(f, { cosignatures: [sig({ name: "cli-darwin" })] }), "<file subject>.sig");

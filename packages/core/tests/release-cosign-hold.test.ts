@@ -54,6 +54,8 @@ let gh: {
   next: number;
 };
 let ghCalls = 0;
+/** When set, the next GitHub publish call (the PATCH that makes the release public) fails once. */
+let failPublishOnce = false;
 let clock = 1_800_000_000_000;
 /** The tag GitHub serves as "latest" (a newer published release), if any. */
 let latestTag: string | undefined;
@@ -77,6 +79,13 @@ async function tarball(): Promise<Uint8Array> {
 
 const signer: ReleaseSigner = {
   async signRelease(_scope, req) {
+    // As the real service: one statement after co-signing per first statement.
+    if (req.verified.afterCosign && signCalls.some((c) => c.afterCosign))
+      return {
+        ok: false,
+        reason: "verification_mismatch",
+        detail: "this statement was already co-signed",
+      };
     signed += 1;
     signCalls.push({
       afterCosign: req.verified.afterCosign,
@@ -85,7 +94,23 @@ const signer: ReleaseSigner = {
     return {
       ok: true,
       envelope: {
-        payload: req.verified.afterCosign ? "eQ==" : "eA==",
+        payload: req.verified.afterCosign
+          ? Buffer.from(
+              JSON.stringify({
+                subject: [
+                  ...req.verified.subjects.map((x) => ({
+                    name: x.name,
+                    digest: { sha256: x.sha256 },
+                  })),
+                  ...(req.verified.cosignatures ?? []).map((c) => ({
+                    name: c.name,
+                    digest: { sha256: c.sha256 },
+                    annotations: { cosign_key_id: c.keyId, cosign_key: c.key },
+                  })),
+                ],
+              }),
+            ).toString("base64")
+          : "eA==",
         signatures: [{ keyid: "k1", sig: "eQ==" }],
       },
       keyid: "k1",
@@ -170,6 +195,10 @@ const fakeFetch: SafeFetch = async (input, init) => {
     return json(204);
   }
   if (method === "PATCH" && relId) {
+    if (failPublishOnce) {
+      failPublishOnce = false;
+      return json(500);
+    }
     events.push("publish");
     patchBody = JSON.parse(text) as Record<string, unknown>;
     gh.release!.draft = (JSON.parse(text) as { draft: boolean }).draft;
@@ -225,6 +254,7 @@ beforeEach(async () => {
   signCalls = [];
   keptDuringPublish = [];
   ghCalls = 0;
+  failPublishOnce = false;
   clock = 1_800_000_000_000;
   latestTag = undefined;
   events = [];
@@ -409,7 +439,7 @@ describe("the signature upload op", () => {
     expect(gh.release?.draft).toBe(false);
     // the first statement is replaced before anything is published, never visible to a publish
     expect(keptDuringPublish.length).toBeGreaterThan(0);
-    expect(new Set(keptDuringPublish)).toEqual(new Set(["eQ=="]));
+    expect(keptDuringPublish.every((p) => p !== "eA==" && p !== "none")).toBe(true);
     expect(heldAssets()).toEqual([
       "cli-linux",
       "manifest.json",
@@ -421,6 +451,23 @@ describe("the signature upload op", () => {
     // nothing is awaited any more, and npm was not published twice
     expect((await status(held.id)).awaiting_cosignatures).toEqual([]);
     expect(npmVersions.size).toBe(1);
+  });
+
+  test("a transient GitHub failure after the second statement is recovered by resubmitting, without a second statement", async () => {
+    configure(pair);
+    const held = await hold();
+    const sig = goodSig();
+    failPublishOnce = true;
+    const first = await submitAndRun(held, sig);
+    expect(first.status).toBe("signed");
+    expect(gh.release?.draft).toBe(true);
+    expect(signCalls.filter((c) => c.afterCosign)).toHaveLength(1);
+    // the wait is not over: the same files again publish, and the signer is not asked again
+    const again = await submitAndRun(held, sig);
+    expect(again.status).toBe("signed");
+    expect(gh.release?.draft).toBe(false);
+    expect(signCalls.filter((c) => c.afterCosign)).toHaveLength(1);
+    expect(heldAssets()).toContain("manifest.json.sig");
   });
 
   test("a bad signature (another key) is refused and the draft stays", async () => {

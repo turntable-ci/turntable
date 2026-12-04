@@ -9,9 +9,9 @@ import { parseArgs } from "node:util";
 import { baseString, parseBaseUrl } from "../channel/api";
 import { readTokenFile } from "../mcp/stdio";
 
-export const COSIGN_USAGE = `Usage: turntable release cosign <request-id> --dir <folder> --url <https://host> [--token-file <path>] [--allow-insecure]
+export const COSIGN_USAGE = `Usage: turntable release cosign <request-id> --dir <folder> --url <https://host> [--project <slug>] [--token-file <path>] [--allow-insecure]
 Sends every <file>.sig in the folder (manifest.json.sig, <binary>.sig) to the held release request.
-The token file defaults to TURNTABLE_TOKEN_FILE, the url to TURNTABLE_URL. Needs release_operator. --allow-insecure permits plain http to a remote host.`;
+--project narrows to one project (a project-scoped token needs none). The token file defaults to TURNTABLE_TOKEN_FILE, the url to TURNTABLE_URL. Needs release_operator. --allow-insecure permits plain http to a remote host.`;
 
 const env = (k: string): string | undefined => process.env[k]?.trim() || undefined;
 const ASSET = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,199}$/;
@@ -41,6 +41,7 @@ export async function releaseCosign(args: string[], fetchImpl?: SafeFetch): Prom
       options: {
         dir: { type: "string" },
         url: { type: "string" },
+        project: { type: "string" },
         "token-file": { type: "string" },
         "allow-insecure": { type: "boolean", default: false },
       },
@@ -63,16 +64,20 @@ export async function releaseCosign(args: string[], fetchImpl?: SafeFetch): Prom
     const signatures = readSignatureDir(values.dir);
     const base = parseBaseUrl(url, values["allow-insecure"]);
     const f = fetchImpl ?? createHttpClient({ allowHosts: [base.hostname] }).fetch;
-    const res = await f(new URL(`${baseString(base)}/api/v1/release-requests/${id}/cosignatures`), {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${readTokenFile(tokenFile)}`,
-        accept: "application/json",
-        "content-type": "application/json",
+    const query = values.project ? `?project=${encodeURIComponent(values.project)}` : "";
+    const res = await f(
+      new URL(`${baseString(base)}/api/v1/release-requests/${id}/cosignatures${query}`),
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${readTokenFile(tokenFile)}`,
+          accept: "application/json",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ signatures }),
+        redirect: "error",
       },
-      body: JSON.stringify({ signatures }),
-      redirect: "error",
-    });
+    );
     const body = (await res.json().catch(() => ({}))) as {
       id?: string;
       error?: { message?: string };

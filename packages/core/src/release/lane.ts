@@ -215,6 +215,39 @@ function checkSigned(
     : "the signed statement does not bind the verified co-signatures";
 }
 
+/**
+ * True when a DSSE payload (base64 of an in-toto statement) lists exactly the given file subjects
+ * and the verified co-signature assets, each with its digest and the pinned key's id: the
+ * statement made after co-signing for these very signatures. The kept envelope is the lane's own
+ * file, which the main process cannot write.
+ */
+function bindsExactly(
+  payload: unknown,
+  files: readonly { name: string; sha256: string }[],
+  cosigs: readonly VerifiedCosign[],
+): boolean {
+  if (typeof payload !== "string" || cosigs.length === 0) return false;
+  try {
+    const stmt = JSON.parse(Buffer.from(payload, "base64").toString("utf8")) as {
+      subject?: {
+        name?: string;
+        digest?: { sha256?: string };
+        annotations?: Record<string, string>;
+      }[];
+    };
+    const got = (stmt.subject ?? []).map(
+      (x) => `${x.name}:${x.digest?.sha256}:${x.annotations?.cosign_key_id ?? ""}`,
+    );
+    const want = [
+      ...files.map((f) => `${f.name}:${f.sha256}:`),
+      ...cosigs.map((c) => `${c.outputName}:${c.signatureSha256}:${c.keyId}`),
+    ];
+    return JSON.stringify(got.toSorted()) === JSON.stringify(want.toSorted());
+  } catch {
+    return false;
+  }
+}
+
 const KIND_RANK: Record<string, number> = { "github-release": 0, npm: 1, "oci-image": 2 };
 
 /**
@@ -587,25 +620,42 @@ export class ReleaseLane {
           return refuse("superseded", "a newer release of this project was approved since");
         if ((await getFreeze(this.#o.db, scope)).frozen) return refuse("frozen");
         const subjects = Object.keys(digests).map((name) => ({ name, sha256: digests[name]! }));
-        // The statement made after co-signing: the same files, plus each accepted signature.
-        const out = await this.#o.signer.signRelease(scope, {
-          runId: req.runId,
-          artifacts: names,
-          verified: {
-            sha: tag.sha,
-            repo: pinned,
-            ref: `refs/tags/${req.tag}`,
-            subjects,
-            ...(files.archives.length > 0 ? { archives: files.archives } : {}),
-            configVersion: approved.configVersion,
-            cosignatures: boundCosignatures(cosigs),
-            afterCosign: true,
-            firstEnvelope: JSON.parse(approved.envelope),
-          },
-        });
+        // The statement made after co-signing: the same files, plus each accepted signature. When
+        // the kept statement already is that one (an earlier try signed it and a target failed
+        // after), it is reused: the signer makes one such statement per release, so a retry must
+        // not ask it again.
+        const kept = JSON.parse(approved.envelope) as {
+          payload?: unknown;
+          signatures?: { keyid?: string }[];
+        };
+        const reuse = bindsExactly(kept.payload, subjects, cosigs);
+        const out = reuse
+          ? {
+              ok: true as const,
+              envelope: kept,
+              keyid: kept.signatures?.[0]?.keyid ?? "",
+              subjects,
+            }
+          : await this.#o.signer.signRelease(scope, {
+              runId: req.runId,
+              artifacts: names,
+              verified: {
+                sha: tag.sha,
+                repo: pinned,
+                ref: `refs/tags/${req.tag}`,
+                subjects,
+                ...(files.archives.length > 0 ? { archives: files.archives } : {}),
+                configVersion: approved.configVersion,
+                cosignatures: boundCosignatures(cosigs),
+                afterCosign: true,
+                firstEnvelope: kept,
+              },
+            });
         if (!out.ok) return refuse(`signer:${out.reason}`, out.detail);
-        const bad = checkSigned(out, cosigs);
-        if (bad) return refuse("signed_subjects_differ", bad);
+        if (!reuse) {
+          const bad = checkSigned(out, cosigs);
+          if (bad) return refuse("signed_subjects_differ", bad);
+        }
         const gotSubjects = [...out.subjects].toSorted((x, y) => x.name.localeCompare(y.name));
         const wantSubjects = [...subjects].toSorted((x, y) => x.name.localeCompare(y.name));
         if (JSON.stringify(gotSubjects) !== JSON.stringify(wantSubjects))

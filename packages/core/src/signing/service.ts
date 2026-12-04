@@ -288,6 +288,10 @@ export class SigningService {
         new Set(cosigNames).size !== cosigNames.length ||
         cosigNames.some((n) => subjectNames.has(n) || own.has(n));
       if (cosigClash) return deny("verification_mismatch", "co-signature names");
+      if (!after) {
+        const badCosig = this.#checkCosignatures(scope, v);
+        if (badCosig) return deny("verification_mismatch", badCosig);
+      }
       let firstSig: string | undefined;
       if (after) {
         const bad = await this.#checkAfterCosign(scope, project, run.id, v);
@@ -297,7 +301,7 @@ export class SigningService {
           await latestAuditContaining(db, scope, {
             op: "sign_release",
             outcome: "ok:cosigned",
-            contains: JSON.stringify({ first_sig_sha256: firstSig }).slice(1, -1),
+            contains: JSON.stringify({ first_statement_sha256: firstSig }).slice(1, -1),
             since: 0,
           })
         )
@@ -403,7 +407,7 @@ export class SigningService {
         : {}),
       approvers: approval?.approved ? approval.approvals.map((a) => a.person) : [],
       manifest_sha256: manifest,
-      ...(afterKey !== undefined ? { first_sig_sha256: afterKey } : {}),
+      ...(afterKey !== undefined ? { first_statement_sha256: afterKey } : {}),
     });
     return {
       ok: true,
@@ -412,6 +416,22 @@ export class SigningService {
       subjects,
       ...(cosigned.length > 0 ? { cosignatures: cosigned } : {}),
     };
+  }
+
+  /** Name, digest and pinned key of each co-signature: the same on every path that binds them. */
+  #checkCosignatures(
+    scope: Required<Scope>,
+    v: NonNullable<SignRequest["verified"]>,
+  ): string | undefined {
+    const files = new Set(v.subjects.map((s) => s.name));
+    const pinned = new Set(this.#o.cosignKeyIds?.(scope) ?? []);
+    for (const c of v.cosignatures ?? []) {
+      if (!c.name.endsWith(".sig") || !files.has(c.name.slice(0, -4)))
+        return "co-signature name is not <file subject>.sig";
+      if (!/^[0-9a-f]{64}$/.test(c.sha256)) return "co-signature digest is not sha256";
+      if (!pinned.has(c.keyId)) return "co-signature key is not pinned";
+    }
+    return undefined;
   }
 
   /**
@@ -427,16 +447,9 @@ export class SigningService {
     runId: string,
     v: NonNullable<SignRequest["verified"]>,
   ): Promise<string | { sig: string }> {
-    const cosigs = v.cosignatures ?? [];
-    if (cosigs.length === 0) return "no co-signatures";
-    const files = new Set(v.subjects.map((s) => s.name));
-    const pinned = new Set(this.#o.cosignKeyIds?.(scope) ?? []);
-    for (const c of cosigs) {
-      if (!c.name.endsWith(".sig") || !files.has(c.name.slice(0, -4)))
-        return "co-signature name is not <file subject>.sig";
-      if (!/^[0-9a-f]{64}$/.test(c.sha256)) return "co-signature digest is not sha256";
-      if (!pinned.has(c.keyId)) return "co-signature key is not pinned";
-    }
+    if ((v.cosignatures ?? []).length === 0) return "no co-signatures";
+    const bad = this.#checkCosignatures(scope, v);
+    if (bad) return bad;
     const key = project.signingKey ? parseKeyRef(project.signingKey) : undefined;
     const signer = key ? this.#o.signers[key.backend] : undefined;
     if (!key || !signer) return "no signing backend to check the first statement";
@@ -463,10 +476,9 @@ export class SigningService {
     const want = v.subjects.map((s) => `${s.name}:${s.sha256}`).toSorted();
     if (JSON.stringify(got) !== JSON.stringify(want))
       return "the first statement names other subjects";
-    const sig = (v.firstEnvelope as DsseEnvelope).signatures.find(
-      (s) => s.keyid === first.keyid,
-    )!.sig;
-    return { sig: sha256Hex(Buffer.from(sig, "base64")) };
+    // Keyed by the verified statement's own bytes, never by a signature of the envelope: extra
+    // signatures added to an envelope change nothing about what was signed.
+    return { sig: sha256Hex(first.payload) };
   }
 
   /** The actions every attempt of the run pinned, from the plans stored when they started. */

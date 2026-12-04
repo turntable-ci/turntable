@@ -66,6 +66,33 @@ describe("release cosign", () => {
     expect((seen!.body as { signatures: unknown[] }).signatures).toHaveLength(2);
   });
 
+  test("--project narrows the request to one project", async () => {
+    const { sigs, tokenFile } = setup();
+    let url = "";
+    const f = (async (u: URL) => {
+      url = String(u);
+      return new Response(JSON.stringify({ id: "REQ2" }), { status: 200 });
+    }) as never;
+    const code = await releaseCosign(
+      [
+        "REQ1",
+        "--dir",
+        sigs,
+        "--url",
+        "https://ci.example.com",
+        "--project",
+        "web",
+        "--token-file",
+        tokenFile,
+      ],
+      f,
+    );
+    expect(code).toBe(0);
+    expect(url).toBe(
+      "https://ci.example.com/api/v1/release-requests/REQ1/cosignatures?project=web",
+    );
+  });
+
   test("a refusal exits 1 and a missing argument exits 2", async () => {
     const { sigs, tokenFile } = setup();
     const f = (async () =>
