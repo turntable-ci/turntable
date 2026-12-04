@@ -226,6 +226,11 @@ export class DiskLogStore implements LogStore {
     return { start, bytes: await this.range(key, start, size) };
   }
 
+  /** The volume is the durable store. */
+  durableStat(key: LogKey): Promise<{ chunks: number; size: number }> {
+    return this.stat(key);
+  }
+
   async stat(key: LogKey): Promise<{ chunks: number; size: number }> {
     const e = await this.#entry(key);
     return { chunks: e.refs.length, size: e.size };

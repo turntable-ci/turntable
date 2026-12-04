@@ -122,6 +122,7 @@ const backends: Backend[] = [
         range: async (k, f, t) => (await done(), inner.range(k, f, t)),
         tail: async (k, n) => (await done(), inner.tail(k, n)),
         stat: async (k) => (await done(), inner.stat(k)),
+        durableStat: async (k) => (await done(), inner.durableStat(k)),
         grep: async (k, q) => (await done(), inner.grep(k, q)),
         deleteAttempt: (k) => inner.deleteAttempt(k),
         deleteProject: (o, p) => inner.deleteProject(o, p),

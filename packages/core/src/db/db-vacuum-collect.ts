@@ -5,6 +5,7 @@
 // (bun:sqlite only): the compiled binary embeds the worker as its own entrypoint.
 import { Database } from "bun:sqlite";
 import { statSync } from "node:fs";
+import { dirname } from "node:path";
 
 export type VacuumRequest = { dbPath: string; busyTimeoutMs: number };
 
@@ -49,6 +50,9 @@ export function runVacuum(req: VacuumRequest): VacuumResult {
         db.run(`PRAGMA incremental_vacuum(${SLICE_PAGES})`);
       }
     } else {
+      // The temporary copy goes next to the database, on the volume the free-space check covers,
+      // not in /tmp or /var/tmp (a smaller volume in a container).
+      db.run(`PRAGMA temp_store_directory = '${dirname(req.dbPath).replaceAll("'", "''")}'`);
       db.run("VACUUM");
     }
     // The shrunk file only reaches the disk once the WAL is folded back in.

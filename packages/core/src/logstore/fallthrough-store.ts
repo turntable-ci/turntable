@@ -37,6 +37,11 @@ export class FallthroughLogStore implements LogStore {
     return r.bytes.length > 0 ? r : this.#legacy.tail(key, maxBytes);
   }
 
+  /** The configured adapter only: a copy in the legacy database is not a copy. */
+  durableStat(key: LogKey): Promise<{ chunks: number; size: number }> {
+    return this.#primary.durableStat(key);
+  }
+
   async stat(key: LogKey): Promise<{ chunks: number; size: number }> {
     const r = await this.#primary.stat(key);
     return r.chunks > 0 ? r : this.#legacy.stat(key);

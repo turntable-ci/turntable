@@ -109,7 +109,7 @@ export async function reclaimLogs(
     async function verdict(): Promise<{ verdict: Verdict; dbSize: number }> {
       const mine = await local.stat(key);
       if (mine.chunks === 0) return { verdict: "gone", dbSize: 0 };
-      const theirs = await target.stat(key);
+      const theirs = await target.durableStat(key);
       return { verdict: compare(mine, theirs), dbSize: mine.size };
     }
   }

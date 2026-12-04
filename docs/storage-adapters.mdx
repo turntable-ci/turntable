@@ -154,7 +154,7 @@ After `log_store_migrate` reports no `mismatches`, free the copied rows in two s
 instance-administrator operations over REST, so they work on a host with no shell.
 
 1. **Delete the copied rows with `log_store_reclaim`.** It deletes `log_chunks` rows only for an
-   attempt that is over and that the configured adapter holds with the same chunk count and size.
+   attempt that is over and that the configured adapter durably holds (for `s3`, in the bucket, not only in the spool) with the same chunk count and size.
    It checks twice, the second time right before the delete, and a chunk that arrives after the
    check is kept. It works in batches: `limit` (default 100) attempts per call, then call it again
    with `after` set to `next` until `next` is null. The answer has `reclaimed`, `chunks`, `bytes`

@@ -9,12 +9,15 @@ import { appendLog, createAttempt, openDatabase } from "../src/db";
 import * as s from "../src/db/schema";
 import { DbLogStore } from "../src/logstore/db-store";
 import { DiskLogStore } from "../src/logstore/disk-store";
+import { S3Client } from "../src/logstore/s3-client";
+import { S3LogStore } from "../src/logstore/s3-store";
 import { migrateLogs } from "../src/logstore/migrate";
 import { reclaimLogs } from "../src/logstore/reclaim";
 import { setLogStore } from "../src/logstore/registry";
 import type { LogKey, LogStore } from "../src/logstore/types";
 import { logStoreReclaimOp } from "../src/ops/definitions/log-store-reclaim";
 import { seedTenant } from "./ops-helpers";
+import { fakeS3, FAKE_KEY_ID, FAKE_SECRET } from "./s3-fake";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -127,13 +130,14 @@ describe("log_store_reclaim keeps every row it cannot prove is copied", () => {
     const store = new Proxy(x.disk, {
       get(target, prop) {
         const v = Reflect.get(target, prop, target) as unknown;
-        if (prop !== "stat") return typeof v === "function" ? (v as Function).bind(target) : v;
+        if (prop !== "durableStat")
+          return typeof v === "function" ? (v as Function).bind(target) : v;
         return async (k: LogKey) => {
           const n = (seen.get(k.attemptId) ?? 0) + 1;
           seen.set(k.attemptId, n);
           // The copy is lost between the first check and the delete.
           if (k.attemptId === a && n >= 2) return { chunks: 0, size: 0 };
-          return target.stat(k);
+          return target.durableStat(k);
         };
       },
     }) as LogStore;
@@ -148,7 +152,8 @@ describe("log_store_reclaim keeps every row it cannot prove is copied", () => {
     const store = new Proxy(x.disk, {
       get(target, prop) {
         const v = Reflect.get(target, prop, target) as unknown;
-        if (prop !== "stat") return typeof v === "function" ? (v as Function).bind(target) : v;
+        if (prop !== "durableStat")
+          return typeof v === "function" ? (v as Function).bind(target) : v;
         return async (k: LogKey) => {
           if (k.attemptId === a) {
             await x.db.orm
@@ -156,7 +161,7 @@ describe("log_store_reclaim keeps every row it cannot prove is copied", () => {
               .set({ state: "running", finishedAt: null })
               .where(eq(s.jobAttempts.id, a));
           }
-          return target.stat(k);
+          return target.durableStat(k);
         };
       },
     }) as LogStore;
@@ -172,9 +177,10 @@ describe("log_store_reclaim keeps every row it cannot prove is copied", () => {
     const store = new Proxy(x.disk, {
       get(target, prop) {
         const v = Reflect.get(target, prop, target) as unknown;
-        if (prop !== "stat") return typeof v === "function" ? (v as Function).bind(target) : v;
+        if (prop !== "durableStat")
+          return typeof v === "function" ? (v as Function).bind(target) : v;
         return async (k: LogKey) => {
-          const r = await target.stat(k);
+          const r = await target.durableStat(k);
           // After the delete-time look at `a`, a late chunk arrives in the database.
           if (k.attemptId === a && ++calls === 2) {
             await appendLog(x.db, x.t.scope, a, 24, enc("late\n"));
@@ -237,5 +243,59 @@ describe("the op", () => {
     expect(logStoreReclaimOp.auth).toEqual({ type: "instance", minRole: "admin" });
     expect(logStoreReclaimOp.effect).toBe("write");
     expect(logStoreReclaimOp.auditDetail?.(out)).toMatchObject({ reclaimed: 3 });
+  });
+});
+
+describe("log_store_reclaim with the s3 adapter trusts only the bucket", () => {
+  async function s3World() {
+    const x = await world(false);
+    const fake = fakeS3("logs-bucket", "auto");
+    const client = new S3Client({
+      endpoint: "http://s3.test:9000",
+      bucket: "logs-bucket",
+      region: "auto",
+      accessKeyId: FAKE_KEY_ID,
+      secretAccessKey: FAKE_SECRET,
+      fetch: fake.fetch,
+    });
+    const store = new S3LogStore(client, new DiskLogStore(tmp()));
+    return { ...x, fake, store };
+  }
+
+  test("an upload fails: the log is only in the spool and the rows stay; the upload works: they go", async () => {
+    const x = await s3World();
+    // What a failed upload leaves: every chunk in the spool, the finish refused by the bucket.
+    for (const id of x.ids) {
+      for (const c of await new DbLogStore(x.db).read(x.keyOf(id))) {
+        await x.store.append(x.keyOf(id), c.offset, c.bytes);
+      }
+    }
+    x.fake.down = new Error("connection refused");
+    for (const id of x.ids) await expect(x.store.finish(x.keyOf(id))).rejects.toThrow();
+    x.fake.down = undefined;
+    // The spool holds the log, the bucket holds nothing.
+    expect((await x.store.stat(x.keyOf(x.ids[0]!))).chunks).toBe(3);
+    expect(x.fake.objects.size).toBe(0);
+    const r = await reclaim(x.db, x.store);
+    expect(r.reclaimed).toBe(0);
+    expect(r.missing).toEqual(x.ids);
+    for (const id of x.ids) expect(await x.rows(id)).toBe(3);
+    // The upload succeeds now.
+    await migrateLogs(x.db, x.store, { days: 3650, now: Date.now() });
+    expect(x.fake.objects.size).toBe(3);
+    expect(await reclaim(x.db, x.store)).toMatchObject({ reclaimed: 3, chunks: 9 });
+    for (const id of x.ids) expect(await x.rows(id)).toBe(0);
+  });
+
+  test("a cached index does not skip the bucket check", async () => {
+    const x = await s3World();
+    await migrateLogs(x.db, x.store, { days: 3650, now: Date.now() });
+    // Warm the cache, then lose the objects behind the store's back.
+    for (const id of x.ids) expect((await x.store.stat(x.keyOf(id))).chunks).toBe(3);
+    x.fake.objects.clear();
+    const r = await reclaim(x.db, x.store);
+    expect(r.reclaimed).toBe(0);
+    expect(r.missing).toEqual(x.ids);
+    for (const id of x.ids) expect(await x.rows(id)).toBe(3);
   });
 });
