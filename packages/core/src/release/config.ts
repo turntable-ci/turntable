@@ -239,6 +239,10 @@ export class LaneConfig {
     return repo.toLowerCase();
   }
 
+  pinnedRepo(orgId: string, projectId: string): string | undefined {
+    return this.#o.attest.pinnedRepo(orgId, projectId);
+  }
+
   setTarget(orgId: string, projectId: string, key: string, fields: TargetFields): PublishTarget {
     validateTargetKey(key);
     const target = buildTarget(fields);

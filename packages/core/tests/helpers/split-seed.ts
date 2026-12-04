@@ -56,6 +56,8 @@ export interface SplitWorld {
 export async function seedSplitWorld(
   owner: Db,
   lane: AttestationStore | LaneConfigClient,
+  /** The lane's own file, for what the channel refuses to carry: approver keys and policy. */
+  laneFile?: AttestationStore,
 ): Promise<SplitWorld> {
   // Given the lane's file, the lane is read in-process; given a config client, every pin and the
   // version an approval binds travel over the lane's real channel.
@@ -174,19 +176,13 @@ export async function seedSplitWorld(
     environments: { release: { required: 1, allow_author_approval: false, key_policy: "any" } },
     keyPolicy: { mode: "any", presets: [], aaguids: [] },
   };
-  if ("call" in lane) {
-    for (const [action, args] of [
-      ["approver_pin", { orgId: org.id, approver: pinnedApprover }],
-      ["approval_policy_set", { orgId: org.id, policy: pinnedPolicy }],
-    ] as const) {
-      const r = await lane.call(action, args);
-      if (!r.ok) throw new Error(`${action} over the channel: ${r.reason}`);
-    }
-  } else {
-    const cfg = new LaneConfig({ attest: lane });
-    cfg.pinApprover(org.id, pinnedApprover);
-    cfg.setApprovalPolicy(org.id, pinnedPolicy);
-  }
+  // Approver keys and the policy are the lane's own: the channel refuses them (lane_cli_only),
+  // so they are written through the lane's file, as its CLI does.
+  const file = "call" in lane ? laneFile : lane;
+  if (!file) throw new Error("seedSplitWorld over a channel needs the lane's file for pins");
+  const cfg = new LaneConfig({ attest: file });
+  cfg.pinApprover(org.id, pinnedApprover);
+  cfg.setApprovalPolicy(org.id, pinnedPolicy);
   const operatorToken = (await mintToken(owner, { orgId: org.id }, "operator", { kind: "person" }))
     .secret;
   const env = { registry, db: owner, releaseConfig: laneClient };

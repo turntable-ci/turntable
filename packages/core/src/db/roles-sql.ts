@@ -18,10 +18,11 @@
 // not in the database), or touch a vault secret that does not grant the release class by way of
 // the lane's role. It CAN: write every other table, including runs, artifact rows, approver keys,
 // policy settings and the release-class vault rows, and enqueue requests. None of that makes the
-// lane sign: the lane trusts only the approver keys and policy pinned in its own file (set
-// through its config channel), re-derives every digest from the bytes it fetches and asks the
+// lane sign: the lane trusts only the approver keys and policy pinned in its own file (its config
+// channel refuses to set them), re-derives every digest from the bytes it fetches and asks the
 // forge about the tag. A main compromise can therefore deny releases (refuse bytes, spam requests)
-// and can read what the main role can read, but cannot make the lane sign an unapproved release.
+// and can read what the main role can read. It cannot pin its own approver or loosen the policy;
+// the approval's manifest digest, which approvers must check elsewhere, binds the bytes.
 //
 // Neither role owns a table or may create one, so neither can change a grant (including its own).
 import { getTableName, is } from "drizzle-orm";

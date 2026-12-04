@@ -43,22 +43,27 @@ export const CONFIG_ACTIONS = [
   "cosign_set",
   "cosign_remove",
   "cosign_list",
-  "approver_pin",
   "approver_revoke",
   "approver_list",
-  "approval_policy_set",
   "approval_policy_get",
 ] as const;
 /** Actions about an org's signing keys and approvers: they name an org and no project. */
 const ORG_ACTIONS: readonly string[] = [
   "key_init",
   "key_public",
-  "approver_pin",
   "approver_revoke",
   "approver_list",
-  "approval_policy_set",
   "approval_policy_get",
 ];
+/**
+ * Actions the channel refuses on purpose. The config key and the client certificate both live on
+ * the main service, so a message they authorise is authorised by main alone. Pinning an approver
+ * key or setting the approval policy decides who may approve a release: that authority must not
+ * sit with main, so both are done only in the lane's own process (`turntable release approver pin`,
+ * `turntable release approval-policy set`). Revoking a key and reading stay on the channel, since
+ * they can only deny a release.
+ */
+const LANE_CLI_ONLY: readonly string[] = ["approver_pin", "approval_policy_set"];
 export type ConfigAction = (typeof CONFIG_ACTIONS)[number];
 
 /** The MAC fields of a config message: the action and the canonical form of its arguments. */
@@ -177,6 +182,8 @@ export async function startChannel(o: ChannelOptions): Promise<RunningChannel> {
     const cfg = o.config!;
     const action = b.action;
     const args = b.args;
+    if (typeof action === "string" && LANE_CLI_ONLY.includes(action))
+      return json(403, { ok: false, reason: "lane_cli_only" });
     if (
       typeof action !== "string" ||
       !(CONFIG_ACTIONS as readonly string[]).includes(action) ||
@@ -230,20 +237,10 @@ export async function startChannel(o: ChannelOptions): Promise<RunningChannel> {
             status: "active",
           });
         }
-        case "approver_pin":
-          return done({
-            approver: cfg.lane.pinApprover(
-              orgId,
-              a.approver,
-              typeof a.expect_sha256 === "string" ? a.expect_sha256 : undefined,
-            ),
-          });
         case "approver_revoke":
           return done({ revoked: cfg.lane.revokeApprover(orgId, String(a.id ?? "")) });
         case "approver_list":
           return done({ approvers: cfg.lane.listApprovers(orgId) });
-        case "approval_policy_set":
-          return done({ policy: cfg.lane.setApprovalPolicy(orgId, a.policy) });
         case "approval_policy_get":
           return done({ policy: cfg.lane.approvalPolicy(orgId) });
         case "snapshot":
@@ -251,8 +248,15 @@ export async function startChannel(o: ChannelOptions): Promise<RunningChannel> {
         case "signing_changed":
           cfg.lane.bumpVersion();
           return done({});
-        case "pin_repo":
+        case "pin_repo": {
+          // The first pin of a project may come from main; changing it may not, or main could
+          // point the tag check at a repository it controls. A re-pin is the lane's own CLI.
+          const want = String(a.repo ?? "").toLowerCase();
+          const have = cfg.lane.pinnedRepo(orgId, projectId!);
+          if (have !== undefined && have !== want)
+            return json(403, { ok: false, reason: "lane_cli_only" });
           return done({ repo: cfg.lane.pinRepo(orgId, projectId!, String(a.repo ?? "")) });
+        }
         case "target_set": {
           const target = cfg.lane.setTarget(
             orgId,

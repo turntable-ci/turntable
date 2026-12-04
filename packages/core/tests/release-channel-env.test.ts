@@ -24,6 +24,7 @@ import { verifyEnvelope } from "@turntable/signer";
 import { ensureInstance, getReleaseRequest, openDatabase } from "../src/db";
 import { dispatch, registry } from "../src/ops";
 import { createLaneConfigClient, laneConfigClientFromEnv } from "../src/release/channel-client";
+import { AttestationStore } from "../src/release/attest";
 import { releaseEnvPresent } from "../src/roles";
 import {
   seedSplitWorld,
@@ -203,12 +204,27 @@ d("the config channel with its material in environment variables", () => {
     expect(statSync(join(keyFile, "..")).mode & 0o777).toBe(0o700);
 
     // The approval binds the lane's version, read over the channel.
-    const world = await seedSplitWorld(db, client);
+    const laneFile = new AttestationStore(join(laneDir, "attested.db"));
+    const world = await seedSplitWorld(db, client, laneFile);
     const version = await client.call("version", {
       orgId: world.orgId,
       projectId: world.projectId,
     });
     expect(version).toMatchObject({ ok: true });
+
+    // The channel refuses what decides who may approve, even with the right key and certificate:
+    // main holds both, so only the lane's own process may pin an approver or set the policy. A
+    // pinned repository cannot be pointed elsewhere either.
+    for (const [action, args] of [
+      ["approver_pin", { orgId: world.orgId, approver: {} }],
+      ["approval_policy_set", { orgId: world.orgId, policy: {} }],
+      ["pin_repo", { orgId: world.orgId, projectId: world.projectId, repo: "evil/web" }],
+    ] as const) {
+      expect(await client.call(action as never, args)).toMatchObject({
+        ok: false,
+        reason: "lane_cli_only",
+      });
+    }
 
     // Refused: a wrong config key, and a client with no certificate from the lane's CA.
     const wrongKey = createLaneConfigClient({

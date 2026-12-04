@@ -191,8 +191,9 @@ describe("the CLI and the ops share one file", () => {
         });
         const set = await h2.signedCall("release_publish_target_set", NPM(t));
         expect(set.ok).toBe(true);
+        // changing a pinned repository is the lane's own CLI, never the op
         const pin = await h2.signedCall("release_pin_repo", PIN(t, "acme/web2"));
-        expect(pin.ok).toBe(true);
+        expect(pin.ok).toBe(false);
       } finally {
         h2.dispose();
         laneFile.close();
@@ -205,9 +206,9 @@ describe("the CLI and the ops share one file", () => {
       expect(logged.join("\n")).toContain('npm: {"kind":"npm"');
       expect(logged.join("\n")).toContain('gh: {"kind":"github-release"');
       const check = new AttestationStore(join(relDir, "attested.db"));
-      expect(check.pinnedRepo(org.id, proj.id)).toBe("acme/web2");
-      // CLI pin + CLI target + op target + op pin: the counter moved on every one of them
-      expect(check.configVersion()).toBe(4);
+      expect(check.pinnedRepo(org.id, proj.id)).toBe("acme/web");
+      // CLI pin + CLI target + op target: the counter moved on every one of them
+      expect(check.configVersion()).toBe(3);
       check.close();
     } finally {
       console.log = realLog;
