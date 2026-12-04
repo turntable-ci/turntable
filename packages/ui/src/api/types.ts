@@ -226,7 +226,7 @@ export type LogNotice = {
 
 /** The caller, from `whoami`. */
 export type Whoami = {
-  kind: "token" | "member";
+  kind: "token" | "member" | "session";
   id: string;
   name: string | null;
   role: "reader" | "operator" | "release_operator" | "owner" | "admin" | "member" | "viewer";

@@ -131,11 +131,15 @@ export interface TurntableApi {
   rerun(args: { runId: string; jobKeys?: string[]; reason: string }): Promise<RerunResult>;
   /** The caller's role and scope. */
   whoami(): Promise<Whoami>;
-  /** Releases a run held for an untrusted author, bound to the sha and workflow hash read. */
+  /**
+   * Releases a run held for an untrusted author, bound to the sha and workflow hash read. A web
+   * session always carries the passkey `stepUp` for exactly these arguments (#668).
+   */
   approveRun(args: {
     runId: string;
     headSha: string;
     workflowHash: string;
+    stepUp?: StepUpProof;
   }): Promise<ApproveResult>;
   /** Why failing jobs failed: step, basis and an excerpt (plain text). */
   failureDigest(args: {
@@ -365,6 +369,7 @@ export interface TurntableApi {
       | "set_approval_policy"
       | "set_pr_approval_label"
       | "change_project_pr_policy"
+      | "approve_run"
       | "approve_gate"
       | "revoke_gate"
       | "set_approval_gate"
