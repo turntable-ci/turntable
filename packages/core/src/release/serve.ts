@@ -13,10 +13,11 @@ import { type ReleaseConfig, releaseConfigFromEnv, releaseMasterKey } from "../r
 import { systemOrgId } from "../audit/failures";
 import { rewrapReleaseKey } from "./rewrap";
 import { AttestationStore } from "./attest";
-import { pinnedApprovalTrust } from "./approver-trust";
+import { envPinsForOrg, pinnedApprovalTrust } from "./approver-trust";
 import { cosignKeyId } from "./cosign";
 import { LaneConfig } from "./config";
 import { applyEnvPins } from "./env-pins-apply";
+import { EnvSecrets, publishCredentials } from "./env-secrets";
 import { resolveData } from "./lane-layout";
 import { LANE_SOCKET_GROUP_ENV } from "./supervisor";
 import { type ArtifactBytes, dirArtifacts } from "./artifacts";
@@ -141,10 +142,11 @@ export async function serveRelease(
   // The operator's own pins (this service's variables): read at boot, authoritative, and a change
   // moves the config version. A bad entry stopped the boot already, in releaseConfigFromEnv.
   const pinned = await applyEnvPins({ pins: cfg.envPins, attest, db });
+  const envSecrets = await EnvSecrets.resolve(db, cfg.envSecrets);
   if (pinned.changed) log("the pins in this service's variables changed: approvals are renewed");
   const { signer, records } = await wiring({
     db,
-    approvalTrust: pinnedApprovalTrust(attest, cfg.envPins),
+    approvalTrust: pinnedApprovalTrust(attest, cfg.envPins, pinned.orgIds),
     masterKey,
     dataDir: resolve(cfg.dataDir),
     builderId: cfg.builderId,
@@ -154,10 +156,17 @@ export async function serveRelease(
   // Publishing: the lane's own vault view (it alone can open release-class secrets) and its own
   // GitHub write credential. With no targets declared this does nothing.
   const vault = new SecretVault({ db, masterKey, lane: "release" });
+  const credentialSource = publishCredentials({ vault, env: envSecrets, db });
   const publish: PublishWiring = {
     credentials: {
       async secret(scope, name, destination, tag, requestId) {
-        const r = await vault.usePublishCredential({ ...scope, name, destination, tag, requestId });
+        const r = await credentialSource.usePublishCredential({
+          ...scope,
+          name,
+          destination,
+          tag,
+          requestId,
+        });
         return r.ok ? r.value : undefined;
       },
       async githubToken() {
@@ -182,7 +191,7 @@ export async function serveRelease(
   const proxy = cfg.proxy
     ? await ReleaseProxy.start({
         db,
-        vault,
+        vault: credentialSource,
         attest,
         forge,
         bytes,
@@ -227,7 +236,10 @@ export async function serveRelease(
                   vault,
                   db,
                   githubCredential: cfg.githubPublishToken !== undefined,
-                  envApprovers: cfg.envPins.approvers,
+                  envApprovers: (orgId) =>
+                    envPinsForOrg(cfg.envPins, pinned.orgIds, orgId).approvers,
+                  repoPinsFromEnv: cfg.envPins.repoPinsSet,
+                  envSecrets,
                   keys: fileKeyVault(keysDir(resolve(cfg.dataDir)), masterKey),
                 }),
               },

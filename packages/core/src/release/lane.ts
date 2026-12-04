@@ -120,6 +120,7 @@ export type LaneDenial =
   | "approval_expired"
   | "superseded"
   | "no_hold"
+  | "cosign_resubmit_mismatch"
   | "run_not_successful"
   | "no_signing_key"
   | "npm_tarball_check"
@@ -618,6 +619,17 @@ export class ReleaseLane {
           );
         if (!this.#o.attest.isNewestApproved(runId))
           return refuse("superseded", "a newer release of this project was approved since");
+        // A first attempt that failed to publish left its verified signatures behind. A retry
+        // must carry the same bytes: different ones are a client mistake, named as such.
+        const earlier = this.#o.attest.verifiedCosignatures(runId);
+        if (
+          earlier.length > 0 &&
+          cosigs.some((x) => {
+            const e = earlier.find((y) => y.outputName === x.outputName);
+            return !!e && Buffer.compare(Buffer.from(e.signature), Buffer.from(x.signature)) !== 0;
+          })
+        )
+          return refuse("cosign_resubmit_mismatch", "resubmit the same .sig files you sent first");
         if ((await getFreeze(this.#o.db, scope)).frozen) return refuse("frozen");
         const subjects = Object.keys(digests).map((name) => ({ name, sha256: digests[name]! }));
         // The statement made after co-signing: the same files, plus each accepted signature. When

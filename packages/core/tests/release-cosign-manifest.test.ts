@@ -937,7 +937,9 @@ describe("release_cosign_key_set / _remove / _list", () => {
       target_project: a.projectSlug,
       name: "pinned",
     });
-    expect(gone.ok && gone.output).toMatchObject({ removed: true, config_version: v0 + 2 });
+    // Removing a co-signing requirement is the lane's own CLI, never the channel.
+    expect(!gone.ok && JSON.stringify(gone.error)).toContain("lane_cli_only");
+    expect(attest.cosignKeys(a.orgId, a.projectId).map((k) => k.name)).toEqual(["acme", "pinned"]);
   });
 
   test("the audit records the fingerprint and the key id, never the key", async () => {

@@ -92,6 +92,11 @@ describe("the operator org's owner, with a step-up", () => {
     for (const c of WRITES) {
       // the secret needs its target declared; set_project_signing needs the key and tenant ownership
       const r = await h.signedCall(c.op, c.input(a));
+      if (c.op === "release_cosign_key_remove") {
+        // removing a co-sign key is the lane's own CLI, never the channel (the lane answers lane_cli_only and main surfaces it)
+        expect(!r.ok && JSON.stringify(r.error), c.op).toContain("lane_cli_only");
+        continue;
+      }
       expect(r.ok, `${c.op}: ${!r.ok ? r.error.message : ""}`).toBe(true);
     }
     for (const c of READS) {

@@ -17,6 +17,7 @@ import { initReleaseKey, readReleaseKey, ReleaseKeyError, type ReleaseKeyInfo } 
 import type { FileKeyVault } from "./key-vault";
 import { parseTarget, PublishConfigError, TARGET_KEY } from "./publish/config";
 import type { PublishTarget } from "./publish/types";
+import type { EnvSecrets } from "./env-secrets";
 
 const REPO = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 
@@ -110,7 +111,7 @@ export function buildTarget(f: TargetFields): PublishTarget {
 }
 
 /** The hosts a lane secret may be sent to, for the targets that name it. */
-function destinationsFor(
+export function destinationsFor(
   targets: Record<string, PublishTarget>,
   name: string,
   npmRegistry: string,
@@ -239,7 +240,11 @@ export interface LaneConfigOptions {
    */
   keys?: FileKeyVault | undefined;
   /** The approver keys this service's own variables pin (env-pins.ts): listed, and revocable (deny only). */
-  envApprovers?: readonly PinnedApprover[] | undefined;
+  envApprovers?: ((orgId: string) => readonly PinnedApprover[]) | undefined;
+  /** TURNTABLE_RELEASE_REPO_PINS is set: it is the only source of repository pins, the channel adds none. */
+  repoPinsFromEnv?: boolean | undefined;
+  /** Lane secrets the environment holds (env-secrets.ts): they win, and the channel cannot set them. */
+  envSecrets?: EnvSecrets | undefined;
   now?: () => number;
 }
 
@@ -257,6 +262,11 @@ export class LaneConfig {
   /** A project's signing settings changed (in the main database): earlier approvals must be renewed. */
   bumpVersion(): number {
     return this.#o.attest.bumpConfigVersion();
+  }
+
+  /** True when TURNTABLE_RELEASE_REPO_PINS is set: the channel then adds no repository pin. */
+  get repoPinsFromEnv(): boolean {
+    return this.#o.repoPinsFromEnv === true;
   }
 
   pinRepo(orgId: string, projectId: string, repo: string): string {
@@ -308,7 +318,7 @@ export class LaneConfig {
    */
   revokeApprover(orgId: string, id: string): boolean {
     const now = (this.#o.now ?? Date.now)();
-    const env = this.#o.envApprovers?.find((a) => a.id === id);
+    const env = this.#o.envApprovers?.(orgId).find((a) => a.id === id);
     if (env && this.#o.attest.pinnedApprover(orgId, id) === undefined) {
       // A tombstone: the key's facts with the revoke set, which the trust check reads as revoked.
       this.#o.attest.pinApprover(orgId, env, now);
@@ -318,11 +328,12 @@ export class LaneConfig {
 
   listApprovers(orgId: string): ApproverView[] {
     const filed = this.#o.attest.listPinnedApprovers(orgId);
-    const envIds = new Set((this.#o.envApprovers ?? []).map((a) => a.id));
+    const envApprovers = this.#o.envApprovers?.(orgId) ?? [];
+    const envIds = new Set(envApprovers.map((a) => a.id));
     const filedById = new Map(filed.map((a) => [a.id, a]));
     return [
       ...filed.filter((a) => !envIds.has(a.id)).map((a) => approverView(a)),
-      ...(this.#o.envApprovers ?? []).map((a) =>
+      ...envApprovers.map((a) =>
         approverView({ ...a, revoked: filedById.get(a.id)?.revoked === true }, "env"),
       ),
     ].sort((a, b) => a.id.localeCompare(b.id));
@@ -357,7 +368,12 @@ export class LaneConfig {
   }
 
   removeCosignKey(orgId: string, projectId: string, name: string): boolean {
-    return this.#o.attest.removeCosignKey(orgId, projectId, name);
+    try {
+      return this.#o.attest.removeCosignKey(orgId, projectId, name);
+    } catch (e) {
+      if (e instanceof CosignConfigError) throw new LaneConfigError(e.message);
+      throw e;
+    }
   }
 
   listCosignKeys(orgId: string, projectId: string): CosignKeyView[] {
@@ -429,6 +445,7 @@ export class LaneConfig {
   }
 
   async #hasSecret(orgId: string, projectId: string, name: string): Promise<boolean> {
+    if (this.#o.envSecrets?.has(orgId, projectId, name)) return true;
     if (!this.#o.db) return false;
     const rows = await vaultCandidates(this.#o.db, orgId, name);
     return rows.some(
@@ -453,6 +470,11 @@ export class LaneConfig {
   ): Promise<{ created: boolean }> {
     const vault = this.#o.vault;
     if (!vault) throw new LaneConfigError("this lane has no vault");
+    if (this.#o.envSecrets?.has(orgId, projectId, name)) {
+      throw new LaneConfigError(
+        "that secret comes from the release service's own variables: change it there",
+      );
+    }
     const destinations = destinationsFor(
       this.#o.attest.publishTargets(orgId, projectId),
       name,
