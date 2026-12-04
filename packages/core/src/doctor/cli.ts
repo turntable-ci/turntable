@@ -11,7 +11,8 @@ export const DOCTOR_USAGE = `Usage: turntable doctor [--data-dir ./data] [--prov
 Checks that this instance is ready to go live, and says what to fix: privileges and the data
 directory, the master key, the database and its migrations, the GitHub App, the sandbox provider
 (without creating a sandbox), the secrets proxy's TLS certificate, the https redirect, the release
-channel and quotas. Reads the same TURNTABLE_* environment as \`turntable serve\`. Nothing is
+channel and quotas. With --roles release it checks the release service instead (the split deploy:
+its own key, volume, artifact source and database role). Reads the same TURNTABLE_* environment as \`turntable serve\`. Nothing is
 changed and no secret value is printed. Exit status 1 when a check fails (--strict: or warns).`;
 
 const MARK = { pass: "PASS", warn: "WARN", fail: "FAIL" } as const;
@@ -38,6 +39,7 @@ export async function doctorCommand(
       "provider-config": { type: "string" },
       "database-url": { type: "string" },
       hosted: { type: "boolean", default: false },
+      roles: { type: "string" },
       json: { type: "boolean", default: false },
       strict: { type: "boolean", default: false },
       help: { type: "boolean", default: false },
@@ -48,8 +50,13 @@ export async function doctorCommand(
     console.log(DOCTOR_USAGE);
     return 0;
   }
+  if (values.roles !== undefined && values.roles !== "release" && values.roles !== "main") {
+    console.error("turntable doctor: --roles takes release or main");
+    return 2;
+  }
   const { inputs, close } = realInputs({
     env,
+    role: values.roles === "release" ? "release" : "main",
     dataDir: values["data-dir"] ?? env.TURNTABLE_DATA_DIR?.trim() ?? "./data",
     hosted: values.hosted === true || env.TURNTABLE_HOSTED === "1",
     provider: values.provider,

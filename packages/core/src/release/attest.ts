@@ -6,6 +6,7 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import type { ApprovalPolicyMap } from "../approvals/policy-setting";
 import { BUSY_TIMEOUT_MS, enableWal } from "../db/sqlite-wal";
 import { checkCosignSet, parseCosignKey, type CosignExpectation, type CosignKey } from "./cosign";
 import { parseTarget } from "./publish/config";
@@ -16,6 +17,25 @@ export const CONFIG_CHANGED_REASON = "release lane config changed since approval
 
 /** How long an approval can be registered with the proxy: a publish job starts soon after, or not at all. */
 export const APPROVAL_TTL_MS = 6 * 3_600_000;
+
+/** An approver key as the lane pins it: the facts a signature is checked against. */
+export type PinnedApprover = {
+  id: string;
+  kind: string;
+  publicKey: string;
+  alg: string;
+  person: string;
+  forgeLogin: string | null;
+  credentialId: string | null;
+  aaguid: string | null;
+  attested: boolean;
+};
+
+/** The approval policy of an org as the lane holds it. */
+export type PinnedPolicy = {
+  environments: ApprovalPolicyMap;
+  keyPolicy: { mode: "any" | "hardware"; presets: string[]; aaguids: string[] };
+};
 
 export type AttestCheck = { state: "new" } | { state: "same" } | { state: "mismatch"; why: string };
 
@@ -104,6 +124,102 @@ export class AttestationStore {
          org_id TEXT NOT NULL, project_id TEXT NOT NULL, repo TEXT NOT NULL,
          pinned_at INTEGER NOT NULL, PRIMARY KEY (org_id, project_id))`,
     );
+    // The lane's own approver trust (#352): who may approve a release, and under which policy. The
+    // main database holds copies for display; only these rows decide, and only the config channel
+    // (or the lane's own CLI) writes them.
+    this.#db.run(
+      `CREATE TABLE IF NOT EXISTS pinned_approvers (
+         org_id TEXT NOT NULL, id TEXT NOT NULL, facts TEXT NOT NULL,
+         pinned_at INTEGER NOT NULL, revoked_at INTEGER, PRIMARY KEY (org_id, id))`,
+    );
+    this.#db.run(
+      `CREATE TABLE IF NOT EXISTS pinned_approval_policy (
+         org_id TEXT PRIMARY KEY, config TEXT NOT NULL, set_at INTEGER NOT NULL)`,
+    );
+  }
+
+  /**
+   * Records the hash of the operator's environment pins (TURNTABLE_RELEASE_APPROVERS and its
+   * siblings) and bumps the config version when it is not the one the last boot saw, so an
+   * approval given under other pins is renewed. True when it changed. Nothing set is the empty
+   * digest, so a lane that never used them is not bumped.
+   */
+  syncEnvPinsDigest(digest: string): boolean {
+    this.#db.run(
+      "CREATE TABLE IF NOT EXISTS env_pins_state (id INTEGER PRIMARY KEY CHECK (id = 1), digest TEXT NOT NULL)",
+    );
+    const have = this.#db
+      .query<{ digest: string }, []>("SELECT digest FROM env_pins_state WHERE id = 1")
+      .get()?.digest;
+    if ((have ?? "") === digest) return false;
+    this.#db
+      .query(
+        "INSERT INTO env_pins_state (id, digest) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET digest = excluded.digest",
+      )
+      .run(digest);
+    this.bumpConfigVersion();
+    return true;
+  }
+
+  /** Pins (or replaces) an approver key of an org. Bumps the config version. */
+  pinApprover(orgId: string, facts: PinnedApprover, now: number): void {
+    this.#db
+      .query(
+        "INSERT INTO pinned_approvers (org_id, id, facts, pinned_at, revoked_at) VALUES (?, ?, ?, ?, NULL) ON CONFLICT (org_id, id) DO UPDATE SET facts = excluded.facts, pinned_at = excluded.pinned_at, revoked_at = NULL",
+      )
+      .run(orgId, facts.id, JSON.stringify(facts), now);
+    this.bumpConfigVersion();
+  }
+
+  /** Revokes a pinned approver: it stops counting at once. False when it was not pinned. */
+  revokeApprover(orgId: string, id: string, now: number): boolean {
+    const hit =
+      this.#db
+        .query(
+          "UPDATE pinned_approvers SET revoked_at = ? WHERE org_id = ? AND id = ? AND revoked_at IS NULL",
+        )
+        .run(now, orgId, id).changes > 0;
+    if (hit) this.bumpConfigVersion();
+    return hit;
+  }
+
+  pinnedApprover(orgId: string, id: string): (PinnedApprover & { revoked: boolean }) | undefined {
+    const row = this.#db
+      .query<{ facts: string; revoked_at: number | null }, [string, string]>(
+        "SELECT facts, revoked_at FROM pinned_approvers WHERE org_id = ? AND id = ?",
+      )
+      .get(orgId, id);
+    if (!row) return undefined;
+    return { ...(JSON.parse(row.facts) as PinnedApprover), revoked: row.revoked_at !== null };
+  }
+
+  listPinnedApprovers(orgId: string): (PinnedApprover & { revoked: boolean })[] {
+    return this.#db
+      .query<{ facts: string; revoked_at: number | null }, [string]>(
+        "SELECT facts, revoked_at FROM pinned_approvers WHERE org_id = ? ORDER BY id",
+      )
+      .all(orgId)
+      .map((r) => ({ ...(JSON.parse(r.facts) as PinnedApprover), revoked: r.revoked_at !== null }));
+  }
+
+  /** Sets the org's approval policy as the lane holds it. Bumps the config version. */
+  setPinnedPolicy(orgId: string, policy: PinnedPolicy, now: number): void {
+    this.#db
+      .query(
+        "INSERT INTO pinned_approval_policy (org_id, config, set_at) VALUES (?, ?, ?) ON CONFLICT (org_id) DO UPDATE SET config = excluded.config, set_at = excluded.set_at",
+      )
+      .run(orgId, JSON.stringify(policy), now);
+    this.bumpConfigVersion();
+  }
+
+  /** The lane's own policy for the org, or undefined (the built-in strict default then applies). */
+  pinnedPolicy(orgId: string): PinnedPolicy | undefined {
+    const row = this.#db
+      .query<{ config: string }, [string]>(
+        "SELECT config FROM pinned_approval_policy WHERE org_id = ?",
+      )
+      .get(orgId);
+    return row ? (JSON.parse(row.config) as PinnedPolicy) : undefined;
   }
 
   /**

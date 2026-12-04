@@ -10,8 +10,9 @@
 // release class in the run's job, the lane signed the run, the pin, the tag, no freeze), and the
 // facts that matter most come from the lane's own file, not from rows the worker can write.
 import { dirname } from "node:path";
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, mkdirSync, rmSync } from "node:fs";
+import { createServer as createTlsServer, type TLSSocket } from "node:tls";
 import { and, eq } from "drizzle-orm";
 import { canonicalJson } from "../audit/chain";
 import type { Db } from "../db";
@@ -43,9 +44,27 @@ export const CONFIG_ACTIONS = [
   "cosign_set",
   "cosign_remove",
   "cosign_list",
+  "approver_revoke",
+  "approver_list",
+  "approval_policy_get",
 ] as const;
-/** Actions about an org's signing keys: they name an org and no project. */
-const ORG_ACTIONS: readonly string[] = ["key_init", "key_public"];
+/** Actions about an org's signing keys and approvers: they name an org and no project. */
+const ORG_ACTIONS: readonly string[] = [
+  "key_init",
+  "key_public",
+  "approver_revoke",
+  "approver_list",
+  "approval_policy_get",
+];
+/**
+ * Actions the channel refuses on purpose. The config key and the client certificate both live on
+ * the main service, so a message they authorise is authorised by main alone. Pinning an approver
+ * key or setting the approval policy decides who may approve a release: that authority must not
+ * sit with main, so both are done only in the lane's own process (`turntable release approver pin`,
+ * `turntable release approval-policy set`). Revoking a key and reading stay on the channel, since
+ * they can only deny a release.
+ */
+const LANE_CLI_ONLY: readonly string[] = ["approver_pin", "approval_policy_set"];
 export type ConfigAction = (typeof CONFIG_ACTIONS)[number];
 
 /** The MAC fields of a config message: the action and the canonical form of its arguments. */
@@ -77,14 +96,25 @@ export const registerFields = (a: {
 export type ChannelListen =
   | { unix: string }
   | {
-      tcp: { host: string; port: number; tls: { cert: string; key: string; ca: string } };
+      tcp: {
+        host: string;
+        port: number;
+        tls: {
+          cert: string;
+          key: string;
+          ca: string;
+          /** Serve only the client certificate with this sha256 (hex of its DER), not any cert the CA signed. */
+          clientSha256?: string;
+        };
+      };
     };
 
 export interface ChannelOptions {
   db: Db;
-  proxy: ReleaseProxy;
-  /** The shared request key. */
-  key: Buffer | string;
+  /** The release proxy. Absent on a lane that only takes configuration: a register is refused. */
+  proxy?: ReleaseProxy | undefined;
+  /** The shared request key. Absent on a configuration-only channel: no request is authentic. */
+  key?: Buffer | string | undefined;
   listen: ChannelListen;
   /**
    * Lane configuration over the channel (#541), under its OWN request key: the worker's key lets
@@ -143,6 +173,8 @@ async function attemptIsReleaseRunning(
 export async function startChannel(o: ChannelOptions): Promise<RunningChannel> {
   const now = o.now ?? Date.now;
   const seen = new Map<string, number>();
+  // With no worker key, a random one nobody holds: every worker request fails its MAC.
+  const requestKey = o.key ?? randomBytes(32);
   const fresh = (mac: string, at: number): boolean => {
     for (const [m, t] of seen) if (now() - t > 2 * MAX_SKEW_MS) seen.delete(m);
     if (seen.has(mac)) return false;
@@ -152,7 +184,7 @@ export async function startChannel(o: ChannelOptions): Promise<RunningChannel> {
   const authentic = (op: ChannelOp, fields: string[], ts: number, mac: unknown): boolean => {
     if (typeof mac !== "string" || !/^[0-9a-f]{64}$/.test(mac)) return false;
     if (!Number.isFinite(ts) || Math.abs(now() - ts) > MAX_SKEW_MS) return false;
-    const want = Buffer.from(channelMac(o.key, op, fields, ts), "hex");
+    const want = Buffer.from(channelMac(requestKey, op, fields, ts), "hex");
     return timingSafeEqual(want, Buffer.from(mac, "hex"));
   };
 
@@ -161,6 +193,8 @@ export async function startChannel(o: ChannelOptions): Promise<RunningChannel> {
     const cfg = o.config!;
     const action = b.action;
     const args = b.args;
+    if (typeof action === "string" && LANE_CLI_ONLY.includes(action))
+      return json(403, { ok: false, reason: "lane_cli_only" });
     if (
       typeof action !== "string" ||
       !(CONFIG_ACTIONS as readonly string[]).includes(action) ||
@@ -214,13 +248,26 @@ export async function startChannel(o: ChannelOptions): Promise<RunningChannel> {
             status: "active",
           });
         }
+        case "approver_revoke":
+          return done({ revoked: cfg.lane.revokeApprover(orgId, String(a.id ?? "")) });
+        case "approver_list":
+          return done({ approvers: cfg.lane.listApprovers(orgId) });
+        case "approval_policy_get":
+          return done({ policy: cfg.lane.approvalPolicy(orgId) });
         case "snapshot":
           return done(await cfg.lane.snapshot(orgId, projectId!));
         case "signing_changed":
           cfg.lane.bumpVersion();
           return done({});
-        case "pin_repo":
+        case "pin_repo": {
+          // The first pin of a project may come from main; changing it may not, or main could
+          // point the tag check at a repository it controls. A re-pin is the lane's own CLI.
+          const want = String(a.repo ?? "").toLowerCase();
+          const have = cfg.lane.pinnedRepo(orgId, projectId!);
+          if (have !== undefined && have !== want)
+            return json(403, { ok: false, reason: "lane_cli_only" });
           return done({ repo: cfg.lane.pinRepo(orgId, projectId!, String(a.repo ?? "")) });
+        }
         case "target_set": {
           const target = cfg.lane.setTarget(
             orgId,
@@ -294,7 +341,7 @@ export async function startChannel(o: ChannelOptions): Promise<RunningChannel> {
       if (!attemptId) return json(400, { ok: false, reason: "malformed" });
       if (!authentic("revoke", [attemptId], ts, b.mac))
         return json(401, { ok: false, reason: "bad_mac" });
-      o.proxy.release(attemptId);
+      o.proxy?.release(attemptId);
       return json(200, { ok: true });
     }
     const orgId = str("orgId");
@@ -312,6 +359,7 @@ export async function startChannel(o: ChannelOptions): Promise<RunningChannel> {
     // The lane's own checks, from the database and its own file; nothing the worker says counts.
     if (!(await attemptIsReleaseRunning(o.db, ids)))
       return json(403, { ok: false, reason: "attempt_not_release_running" });
+    if (!o.proxy) return json(403, { ok: false, reason: "no_proxy" });
     const r = await o.proxy.register({ ...ids, ttlMs: o.ttlMs ?? 2 * 3600 * 1000 });
     if (!r.ok) return json(403, { ok: false, reason: r.reason });
     return json(200, {
@@ -347,6 +395,14 @@ export async function startChannel(o: ChannelOptions): Promise<RunningChannel> {
     };
   }
   const { host, port, tls } = o.listen.tcp;
+  if (tls.clientSha256) {
+    // Bun's server does not show the handler the client certificate, so a pinned certificate is
+    // served by node:https, which checks the fingerprint on each connection before any request.
+    return await serveWithPinnedClient(
+      { host, port, tls: { ...tls, clientSha256: tls.clientSha256 } },
+      wrapped,
+    );
+  }
   // Mutual TLS: a client without a certificate from the operator's CA is not served at all.
   const server = Bun.serve({
     hostname: host,
@@ -355,4 +411,113 @@ export async function startChannel(o: ChannelOptions): Promise<RunningChannel> {
     fetch: wrapped,
   });
   return { stop: () => void server.stop(true) };
+}
+
+/** The sha256 of a certificate's DER as lower-case hex, from node's `fingerprint256` (AA:BB:...). */
+const fingerprintHex = (fp256: string): string => fp256.replace(/:/g, "").toLowerCase();
+
+/**
+ * Mutual TLS that also pins the client: a certificate from the CA that is not the pinned one is
+ * closed before any request is read, so a client holding another certificate of the same CA is
+ * never served (the CA signs the lane's own server certificate too, so "from the CA" alone is not
+ * "main"). The TLS layer is node:tls, which shows the peer certificate. The requests of this
+ * channel are small and one per connection, so the HTTP layer is a minimal HTTP/1.1 reader
+ * (a request line, headers, a Content-Length body; chunked bodies are refused) that hands a
+ * Request to the same handler.
+ */
+async function serveWithPinnedClient(
+  o: {
+    host: string;
+    port: number;
+    tls: { cert: string; key: string; ca: string; clientSha256: string };
+  },
+  handler: (req: Request) => Promise<Response>,
+): Promise<{ stop(): void }> {
+  const want = Buffer.from(o.tls.clientSha256.toLowerCase(), "hex");
+  const MAX_HEAD = 16 * 1024;
+  const MAX_BODY_BYTES = MAX_CONFIG_BODY + 1024;
+  const reply = (socket: TLSSocket, status: number, body = "", type = "text/plain"): void => {
+    const data = Buffer.from(body);
+    socket.end(
+      Buffer.concat([
+        Buffer.from(
+          `HTTP/1.1 ${status} X\r\ncontent-type: ${type}\r\ncontent-length: ${data.length}\r\nconnection: close\r\n\r\n`,
+        ),
+        data,
+      ]),
+    );
+  };
+  const serve = async (socket: TLSSocket, head: string, body: Buffer): Promise<void> => {
+    const [line, ...rest] = head.split("\r\n");
+    const [method = "", target = "/"] = (line ?? "").split(" ");
+    const headers = new Headers();
+    for (const h of rest) {
+      const at = h.indexOf(":");
+      if (at > 0) headers.set(h.slice(0, at).trim(), h.slice(at + 1).trim());
+    }
+    const res = await handler(
+      new Request(`https://${headers.get("host") ?? "lane"}${target}`, {
+        method,
+        headers,
+        ...(method === "GET" || method === "HEAD" ? {} : { body }),
+      }),
+    );
+    const data = Buffer.from(await res.arrayBuffer());
+    const out = [`HTTP/1.1 ${res.status} X`];
+    res.headers.forEach((v, k) => {
+      if (k !== "content-length" && k !== "transfer-encoding" && k !== "connection")
+        out.push(`${k}: ${v}`);
+    });
+    out.push(`content-length: ${data.length}`, "connection: close", "", "");
+    socket.end(Buffer.concat([Buffer.from(out.join("\r\n")), data]));
+  };
+  const server = createTlsServer(
+    {
+      cert: o.tls.cert,
+      key: o.tls.key,
+      ca: o.tls.ca,
+      requestCert: true,
+      rejectUnauthorized: true,
+    },
+    (socket) => {
+      const have = Buffer.from(
+        fingerprintHex(socket.getPeerCertificate().fingerprint256 ?? ""),
+        "hex",
+      );
+      if (!socket.authorized || have.length !== want.length || !timingSafeEqual(have, want)) {
+        socket.destroy();
+        return;
+      }
+      socket.setTimeout(15_000, () => socket.destroy());
+      socket.on("error", () => socket.destroy());
+      let buf = Buffer.alloc(0);
+      let started = false;
+      socket.on("data", (chunk: Buffer) => {
+        if (started) return;
+        buf = Buffer.concat([buf, chunk]);
+        const end = buf.indexOf("\r\n\r\n");
+        if (end < 0) {
+          if (buf.length > MAX_HEAD) socket.destroy();
+          return;
+        }
+        const head = buf.subarray(0, end).toString("latin1");
+        if (/^transfer-encoding:/im.test(head)) return reply(socket, 411);
+        const len = Number(/^content-length:\s*(\d+)\s*$/im.exec(head)?.[1] ?? "0");
+        if (len > MAX_BODY_BYTES) return reply(socket, 413);
+        if (buf.length - (end + 4) < len) return;
+        started = true;
+        serve(socket, head, buf.subarray(end + 4, end + 4 + len)).catch(() => {
+          if (!socket.destroyed) reply(socket, 500);
+        });
+      });
+    },
+  );
+  // A client that fails the handshake is not an error of the lane.
+  server.on("tlsClientError", () => {});
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(o.port, o.host, resolve);
+  });
+  server.on("error", () => {});
+  return { stop: () => void server.close() };
 }

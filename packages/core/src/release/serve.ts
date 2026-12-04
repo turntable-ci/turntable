@@ -2,8 +2,10 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { LocalSigner } from "@turntable/signer";
-import { createApprovalVerifier } from "../approvals/verifier";
+import { type ApprovalTrust, createApprovalVerifier } from "../approvals/verifier";
 import { type Db, ensureInstance, openDatabase } from "../db";
+import { DIALECT } from "../db/dialect";
+import { schema } from "../db";
 import { getRunArtifactsByName } from "../db/repos";
 import { SecretVault } from "../secrets/vault";
 import { SigningService } from "../signing";
@@ -11,10 +13,13 @@ import { type ReleaseConfig, releaseConfigFromEnv, releaseMasterKey } from "../r
 import { systemOrgId } from "../audit/failures";
 import { rewrapReleaseKey } from "./rewrap";
 import { AttestationStore } from "./attest";
+import { pinnedApprovalTrust } from "./approver-trust";
 import { LaneConfig } from "./config";
+import { applyEnvPins } from "./env-pins-apply";
 import { resolveData } from "./lane-layout";
 import { LANE_SOCKET_GROUP_ENV } from "./supervisor";
-import { dirArtifacts } from "./artifacts";
+import { type ArtifactBytes, dirArtifacts } from "./artifacts";
+import { httpArtifacts } from "./artifact-fetch";
 import { type ForgeFacts, githubForge } from "./forge";
 import type { PublishWiring } from "./publish/types";
 import { fileKeyVault } from "./key-vault";
@@ -30,6 +35,8 @@ export interface ReleaseWiring {
 
 export type WiringFactory = (deps: {
   db: Db;
+  /** The lane's own approver keys and policy: approvals are verified against these, never the database's. */
+  approvalTrust: ApprovalTrust;
   masterKey: Buffer;
   dataDir: string;
   builderId: string;
@@ -40,14 +47,20 @@ export const keysDir = (dataDir: string): string => join(resolve(dataDir), "keys
 
 /**
  * The real wiring: the signing service with the built-in backend (keys sealed under the release
- * master key, in the lane's own directory), approvals verified from the main database, and the
+ * master key, in the lane's own directory), approvals verified against the lane's own pinned approvers and policy, and the
  * recorded artifact digests read from it only to compare with the bytes.
  */
-export const signingWiring: WiringFactory = ({ db, masterKey, dataDir, builderId }) => {
+export const signingWiring: WiringFactory = ({
+  db,
+  approvalTrust,
+  masterKey,
+  dataDir,
+  builderId,
+}) => {
   const service = new SigningService({
     db,
     signers: { builtin: new LocalSigner(fileKeyVault(keysDir(dataDir), masterKey)) },
-    approvals: createApprovalVerifier(db),
+    approvals: createApprovalVerifier(db, { trust: approvalTrust }),
     builderId,
   });
   return {
@@ -64,10 +77,15 @@ export const signingWiring: WiringFactory = ({ db, masterKey, dataDir, builderId
   };
 };
 
-/** The worker's request key: the value a supervising parent gave, else the key file. */
-function channelKey(c: NonNullable<ReleaseConfig["channel"]>): string {
+async function hasInstance(db: Db): Promise<boolean> {
+  const [row] = await db.orm.select({ id: schema.instance.id }).from(schema.instance).limit(1);
+  return row !== undefined;
+}
+
+/** The worker's request key: the value a supervising parent gave, else the key file, else none. */
+function channelKey(c: NonNullable<ReleaseConfig["channel"]>): string | undefined {
   if (c.key) return c.key;
-  if (!c.keyFile) throw new Error("the release channel has no key");
+  if (!c.keyFile) return undefined;
   return readFileSync(c.keyFile, "utf8").trim();
 }
 
@@ -83,8 +101,19 @@ export async function serveRelease(
   const masterKey = releaseMasterKey(cfg);
   const log = (m: string) => console.log(`[turntable release] ${m}`);
   // Requests come from the main database; everything the lane itself holds is in its own files.
-  const db = openDatabase(resolveData(values["data-dir"]).dbPath);
-  await ensureInstance(db);
+  // On Postgres the lane's role owns nothing and may not migrate: it only checks that the owner
+  // has (`turntable db migrate`). On SQLite it is the same file as before.
+  const db = openDatabase(resolveData(values["data-dir"]).dbPath, { migrate: false });
+  if (DIALECT === "pg") {
+    // The lane's role may not insert it: the main service made it at its first boot.
+    if (!(await hasInstance(db))) {
+      throw new Error(
+        "the database has no instance row: start the main service once (it creates it) before the release service",
+      );
+    }
+  } else {
+    await ensureInstance(db);
+  }
   // A rotation: all or nothing, before anything reads what the lane's key seals.
   if (cfg.previousMasterKey) {
     await rewrapReleaseKey({
@@ -99,9 +128,18 @@ export async function serveRelease(
       "the previous release key is set: once a clean boot is confirmed and a new backup is taken, remove it",
     );
   }
+  // Where the bytes come from: a directory (one volume), or the main service over HTTP (split).
+  const bytes: ArtifactBytes = cfg.artifactUrl
+    ? httpArtifacts({ baseUrl: cfg.artifactUrl, token: cfg.artifactToken! })
+    : dirArtifacts(cfg.artifactDir!);
   const attest = new AttestationStore(join(resolve(cfg.dataDir), "attested.db"));
+  // The operator's own pins (this service's variables): read at boot, authoritative, and a change
+  // moves the config version. A bad entry stopped the boot already, in releaseConfigFromEnv.
+  const pinned = await applyEnvPins({ pins: cfg.envPins, attest, db });
+  if (pinned.changed) log("the pins in this service's variables changed: approvals are renewed");
   const { signer, records } = await wiring({
     db,
+    approvalTrust: pinnedApprovalTrust(attest, cfg.envPins),
     masterKey,
     dataDir: resolve(cfg.dataDir),
     builderId: cfg.builderId,
@@ -124,7 +162,7 @@ export async function serveRelease(
   const lane = new ReleaseLane({
     db,
     forge,
-    bytes: dirArtifacts(cfg.artifactDir),
+    bytes,
     records,
     attest,
     signer,
@@ -140,7 +178,7 @@ export async function serveRelease(
         vault,
         attest,
         forge,
-        bytes: dirArtifacts(cfg.artifactDir),
+        bytes,
         githubToken: async () => cfg.githubPublishToken,
         bindHost: cfg.proxy.bind,
         port: cfg.proxy.port,
@@ -168,43 +206,46 @@ export async function serveRelease(
         ? readFileSync(cfg.channel.configKeyFile, "utf8").trim()
         : undefined))
     : undefined;
-  const channel =
-    proxy && cfg.channel
-      ? await startChannel({
-          db,
-          proxy,
-          key: channelKey(cfg.channel),
-          ...(configKey
-            ? {
-                config: {
-                  key: configKey,
-                  lane: new LaneConfig({
-                    attest,
-                    vault,
-                    db,
-                    githubCredential: cfg.githubPublishToken !== undefined,
-                    keys: fileKeyVault(keysDir(resolve(cfg.dataDir)), masterKey),
-                  }),
+  const channel = cfg.channel
+    ? await startChannel({
+        db,
+        proxy,
+        key: channelKey(cfg.channel),
+        ...(configKey
+          ? {
+              config: {
+                key: configKey,
+                lane: new LaneConfig({
+                  attest,
+                  vault,
+                  db,
+                  githubCredential: cfg.githubPublishToken !== undefined,
+                  envApprovers: cfg.envPins.approvers,
+                  keys: fileKeyVault(keysDir(resolve(cfg.dataDir)), masterKey),
+                }),
+              },
+            }
+          : {}),
+        listen: cfg.channel.tcp
+          ? {
+              tcp: {
+                host: cfg.channel.tcp.host,
+                port: cfg.channel.tcp.port,
+                tls: {
+                  cert: readFileSync(cfg.channel.tcp.certFile, "utf8"),
+                  key: readFileSync(cfg.channel.tcp.keyFile, "utf8"),
+                  ca: readFileSync(cfg.channel.tcp.caFile, "utf8"),
+                  ...(cfg.channel.tcp.clientSha256
+                    ? { clientSha256: cfg.channel.tcp.clientSha256 }
+                    : {}),
                 },
-              }
-            : {}),
-          listen: cfg.channel.tcp
-            ? {
-                tcp: {
-                  host: cfg.channel.tcp.host,
-                  port: cfg.channel.tcp.port,
-                  tls: {
-                    cert: readFileSync(cfg.channel.tcp.certFile, "utf8"),
-                    key: readFileSync(cfg.channel.tcp.keyFile, "utf8"),
-                    ca: readFileSync(cfg.channel.tcp.caFile, "utf8"),
-                  },
-                },
-              }
-            : { unix: cfg.channel.socket || join(resolve(cfg.dataDir), "channel.sock") },
-          log,
-          socketGroup: env[LANE_SOCKET_GROUP_ENV] === "1",
-        })
-      : undefined;
+              },
+            }
+          : { unix: cfg.channel.socket || join(resolve(cfg.dataDir), "channel.sock") },
+        log,
+        socketGroup: env[LANE_SOCKET_GROUP_ENV] === "1",
+      })
+    : undefined;
   if (channel) log("release channel listening");
   // A freeze revokes the credentials of running publish jobs, not only the next request.
   const sweep = proxy

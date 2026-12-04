@@ -69,6 +69,9 @@ const DERIVED = [
   "TURNTABLE_RELEASE_CHANNEL_CONFIG_KEY",
   "TURNTABLE_RELEASE_CHANNEL_CONFIG_KEY_FILE",
   "TURNTABLE_RELEASE_CHANNEL_TCP",
+  "TURNTABLE_RELEASE_CHANNEL_TLS_CERT_PEM",
+  "TURNTABLE_RELEASE_CHANNEL_TLS_KEY_PEM",
+  "TURNTABLE_RELEASE_CHANNEL_TLS_CA_PEM",
 ] as const;
 
 /** The main process's own view of the channel: set by the supervisor, never by the operator. */
@@ -77,6 +80,8 @@ const MAIN_CHANNEL_VARS = [
   "TURNTABLE_PUBLISH_CHANNEL_URL",
   "TURNTABLE_PUBLISH_CHANNEL_SOCKET",
   "TURNTABLE_PUBLISH_CONFIG_KEY_FILE",
+  "TURNTABLE_PUBLISH_CHANNEL_KEY",
+  "TURNTABLE_PUBLISH_CONFIG_KEY",
 ] as const;
 
 export function laneSupervised(env: Record<string, string | undefined>): boolean {

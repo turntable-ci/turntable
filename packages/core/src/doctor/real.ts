@@ -27,6 +27,7 @@ import { createProvider } from "../scheduler/providers";
 import { resolveProviderConfig } from "../serve-config";
 import { channelMac } from "../release/channel";
 import { laneConfigClientFromEnv } from "../release/channel-client";
+import { MAIN_CHANNEL_MATERIAL, materializeEnvFiles } from "../release/env-material";
 import { MISSING_DATABASE } from "./checks";
 import type {
   ChannelProbe,
@@ -291,6 +292,8 @@ export interface RealOptions {
   env: Record<string, string | undefined>;
   dataDir: string;
   hosted: boolean;
+  /** `release` checks the release service (`doctor --roles release`); the default is the main service. */
+  role?: "main" | "release" | undefined;
   provider?: string | undefined;
   providerConfig?: string | undefined;
   observed?: ForwardedSnapshot | undefined;
@@ -311,6 +314,9 @@ export interface RealOptions {
 }
 
 export function realInputs(o: RealOptions): { inputs: DoctorInputs; close(): void } {
+  // Channel keys and certificates given as variables become private files first, so the checks
+  // below see the same `*_FILE` variables a file-based setup has.
+  materializeEnvFiles(o.env, MAIN_CHANNEL_MATERIAL);
   const dir = resolve(o.dataDir);
   let reader = o.db;
   let openError: string | undefined;
@@ -334,6 +340,7 @@ export function realInputs(o: RealOptions): { inputs: DoctorInputs; close(): voi
   return {
     inputs: {
       env: o.env,
+      role: o.role,
       dataDir: dir,
       hosted: o.hosted,
       fs: realFs(),

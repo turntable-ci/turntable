@@ -3,11 +3,15 @@
 // CLI and the lane's config channel both call this, so the two cannot disagree about what is valid.
 // Everything it writes lives in the lane's own file (and, for a secret, its own vault view); the
 // main database is only read, to refuse a destination no target uses.
+import { createHash } from "node:crypto";
 import type { Db } from "../db";
 import { vaultCandidates } from "../db/repos";
 import type { SecretVault } from "../secrets/vault";
 import { VaultInputError } from "../secrets/vault";
-import type { AttestationStore } from "./attest";
+import { z } from "zod";
+import { approvalPolicyMap } from "../approvals/policy-setting";
+import { normalizeAaguid, PRESET_NAMES } from "../approvals/key-policy";
+import type { AttestationStore, PinnedApprover, PinnedPolicy } from "./attest";
 import { CosignConfigError, cosignFingerprint, cosignKeyId, type CosignKey } from "./cosign";
 import { initReleaseKey, readReleaseKey, ReleaseKeyError, type ReleaseKeyInfo } from "./init-key";
 import type { FileKeyVault } from "./key-vault";
@@ -152,6 +156,69 @@ const cosignView = (k: CosignKey): CosignKeyView => ({
   manifest: k.manifest !== undefined,
 });
 
+const short = z.string().min(1).max(512);
+const pinnedApproverSchema = z.strictObject({
+  id: z.string().regex(/^[A-Za-z0-9_.:-]{1,100}$/),
+  kind: z.enum(["webauthn", "ed25519"]),
+  publicKey: z.string().min(1).max(4096),
+  alg: z.enum(["ES256", "EdDSA"]),
+  person: short,
+  forgeLogin: short.nullable(),
+  credentialId: z.string().max(8192).nullable(),
+  aaguid: z.string().max(64).nullable(),
+  attested: z.boolean(),
+});
+const pinnedPolicySchema = z.strictObject({
+  environments: approvalPolicyMap,
+  keyPolicy: z.strictObject({
+    mode: z.enum(["any", "hardware"]),
+    presets: z.array(z.string().max(64)).max(32),
+    aaguids: z.array(z.string().max(64)).max(256),
+  }),
+});
+
+/** What a pinned approver shows: the key's fingerprint, never more than the lane needs to name it. */
+export type ApproverView = {
+  id: string;
+  person: string;
+  forge_login: string | null;
+  kind: string;
+  public_key_sha256: string;
+  revoked: boolean;
+  /** `env`: set by TURNTABLE_RELEASE_APPROVERS on this service; `file`: pinned with the lane CLI. */
+  source: "env" | "file";
+};
+const approverView = (
+  a: PinnedApprover & { revoked: boolean },
+  source: "env" | "file" = "file",
+): ApproverView => ({
+  id: a.id,
+  person: a.person,
+  forge_login: a.forgeLogin,
+  kind: a.kind,
+  public_key_sha256: createHash("sha256").update(a.publicKey, "utf8").digest("hex"),
+  revoked: a.revoked,
+  source,
+});
+
+/**
+ * What the operator confirms when pinning a key copied from the main database, besides its
+ * fingerprint: the facts that decide who an approval counts as. A row main rewrote after
+ * enrolment (the forge login, the hardware flag, the AAGUID) is refused, not copied.
+ */
+export function assertPinFacts(
+  row: { forgeLogin: string | null; attested: boolean; aaguid: string | null },
+  confirm: { forgeLogin: string; attested: boolean; aaguid?: string | undefined },
+): void {
+  if ((row.forgeLogin ?? "").toLowerCase() !== confirm.forgeLogin.trim().toLowerCase())
+    throw new LaneConfigError("the key's forge login is not the one you confirmed");
+  if (row.attested !== confirm.attested)
+    throw new LaneConfigError("the key's hardware attestation is not what you confirmed");
+  const want = confirm.aaguid === undefined ? null : normalizeAaguid(confirm.aaguid);
+  const have = row.aaguid === null ? null : normalizeAaguid(row.aaguid);
+  if (have !== want) throw new LaneConfigError("the key's AAGUID is not the one you confirmed");
+}
+
 export type LaneConfigSnapshot = {
   config_version: number;
   pinned_repo: string | null;
@@ -171,6 +238,8 @@ export interface LaneConfigOptions {
    * is not configured here, and creating or reading a key is refused.
    */
   keys?: FileKeyVault | undefined;
+  /** The approver keys this service's own variables pin (env-pins.ts): listed, and revocable (deny only). */
+  envApprovers?: readonly PinnedApprover[] | undefined;
   now?: () => number;
 }
 
@@ -196,6 +265,10 @@ export class LaneConfig {
     return repo.toLowerCase();
   }
 
+  pinnedRepo(orgId: string, projectId: string): string | undefined {
+    return this.#o.attest.pinnedRepo(orgId, projectId);
+  }
+
   setTarget(orgId: string, projectId: string, key: string, fields: TargetFields): PublishTarget {
     validateTargetKey(key);
     const target = buildTarget(fields);
@@ -206,6 +279,69 @@ export class LaneConfig {
   removeTarget(orgId: string, projectId: string, key: string): boolean {
     validateTargetKey(key);
     return this.#o.attest.removePublishTarget(orgId, projectId, key);
+  }
+
+  /**
+   * Pins an approver key in the lane: the only keys a release approval is checked against. The
+   * caller says which key (by the hash of its public key) it means to pin, so a row the main
+   * service changed in between is refused. Bumps the config version.
+   */
+  pinApprover(orgId: string, raw: unknown, expectSha256?: string): ApproverView {
+    const p = pinnedApproverSchema.safeParse(raw);
+    if (!p.success) throw new LaneConfigError("not a valid approver key");
+    const a = p.data as PinnedApprover;
+    if (a.kind === "webauthn" && !a.credentialId)
+      throw new LaneConfigError("a webauthn approver needs its credential id");
+    if (a.aaguid !== null && normalizeAaguid(a.aaguid) === null)
+      throw new LaneConfigError("aaguid is not a UUID");
+    const view = approverView({ ...a, revoked: false });
+    if (expectSha256 !== undefined && view.public_key_sha256 !== expectSha256.toLowerCase())
+      throw new LaneConfigError("the key's fingerprint is not the one you confirmed");
+    this.#o.attest.pinApprover(orgId, a, (this.#o.now ?? Date.now)());
+    return view;
+  }
+
+  /**
+   * Revokes a pinned approver, a key pinned by this service's variables included: a revoke only
+   * denies, so it is safe on the channel. A revoked variable key stays revoked until the operator
+   * removes it from the variable and pins it again with the CLI.
+   */
+  revokeApprover(orgId: string, id: string): boolean {
+    const now = (this.#o.now ?? Date.now)();
+    const env = this.#o.envApprovers?.find((a) => a.id === id);
+    if (env && this.#o.attest.pinnedApprover(orgId, id) === undefined) {
+      // A tombstone: the key's facts with the revoke set, which the trust check reads as revoked.
+      this.#o.attest.pinApprover(orgId, env, now);
+    }
+    return this.#o.attest.revokeApprover(orgId, id, now);
+  }
+
+  listApprovers(orgId: string): ApproverView[] {
+    const filed = this.#o.attest.listPinnedApprovers(orgId);
+    const envIds = new Set((this.#o.envApprovers ?? []).map((a) => a.id));
+    const filedById = new Map(filed.map((a) => [a.id, a]));
+    return [
+      ...filed.filter((a) => !envIds.has(a.id)).map((a) => approverView(a)),
+      ...(this.#o.envApprovers ?? []).map((a) =>
+        approverView({ ...a, revoked: filedById.get(a.id)?.revoked === true }, "env"),
+      ),
+    ].sort((a, b) => a.id.localeCompare(b.id));
+  }
+
+  /** Sets the approval policy the lane holds for the org. Bumps the config version. */
+  setApprovalPolicy(orgId: string, raw: unknown): PinnedPolicy {
+    const p = pinnedPolicySchema.safeParse(raw);
+    if (!p.success) throw new LaneConfigError("not a valid approval policy");
+    for (const name of p.data.keyPolicy.presets)
+      if (!PRESET_NAMES.includes(name)) throw new LaneConfigError(`unknown preset ${name}`);
+    if (p.data.keyPolicy.aaguids.some((a) => normalizeAaguid(a) === null))
+      throw new LaneConfigError("an aaguid is not a UUID");
+    this.#o.attest.setPinnedPolicy(orgId, p.data, (this.#o.now ?? Date.now)());
+    return p.data;
+  }
+
+  approvalPolicy(orgId: string): PinnedPolicy | null {
+    return this.#o.attest.pinnedPolicy(orgId) ?? null;
   }
 
   /** Sets (or replaces) a co-signing key of a project. Bumps the config version. */

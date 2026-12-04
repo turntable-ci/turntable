@@ -442,7 +442,25 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
     name: "TURNTABLE_RELEASE_ARTIFACT_DIR",
     area: "Release lane",
     description:
-      "Directory laid out `<run id>/<name>` that the lane reads artifact bytes from (read-only).",
+      "Directory laid out `<run id>/<name>` that the lane reads artifact bytes from (read-only). Needs a volume shared with the main service; a split deploy sets `TURNTABLE_RELEASE_ARTIFACT_URL` instead (exactly one of the two).",
+  },
+  {
+    name: "TURNTABLE_RELEASE_ARTIFACT_URL",
+    area: "Release lane",
+    description:
+      "Split deploy: the main service's base URL, from which the lane fetches artifact bytes (`GET /_release/artifacts/<run id>/<name>`, bearer token) instead of reading a shared directory. `https`, or plain `http` only for a loopback or private-network host (`.internal`, `.local`, `.svc`). Redirects are never followed. The lane recomputes every digest from the bytes it gets. Needs `TURNTABLE_RELEASE_ARTIFACT_TOKEN`. See [Hosted](/hosted).",
+  },
+  {
+    name: "TURNTABLE_RELEASE_ARTIFACT_TOKEN",
+    area: "Release lane",
+    description:
+      "The bearer token (32 characters or more) the lane presents to fetch artifact bytes, or `TURNTABLE_RELEASE_ARTIFACT_TOKEN_FILE`, not both. Read once and removed from the environment. The main service holds only its SHA-256 (`TURNTABLE_ARTIFACT_FETCH_TOKEN_SHA256`).",
+  },
+  {
+    name: "TURNTABLE_RELEASE_ARTIFACT_TOKEN_FILE",
+    area: "Release lane",
+    description:
+      "A file holding the artifact fetch token, as an alternative to `TURNTABLE_RELEASE_ARTIFACT_TOKEN`.",
   },
   {
     name: "TURNTABLE_RELEASE_BUILDER_ID",
@@ -758,6 +776,13 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
       "Postgres `statement_timeout` in milliseconds (1 to 3600000) for every pooled connection, so one slow statement cannot hold a connection forever. Unset or 0 leaves it off. Ignored on SQLite.",
   },
   {
+    name: "TURNTABLE_PG_MIGRATE",
+    area: "Server",
+    default: "on",
+    description:
+      "Set to `0` (or `off`) so this process never applies migrations on Postgres: it only checks that every migration this binary carries is applied and refuses to start on a database that is behind. For a split deploy, where the services connect as roles that own no table; the owner migrates with `turntable db migrate`. The release service never migrates, whatever this says. Ignored on SQLite. See [Hosted](/hosted).",
+  },
+  {
     name: "TURNTABLE_PG_REQUIRE_TLS",
     area: "Server",
     default: "off",
@@ -1058,6 +1083,12 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
       "The base URL jobs reach the control plane at for `actions/upload-artifact` and `download-artifact` (v4 and up), no trailing slash. Setting it turns the artifact store on. A job with open egress reaches it directly; one with egress `none` can upload through the secrets proxy (an `https` URL on a public address). Point `TURNTABLE_RELEASE_ARTIFACT_DIR` at `<data dir>/artifacts` for the release lane to sign from it. See [Compatibility](/compatibility#artifacts).",
   },
   {
+    name: "TURNTABLE_ARTIFACT_FETCH_TOKEN_SHA256",
+    area: "Job cache",
+    description:
+      "Split deploy: the hex SHA-256 of the token the release service presents to fetch artifact bytes from this one (`GET /_release/artifacts/<run id>/<name>`). Only the hash is held here, so a leaked environment or log cannot fetch anything. Needs the artifact store (`TURNTABLE_ARTIFACTS_URL`). Unset: the endpoint does not exist. See [Hosted](/hosted).",
+  },
+  {
     name: "TURNTABLE_ARTIFACT_MAX_GIB",
     area: "Job cache",
     default: "2",
@@ -1124,6 +1155,36 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
     description: "On the worker: the CA that signed the lane's certificate.",
   },
   {
+    name: "TURNTABLE_PUBLISH_CHANNEL_KEY",
+    area: "Release lane",
+    description:
+      "On the main service or a worker: the request key itself, instead of `TURNTABLE_PUBLISH_CHANNEL_KEY_FILE` (for a host with no shell). Written at boot to a private 0600 file in a 0700 temporary directory and removed from the environment; never logged. Not with the `_FILE` form.",
+  },
+  {
+    name: "TURNTABLE_PUBLISH_CHANNEL_TLS_CERT_PEM",
+    area: "Release lane",
+    description:
+      "On the main service: the client certificate as PEM text, instead of `_TLS_CERT_FILE`. Handled like `TURNTABLE_PUBLISH_CHANNEL_KEY`.",
+  },
+  {
+    name: "TURNTABLE_PUBLISH_CHANNEL_TLS_KEY_PEM",
+    area: "Release lane",
+    description:
+      "On the main service: the private key of that certificate as PEM text, instead of `_TLS_KEY_FILE`.",
+  },
+  {
+    name: "TURNTABLE_PUBLISH_CHANNEL_TLS_CA_PEM",
+    area: "Release lane",
+    description:
+      "On the main service: the CA certificate that signed the lane's certificate, as PEM text, instead of `_TLS_CA_FILE`.",
+  },
+  {
+    name: "TURNTABLE_PUBLISH_CONFIG_KEY",
+    area: "Release lane",
+    description:
+      "On the main service: the lane's config key itself, instead of `TURNTABLE_PUBLISH_CONFIG_KEY_FILE`. Handled like `TURNTABLE_PUBLISH_CHANNEL_KEY`. See [Hosted](/hosted).",
+  },
+  {
     name: "TURNTABLE_RELEASE_CHANNEL_KEY_FILE",
     area: "Release lane",
     description:
@@ -1167,6 +1228,60 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
     name: "TURNTABLE_RELEASE_CHANNEL_TLS_CA_FILE",
     area: "Release lane",
     description: "On the lane: the CA that signs the worker's client certificate.",
+  },
+  {
+    name: "TURNTABLE_RELEASE_CHANNEL_KEY",
+    area: "Release lane",
+    description:
+      "On the lane: the worker's request key itself, instead of `TURNTABLE_RELEASE_CHANNEL_KEY_FILE`. Removed from the environment at boot. Needs the release proxy.",
+  },
+  {
+    name: "TURNTABLE_RELEASE_CHANNEL_CONFIG_KEY",
+    area: "Release lane",
+    description:
+      "On the lane: the config key itself, instead of `TURNTABLE_RELEASE_CHANNEL_CONFIG_KEY_FILE`. Removed from the environment at boot. With it set, the channel needs no release proxy: a lane that only takes configuration and approval questions runs without one.",
+  },
+  {
+    name: "TURNTABLE_RELEASE_CHANNEL_CLIENT_SHA256",
+    area: "Release lane",
+    description:
+      "On the lane: the sha256 of the one client certificate the channel serves (hex, colons and case ignored). Without it, any client certificate the CA signed is served. Needs `TURNTABLE_RELEASE_CHANNEL_TCP`. See [Hosted](/hosted#4b-connect-the-two-services-the-config-channel).",
+  },
+  {
+    name: "TURNTABLE_RELEASE_APPROVERS",
+    area: "Release lane",
+    description:
+      "On the release service: a JSON list of approver keys the lane trusts, `{name, kind, public_key, public_key_sha256, credential_id?}` (optional `id`, `forge_login`, `alg`, `aaguid`, `attested`), as `turntable release approver export` prints them. Read at boot, authoritative, and not writable over the config channel. A key whose `public_key_sha256` is not the sha256 of its `public_key` stops the boot. A change bumps the config version. See [Hosted](/hosted#5b-pin-the-approvers-and-the-policy-in-the-release-service).",
+  },
+  {
+    name: "TURNTABLE_RELEASE_APPROVAL_POLICY",
+    area: "Release lane",
+    description:
+      'On the release service: the lane\'s approval policy as JSON `{required, author_may_approve, key_policy}` (`key_policy` is `any` or `hardware`, which also needs `presets` or `aaguids`). A one-person project uses `{"required":1,"author_may_approve":true}`. Replaces the policy in the lane\'s file.',
+  },
+  {
+    name: "TURNTABLE_RELEASE_REPO_PINS",
+    area: "Release lane",
+    description:
+      'On the release service: JSON `{"<org slug>/<project slug>": "owner/name"}`, the repository the lane asks the forge about for each project. Written at boot.',
+  },
+  {
+    name: "TURNTABLE_RELEASE_CHANNEL_TLS_CERT_PEM",
+    area: "Release lane",
+    description:
+      "On the lane: its server certificate as PEM text, instead of `_TLS_CERT_FILE`. Written at boot to a private 0600 file in a 0700 temporary directory and removed from the environment; never logged.",
+  },
+  {
+    name: "TURNTABLE_RELEASE_CHANNEL_TLS_KEY_PEM",
+    area: "Release lane",
+    description:
+      "On the lane: the private key of that certificate as PEM text, instead of `_TLS_KEY_FILE`.",
+  },
+  {
+    name: "TURNTABLE_RELEASE_CHANNEL_TLS_CA_PEM",
+    area: "Release lane",
+    description:
+      "On the lane: the CA certificate that signs the main service's client certificate, as PEM text, instead of `_TLS_CA_FILE`.",
   },
   {
     name: "TURNTABLE_RELEASE_PROXY_PORT",
@@ -1336,8 +1451,6 @@ export const NOT_CONFIGURATION: readonly string[] = [
   "TURNTABLE_LANE_WAIT_FOR_PARENT", // set by the supervisor on an isolated lane child: wait for the parent's `go`
   "TURNTABLE_LANE_SOCKET_GROUP", // set by the supervisor on an isolated lane child: group-writable channel socket
   "TURNTABLE_LANE_LAUNCHED", // set by the root launcher on the server it starts: the channel to the lane (socket and keys)
-  "TURNTABLE_RELEASE_CHANNEL_KEY", // the inline form of the documented _KEY_FILE variable; the supervisor sets it for its child
-  "TURNTABLE_RELEASE_CHANNEL_CONFIG_KEY", // the inline form of the documented _CONFIG_KEY_FILE variable
   "TURNTABLE_RELEASE_CHANNEL", // the prefix of the release channel variables
   "TURNTABLE_PUBLISH_CHANNEL", // the prefix of the publish channel variables
   "TURNTABLE_CI", // an example project var name in the `policy set --var` help text

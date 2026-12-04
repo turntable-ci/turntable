@@ -1,3 +1,4 @@
+import { dbTrust } from "./helpers/db-trust";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash, randomBytes } from "node:crypto";
 import {
@@ -366,6 +367,7 @@ describe("what is signed is exactly what the lane verified", () => {
       };
       const wired = signingWiring({
         db,
+        approvalTrust: dbTrust(db),
         masterKey: randomBytes(32),
         dataDir: mkdtempSync(join(tmpdir(), "ls-rl-")),
         builderId: "https://ci.example.com",
@@ -763,6 +765,13 @@ describe("roles", () => {
         serveRelease({ "data-dir": join(tmp, "data") }, signingWiring, env),
       ).rejects.toThrow(/master key file not found/);
       initMasterKey(env.TURNTABLE_RELEASE_MASTER_KEY_FILE);
+      if (process.env.TURNTABLE_TEST_DB) {
+        // On Postgres the lane's role migrates nothing and makes no instance row: the main service
+        // (here, the owner's handle on the same test database) did both before it started.
+        const { openDatabase, ensureInstance } = await import("../src/db");
+        const main = openDatabase(join(tmp, "data", "turntable.db"));
+        await ensureInstance(main);
+      }
       const lane = await serveRelease({ "data-dir": join(tmp, "data") }, signingWiring, env);
       lane.stop();
     } finally {
@@ -775,6 +784,7 @@ describe("roles", () => {
     try {
       const w = signingWiring({
         db,
+        approvalTrust: dbTrust(db),
         masterKey: randomBytes(32),
         dataDir: tmp,
         builderId: "https://ci.example.com",

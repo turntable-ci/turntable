@@ -43,7 +43,8 @@ export function createReleaseRequest(
           ? "[]"
           : null,
       dryRun: input.dryRun === true,
-      status: "pending",
+      // `status` is not set: the column default is `pending`, and the main role's database grant
+      // does not allow it to set the claim or the outcome (db/roles-sql.ts).
       requestedBy: input.requestedBy,
     };
     await tx.orm.insert(s.releaseRequests).values(row);

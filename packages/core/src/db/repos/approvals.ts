@@ -87,7 +87,7 @@ export async function resolveApprovalPolicies(
   };
 }
 
-const toPolicy = (
+export const toPolicy = (
   environment: string,
   map: ApprovalPolicyMap,
   locked: boolean,

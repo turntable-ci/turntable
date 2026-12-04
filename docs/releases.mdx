@@ -13,9 +13,15 @@ Releases are tagged `v<major>.<minor>.<patch>`. Until 1.0, prereleases are `v0.x
 
 Migrations run on start and only go forward. Back up the data directory (SQLite) or snapshot the database (Postgres) before upgrading. To roll back, restore the backup and start the previous version.
 
+## Who signed a release
+
+`v0.1.0-alpha.1` was signed by a release lane running inside the same hosted service as the orchestrator, with a throwaway key labelled alpha. That is a maintainer decision for the alpha only: it breaks the separation the [release lane](/release-lane) is designed around. The alpha key is retired and never reused, and its public key stays published as "alpha only" so alpha.1 still verifies. A stable release is signed by the lane on its own service, with its own database role and a new key generated there ([the runbook](/hosted#splitting-the-release-service-from-the-main-service)).
+
 ## Upgrade notes
 
 **Run approval defaults to `no_agents`.** `approve_run` now defaults to `no_agents` per project; tokens minted before this upgrade count as agent tokens. Re-mint person tokens (`create_api_token --kind person`) before approving from a token. The instance bootstrap token is a person token. The CLI takes the same flag: `turntable token create --kind agent|person`, defaulting to `agent`. Only a person token or a person at the host can mint a person token.
+
+**The release lane trusts only its own approver pins.** The lane verifies a release approval against the approver keys and the approval policy pinned in its own file (or the release service's `TURNTABLE_RELEASE_APPROVERS` and `TURNTABLE_RELEASE_APPROVAL_POLICY` variables), not against the main database's rows, and this includes a lane that runs inside the main service. After an upgrade every release approval is refused (`insufficient_approvals`) until the approvers are pinned: with `turntable release approver pin` where there is a shell, or by pasting the output of `turntable release approver export` into `TURNTABLE_RELEASE_APPROVERS` where there is not. Until then the policy is the built-in strict one (two distinct approvers, the author excluded). See [Hosted](/hosted#5b-pin-the-approvers-and-the-policy-in-the-release-service).
 
 ## What a release contains
 

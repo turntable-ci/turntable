@@ -86,6 +86,7 @@ import { ArtifactGrants } from "./artifacts/grants";
 import { jobArtifactProvider } from "./artifacts/job";
 import { createArtifactService, type ArtifactService } from "./artifacts/service";
 import { FsArtifactStore } from "./artifacts/store";
+import { artifactFetchHandler } from "./release/artifact-fetch";
 import { prepareCacheDir } from "./cache/dir";
 import { CacheGrants } from "./cache/grants";
 import { jobCacheProvider } from "./cache/job";
@@ -147,6 +148,7 @@ import {
   laneConfigClientFromEnv,
   withReleaseChannel,
 } from "./release/channel-client";
+import { MAIN_CHANNEL_MATERIAL, materializeEnvFiles } from "./release/env-material";
 import {
   DEFAULT_DRAIN_TIMEOUT_SECONDS,
   drainTimeoutSecondsSetting,
@@ -225,6 +227,7 @@ Usage:
   turntable approvals keygen|bootstrap|sign|approve-release|policy|list|revoke ...   (human approvals; see docs/security.mdx)
   turntable incident freeze|unfreeze|status --org <slug> [--project <slug>] [--reason <text>]
   turntable db backup [--keep <n>] [--data-dir ./data]  (SQLite backup into <data-dir>/backups; not for Postgres)
+  turntable db migrate | roles [--apply] --database-url <owner url>   (split deploy: the owner migrates and creates the service roles)
   turntable quotas show|set --org <slug> [--max-concurrent <n|none> ...] [--data-dir ./data]
   turntable artifacts list|check --url <https://host> --org <slug> --project <slug> [--run <id>] [--token-file <path>]
   turntable quotas get --url <https://host> --org <slug> [--token-file <path>]  (remote read)
@@ -532,6 +535,8 @@ async function startBackground(
         : undefined;
     // Compat publishing: a release-class job may ask the release lane for a release-proxy
     // credential. This process holds only the request key, never a publish credential.
+    // Keys and certificates may be given as variables: private 0600 files, variables removed.
+    materializeEnvFiles(process.env, MAIN_CHANNEL_MATERIAL);
     const channelKey = process.env.TURNTABLE_PUBLISH_CHANNEL_KEY_FILE?.trim();
     const publishChannel = extras.laneChannel
       ? extras.laneChannel
@@ -1394,6 +1399,20 @@ async function serve(args: string[]): Promise<void> {
     console.log(`[turntable] job artifacts on, sandboxes reach them at ${artifactsUrl}`);
   }
 
+  // The release service's artifact fetch (#352): in a split deploy it has no access to this
+  // volume and reads the bytes over HTTP with a bearer token. This process holds only the token's
+  // hash. The lane recomputes every digest, so what is served here is never trusted.
+  const fetchTokenHash = process.env.TURNTABLE_ARTIFACT_FETCH_TOKEN_SHA256?.trim();
+  if (fetchTokenHash && !artifactStore) {
+    throw new Error(
+      "TURNTABLE_ARTIFACT_FETCH_TOKEN_SHA256 is set but the artifact store is off: set TURNTABLE_ARTIFACTS_URL",
+    );
+  }
+  const artifactFetch =
+    fetchTokenHash && artifactStore
+      ? artifactFetchHandler({ tokenSha256: fetchTokenHash, blobs: artifactStore })
+      : undefined;
+
   const allowedOrigins = [
     ...(values["allowed-origin"] ?? []),
     ...(process.env.TURNTABLE_ALLOWED_ORIGINS?.split(",") ?? []),
@@ -1719,6 +1738,7 @@ async function serve(args: string[]): Promise<void> {
         ...(releaseConfig ? { releaseConfig } : {}),
         ...(laneSupervisor ? { releaseLane: laneSupervisor } : {}),
         ...(artifactStore ? { artifactBlobs: artifactStore } : {}),
+        ...(artifactFetch ? { artifactFetch } : {}),
         operatorOrgSlug: process.env.TURNTABLE_BOOTSTRAP_ORG?.trim() || "local",
         hosted: hostedMode,
         providerEgress: () => background.providerEgress(),

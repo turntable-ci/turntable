@@ -8,6 +8,7 @@
 // Fakes: the GitHub API (git refs, releases, uploads) and npm are one SafeFetch; the sandbox
 // provider is not involved (the run is created the way the poller creates it, and its job is
 // recorded as finished). It is slower than a unit test, so it has its own CI job.
+import { dbTrust } from "./helpers/db-trust";
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { eq } from "drizzle-orm";
@@ -632,7 +633,13 @@ async function world(
   const ref = builtinKeyRef(org.id, "release");
   await local.ensureKey(ref);
   const publicKeyPem = (await local.publicKey(ref)).publicKeyPem;
-  const w = await signingWiring({ db, masterKey, dataDir: dir, builderId: BUILDER });
+  const w = await signingWiring({
+    db,
+    approvalTrust: dbTrust(db),
+    masterKey,
+    dataDir: dir,
+    builderId: BUILDER,
+  });
   await new SecretVault({ db, masterKey }).set(org.id, "test", { name: "NPM_TOKEN" }, NPM_TOKEN, {
     destinations: ["registry.test"],
     trustClasses: ["release"],

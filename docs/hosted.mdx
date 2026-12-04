@@ -83,19 +83,201 @@ When the lane runs in the same process as the main service, give that process bo
 
 Keep the new key in your secrets manager as well as in the platform variable. Losing it loses every stored secret.
 
+## Splitting the release service from the main service
+
+The release lane signs and publishes, so its key and credentials must not share a service, an environment or a volume with the process that runs untrusted workflow code. This runbook moves a hosted instance from one service on SQLite to two services on one Postgres: the **main** service (web, worker, poller) and the **release** service (`serve --roles release`). It is the setup the first stable release is signed under. The order matters: logs leave SQLite first so the database is small, then Postgres, then the release service.
+
+What the split gives you, and where it stops:
+
+| | Main service | Release service |
+| --- | --- | --- |
+| Database role | `turntable_main`: reads and writes the control plane's tables. It may insert and read release requests, and insert approval records. It cannot write a request's claim or outcome, cannot spend or delete an approval record, owns no table and cannot create one. | `turntable_release`: reads the run, artifact, policy and approval rows it re-checks a request against, and writes only a request's outcome, the spend of an approval, the audit chain and the vault rows that grant the release class (row security hides every other secret, of any org). It cannot read sessions, tokens, logs, events, users or the system secrets. |
+| Volume | Its own. No key. | Its own (`TURNTABLE_RELEASE_DATA_DIR`): the sealed signing keys and the lane's pins and targets. |
+| Keys | `TURNTABLE_MASTER_KEY`. No `TURNTABLE_RELEASE_*` variable, and `doctor` fails if one is present. | `TURNTABLE_RELEASE_MASTER_KEY`, generated on this service. Never the main key. |
+| Artifact bytes | Serves them to the release service with a bearer token, holding only the token's SHA-256. | Fetches them over HTTP and recomputes every digest, as it does from a directory. |
+
+`turntable db roles` also runs `revoke create on schema public from public`, which changes that privilege for every role in the database, not only these two. On a Postgres you share with other applications, check that none of them relies on it before you apply the grants.
+
+What a leaked `turntable_main` credential, or a compromise of the main service's code, can and cannot do:
+
+- **It cannot** sign anything, reach the release key (it is not in the database), write a request's claim or outcome, spend, delete or replay an approval record, or read or change a vault secret that does not grant the release class by way of the lane's role. It cannot make the lane trust a key or a policy: see below.
+- **It can** enqueue requests, write every other table (runs, artifact rows, approver keys, policy settings, the audit chain, the vault rows of other classes), and so deny releases or fill the queue. It can read what the main role reads.
+- **The lane's own trust.** The lane verifies a release approval only against the approver keys and the approval policy pinned in its own file (`attested.db` in the release volume), set only with `turntable release approver` and `turntable release approval-policy` on the release service, or by the release service's own variables (step 5b). The config channel refuses both (`lane_cli_only`): the main service holds the config key and its client certificate, so a message they authorise is authorised by main alone. A first `release_pin_repo` may come over the channel, but changing a pinned repository is refused the same way and needs `turntable release pin-repo` on the release service (or `TURNTABLE_RELEASE_REPO_PINS`). The `approvers` rows and the policy settings in the database are a display copy: a key enrolled there, a loosened policy or a signed approval record from an unpinned key counts for nothing in the lane. With nothing pinned, no approval counts. The environment name comes from a project row main can write, so the lane ignores it when it picks the policy: it applies the strictest pinned entry (most approvals, author excluded unless every entry allows it, hardware keys if any entry asks for them). An environment with no pin of its own is floored at two distinct approvers with the author excluded, never the unprotected default. The variables of step 5b apply to every org the lane serves: use them only on a lane that serves one org, and pin per org with the CLI otherwise.
+- **What the lane re-derives.** The runs and artifact rows stay untrusted inputs. The lane recomputes every digest from the bytes it fetches, compares them with the manifest the approvers signed, and asks the forge whether the tag points at the approved commit.
+- **Three limits.** The author exclusion (and the extra approval a tag run needs) compares the approver's forge login with the run's author, a row the main service writes: a compromised main can rename a run's author, so the author rule defends against a careless approver, not against main. The number of approvals the policy asks for and the set of keys that count do not depend on main. The vault tables are shared: the lane's role can read and write the rows that grant the release class, including a row whose classes also include `protected`, because it must use them. A compromised main service can withhold bytes or requests, which stops a release. It also serves the bytes and writes the artifact digests they are checked against, so what binds the bytes is the approval's `manifest_sha256`. Approvers must check that digest against a source the main service does not control (the build log, or a digest recorded when the tag was cut), not only against the approval page.
+
+### 1. Move logs out of SQLite
+
+Follow [Log store](/log-store) first, so the database is small. Check `db_backup` is small before you copy: the copy's downtime window grows with the file.
+
+### 2. Move SQLite to Postgres
+
+1. Add a Postgres database on the platform (Railway: a Postgres service in the same project and region, private networking). Keep **two kinds** of connection URL: the owner's, for this runbook only, and later one per role. **Never put the owner's URL in either service's environment.** It stays in your secrets manager and is used from a machine you control.
+2. **Drain first.** Stop new work before the copy: pause every project (`set_project_settings` with `max_concurrent` 0), let queued and running runs finish (the Runs page shows none queued or running), and take a volume snapshot and a `db_backup`. The window is the time from the drain to the restart on Postgres. Plan it from a timed rehearsal of the copy on a restored snapshot, not a guess.
+3. Follow [SQLite to Postgres](/deploy/sqlite-to-postgres) for the cutover: `instance_db_copy` as a dry run (`"dry_run": true`), then for real (`"dry_run": false`), then switch with `TURNTABLE_DATABASE_URL` set to the **owner's** URL for now.
+4. **Verify the counts.** The copy's own result lists per-table row counts, key checksums and the audit chain walk. Compare the row counts of `orgs`, `runs`, `artifacts`, `audit_log` and `release_requests` with a `select count(*)` on the SQLite file and on Postgres, and keep the pre-copy org anchors for `instance_audit_verify` afterwards. Do not resume projects until the counts match.
+5. **Rollback.** Unset `TURNTABLE_DATABASE_URL` and restart: the SQLite file was never modified. Anything written on Postgres after the switch is not on the file, so roll back before real traffic resumes or accept the loss. Once the roles in step 3 are in place and traffic has resumed, treat the Postgres database as the source of truth and restore from its backups instead.
+
+### 3. Create the two database roles
+
+From a machine that can reach the database with the owner's URL (the platform's public proxy URL, or a CI job holding it as a secret). Generate two different passwords with `openssl rand -hex 32`, keep them only in your secrets manager and in each service's own variables, and never put them in a chat or a file in the repository:
+
+```sh
+export TURNTABLE_DATABASE_URL="$OWNER_URL"                    # in the environment, not in argv (ps and shell history show argv)
+turntable db migrate
+turntable db roles > roles.sql                                # read it, then:
+psql "$OWNER_URL" -v ON_ERROR_STOP=1 -f roles.sql             # or: turntable db roles --apply
+psql "$OWNER_URL" -c "alter role turntable_main password '<generated 1>'" \
+                  -c "alter role turntable_release password '<generated 2>'"
+```
+
+The bootstrap sets no password and is safe to run again; run it after every upgrade that adds a table (`db migrate` first). It creates `turntable_main` and `turntable_release` as plain logins (no superuser, no create, no bypass of row security), takes back every earlier grant, and grants the table list in `packages/core/src/db/roles-sql.ts`. The release role's list is short and a test pins it, so a new table is unreachable for it until someone adds it on purpose.
+
+Roles that own nothing cannot migrate. Each service therefore runs with `TURNTABLE_PG_MIGRATE=0` (set it on both), checks at boot that every migration its binary carries is applied, and refuses to start on a database that is behind. **Upgrade order:** run `turntable db migrate` and `turntable db roles --apply` with the owner's URL (in `TURNTABLE_DATABASE_URL`) from your machine, then deploy both services.
+
+Switch the main service to `TURNTABLE_DATABASE_URL=<turntable_main URL>?sslmode=require` and `TURNTABLE_PG_MIGRATE=0`, restart, and check `turntable doctor`: it reports `this service connects as the limited database role turntable_main`. Resume the projects once it does.
+
+### 4. Create the release service
+
+In the same project, add a second service from the same image, with its **own volume** (mounted at `/data`) and no public domain. Start command: `serve --roles release --data-dir /data`. Variables on the release service:
+
+| Variable | Value |
+| --- | --- |
+| `TURNTABLE_ROLES` | `release` |
+| `TURNTABLE_DATABASE_URL` | the `turntable_release` URL, `sslmode=require`. Not the owner's, not the main role's. |
+| `TURNTABLE_PG_MIGRATE` | `0` |
+| `TURNTABLE_RELEASE_MASTER_KEY` | 32 random bytes as base64, **generated for this service** (the platform's secret generator, or `openssl rand -base64 32` entered straight into this service's variable). Never set on the main service, never in a chat or a file, and also kept in your secrets manager: losing it loses every key sealed under it. The signing key made in step 5 is sealed under it. |
+| `TURNTABLE_RELEASE_DATA_DIR` | `/data/release` |
+| `TURNTABLE_RELEASE_GITHUB_TOKEN` | read-only token for contents and refs of the release repository |
+| `TURNTABLE_RELEASE_GITHUB_PUBLISH_TOKEN` | only if publishing a GitHub release |
+| `TURNTABLE_RELEASE_BUILDER_ID` | the instance's public URL |
+| `TURNTABLE_RELEASE_ARTIFACT_URL` | the main service's private URL, for example `http://<main>.railway.internal:8080` |
+| `TURNTABLE_RELEASE_ARTIFACT_TOKEN` | a random token of 32 characters or more: `openssl rand -hex 32`, entered straight into this variable and kept in your secrets manager |
+| The channel variables | `TURNTABLE_RELEASE_CHANNEL_*`, all of step 4b |
+
+On the **main** service add `TURNTABLE_ARTIFACT_FETCH_TOKEN_SHA256` = the token's SHA-256 (`printf %s "$TOKEN" | sha256sum`), and make sure `TURNTABLE_ARTIFACTS_URL` is set so the artifact store is on. The main service holds the hash, not the token. Plain `http` is accepted for a private-network host; use `https` for anything else. The main service also gets its half of the channel (step 4b): `TURNTABLE_PUBLISH_CHANNEL_URL`, its client certificate and key, the CA and `TURNTABLE_PUBLISH_CONFIG_KEY`.
+
+The release service must hold no `TURNTABLE_MASTER_KEY`. Start it, then run `turntable doctor --roles release` on it: it checks the key, the volume, the artifact source and the database role, and fails if the main key is present. Run `turntable doctor` on the main service: it fails if any `TURNTABLE_RELEASE_*` variable or any key file is there. The release service needs the main service to have started once (the instance row exists).
+
+### 4b. Connect the two services: the config channel
+
+The main service must reach the release service for two things: the `release_*` operations (pins, publish targets, lane secrets) and `release_approval_challenge`, which binds the lane's configuration version into a human approval. Without this channel the challenge is refused (it fails closed), so no release can be approved. The channel is TCP with mutual TLS over the private network, plus a key that signs each message. Every key, certificate and CA can be a variable: at boot each is written to a file with mode 0600 in a private directory with mode 0700, the variable is removed from the process environment, and no value is logged.
+
+Generate the material on your own machine, never on a service. The CA's private key stays there and goes nowhere. Use the release service's private DNS name (the one the main service will call, for example `release.railway.internal`) in the server certificate:
+
+```sh
+mkdir tt-channel && cd tt-channel
+LANE_HOST=release.railway.internal   # the release service's private name
+# one CA; its key (ca.key) never leaves this machine
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 365 \
+  -subj "/CN=turntable-release-channel-ca" \
+  -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" \
+  -keyout ca.key -out ca.pem
+# the lane's server certificate
+printf 'subjectAltName=DNS:%s\nextendedKeyUsage=serverAuth\nkeyUsage=digitalSignature\n' "$LANE_HOST" > lane.ext
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj "/CN=lane" -keyout lane.key -out lane.csr
+openssl x509 -req -in lane.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 365 -extfile lane.ext -out lane.pem
+# the main service's client certificate
+printf 'extendedKeyUsage=clientAuth\nkeyUsage=digitalSignature\n' > main.ext
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj "/CN=main" -keyout main.key -out main.csr
+openssl x509 -req -in main.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 365 -extfile main.ext -out main.pem
+# the config key: 32 random bytes as hex
+openssl rand -hex 32
+```
+
+Which variable goes on which service (paste the PEM files' contents as they are, line breaks included; a value with literal `\n` is accepted too):
+
+| Variable | Service | Value |
+| --- | --- | --- |
+| `TURNTABLE_RELEASE_CHANNEL_TCP` | release | `[::]:7443` (all IPv6 addresses, which a Railway private network uses) or `0.0.0.0:7443`. No public domain, no TCP proxy. |
+| `TURNTABLE_RELEASE_CHANNEL_TLS_CERT_PEM` | release | `lane.pem` |
+| `TURNTABLE_RELEASE_CHANNEL_TLS_KEY_PEM` | release | `lane.key` |
+| `TURNTABLE_RELEASE_CHANNEL_TLS_CA_PEM` | release | `ca.pem` (the CA's certificate: it decides which clients are served) |
+| `TURNTABLE_RELEASE_CHANNEL_CONFIG_KEY` | release | the config key |
+| `TURNTABLE_RELEASE_CHANNEL_CLIENT_SHA256` | release | the sha256 of `main.pem`: `openssl x509 -in main.pem -noout -fingerprint -sha256` (colons and case do not matter). Recommended: the lane then serves only that certificate, not every certificate the CA signs. |
+| `TURNTABLE_PUBLISH_CHANNEL_URL` | main | `https://release.railway.internal:7443` (the name in the certificate) |
+| `TURNTABLE_PUBLISH_CHANNEL_TLS_CERT_PEM` | main | `main.pem` |
+| `TURNTABLE_PUBLISH_CHANNEL_TLS_KEY_PEM` | main | `main.key` |
+| `TURNTABLE_PUBLISH_CHANNEL_TLS_CA_PEM` | main | `ca.pem` |
+| `TURNTABLE_PUBLISH_CONFIG_KEY` | main | the same config key |
+
+The main service gets its own client certificate and key, the CA certificate (public) and the config key, and nothing else of the lane's: not `lane.key`, not `ca.key`, not a `TURNTABLE_RELEASE_*` variable. With `TURNTABLE_RELEASE_CHANNEL_CLIENT_SHA256` set, a client certificate of the same CA that is not main's is closed at the handshake (the CA signs the lane's own server certificate too); without it, any `clientAuth` certificate from the CA is served, and the config key is the only other check. The release service needs no release proxy for this channel. The config key lets the main service change the lane's configuration and ask for a version; it cannot sign, publish or read a key. If you also publish through the compat proxy, set `TURNTABLE_RELEASE_PROXY_PORT` and the request key (`TURNTABLE_RELEASE_CHANNEL_KEY` on the release service, `TURNTABLE_PUBLISH_CHANNEL_KEY` on the main service and the worker) as in the [release lane](/release-lane#how-a-job-gets-its-credential-the-release-channel) page. Never put `TURNTABLE_RELEASE_CHANNEL_CONFIG_KEY` on a worker.
+
+Check it: `turntable doctor` on the main service reports whether the config channel is reachable (`release lane config channel unreachable` names what is wrong: the address, the certificate, or the key), and `release_pin_repo` then pins the project's repository through it. Rotate by generating new material, setting the new values on both services in one deploy, and restarting both. A message is refused when its clock is more than a minute off.
+
+Set the lane's pins, targets and co-signing keys with the `release_*` operations, or with `turntable release pin-repo`, `publish-target` and `cosign-key` on the release service.
+
+### 5. Generate the signing key on the release service
+
+On the release service (one-off command, so the key is made and sealed in its own environment on its own volume):
+
+```sh
+turntable release init-key --org <slug> --name release --data-dir /data
+```
+
+It prints the public key. Pin that key outside the server (the repository, the release notes) and use it with `turntable verify --pubkey`. The alpha key is retired: never reuse it, and keep its public key published as "alpha only" so alpha.1 still verifies. Point the project's signing key at `builtin:release` as before. A KMS backend (#427) comes later as a rotation of this key.
+
+### 5b. Pin the approvers and the policy in the release service
+
+The lane verifies a release approval only against approvers and a policy pinned on the release service. The main service cannot write them, so a distroless service with no shell pins them from its own variables. Enrol approvers on the main service as usual, then:
+
+1. **Export on your own device.** On the approver's machine, with the approver's key (the CLI key from `turntable approvals keygen`), run:
+
+   ```sh
+   turntable release approver export --name alice --key ./alice.pem --id <approver id> --forge-login <github login>
+   ```
+
+   It prints one JSON object with the public key and its `public_key_sha256`, computed from the key itself and never from a page the main service serves. `--id` is the approver id the key signs under on the main service (`turntable approvals list` prints it, with each approver's forge login); it defaults to `--name`. `--forge-login` is the login the approval counts as, for the author rule and for counting one person once; it defaults to `--name`, and an approval whose login is missing counts for nothing. For a passkey, pass `--public-key <base64> --kind webauthn --credential-id <id>` instead of `--key`, plus `--attested` and `--aaguid` if the policy needs hardware keys.
+2. **Paste into the release service's environment.** Set these on the release service (not the main service):
+
+   | Variable | Value |
+   | --- | --- |
+   | `TURNTABLE_RELEASE_APPROVERS` | a JSON list of the exported objects: `[{"name":"alice","kind":"ed25519","public_key":"...","public_key_sha256":"...","id":"..."}]` |
+   | `TURNTABLE_RELEASE_APPROVAL_POLICY` | `{"required":2,"author_may_approve":false,"key_policy":"any"}`. A one-person project uses `{"required":1,"author_may_approve":true}`. With `"key_policy":"hardware"`, add `presets` and/or `aaguids`, or no key would count. It applies to every environment the lane asks about. |
+   | `TURNTABLE_RELEASE_REPO_PINS` | `{"<org slug>/<project slug>":"owner/name"}`: the repository the lane asks the forge about for each project. |
+
+3. **Restart the release service.** The lane reads the variables at boot. A key whose `public_key_sha256` is not the sha256 of its `public_key`, a malformed list or an unknown project stops the boot with an error that names the variable. A change to any of the three moves the lane's configuration version, so an approval given earlier must be renewed.
+
+How they combine with `turntable release approver pin` and `approval-policy set` where a shell exists: the variables are authoritative. Keys from the variables and from the lane's file are both trusted, and a variable key wins over a file pin of the same id; a policy variable replaces the file's policy; a repository pin is written at boot and replaces a file pin of that project. Nothing sent over the config channel can add, change or remove them. The main service can only revoke an approver (`approver_revoke`), which denies: a revoked variable key stays revoked until you pin it again with the CLI, and removing it from the variable does not un-revoke it. Reads (`approver_list`, `approval_policy_get`) show each key's source.
+
+Where a shell is available you can still pin from the database's copy, confirming every fact that decides who an approval counts as, not only the fingerprint:
+
+```sh
+turntable release approver pin --org <org> --id <approver id> --public-key-sha256 <hex> --forge-login <login> [--attested] [--aaguid <uuid>]
+turntable release approval-policy set --org <org> --env release --required 2
+```
+
+The pin refuses a row whose fingerprint, forge login, hardware flag or AAGUID is not the one you confirmed, so a row changed on the main service after enrolment is refused. The fingerprint on the Approvers page is a different value (it also covers the key kind and credential id) and will not match `public_key_sha256`. `turntable release approver revoke` stops a key counting at once, and every pin, revoke and policy change bumps the configuration version.
+
+### 6. Prove it with a dry run
+
+From a pipeline or operator token with `release_operator`, ask for a dry run on a finished tag run:
+
+```sh
+curl -sS -X POST "$URL/api/v1/release-requests" -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"run_id":"<run>","tag":"<tag>","artifacts":["<name>"],"dry_run":true}'
+# poll get_release_request until status is "verified"
+```
+
+`verified` means the release service, as `turntable_release`, claimed the request through the shared database, asked the forge about the tag, **fetched the bytes from the main service** and recomputed the digests, and found the signing key. It signed and published nothing and spent no approval. A refusal names the step: `artifact_bytes_missing` is the fetch (URL, token, hash, private networking), `forge_*` is the release service's GitHub token, `lane_error` with a `permission denied` detail is a missing grant (run `turntable db roles --apply` again). Then a real release: approve it (`release_approval_challenge` reads the lane's configuration version over the channel from step 4b, so it is refused until that channel works), request it without `dry_run`, and verify the statement with the new key from step 5. The main service never held that key.
+
+### Alpha.1 and this split
+
+`v0.1.0-alpha.1` was signed by a lane co-located with the orchestrator, with a throwaway alpha-labelled key. Its notes say so. The split above is what a stable release is signed under.
+
 ## Running the release lane on one hosted service
 
 A single hosted service runs the lane as a supervised child process (option D below): set `TURNTABLE_LANE_SUPERVISED=1` and the lane's variables, and see [the release lane page](/release-lane#hosted-the-lane-as-a-supervised-child-process) for setup and the security boundary. On a platform that starts the container as root, also set `TURNTABLE_DROP_PRIVILEGES=<uid>:<gid>` and `TURNTABLE_LANE_UID=<another uid>`: the lane then runs under its own user, with the [volume layout](/release-lane#the-lane-under-its-own-uid) (`main/`, `lane/`, `run/` under the volume) that boot creates and checks. Isolation needs the container to start as root: remove a fixed user such as `RAILWAY_RUN_UID=65532`, or boot refuses. Move the key variable first (`TURNTABLE_MASTER_KEY_FILE=/data/main/master.key`): the first boot moves the key and its audit state into `main/`, and a variable that still names `/data/master.key` is refused before anything moves. Without `TURNTABLE_LANE_UID` the lane shares the server's uid and `turntable doctor` warns. The rest of this section explains why the other shapes do not work on one service. **Decision: D.** The maintainer chose it for the beta period, with C (two services and shared object storage) as the target before 0.1.0.
 
 **What works today.** `TURNTABLE_ROLES=release` selects the lane from the environment (every `serve` flag has a variable, so the entrypoint `serve --data-dir /data` needs no change). The lane runs alone: the role list `web,worker,release` is refused at boot, and a process with the release role starts no web server, API or UI. A service started that way serves nothing a person can reach, so nobody can call `request_release`. A main process (no `--roles`, or `web`, `worker`, `poller`) ignores every `TURNTABLE_RELEASE_*` variable and warns that they were ignored.
 
-**Why two services do not work on Railway yet.** The lane needs three things from the main service, and none is shared between two Railway services:
+**Why two services did not work on Railway before the split.** (Postgres, the artifact fetch and the database roles in [the runbook above](#splitting-the-release-service-from-the-main-service) now cover the first two rows, and step 4b the third.) The lane needs three things from the main service, and none is shared between two Railway services:
 
-| The lane needs | Why a second service cannot have it today |
+| The lane needs | What made a second service impossible, and what covers it now |
 | --- | --- |
-| The request queue and run records | With SQLite this is one file on one volume, and a Railway volume attaches to one service. It works with a shared Postgres (`TURNTABLE_DATABASE_URL` on both services). |
-| Artifact bytes | The artifact store is the local directory `<data dir>/artifacts`, and the lane reads `TURNTABLE_RELEASE_ARTIFACT_DIR` from a local path. There is no remote artifact backend, so a lane on another volume sees no bytes and refuses with `artifact_bytes_missing`. |
-| The config channel (the `release_*` operations and `release_approval_challenge`) | It is a unix socket, or TCP with mutual TLS through certificate files (`TURNTABLE_RELEASE_CHANNEL_TCP`, `_TLS_CERT_FILE`, `_TLS_KEY_FILE`, `_TLS_CA_FILE`) plus key files. These are files, not variables, and a shell-less host has no way to create them. |
+| The request queue and run records | With SQLite this is one file on one volume, and a Railway volume attaches to one service. With a shared Postgres (`TURNTABLE_DATABASE_URL` on both services) it works: see [Splitting the release service](#splitting-the-release-service-from-the-main-service). |
+| Artifact bytes | The lane reads `TURNTABLE_RELEASE_ARTIFACT_DIR` from a local path unless `TURNTABLE_RELEASE_ARTIFACT_URL` points it at the main service's authenticated fetch (the split runbook). A lane with neither sees no bytes and refuses with `artifact_bytes_missing`. |
+| The config channel (the `release_*` operations and `release_approval_challenge`) | A unix socket, or TCP with mutual TLS. Each key, certificate and CA can be a variable (`*_PEM`, `TURNTABLE_RELEASE_CHANNEL_CONFIG_KEY`), so a host with no shell can run it: see step 4b of the split runbook. |
 
 **What the lane needs when it does run** (so you can prepare). On its own service, all variables on the lane's side only:
 
