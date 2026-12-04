@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { sql } from "drizzle-orm";
 import { DIALECT } from "../src/db/dialect";
 import { openDatabase, type Db } from "../src/db";
+import { BUSY_TIMEOUT_MS } from "../src/db/sqlite-wal";
 import { MiB, setJournalSizeLimit, walBytes, walRound } from "../src/db/wal-checkpoint";
 
 const sqliteOnly = DIALECT === "sqlite" ? describe : describe.skip;
@@ -57,11 +58,14 @@ sqliteOnly("WAL upkeep (#1009)", () => {
     reader.run("BEGIN");
     reader.query("SELECT count(*) FROM wal_t").get();
     grow(2); // writes after the reader's snapshot: the log cannot be reset past its mark
+    const t0 = performance.now();
     const r = walRound(db, path, cfg);
+    const took = performance.now() - t0;
     reader.run("COMMIT");
     reader.close();
     expect(r.error).toBeUndefined();
     expect(r.busy).toBe(true);
+    expect(took).toBeLessThan(BUSY_TIMEOUT_MS);
     expect(r.truncated).toBe(false);
     expect(statSync(`${path}-wal`).size).toBeGreaterThan(16 * MiB);
     // Once the reader is gone, the next round clears it.

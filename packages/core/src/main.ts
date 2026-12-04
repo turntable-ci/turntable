@@ -1623,10 +1623,13 @@ async function serve(args: string[]): Promise<void> {
   const forwarded = new ForwardedObserver();
   const hostedMode = values.hosted === true || process.env.TURNTABLE_HOSTED === "1";
   const doctorRun = cachedDoctor(async () => {
-    const walTruncateMb = (await resolveSetting(settings, db, "wal_truncate_threshold_mb"))
-      .value as number;
+    // Resolved here but guarded: a failing settings read falls back to the default rather than
+    // failing every check.
+    const walTruncateMb = await resolveSetting(settings, db, "wal_truncate_threshold_mb")
+      .then((r) => r.value as number)
+      .catch(() => undefined);
     const { inputs, close } = realInputs({
-      walTruncateMb,
+      ...(walTruncateMb !== undefined ? { walTruncateMb } : {}),
       env: process.env,
       dataDir,
       hosted: hostedMode,

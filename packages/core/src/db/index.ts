@@ -8,14 +8,15 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { Gate } from "./gate";
 import { BUSY_TIMEOUT_MS, enableWal } from "./sqlite-wal";
 
-/** WAL file size kept after a reset until the setting is read (256 MiB). */
-export const DEFAULT_JOURNAL_SIZE_LIMIT_BYTES = 256 * 1024 * 1024;
 import { migrateLegacyDbFiles } from "./legacy-names";
 import { applyMigrations } from "./migrate";
 import { migrations } from "./migrations.generated";
 import { databaseUrl, DIALECT, testDb } from "./dialect";
 import { openPostgres } from "./pg";
 import * as schema from "./schema";
+
+/** WAL file size kept after a reset until the setting is read (256 MiB). */
+export const DEFAULT_JOURNAL_SIZE_LIMIT_BYTES = 256 * 1024 * 1024;
 
 /** The drizzle handle for the active dialect. Postgres will widen or replace this alias. */
 export type Orm = BunSQLiteDatabase<typeof schema>;
