@@ -1212,7 +1212,7 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
     area: "Server",
     default: "db",
     description:
-      "Where job logs are stored: `db` (the main database, one binary) or `clickhouse` (a ClickHouse service, over HTTP). `clickhouse` needs `TURNTABLE_CLICKHOUSE_URL`; its host may be private or plain http without an allow-list entry. See [Log store](/log-store).",
+      "Where job logs are stored: `db` (the main database, one binary), `clickhouse` (a ClickHouse service, over HTTP) or `bucket` (finished attempts' logs as one object each in an S3-compatible bucket; running attempts stay in the database). `clickhouse` needs `TURNTABLE_CLICKHOUSE_URL`; `bucket` needs the bucket endpoint, name and credentials settings below. The store's host may be private or plain http without an allow-list entry. See [Log store](/log-store).",
   },
   {
     name: "TURNTABLE_CLICKHOUSE_URL",
@@ -1245,7 +1245,49 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
     area: "Server",
     default: "90",
     description:
-      "Days the ClickHouse log store keeps a chunk before its TTL removes it (1 to 36500). Applied at boot.",
+      "Days the ClickHouse log store keeps a chunk before its TTL removes it (1 to 36500), applied at boot. For the bucket store, the environment name of the `log_retention_days` setting, which `turntable.toml` and `instance_set_setting` also set: the server deletes a finished attempt's log object after this many days.",
+  },
+  {
+    name: "TURNTABLE_LOG_BUCKET_ENDPOINT",
+    area: "Server",
+    default: "unset",
+    description:
+      "Base URL of the S3-compatible API for `TURNTABLE_LOG_STORE=bucket`, for example `https://<account>.r2.cloudflarestorage.com` or `http://minio:9000`. Path-style requests. No credentials in the URL. Required for `bucket`; the server writes and deletes a probe object at boot and refuses to start when that fails.",
+  },
+  {
+    name: "TURNTABLE_LOG_BUCKET_NAME",
+    area: "Server",
+    default: "unset",
+    description:
+      "Name of the private bucket that holds the log objects. Required for `bucket`. The server proxies every read; it never hands out presigned URLs.",
+  },
+  {
+    name: "TURNTABLE_LOG_BUCKET_REGION",
+    area: "Server",
+    default: "auto",
+    description:
+      "Region used to sign requests to the log bucket. `auto` fits Cloudflare R2; use the real region (for example `eu-west-1`) for AWS S3.",
+  },
+  {
+    name: "TURNTABLE_LOG_BUCKET_ACCESS_KEY_ID",
+    area: "Server",
+    default: "unset",
+    description:
+      "Access key id for the log bucket. Required for `bucket`. Set it in the environment, never in a config file. Never logged.",
+  },
+  {
+    name: "TURNTABLE_LOG_BUCKET_SECRET_ACCESS_KEY",
+    area: "Server",
+    default: "unset",
+    description:
+      "Secret access key for the log bucket. Required for `bucket`. Set it in the environment, never in a config file. Never logged.",
+  },
+  {
+    name: "TURNTABLE_LOG_CACHE_MIB",
+    area: "Server",
+    default: "64",
+    description:
+      "Memory the bucket log store keeps for decoded log members it just read (1 to 4096 MiB, least recently used out first).",
   },
   {
     name: "TURNTABLE_LOG_QUEUE_MIB",

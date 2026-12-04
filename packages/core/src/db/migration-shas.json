@@ -296,6 +296,10 @@
     {
       "tag": "0074_runs_group_live_idx",
       "sha256": "c892313dc9469096b9dfe6110062b1bae10bc4b3d3814e300e46c30c3c12489d"
+    },
+    {
+      "tag": "0075_log_objects",
+      "sha256": "453373c32b7391e4b6c422567108b660180866dcd0e35165be8b57e52bd3ef6d"
     }
   ],
   "pg": [
@@ -478,6 +482,10 @@
     {
       "tag": "0045_runs_group_live_idx",
       "sha256": "44cd09443d06a7d3cfc795c001b95d08bd5147697ee78758c81890d01e3fa345"
+    },
+    {
+      "tag": "0046_log_objects",
+      "sha256": "f2db047f27c7fed415f01d097f4e61ef9d1b3bc25b6ce4ea98af9f5ab74dd88d"
     }
   ]
 }

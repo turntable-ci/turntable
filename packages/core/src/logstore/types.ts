@@ -1,6 +1,8 @@
 // The log store (#717): where a job attempt's log bytes live. The main database keeps only
 // metadata (cuts, notices, incomplete flags). `db` stores chunks in `log_chunks` (the default, one
-// binary); `clickhouse` stores them in a ClickHouse service over its HTTP interface.
+// binary); `clickhouse` stores them in a ClickHouse service over its HTTP interface; `bucket` keeps
+// a running attempt's chunks in the database and moves a finished attempt's log to one object in an
+// S3-compatible bucket (#1012).
 
 /** Whose log: every call is scoped by org, project and attempt, never by attempt alone. */
 export type LogKey = { orgId: string; projectId: string; attemptId: string };
@@ -26,7 +28,7 @@ export type LogGrepResult = {
 };
 
 export interface LogStore {
-  readonly kind: "db" | "clickhouse";
+  readonly kind: "db" | "clickhouse" | "bucket";
   /** Stores a chunk at a byte offset. A second write at the same offset is ignored. */
   append(key: LogKey, offset: number, bytes: Uint8Array): Promise<void>;
   /** Chunks with offset >= `fromOffset`, in order. */

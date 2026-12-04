@@ -777,5 +777,14 @@ export const migrations: Migration[] = [
     "statements": [
       "CREATE INDEX `runs_group_live_idx` ON `runs` (`org_id`,`project_id`,`concurrency_group`,`status`,`id`);"
     ]
+  },
+  {
+    "tag": "0075_log_objects",
+    "when": 1796361613438,
+    "statements": [
+      "CREATE TABLE `log_objects` (\n\t`org_id` text NOT NULL,\n\t`project_id` text NOT NULL,\n\t`attempt_id` text PRIMARY KEY NOT NULL,\n\t`object_key` text NOT NULL,\n\t`chunks` integer NOT NULL,\n\t`size` integer NOT NULL,\n\t`stored_bytes` integer NOT NULL,\n\t`object_bytes` integer NOT NULL,\n\t`sha256` text NOT NULL,\n\t`members` text NOT NULL,\n\t`created_at` integer NOT NULL,\n\tFOREIGN KEY (`attempt_id`,`org_id`,`project_id`) REFERENCES `job_attempts`(`id`,`org_id`,`project_id`) ON UPDATE no action ON DELETE no action\n);",
+      "CREATE INDEX `log_objects_org_idx` ON `log_objects` (`org_id`,`project_id`);",
+      "CREATE INDEX `log_objects_created_idx` ON `log_objects` (`created_at`);"
+    ]
   }
 ];

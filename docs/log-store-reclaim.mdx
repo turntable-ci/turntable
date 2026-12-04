@@ -1,0 +1,38 @@
+---
+title: Reclaim database space after moving logs
+description: Shrink the database file after job logs move to a bucket or ClickHouse.
+---
+
+Deleting the rows of `log_chunks` frees pages inside the database but does not shrink the file on
+disk. SQLite reuses the freed pages for new rows, so a server that keeps running needs nothing
+more. To give the space back, for a smaller file and smaller backups, do one of the following
+after the [log migration](/log-store) reports `remaining` 0.
+
+## SQLite
+
+1. Take a backup (`db_backup`) and check that there is free disk space about the size of the
+   database: `VACUUM` writes a full copy before it replaces the file.
+2. Stop the server. `VACUUM` takes an exclusive lock and runs for minutes on a large file.
+3. Run `sqlite3 <data-dir>/turntable.db 'VACUUM;'`.
+4. Start the server and check the file size.
+
+To avoid a long stop, enable incremental vacuum once and then reclaim in steps. Switching the mode
+needs a full `VACUUM`, so do it in the same stop window:
+
+```sh
+sqlite3 <data-dir>/turntable.db 'PRAGMA auto_vacuum = INCREMENTAL; VACUUM;'
+```
+
+After that, `PRAGMA incremental_vacuum(1000);` returns up to 1000 free pages each time it runs
+and holds the lock only for that long.
+
+## Postgres
+
+Autovacuum makes the freed space reusable at once. To return it to the operating system, run
+`VACUUM FULL log_chunks;` in a quiet window (it locks the table), or use `pg_repack` to do the
+same without the lock.
+
+## Check the result
+
+`SELECT count(*) FROM log_chunks;` should be close to the number of running attempts. The size of
+the database file, and of the next backup, should drop by about the size of the logs that moved.

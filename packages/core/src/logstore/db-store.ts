@@ -21,6 +21,16 @@ const scopeOf = (k: LogKey) =>
     eq(s.logChunks.attemptId, k.attemptId),
   );
 
+/** The text test of a grep query, shared by the backends that scan chunks themselves. */
+export function chunkMatcher(q: LogGrepQuery): (text: string) => boolean {
+  if (q.regex) return compileSafeRegex(q.pattern, { ignoreCase: q.ignoreCase });
+  if (q.ignoreCase) {
+    const n = q.pattern.toLowerCase();
+    return (t) => t.toLowerCase().includes(n);
+  }
+  return (t) => t.includes(q.pattern);
+}
+
 export class DbLogStore implements LogStore {
   readonly kind = "db";
   readonly #db: Db;
@@ -96,14 +106,7 @@ export class DbLogStore implements LogStore {
   }
 
   async grep(key: LogKey, q: LogGrepQuery): Promise<LogGrepResult> {
-    const match = q.regex
-      ? compileSafeRegex(q.pattern, { ignoreCase: q.ignoreCase })
-      : q.ignoreCase
-        ? (
-            (n) => (t: string) =>
-              t.toLowerCase().includes(n)
-          )(q.pattern.toLowerCase())
-        : (t: string) => t.includes(q.pattern);
+    const match = chunkMatcher(q);
     const hits: number[] = [];
     let from = q.from;
     for (;;) {

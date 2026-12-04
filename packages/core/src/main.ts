@@ -94,9 +94,10 @@ import { FsCacheStore } from "./cache/store";
 import { S3CacheStore } from "./cache/s3-store";
 import { bucketFromEnv, createBucket } from "./blob/s3";
 import { SecretVault } from "./secrets/vault";
-import { logStoreConfigFromEnv, openLogStore } from "./logstore/config";
+import { logStoreConfigFromEnv, openBucketBackend, openLogStore } from "./logstore/config";
+import { startBucketSweeper } from "./logstore/bucket-sweeper";
 import { createDropReporter } from "./logstore/outage";
-import { setLogStore } from "./logstore/registry";
+import { setBucketBackend, setLogStore } from "./logstore/registry";
 import { bootstrapExpiryDays, bootstrapInstanceToken } from "./ops/instance-bootstrap";
 import { generateInstanceToken, generateToken, hashToken } from "./ops/tokens";
 import { DispatchError, Poller, type PathFilteredWorkflow, type RunDispatcher } from "./poll";
@@ -1135,10 +1136,20 @@ async function serve(args: string[]): Promise<void> {
   // The log store (#717): `db` keeps job logs in this database; `clickhouse` sends them to a
   // ClickHouse service through a bounded queue that never blocks the event loop. A bad setting
   // or an unreachable store at boot stops the boot, so a typo does not silently fall back.
-  const logStore = await openLogStore(logStoreConfigFromEnv(), (k, o, n) =>
-    dropReport.report(k, o, n),
-  );
+  const logStoreConfig = logStoreConfigFromEnv();
+  const logStore = await openLogStore(logStoreConfig, (k, o, n) => dropReport.report(k, o, n));
   setLogStore(logStore);
+  // `bucket` (#1012): live logs stay in this database; a sweep moves finished attempts' logs to the
+  // bucket, completes any move a crash interrupted, and deletes objects past `log_retention_days`.
+  const logBucket = await openBucketBackend(logStoreConfig);
+  setBucketBackend(logBucket);
+  if (logBucket) {
+    startBucketSweeper(db, logBucket, {
+      retentionDays: async () =>
+        (await resolveSetting(settings, db, "log_retention_days")).value as number,
+      log: (m) => console.log(`[turntable] ${m}`),
+    });
+  }
   // Before anything serves: orgs that already had two owners or admins keep the strict approval
   // default after one leaves (#663). Idempotent.
   await backfillApprovalDefaultStrict(db);

@@ -88,6 +88,24 @@ export const walJournalSizeLimitSetting = defineSetting({
   toml: "wal.journal_limit_mb",
 });
 
+/** Days a finished attempt's log object stays in the log bucket (#1012). */
+export const DEFAULT_LOG_RETENTION_DAYS = 90;
+
+export const logRetentionDaysSetting = defineSetting({
+  key: "log_retention_days",
+  scope: "instance",
+  type: z.int().min(1).max(36500),
+  default: DEFAULT_LOG_RETENTION_DAYS,
+  role: "instance_admin",
+  mcpEditable: false,
+  mcpReason: "instance settings are changed by the instance administrator, never by an agent",
+  description:
+    "Days the bucket log store keeps a finished attempt's log. The server deletes older objects from the bucket (a lifecycle rule on the bucket is the backstop).",
+  env: ["TURNTABLE_LOG_RETENTION_DAYS"],
+  envParse: (raw) => (/^\d+$/.test(raw) ? Number(raw) : raw),
+  toml: "log.retention_days",
+});
+
 /** Hours `create_org_token` waits, for an org that had a token, after its last token ended. */
 export const DEFAULT_ORG_TOKEN_REMINT_DELAY_HOURS = 24;
 export const MIN_ORG_TOKEN_REMINT_DELAY_HOURS = 1;
@@ -1211,6 +1229,7 @@ export const settingsRegistry = createSettingsRegistry([
   walCheckpointIntervalSetting,
   walTruncateThresholdSetting,
   walJournalSizeLimitSetting,
+  logRetentionDaysSetting,
   deployNamePatternsSetting,
   jobLogGrepScanBytesSetting,
   jobLogGrepDeadlineSetting,

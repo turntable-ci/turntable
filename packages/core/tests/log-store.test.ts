@@ -23,6 +23,9 @@ import {
   resetAttemptOutput,
   requeueInfraFailureOnce,
 } from "../src/db";
+import { BucketBackend, BucketLogStore, compactAttempt } from "../src/logstore/bucket-store";
+import { S3Client } from "../src/logstore/s3-client";
+import { fakeS3, FAKE_KEY_ID, FAKE_SECRET } from "./s3-fake";
 import { ClickHouseLogStore, createTableSql, ttlDaysOf } from "../src/logstore/clickhouse-store";
 import { DbLogStore } from "../src/logstore/db-store";
 import { migrateLogs } from "../src/logstore/migrate";
@@ -68,7 +71,59 @@ const backends: Backend[] = [
       };
     },
   },
+  {
+    // The live path of the bucket store: the attempt is still running, so reads come from rows.
+    name: "bucket (running attempt)",
+    async make() {
+      const x = await bucketBackends();
+      return { store: new BucketLogStore(x.db, x.be), key: x.key, other: x.other };
+    },
+  },
+  {
+    // The finished path: every read first moves the attempt's log to the (fake) bucket, so the
+    // answers come from the object. A chunk written after a move joins the object on the next one.
+    name: "bucket (moved to object)",
+    async make() {
+      const x = await bucketBackends();
+      const inner = new BucketLogStore(x.db, x.be);
+      const move = async (): Promise<void> => {
+        for (const k of [x.key, x.other]) await compactAttempt(x.db, x.be, k);
+      };
+      const store: LogStore = {
+        kind: "bucket",
+        append: (k, o, b) => inner.append(k, o, b),
+        read: async (k, f) => (await move(), inner.read(k, f)),
+        range: async (k, f, t) => (await move(), inner.range(k, f, t)),
+        tail: async (k, n) => (await move(), inner.tail(k, n)),
+        stat: async (k) => (await move(), inner.stat(k)),
+        grep: async (k, q) => (await move(), inner.grep(k, q)),
+        deleteAttempt: (k) => inner.deleteAttempt(k),
+        deleteProject: (o, p) => inner.deleteProject(o, p),
+        orgBytes: async (o) => (await move(), inner.orgBytes(o)),
+        flush: () => inner.flush(),
+      };
+      return { store, key: x.key, other: x.other };
+    },
+  },
 ];
+
+async function bucketBackends() {
+  const db = openDatabase(":memory:");
+  const a = await seedTenant(db, "org-a");
+  const b = await seedTenant(db, "org-b");
+  const fake = fakeS3("logs-bucket", "auto");
+  const s3 = new S3Client({
+    endpoint: "http://s3.test:9000",
+    bucket: "logs-bucket",
+    region: "auto",
+    accessKeyId: FAKE_KEY_ID,
+    secretAccessKey: FAKE_SECRET,
+    fetch: fake.fetch,
+  });
+  // A tiny member size so the multi-member paths run on the small contract logs.
+  const be = new BucketBackend(s3, { memberBytes: 16 });
+  return { db, be, fake, key: keyOf(a), other: keyOf(b) };
+}
 
 function keyOf(t: Tenant): LogKey {
   return { orgId: t.orgId, projectId: t.projectId, attemptId: t.attemptId };
