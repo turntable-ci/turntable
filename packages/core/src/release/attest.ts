@@ -7,7 +7,7 @@ import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { BUSY_TIMEOUT_MS, enableWal } from "../db/sqlite-wal";
-import { checkCosignSet, parseCosignKey, type CosignKey } from "./cosign";
+import { checkCosignSet, parseCosignKey, type CosignExpectation, type CosignKey } from "./cosign";
 import { parseTarget } from "./publish/config";
 import type { PublishTarget } from "./publish/types";
 
@@ -89,6 +89,15 @@ export class AttestationStore {
          output_name TEXT NOT NULL, key_id TEXT NOT NULL, signs TEXT NOT NULL,
          signature_b64 TEXT NOT NULL, verified_at INTEGER NOT NULL,
          PRIMARY KEY (org_id, project_id, run_id, name))`,
+    );
+    // A release the lane signed and holds as a draft until the pinned key's co-signatures arrive
+    // (#544): what is still expected, and whether the wait is over. Lane-owned, like the rest.
+    this.#db.run(
+      `CREATE TABLE IF NOT EXISTS cosign_holds (
+         org_id TEXT NOT NULL, project_id TEXT NOT NULL, run_id TEXT NOT NULL,
+         request_id TEXT NOT NULL, tag TEXT NOT NULL, expected TEXT NOT NULL,
+         state TEXT NOT NULL, created_at INTEGER NOT NULL, done_at INTEGER,
+         PRIMARY KEY (org_id, project_id, run_id))`,
     );
     this.#db.run(
       `CREATE TABLE IF NOT EXISTS pinned_repos (
@@ -505,6 +514,64 @@ export class AttestationStore {
         signs: r.signs,
         signature: new Uint8Array(Buffer.from(r.signature_b64, "base64")),
       }));
+  }
+
+  /** Records that the signed release of a run waits for these co-signatures. */
+  openCosignHold(
+    id: { orgId: string; projectId: string; runId: string },
+    h: { requestId: string; tag: string; expected: readonly CosignExpectation[] },
+    now: number,
+  ): void {
+    this.#db
+      .query(
+        `INSERT INTO cosign_holds VALUES (?, ?, ?, ?, ?, ?, 'open', ?, NULL)
+         ON CONFLICT (org_id, project_id, run_id) DO UPDATE SET
+           request_id = excluded.request_id, tag = excluded.tag, expected = excluded.expected,
+           state = 'open', created_at = excluded.created_at, done_at = NULL`,
+      )
+      .run(id.orgId, id.projectId, id.runId, h.requestId, h.tag, JSON.stringify(h.expected), now);
+  }
+
+  /** The run's hold, open or done. */
+  cosignHold(id: {
+    orgId: string;
+    projectId: string;
+    runId: string;
+  }): { requestId: string; tag: string; expected: CosignExpectation[]; open: boolean } | undefined {
+    const row = this.#db
+      .query<
+        { request_id: string; tag: string; expected: string; state: string },
+        [string, string, string]
+      >(
+        "SELECT request_id, tag, expected, state FROM cosign_holds WHERE org_id = ? AND project_id = ? AND run_id = ?",
+      )
+      .get(id.orgId, id.projectId, id.runId);
+    return row
+      ? {
+          requestId: row.request_id,
+          tag: row.tag,
+          expected: JSON.parse(row.expected) as CosignExpectation[],
+          open: row.state === "open",
+        }
+      : undefined;
+  }
+
+  /** The co-signatures were verified, bound and published: the wait is over. */
+  completeCosignHold(id: { orgId: string; projectId: string; runId: string }, now: number): void {
+    this.#db
+      .query(
+        "UPDATE cosign_holds SET state = 'done', done_at = ? WHERE org_id = ? AND project_id = ? AND run_id = ?",
+      )
+      .run(now, id.orgId, id.projectId, id.runId);
+  }
+
+  /** Replaces the kept provenance with the statement signed after co-signing (it lists the signatures). */
+  replaceEnvelope(id: { orgId: string; projectId: string; runId: string }, envelope: string): void {
+    this.#db
+      .query(
+        "UPDATE approved_releases SET envelope = ? WHERE org_id = ? AND project_id = ? AND run_id = ?",
+      )
+      .run(envelope, id.orgId, id.projectId, id.runId);
   }
 
   close(): void {

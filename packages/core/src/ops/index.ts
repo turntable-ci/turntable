@@ -122,6 +122,7 @@ import { signRelease } from "./definitions/sign-release";
 import {
   getReleaseApprovalOp,
   getReleaseRequestOp,
+  submitReleaseCosignaturesOp,
   requestReleaseOp,
 } from "./definitions/release-requests";
 import { getInstallationClaimOp, startInstallationClaim } from "./definitions/installation-claim";
@@ -362,6 +363,7 @@ export const registry = createRegistry([
   resultCacheReportOp,
   requestReleaseOp,
   getReleaseRequestOp,
+  submitReleaseCosignaturesOp,
   getReleaseApprovalOp,
   startInstallationClaim,
   getInstallationClaimOp,

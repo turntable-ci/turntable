@@ -116,6 +116,11 @@ export interface PublishContext {
   provenance: string | undefined;
   /** Lane-verified co-signatures (#544), published as release assets next to the provenance. */
   cosignatures?: readonly { outputName: string; signature: Uint8Array }[];
+  /**
+   * The release waits for co-signatures: attach and check everything the lane has, leave the
+   * release a draft and report it pending (`awaiting_cosignatures`).
+   */
+  hold?: boolean;
 }
 
 export interface PublishCredentials {

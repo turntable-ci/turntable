@@ -31,6 +31,38 @@ export type AssetPlan =
   | { ok: true; assets: { asset: string; file?: string }[] }
   | { ok: false; reason: string; detail: string };
 
+/** Semver precedence of a `v1.2.3[-pre]` tag, or undefined when it is not one. */
+function parseTag(tag: string): { n: number[]; pre: string[] | undefined } | undefined {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?$/.exec(tag);
+  return m ? { n: [Number(m[1]), Number(m[2]), Number(m[3])], pre: m[4]?.split(".") } : undefined;
+}
+
+/** Semver 2.0 order of two prerelease identifier lists: numeric ids compare as numbers. */
+function comparePre(a: string[], b: string[]): number {
+  for (let i = 0; i < Math.min(a.length, b.length); i++) {
+    const x = a[i]!;
+    const y = b[i]!;
+    if (x === y) continue;
+    const xn = /^\d+$/.test(x);
+    const yn = /^\d+$/.test(y);
+    if (xn && yn) return Number(x) < Number(y) ? -1 : 1;
+    if (xn !== yn) return xn ? -1 : 1;
+    return x < y ? -1 : 1;
+  }
+  return Math.sign(a.length - b.length);
+}
+
+/** True when `tag` has a lower version than `other`; unparseable tags are never "older". */
+export function tagIsOlder(tag: string, other: string): boolean {
+  const a = parseTag(tag);
+  const b = parseTag(other);
+  if (!a || !b) return false;
+  for (let i = 0; i < 3; i++) if (a.n[i] !== b.n[i]) return a.n[i]! < b.n[i]!;
+  if (a.pre === undefined) return false;
+  if (b.pre === undefined) return true;
+  return comparePre(a.pre, b.pre) < 0;
+}
+
 /**
  * The assets a release would carry and where each comes from: the target's `assets` (a file under
  * its own path), EVERY file of each `assetArtifacts` artifact under its basename (a validated plain
@@ -268,9 +300,27 @@ export async function publishGithubRelease(
     );
   }
 
+  if (ctx.hold) {
+    return {
+      target: key,
+      state: "pending",
+      reason: "awaiting_cosignatures",
+      facts: { release: draft.id, assets: expected },
+    };
+  }
+  // An older release published late must never take the "Latest" mark from a newer one.
+  const latest = await json<{ tag_name?: string; published_at?: string }>(
+    "GET",
+    `/repos/${repo}/releases/latest`,
+  );
+  const older =
+    latest.status === 200 && latest.body?.tag_name !== undefined
+      ? tagIsOlder(ctx.tag, latest.body.tag_name)
+      : false;
   const pub = await json("PATCH", `/repos/${repo}/releases/${draft.id}`, {
     draft: false,
     prerelease: ctx.tag.includes("-"),
+    ...(older ? { make_latest: "false" } : {}),
   });
   if (pub.status !== 200) return failed(`http_${pub.status}`, "publishing the draft");
   return { target: key, state: "published", facts: { release: draft.id, assets: expected } };

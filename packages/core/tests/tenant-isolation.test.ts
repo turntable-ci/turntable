@@ -740,6 +740,8 @@ const UNREACHABLE: Record<string, string> = {
     "reads the preview, so it needs a configured GitHub App and a repo reader like preview_workflows; org B is probed and finds no such project of its own, and the prompts are in onboarding-repos.test.ts",
   run_default_branch:
     "needs an admin (no token holds that role) and the poller; org B is probed and finds no such project or onboarding of its own, and the run, the onboarding row's org check and the refusals are in onboarding-repos.test.ts",
+  submit_release_cosignatures:
+    "needs a release request that the lane signed and holds for its co-signatures, which only a running lane makes; org B is probed and finds no such request of its own (the lookup is scoped to the caller's project), and the held flow and the cross-org refusal are in release-cosign-hold.test.ts",
   release_pin_repo:
     "lane configuration (#541): a signed-in WEB SESSION of an owner of the operator org only; every token principal of A and B is refused alike. Who may call it, per op and per credential, is release-lane-owner.test.ts",
   release_publish_target_set:

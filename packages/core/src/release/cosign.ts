@@ -207,6 +207,13 @@ export interface CosignInput {
   signature_b64: string;
 }
 
+/** One signature a release waits for. */
+export interface CosignExpectation {
+  key: string;
+  file: string;
+  outputName: string;
+}
+
 export type CosignStatus = "verified" | "missing" | "invalid" | "unexpected";
 
 export interface CosignReport {
@@ -240,6 +247,8 @@ export type CosignOutcome =
       verified: VerifiedCosign[];
       /** Every signature asset a publish would carry, verified or (in a dry run with none given) still to come. */
       outputs: string[];
+      /** Every signature the release needs: the key, the file it covers and the asset it is published as. */
+      expected: CosignExpectation[];
     }
   | { ok: false; reason: string; detail: string; reports: CosignReport[] };
 
@@ -275,6 +284,7 @@ export async function verifyCosignatures(
   // everything else: the manifest against the key id, the tag and the bytes, and the files beside it.
   const optional = opts.signaturesOptional === true && carried.length === 0;
   const outputs: string[] = [];
+  const expected: CosignExpectation[] = [];
   const reports: CosignReport[] = [];
   const verified: VerifiedCosign[] = [];
   const byName = new Map(keys.map((k) => [k.name, k]));
@@ -314,6 +324,7 @@ export async function verifyCosignatures(
       outputName: string,
     ): Promise<VerifiedCosign | undefined> => {
       outputs.push(outputName);
+      expected.push({ key: k.name, file, outputName });
       if (!c) {
         reports.push({
           key: k.name,
@@ -416,7 +427,7 @@ export async function verifyCosignatures(
     fail("cosign_unexpected", `${ref} signs a file ${c.key} does not cover`);
   }
   if (firstFail) return { ok: false, ...firstFail, reports };
-  return { ok: true, reports, verified, outputs };
+  return { ok: true, reports, verified, outputs, expected };
 }
 
 /** The fixed manifest shape; returns the problem as a string, or the parsed manifest. */

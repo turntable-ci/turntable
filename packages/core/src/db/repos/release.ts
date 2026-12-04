@@ -22,6 +22,8 @@ export function createReleaseRequest(
     artifacts: readonly string[];
     /** Co-signatures the requester carries (#544): untrusted, verified only by the lane. */
     cosignatures?: readonly { key: string; file: string; signature_b64: string }[];
+    /** Sign now and hold the release as a draft until the co-signatures arrive: stored as `[]`. */
+    awaitCosignatures?: boolean;
     dryRun?: boolean;
     requestedBy: string;
   },
@@ -35,7 +37,11 @@ export function createReleaseRequest(
       runId: input.runId,
       tag: input.tag,
       artifacts: JSON.stringify(input.artifacts),
-      cosignatures: input.cosignatures?.length ? JSON.stringify(input.cosignatures) : null,
+      cosignatures: input.cosignatures?.length
+        ? JSON.stringify(input.cosignatures)
+        : input.awaitCosignatures
+          ? "[]"
+          : null,
       dryRun: input.dryRun === true,
       status: "pending",
       requestedBy: input.requestedBy,
@@ -73,6 +79,32 @@ export function listReleaseRequests(db: Db, scope: Scope, limit = 50): Promise<R
       .where(scoped(scope, COLS))
       .orderBy(asc(s.releaseRequests.id))
       .limit(limit),
+  );
+}
+
+/** The non-dry requests of one run after `afterId`, oldest first: a query by run and id, never capped by the project's history. */
+export function listRunReleaseRequestsAfter(
+  db: Db,
+  scope: Scope,
+  runId: string,
+  afterId: string,
+): Promise<ReleaseRequest[]> {
+  return db.run((h) =>
+    h.orm
+      .select()
+      .from(s.releaseRequests)
+      .where(
+        scoped(
+          scope,
+          COLS,
+          and(
+            eq(s.releaseRequests.runId, runId),
+            gt(s.releaseRequests.id, afterId),
+            eq(s.releaseRequests.dryRun, false),
+          ),
+        ),
+      )
+      .orderBy(asc(s.releaseRequests.id)),
   );
 }
 

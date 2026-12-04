@@ -1,4 +1,6 @@
 import { z } from "zod";
+import type { Db } from "../../db";
+import type { Scope } from "../../db/repos";
 import { assertTryRunVisible } from "../try-visibility";
 import {
   createReleaseRequest,
@@ -6,6 +8,7 @@ import {
   getProjectSigning,
   getReleaseRequest,
   getRun,
+  listRunReleaseRequestsAfter,
   listEnvironmentRecords,
   type ReleaseRequest,
 } from "../../db/repos";
@@ -51,7 +54,18 @@ const requestView = z.object({
     .describe("Co-signature status of the request: what was carried and what the lane found."),
 });
 
+const awaitingEntry = z.object({
+  key: z.string().describe("The co-signing key's name."),
+  file: z.string().describe("The file the signature is over."),
+  asset: z.string().describe("The release asset the signature is published as (the `.sig` name)."),
+});
+
 const getView = requestView.extend({
+  awaiting_cosignatures: z
+    .array(awaitingEntry)
+    .describe(
+      "For a signed request that holds its GitHub release as a draft: the `.sig` assets still missing, from the lane's own record. Empty when nothing is awaited or the signatures were accepted.",
+    ),
   plan: z
     .object({
       targets: z.array(z.record(z.string(), z.unknown())),
@@ -81,6 +95,39 @@ function planOf(r: ReleaseRequest): z.infer<typeof getView>["plan"] {
   if (!r.dryRun || r.status !== "signed" || !r.result) return null;
   const plan = (JSON.parse(r.result) as { plan?: z.infer<typeof getView>["plan"] }).plan;
   return plan ?? null;
+}
+
+type Awaiting = z.infer<typeof awaitingEntry>[];
+
+/** What the lane's result of a held request still waits for, per the lane's record. */
+function heldList(r: ReleaseRequest): Awaiting {
+  if (r.status !== "signed" || r.dryRun || !r.result) return [];
+  const list = (
+    JSON.parse(r.result) as {
+      awaiting_cosignatures?: { key: string; file: string; outputName: string }[];
+    }
+  ).awaiting_cosignatures;
+  return (list ?? []).map((e) => ({ key: e.key, file: e.file, asset: e.outputName }));
+}
+
+/**
+ * The `.sig` files still missing for a held request: all of its list until a later request of the
+ * same run has signed with the signatures, or while one is still being worked on (nothing new is
+ * accepted then).
+ */
+async function awaitingOf(db: Db, scope: Scope, r: ReleaseRequest): Promise<Awaiting> {
+  const held = heldList(r);
+  if (held.length === 0) return [];
+  const later = await listRunReleaseRequestsAfter(db, scope, r.runId, r.id);
+  // A newer request that holds the release again (after a configuration change) took over the wait.
+  if (later.some((x) => heldList(x).length > 0)) return [];
+  // A signature set the lane accepted but could not publish (a target failed) leaves the wait open.
+  const done = later.some((x) => {
+    if (x.status !== "signed" || !x.result) return false;
+    const published = (JSON.parse(x.result) as { published?: { state: string }[] }).published ?? [];
+    return published.every((p) => ["published", "already", "pending"].includes(p.state));
+  });
+  return done ? [] : held;
 }
 
 type CosignView = z.infer<typeof requestView>["cosignatures"];
@@ -151,6 +198,14 @@ export const requestReleaseOp = defineOp({
       .boolean()
       .optional()
       .describe("Verify and plan only: nothing is signed or published, no approval is spent."),
+    await_cosignatures: z
+      .boolean()
+      .optional()
+      .describe(
+        "Sign now and keep the GitHub release a draft until the co-signatures arrive through " +
+          "submit_release_cosignatures. Needs a configured co-signing key and no `cosignatures`; " +
+          "not with dry_run.",
+      ),
     cosignatures: z
       .array(
         z.object({
@@ -210,6 +265,12 @@ export const requestReleaseOp = defineOp({
         state: lane.state,
       });
     }
+    if (i.await_cosignatures && (i.dry_run || (i.cosignatures?.length ?? 0) > 0)) {
+      throw new OpError(
+        "invalid_input",
+        "await_cosignatures asks the lane to sign and wait for signatures: not with dry_run or cosignatures",
+      );
+    }
     const run = await getRun(ctx.db, ctx.scope, i.run_id);
     if (!run) throw new OpError("not_found", "no such run in this project");
     assertTryRunVisible(ctx, run);
@@ -218,6 +279,7 @@ export const requestReleaseOp = defineOp({
       tag: i.tag,
       artifacts: i.artifacts,
       ...(i.cosignatures ? { cosignatures: i.cosignatures } : {}),
+      ...(i.await_cosignatures ? { awaitCosignatures: true } : {}),
       ...(i.dry_run ? { dryRun: true } : {}),
       requestedBy: `${ctx.principal.kind}:${ctx.principal.id}`,
     });
@@ -245,7 +307,12 @@ export const getReleaseRequestOp = defineOp({
   async handler(ctx, i) {
     const r = await getReleaseRequest(ctx.db, ctx.scope, i.id);
     if (!r) throw new OpError("not_found", "no such release request");
-    return { ...view(r), provenance: provenanceOf(r), plan: planOf(r) };
+    return {
+      ...view(r),
+      provenance: provenanceOf(r),
+      plan: planOf(r),
+      awaiting_cosignatures: await awaitingOf(ctx.db, ctx.scope, r),
+    };
   },
 });
 
@@ -360,5 +427,113 @@ export const getReleaseApprovalOp = defineOp({
         .toSorted((x, y) => x.at - y.at)
         .map((v) => ({ person: v.person, statement_hash: v.hash, approved_at: iso(v.at)! })),
     };
+  },
+});
+
+export const submitReleaseCosignaturesOp = defineOp({
+  name: "submit_release_cosignatures",
+  summary: "Hand the release lane the co-signature files of a release it holds as a draft.",
+  description:
+    "For a release requested with `await_cosignatures`: the lane signed it and keeps the GitHub " +
+    "release a draft. The maintainer signs the exact bytes offline with the key the clients pin " +
+    "(`openssl dgst -sha256 -sign key.pem -out <file>.sig <file>`) and sends the `.sig` files " +
+    "here, one per missing asset in `get_release_request.awaiting_cosignatures`, named by that " +
+    "asset (`manifest.json.sig`, `<binary>.sig`) with `signature_b64` the base64 of the file's raw " +
+    "DER bytes. An asset the request does not wait for, a repeat, or a missing one is refused at " +
+    "once. Otherwise a new request is queued, and the release lane alone verifies every signature " +
+    "under the pinned public key over the bytes whose digests it attested, uploads them next to " +
+    "their files, re-downloads and hashes every asset, and only then publishes the release. A " +
+    "wrong key, wrong bytes or a bad encoding is refused by the lane with a reason; the draft " +
+    "stays. Poll get_release_request on the returned id. Needs release_operator; audited. Not " +
+    "available over MCP.",
+  input: z.object({
+    id: z
+      .string()
+      .min(1)
+      .max(40)
+      .describe("The held release request (its id from request_release)."),
+    signatures: z
+      .array(
+        z.object({
+          asset: z
+            .string()
+            .regex(/^[A-Za-z0-9][A-Za-z0-9._+-]{0,199}$/)
+            .describe("The `.sig` asset name, as listed in `awaiting_cosignatures`."),
+          signature_b64: z.string().min(1).max(4096),
+        }),
+      )
+      .min(1)
+      .max(100),
+  }),
+  output: requestView,
+  effect: "write",
+  auth: { type: "token", minRole: "release_operator" },
+  untrustedOutput: false,
+  scope: "project",
+  http: { method: "POST", path: "/release-requests/{id}/cosignatures" },
+  mcp: false,
+  async handler(ctx, i) {
+    if (!roleSatisfies(orgRole(ctx.principal), "release_operator")) {
+      throw new OpError("forbidden", "submitting co-signatures needs release_operator");
+    }
+    if ((await getFreeze(ctx.db, ctx.scope)).frozen) {
+      throw new OpError("conflict", "this org or project is frozen; releases are paused");
+    }
+    const lane = ctx.releaseLane?.availability();
+    if (lane && !lane.ok) {
+      throw new OpError("unavailable", `${lane.code}: ${lane.message}`, {
+        code: lane.code,
+        state: lane.state,
+      });
+    }
+    const held = await getReleaseRequest(ctx.db, ctx.scope, i.id);
+    if (!held) throw new OpError("not_found", "no such release request");
+    const waiting = await awaitingOf(ctx.db, ctx.scope, held);
+    if (waiting.length === 0) {
+      throw new OpError("conflict", "this release request is not waiting for co-signatures");
+    }
+    // One at a time: a request for this run still being worked on settles first.
+    const busy = (await listRunReleaseRequestsAfter(ctx.db, ctx.scope, held.runId, held.id)).some(
+      (x) => x.status === "pending" || x.status === "claimed",
+    );
+    if (busy) throw new OpError("conflict", "a request for this release is still being processed");
+    const byAsset = new Map(waiting.map((w) => [w.asset, w]));
+    const seen = new Set<string>();
+    const carried: { key: string; file: string; signature_b64: string }[] = [];
+    for (const sig of i.signatures) {
+      const want = byAsset.get(sig.asset);
+      if (!want) {
+        throw new OpError(
+          "invalid_input",
+          `${sig.asset} is not a signature this release waits for`,
+          {
+            code: "cosign_unknown_asset",
+            awaiting: waiting.map((w) => w.asset),
+          },
+        );
+      }
+      if (seen.has(sig.asset)) {
+        throw new OpError("invalid_input", `${sig.asset} is given twice`, {
+          code: "cosign_duplicate",
+        });
+      }
+      seen.add(sig.asset);
+      carried.push({ key: want.key, file: want.file, signature_b64: sig.signature_b64 });
+    }
+    const missing = waiting.map((w) => w.asset).filter((a) => !seen.has(a));
+    if (missing.length > 0) {
+      throw new OpError("invalid_input", `missing signatures: ${missing.join(", ")}`, {
+        code: "cosign_missing",
+        missing,
+      });
+    }
+    const row = await createReleaseRequest(ctx.db, ctx.scope, {
+      runId: held.runId,
+      tag: held.tag,
+      artifacts: JSON.parse(held.artifacts) as string[],
+      cosignatures: carried,
+      requestedBy: `${ctx.principal.kind}:${ctx.principal.id}`,
+    });
+    return view(row);
   },
 });

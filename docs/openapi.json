@@ -13664,6 +13664,10 @@
                     "description": "Verify and plan only: nothing is signed or published, no approval is spent.",
                     "type": "boolean"
                   },
+                  "await_cosignatures": {
+                    "description": "Sign now and keep the GitHub release a draft until the co-signatures arrive through submit_release_cosignatures. Needs a configured co-signing key and no `cosignatures`; not with dry_run.",
+                    "type": "boolean"
+                  },
                   "cosignatures": {
                     "description": "One entry per FILE: `manifest.json` and EVERY binary its manifest lists, no extra and no duplicate. Made off-instance with the key your clients pin, over the exact bytes of each file, after the release is approved. The release lane verifies each under that key's configured public key and publishes `<file>.sig` with exactly the decoded bytes. With `dry_run` they are optional (checked when given).",
                     "maxItems": 100,
@@ -13977,6 +13981,29 @@
                       },
                       "description": "Co-signature status of the request: what was carried and what the lane found."
                     },
+                    "awaiting_cosignatures": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "key": {
+                            "type": "string",
+                            "description": "The co-signing key's name."
+                          },
+                          "file": {
+                            "type": "string",
+                            "description": "The file the signature is over."
+                          },
+                          "asset": {
+                            "type": "string",
+                            "description": "The release asset the signature is published as (the `.sig` name)."
+                          }
+                        },
+                        "required": ["key", "file", "asset"],
+                        "additionalProperties": false
+                      },
+                      "description": "For a signed request that holds its GitHub release as a draft: the `.sig` assets still missing, from the lane's own record. Empty when nothing is awaited or the signatures were accepted."
+                    },
                     "plan": {
                       "anyOf": [
                         {
@@ -14022,6 +14049,7 @@
                     "finished_at",
                     "key_id",
                     "cosignatures",
+                    "awaiting_cosignatures",
                     "plan",
                     "provenance"
                   ],
@@ -14049,6 +14077,206 @@
           }
         ],
         "x-turntable-effect": "read",
+        "x-turntable-min-role": "release_operator",
+        "x-turntable-untrusted-output": false
+      }
+    },
+    "/release-requests/{id}/cosignatures": {
+      "post": {
+        "operationId": "submit_release_cosignatures",
+        "summary": "Hand the release lane the co-signature files of a release it holds as a draft.",
+        "description": "For a release requested with `await_cosignatures`: the lane signed it and keeps the GitHub release a draft. The maintainer signs the exact bytes offline with the key the clients pin (`openssl dgst -sha256 -sign key.pem -out <file>.sig <file>`) and sends the `.sig` files here, one per missing asset in `get_release_request.awaiting_cosignatures`, named by that asset (`manifest.json.sig`, `<binary>.sig`) with `signature_b64` the base64 of the file's raw DER bytes. An asset the request does not wait for, a repeat, or a missing one is refused at once. Otherwise a new request is queued, and the release lane alone verifies every signature under the pinned public key over the bytes whose digests it attested, uploads them next to their files, re-downloads and hashes every asset, and only then publishes the release. A wrong key, wrong bytes or a bad encoding is refused by the lane with a reason; the draft stays. Poll get_release_request on the returned id. Needs release_operator; audited. Not available over MCP.\n\nRequired role: release_operator. Side effects: write; audited.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The held release request (its id from request_release).",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "signatures": {
+                    "minItems": 1,
+                    "maxItems": 100,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "asset": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,199}$",
+                          "description": "The `.sig` asset name, as listed in `awaiting_cosignatures`."
+                        },
+                        "signature_b64": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 4096
+                        }
+                      },
+                      "required": ["asset", "signature_b64"]
+                    }
+                  },
+                  "org": {
+                    "description": "Org slug. Defaults to the caller's org; a token can only name its own.",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "project": {
+                    "description": "Project slug. Required unless the token is scoped to one project.",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  }
+                },
+                "required": ["signatures"],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "headers": {
+              "Turntable-Version": {
+                "$ref": "#/components/headers/TurntableVersion"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "run_id": {
+                      "type": "string"
+                    },
+                    "tag": {
+                      "type": "string"
+                    },
+                    "artifacts": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": ["pending", "claimed", "signed", "verified", "refused", "error"],
+                      "description": "verified: a dry run that passed every check (nothing was signed or published); signed: the lane signed."
+                    },
+                    "dry_run": {
+                      "type": "boolean",
+                      "description": "True for a request made with dry_run: it signs nothing."
+                    },
+                    "reason": {
+                      "description": "Why the release lane refused, as a short code.",
+                      "type": ["string", "null"]
+                    },
+                    "created_at": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "finished_at": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "key_id": {
+                      "description": "The id of the key that signed, when it signed.",
+                      "type": ["string", "null"]
+                    },
+                    "cosignatures": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "key": {
+                            "type": "string",
+                            "description": "The co-signing key's name."
+                          },
+                          "file": {
+                            "type": "string",
+                            "description": "The file this signature is over."
+                          },
+                          "status": {
+                            "type": "string",
+                            "enum": ["present", "verified", "missing", "invalid", "unexpected"],
+                            "description": "present: carried, not yet checked by the lane. verified/missing/invalid/unexpected: the lane's verdict."
+                          },
+                          "key_id": {
+                            "description": "Public-key fingerprint of the configured co-signing key. Never key material.",
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["key", "file", "status"],
+                        "additionalProperties": false
+                      },
+                      "description": "Co-signature status of the request: what was carried and what the lane found."
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "run_id",
+                    "tag",
+                    "artifacts",
+                    "status",
+                    "dry_run",
+                    "reason",
+                    "created_at",
+                    "finished_at",
+                    "key_id",
+                    "cosignatures"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-turntable-effect": "write",
         "x-turntable-min-role": "release_operator",
         "x-turntable-untrusted-output": false
       }

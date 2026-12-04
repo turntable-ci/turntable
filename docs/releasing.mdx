@@ -242,6 +242,31 @@ The set must cover `manifest.json` and every binary the manifest lists: no extra
 
 **See the status.** `get_release_request` returns `cosignatures`: one per file, each with its `key` and `file`, and a status `present` (carried, not yet checked), `verified`, `missing`, `invalid` or `unexpected`, with the key's public fingerprint only.
 
+### Co-sign after the lane has signed (hold the draft)
+
+When the key owner signs offline and not in the same step as the request, ask the lane to sign now and wait. The lane holds the GitHub release as a draft until the `.sig` files arrive, and never makes it public without them. This is the flow for a signer that runs on the maintainer's machine.
+
+1. `request_release` with `await_cosignatures: true` (and no `cosignatures`). The lane runs every check, signs once (this is the one that spends the approval), puts the files and the provenance on a draft release and stops. npm publish is not held back by the signatures. `get_release_request` shows `awaiting_cosignatures`: the `.sig` assets still missing, each with the key and file it covers.
+2. Download the files (`get_artifact_file`) and sign each with the pinned key, in minimal DER:
+
+```sh
+openssl dgst -sha256 -sign key.pem -out manifest.json.sig manifest.json
+openssl dgst -sha256 -sign key.pem -out app-1.2.3-linux-x64.sig app-1.2.3-linux-x64
+```
+
+3. Send the files with `submit_release_cosignatures` (REST `POST /api/v1/release-requests/{id}/cosignatures`, release_operator, never MCP). `id` is the held request, and each entry names the missing asset (`manifest.json.sig`) with `signature_b64`, the base64 of the `.sig` file's bytes. An asset the request does not wait for, a repeat or a missing one is refused at once with the list of what is missing.
+```sh
+curl -sS -X POST "https://ci.example.com/api/v1/release-requests/$REQUEST_ID/cosignatures" \
+  -H "Authorization: Bearer $TURNTABLE_TOKEN" -H "Content-Type: application/json" \
+  -d "{\"signatures\":[{\"asset\":\"manifest.json.sig\",\"signature_b64\":\"$(base64 -w0 manifest.json.sig)\"}]}"
+```
+
+4. The op queues a request and the lane works it: it verifies every signature under the pinned public key over the bytes whose digests it attested (a wrong key, wrong bytes or a non-DER encoding is refused with a reason, and the draft stays), uploads the signatures next to their files, re-downloads every asset and hashes it, and only then publishes the release. Nothing is signed a second time, but the approval the hold was given under is judged again, as the release proxy does: it must not have expired (it lives six hours, which is also how long a hold can wait), no newer release of the project may have been approved since (`superseded`), and the lane's configuration (a key, a target, a secret) must not have changed (`config_changed`). The release is never made public otherwise, and a release older than the latest published one is published with `make_latest` off, so it never takes the "Latest" mark.
+
+**Recovery.** After `config_changed` or `approval_expired` the hold cannot complete. Send `request_release` with `await_cosignatures` again for the same run and tag: the lane re-signs under the current configuration and replaces the hold (the old request stops waiting; use the new request's id and its `awaiting_cosignatures` for the signatures). Re-signing needs a fresh human approval of the same artifact set: the first signing spent the old one, so without a new approval the request is refused `signer:approval_spent`. A hold whose approval still stands is refused `cosign_hold_open`. A `superseded` hold is refused before anything is signed, so no approval is spent on it, and it needs a new run.
+
+Poll `get_release_request` on the new id for the outcome; the held request's `awaiting_cosignatures` is empty once the signatures were accepted and published.
+
 ### Dry run
 
 `request_release` with `dry_run: true` (an `operator` or `release_operator` may ask) runs every check a real request runs, in the lane, and stops before it signs: the run is finished, successful and built from `refs/tags/<tag>`, every artifact digest, the manifest and every `.sig` as above, the version against the tag, an npm tarball's own version, and that the lane holds the project's signing key. It needs no approval and spends none, signs nothing and publishes nothing, and is audited. `cosignatures` are optional: with none, the manifest is still checked against the key id, the tag and the bytes (and no unsigned binary may sit beside it) and the signatures are reported `missing`; with some, they are all verified. `get_release_request` then shows status `verified` and a `plan`: the configured targets in publish order with the assets each would publish, or `none configured`. Run it before asking for approval.
@@ -274,6 +299,7 @@ A `reason` on a release request comes from the lane (`release/lane.ts`) or the s
 | `not_a_release_environment` | A v2 release approval was sent for another environment. | Approve that environment with the v1 statement. |
 | `release_lane_only` | The main process's vault was asked for a release-class secret. | Keep the secret in the release vault and do not read it in a job. |
 | `signer:not_release_class`, `signer:ref_not_a_release_ref` | The run is not a release run, or its ref is not in the release ref patterns. | Check `--tag-refs` and `--release-refs`. |
+| `signer:approval_spent` | The approval for this artifact set was already spent by a signing, for example when a hold is requested again after `config_changed` or `approval_expired`. | Approve the release gate again (a new human approval), then repeat the request. |
 | `signer:no_signing_key` | The project has no signing key. | `turntable policy set --signing-key builtin:release`. |
 | `unknown_run`, `no_repo`, `bad_tag`, `no_artifacts` | The request names an unknown run, a run with no repository, an invalid tag or no artifacts. | Correct the request. |
 | `artifact_not_recorded`, `signer:artifact_not_recorded` | An artifact name was never uploaded by the run. | Use the names from `actions/upload-artifact`. |
@@ -281,6 +307,7 @@ A `reason` on a release request comes from the lane (`release/lane.ts`) or the s
 | `unpack_failed`, `duplicate_subject` | A zip the lane refuses to unpack, or two files with one name. | See the limits in [Artifacts from jobs](/release-lane#artifacts-from-jobs). |
 | `attestation_mismatch` | The tag was attested before with other digests. | Release a new tag. |
 | `cosign_missing`, `cosign_unexpected`, `cosign_duplicate`, `cosign_bad_encoding` | A signature for a file was not carried, one names a key or file the lane does not ask for, one repeats, or one is not base64. | Send exactly one `cosignatures` entry per file: `manifest.json` and every binary in it. |
+| `cosign_hold_open`, `no_hold`, `config_changed`, `approval_expired`, `superseded` | A release already waits for its signatures, the lane holds no signed release to attach them to, or the approval it waited under no longer stands (configuration changed, expired, or a newer release was approved). | Submit the signatures for the held request. After `config_changed` or `approval_expired`, request the release again with `await_cosignatures` (same run) to re-approve and hold it anew. |
 | `signature_invalid`, `signature_not_minimal_der` | The signature does not verify over the exact bytes under the configured key, or is not minimal DER. | Sign this release's file with the pinned key and emit minimal DER. |
 | `cosign_artifact_missing`, `cosign_artifact_differs`, `cosign_manifest_check`, `cosign_config_error` | The signed file is not in the release, differs from the approved digest, fails the manifest check (key id, version, a binary's digest, a missing or unlisted binary), or the lane's co-signing configuration is unreadable. | Check the `signs` file is in a requested artifact, and the manifest's `signing_key_id`, `version` and `sha256` values. |
 | `run_not_successful`, `no_signing_key`, `publish_plan_refused` | A dry run: the run is not `success`, the lane holds no signing key for the project, or a target could not publish (the detail names it). | Fix it, then dry-run again. |

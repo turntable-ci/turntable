@@ -194,6 +194,7 @@ Every operation in the registry, as it is wired today. REST is the route under `
 | `result_cache_report` | `GET /api/v1/insights/result-cache` | yes |  | read | reader | token | What the job result cache would have reused in shadow mode, and what it would have saved. |
 | `request_release` | `POST /api/v1/release-requests` | no |  | write | operator | token | Ask the release lane to sign the artifacts of a tagged run (or dry-run it). |
 | `get_release_request` | `GET /api/v1/release-requests/{id}` | yes |  | read | release_operator | token | The state of a release request: pending, signed, or refused with a reason. |
+| `submit_release_cosignatures` | `POST /api/v1/release-requests/{id}/cosignatures` | no |  | write | release_operator | token | Hand the release lane the co-signature files of a release it holds as a draft. |
 | `get_release_approval` | `GET /api/v1/runs/{run_id}/release-approval` | no |  | read | release_operator | token | The release approval a run holds: the manifest digest approved and the lane config version. |
 | `start_installation_claim` | `POST /api/v1/github/installation-claims` | no |  | write | release_operator | token | Get the link that connects a GitHub installation to this org. |
 | `get_installation_claim` | `GET /api/v1/github/installation-claims/{claim_id}` | no |  | read | release_operator | token | Read where an installation claim of this org stands. |
