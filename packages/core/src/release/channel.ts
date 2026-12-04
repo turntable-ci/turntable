@@ -12,8 +12,7 @@
 import { dirname } from "node:path";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, mkdirSync, rmSync } from "node:fs";
-import { createServer as createHttpServer } from "node:http";
-import { createServer as createTlsServer } from "node:tls";
+import { createServer as createTlsServer, type TLSSocket } from "node:tls";
 import { and, eq } from "drizzle-orm";
 import { canonicalJson } from "../audit/chain";
 import type { Db } from "../db";
@@ -421,8 +420,10 @@ const fingerprintHex = (fp256: string): string => fp256.replace(/:/g, "").toLowe
  * Mutual TLS that also pins the client: a certificate from the CA that is not the pinned one is
  * closed before any request is read, so a client holding another certificate of the same CA is
  * never served (the CA signs the lane's own server certificate too, so "from the CA" alone is not
- * "main"). The TLS layer is node:tls, which shows the peer certificate; the HTTP layer is fed the
- * sockets that pass.
+ * "main"). The TLS layer is node:tls, which shows the peer certificate. The requests of this
+ * channel are small and one per connection, so the HTTP layer is a minimal HTTP/1.1 reader
+ * (a request line, headers, a Content-Length body; chunked bodies are refused) that hands a
+ * Request to the same handler.
  */
 async function serveWithPinnedClient(
   o: {
@@ -433,37 +434,43 @@ async function serveWithPinnedClient(
   handler: (req: Request) => Promise<Response>,
 ): Promise<{ stop(): void }> {
   const want = Buffer.from(o.tls.clientSha256.toLowerCase(), "hex");
-  const http = createHttpServer((incoming, outgoing) => {
-    void (async () => {
-      const chunks: Buffer[] = [];
-      let size = 0;
-      for await (const c of incoming as AsyncIterable<Buffer>) {
-        size += c.length;
-        if (size > MAX_CONFIG_BODY + 1024) {
-          outgoing.writeHead(413).end();
-          return;
-        }
-        chunks.push(c);
-      }
-      const headers = new Headers();
-      for (const [k, v] of Object.entries(incoming.headers))
-        if (typeof v === "string") headers.set(k, v);
-      const method = incoming.method ?? "GET";
-      const res = await handler(
-        new Request(`https://${incoming.headers.host ?? "lane"}${incoming.url ?? "/"}`, {
-          method,
-          headers,
-          ...(method === "GET" || method === "HEAD" ? {} : { body: Buffer.concat(chunks) }),
-        }),
-      );
-      const out: Record<string, string> = {};
-      res.headers.forEach((v, k) => (out[k] = v));
-      outgoing.writeHead(res.status, out).end(Buffer.from(await res.arrayBuffer()));
-    })().catch(() => {
-      if (!outgoing.headersSent) outgoing.writeHead(500);
-      outgoing.end();
+  const MAX_HEAD = 16 * 1024;
+  const MAX_BODY_BYTES = MAX_CONFIG_BODY + 1024;
+  const reply = (socket: TLSSocket, status: number, body = "", type = "text/plain"): void => {
+    const data = Buffer.from(body);
+    socket.end(
+      Buffer.concat([
+        Buffer.from(
+          `HTTP/1.1 ${status} X\r\ncontent-type: ${type}\r\ncontent-length: ${data.length}\r\nconnection: close\r\n\r\n`,
+        ),
+        data,
+      ]),
+    );
+  };
+  const serve = async (socket: TLSSocket, head: string, body: Buffer): Promise<void> => {
+    const [line, ...rest] = head.split("\r\n");
+    const [method = "", target = "/"] = (line ?? "").split(" ");
+    const headers = new Headers();
+    for (const h of rest) {
+      const at = h.indexOf(":");
+      if (at > 0) headers.set(h.slice(0, at).trim(), h.slice(at + 1).trim());
+    }
+    const res = await handler(
+      new Request(`https://${headers.get("host") ?? "lane"}${target}`, {
+        method,
+        headers,
+        ...(method === "GET" || method === "HEAD" ? {} : { body }),
+      }),
+    );
+    const data = Buffer.from(await res.arrayBuffer());
+    const out = [`HTTP/1.1 ${res.status} X`];
+    res.headers.forEach((v, k) => {
+      if (k !== "content-length" && k !== "transfer-encoding" && k !== "connection")
+        out.push(`${k}: ${v}`);
     });
-  });
+    out.push(`content-length: ${data.length}`, "connection: close", "", "");
+    socket.end(Buffer.concat([Buffer.from(out.join("\r\n")), data]));
+  };
   const server = createTlsServer(
     {
       cert: o.tls.cert,
@@ -481,20 +488,36 @@ async function serveWithPinnedClient(
         socket.destroy();
         return;
       }
-      http.emit("connection", socket);
+      socket.setTimeout(15_000, () => socket.destroy());
+      socket.on("error", () => socket.destroy());
+      let buf = Buffer.alloc(0);
+      let started = false;
+      socket.on("data", (chunk: Buffer) => {
+        if (started) return;
+        buf = Buffer.concat([buf, chunk]);
+        const end = buf.indexOf("\r\n\r\n");
+        if (end < 0) {
+          if (buf.length > MAX_HEAD) socket.destroy();
+          return;
+        }
+        const head = buf.subarray(0, end).toString("latin1");
+        if (/^transfer-encoding:/im.test(head)) return reply(socket, 411);
+        const len = Number(/^content-length:\s*(\d+)\s*$/im.exec(head)?.[1] ?? "0");
+        if (len > MAX_BODY_BYTES) return reply(socket, 413);
+        if (buf.length - (end + 4) < len) return;
+        started = true;
+        serve(socket, head, buf.subarray(end + 4, end + 4 + len)).catch(() => {
+          if (!socket.destroyed) reply(socket, 500);
+        });
+      });
     },
   );
   // A client that fails the handshake is not an error of the lane.
   server.on("tlsClientError", () => {});
-  server.on("error", () => {});
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(o.port, o.host, resolve);
   });
-  return {
-    stop: () => {
-      server.close();
-      http.close();
-    },
-  };
+  server.on("error", () => {});
+  return { stop: () => void server.close() };
 }
