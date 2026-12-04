@@ -876,6 +876,18 @@ describe("checkDiskAndWal (#1009)", () => {
     expect(c.summary).toContain("WAL 10 MiB");
     expect(c.summary).toContain("60.0 GiB free");
   });
+  test("a resolved threshold from the settings wins over the environment", () => {
+    const fs = fakeFs({
+      [`${DIR}/turntable.db`]: { size: 1 * MIB },
+      [`${DIR}/turntable.db-wal`]: { size: 200 * MIB },
+    });
+    const c = one(
+      checkDiskAndWal(base({ fs, env: { TURNTABLE_WAL_TRUNCATE_MB: "4096" }, walTruncateMb: 100 })),
+      "disk_wal",
+    );
+    expect(c.status).toBe("warn");
+  });
+
   test("warns when the WAL is over the threshold", () => {
     expect(run(2 * GIB, 60 * GIB).status).toBe("warn");
     expect(run(200 * MIB, 60 * GIB, { TURNTABLE_WAL_TRUNCATE_MB: "100" }).status).toBe("warn");

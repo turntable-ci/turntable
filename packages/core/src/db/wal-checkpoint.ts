@@ -6,6 +6,7 @@ import { statSync } from "node:fs";
 import { sql } from "drizzle-orm";
 import { DIALECT } from "./dialect";
 import type { Db } from "./index";
+import { BUSY_TIMEOUT_MS } from "./sqlite-wal";
 
 export const MiB = 1024 * 1024;
 /** Wait for readers this long on a TRUNCATE. The call is synchronous, so it stalls the event loop. */
@@ -70,7 +71,7 @@ export function walRound(db: Db, path: string, cfg: WalConfig): WalRound {
       try {
         r = checkpoint(db, "TRUNCATE");
       } finally {
-        db.orm.run(sql.raw("PRAGMA busy_timeout = 10000"));
+        db.orm.run(sql.raw(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`));
       }
       out.busy = r.busy === 1;
       out.logFrames = r.log;
@@ -108,10 +109,13 @@ export function startWalCheckpointer(
       try {
         setJournalSizeLimit(db, cfg.journalLimitMb);
       } catch {}
-      const r = walRound(db, path, cfg);
+      // Through the db gate: a transaction waiting on an await holds the write lock, and a
+      // checkpoint on the raw connection would fail with "table is locked" mid-transaction.
+      const r = await db.run(async () => walRound(db, path, cfg));
       rounds++;
       const overNow = r.walBytes > cfg.truncateMb * MiB;
-      over = overNow ? over + 1 : 0;
+      // A failed round says nothing about readers, so it neither adds to nor resets the count.
+      if (!r.error) over = overNow ? over + 1 : 0;
       const line = `wal: ${(r.walBytes / MiB).toFixed(1)} MiB, busy ${r.busy}, log ${r.logFrames}, checkpointed ${r.checkpointedFrames}${r.truncated ? ", truncated" : ""}${r.error ? `, error ${r.error}` : ""}`;
       if (over >= STARVED_ROUNDS) {
         log(

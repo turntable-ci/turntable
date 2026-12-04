@@ -74,7 +74,7 @@ export function checkDiskAndWal(i: DoctorInputs): DoctorCheck[] {
   const db = i.fs.stat(dbPath);
   if (!db) return [];
   const wal = i.fs.stat(`${dbPath}-wal`)?.size ?? 0;
-  const raw = Number(set(i.env.TURNTABLE_WAL_TRUNCATE_MB));
+  const raw = i.walTruncateMb ?? Number(set(i.env.TURNTABLE_WAL_TRUNCATE_MB));
   const limit = (Number.isFinite(raw) && raw >= 16 ? raw : 1024) * 1024 * 1024;
   const disk = i.fs.disk?.(i.dataDir);
   const mib = (n: number) => `${(n / 1024 ** 2).toFixed(0)} MiB`;

@@ -306,6 +306,8 @@ export interface RealOptions {
   humanApprovalGaps?: (() => Promise<number>) | undefined;
   /** See `DoctorInputs.humanAnyKeyPolicy`; only the server sets it. */
   humanAnyKeyPolicy?: (() => Promise<number>) | undefined;
+  /** See `DoctorInputs.walTruncateMb`; only the server sets it. */
+  walTruncateMb?: number | undefined;
 }
 
 export function realInputs(o: RealOptions): { inputs: DoctorInputs; close(): void } {
@@ -341,6 +343,7 @@ export function realInputs(o: RealOptions): { inputs: DoctorInputs; close(): voi
       expectedMigrations: embeddedMigrationTags(),
       humanApprovalGaps: o.humanApprovalGaps,
       humanAnyKeyPolicy: o.humanAnyKeyPolicy,
+      walTruncateMb: o.walTruncateMb,
       masterKeyEnv: o.masterKeys ? o.masterKeys.source === "env" : Boolean(envKey),
       masterKey: () => {
         if (o.masterKeys) return o.masterKeys.key;
