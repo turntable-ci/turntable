@@ -1217,7 +1217,7 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
   {
     name: "TURNTABLE_LOG_DIR",
     area: "Server",
-    default: "<data dir>/logs",
+    default: "logs under the data dir",
     description:
       "Directory of the `disk` log adapter (`<dir>/<org>/<project>/<attempt>.log` and a `.idx` index). In the Docker image this is `/data/logs` on the `/data` volume. Also the `log_dir` setting (`log.dir`). The server refuses to start when it is not writable.",
   },
