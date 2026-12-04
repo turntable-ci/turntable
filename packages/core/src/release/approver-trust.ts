@@ -6,8 +6,9 @@
 // With nothing pinned, no approval counts (fail closed), and the policy defaults to the built-in
 // strict one: two distinct people, the author excluded, for the protected environments.
 import type { ApprovalTrust } from "../approvals/verifier";
+import type { ApprovalPolicyMap, EnvPolicyEntry } from "../approvals/policy-setting";
 import type { KeyPolicy } from "../approvals/key-policy";
-import { toPolicy } from "../db/repos";
+import { toPolicy, type EnvPolicy } from "../db/repos";
 import type { AttestationStore } from "./attest";
 import type { EnvPins } from "./env-pins";
 
@@ -33,13 +34,11 @@ export function pinnedApprovalTrust(
       },
     }),
     envPolicy: (orgId, environment) =>
-      toPolicy(
+      laneEnvPolicy(
         environment,
         envPolicy
           ? { [environment]: envPolicy.entry }
           : (attest.pinnedPolicy(orgId)?.environments ?? {}),
-        true,
-        "strict",
       ),
     keyPolicy: (orgId): KeyPolicy => {
       if (envPolicy) return { ...envPolicy.keyPolicy };
@@ -49,4 +48,21 @@ export function pinnedApprovalTrust(
         : { mode: "any", presets: [], aaguids: [] };
     },
   };
+}
+
+/**
+ * The policy for an environment, failing closed. The environment name comes from the project row,
+ * which the main role can write, so an environment the lane has no pin for must not fall back to
+ * the built-in default of an unprotected name (one approver, author allowed). It gets the
+ * strictest pinned entry, floored at the gated default: two people, the author excluded.
+ */
+function laneEnvPolicy(environment: string, pinned: ApprovalPolicyMap): EnvPolicy {
+  if (pinned[environment]) return toPolicy(environment, pinned, true, "strict");
+  const entries = Object.values(pinned);
+  const strictest: EnvPolicyEntry = {
+    required: Math.max(2, ...entries.map((e) => e.required)),
+    allow_author_approval: false,
+    key_policy: entries.some((e) => e.key_policy === "hardware") ? "hardware" : "any",
+  };
+  return toPolicy(environment, { [environment]: strictest }, true, "strict");
 }

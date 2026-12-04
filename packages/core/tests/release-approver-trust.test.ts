@@ -110,6 +110,33 @@ describe("the lane's pinned approver trust", () => {
     });
   });
 
+  test("an environment the lane has no pin for gets the strictest pinned policy, not the unprotected default", async () => {
+    const cfg = new LaneConfig({ attest });
+    cfg.setApprovalPolicy(world.orgId, {
+      environments: {
+        production: { required: 3, allow_author_approval: false, key_policy: "hardware" },
+      },
+      keyPolicy: { mode: "any", presets: [], aaguids: [] },
+    });
+    const trust = pinnedApprovalTrust(attest);
+    // main renames a project's environment to a name nothing pins
+    const renamed = await trust.envPolicy(world.orgId, "anything-else");
+    expect(renamed).toMatchObject({
+      required: 3,
+      allowAuthorApproval: false,
+      keyPolicy: "hardware",
+      gated: true,
+    });
+    // with nothing pinned the floor is two people, the author excluded
+    const empty = new AttestationStore(":memory:");
+    expect(await pinnedApprovalTrust(empty).envPolicy(world.orgId, "anything-else")).toMatchObject({
+      required: 2,
+      allowAuthorApproval: false,
+      gated: true,
+    });
+    empty.close();
+  });
+
   test("a revoked pin stops counting, and a pin needs the key's fingerprint", async () => {
     const cfg = new LaneConfig({ attest });
     expect(cfg.revokeApprover(world.orgId, cfg.listApprovers(world.orgId)[0]!.id)).toBe(true);

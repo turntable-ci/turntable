@@ -41,18 +41,3 @@ OAuth grants are reader only. Offer `operator` once the consent page can ask for
 ## Release split (#352)
 
 - Row security on the vault by trust class. `vault_secrets` and `vault_secret_versions` are shared by both database roles: the main role can read the sealed bytes of release-class secrets, which it cannot open because the release key exists only on the release service. Acceptance: the main role cannot select release-class rows (a policy by trust class, pinned by the roles test on Postgres), and the lane's role can.
-
-## Pinning approvers on a host with no shell (#352)
-
-The config channel refuses `approver_pin`, `approval_policy_set` and a change of a pinned repository
-(`lane_cli_only`), because main holds the config key and its client certificate. A host with no shell
-therefore cannot pin approvers. Do not add main-enforced ops (a passkey step-up checked on main is the
-same bypass). Acceptance: a pin or a loosening change carries signatures from already-pinned approvers
-that meet the pinned policy, over the action, canonical arguments, lane config version and a nonce,
-verified in the lane; the first pin is bootstrapped from the lane's own CLI or an offline key. A test
-shows the channel refuses a pin made with the config key alone.
-
-## Bind the channel client identity (#352)
-
-Any `clientAuth` certificate under the channel CA is accepted. Acceptance: the lane checks the client
-certificate's fingerprint or CN, or uses a separate client CA, with a test for a second cert from the CA.
