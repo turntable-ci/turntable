@@ -289,21 +289,12 @@ describe("a valid co-signature", () => {
 });
 
 describe("a co-signature that is missing or bad publishes nothing", () => {
-  test("missing: refused with a clear reason, and the status says so", async () => {
+  test("missing: the release is held as a draft with no signature asset, never public", async () => {
     configure(pair);
     const row = await release();
-    expect(row).toMatchObject({ status: "refused", reason: "cosign_missing" });
-    expect(row.detail).toContain("pinned must co-sign manifest.json");
-    expect(JSON.parse(row.facts!).cosignatures).toEqual([
-      {
-        key: "pinned",
-        file: "manifest.json",
-        status: "missing",
-        key_id: cosignKeyId(pair.pem),
-        reason: "cosign_missing",
-      },
-    ]);
-    nothingPublished();
+    expect(row.status).toBe("signed");
+    expect(gh.release?.draft).toBe(true);
+    expect(heldAssets().some((n) => n.endsWith(".sig"))).toBe(false);
   });
 
   test("wrong key", async () => {

@@ -741,10 +741,12 @@ describe("a dry run", () => {
     nothingHappened();
   });
 
-  test("a real request with no co-signatures is still refused when a key is configured", async () => {
+  test("a real request with no co-signatures holds the draft when a key is configured", async () => {
     const { row } = await release([]);
-    expect(row).toMatchObject({ status: "refused", reason: "cosign_missing" });
-    nothingHappened();
+    expect(row.status).toBe("signed");
+    expect(
+      JSON.parse(row.facts!).cosignatures.map((c: { status: string }) => c.status),
+    ).not.toContain("verified");
   });
 
   test("with no target configured the plan says so", async () => {

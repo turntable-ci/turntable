@@ -479,8 +479,10 @@ export class ReleaseLane {
         } catch {
           return refuse("cosign_bad_request", "the carried co-signatures are not readable");
         }
-        // An explicit empty list asks the lane to sign now and hold the release for the signatures.
-        hold = !dry && req.cosignatures === "[]" && keys.length > 0;
+        // A real request with a pinned co-signing key and no signatures holds the release as a draft
+        // for them (also when asked with await_cosignatures): the timing changes, nothing is ever
+        // published without the signatures. Projects without a pinned key are unaffected.
+        hold = !dry && carried.length === 0 && keys.length > 0;
         // A hold whose approval no longer stands (the lane's configuration changed, or the approval
         // lapsed) cannot be completed: asking again re-signs, re-approves and replaces it.
         const heldApproval = held?.open ? this.#o.attest.approvedRelease(runId) : undefined;

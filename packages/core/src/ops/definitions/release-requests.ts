@@ -204,7 +204,8 @@ export const requestReleaseOp = defineOp({
       .describe(
         "Sign now and keep the GitHub release a draft until the co-signatures arrive through " +
           "submit_release_cosignatures. Needs a configured co-signing key and no `cosignatures`; " +
-          "not with dry_run.",
+          "not with dry_run. A real request with no `cosignatures` holds the same way by default " +
+          "whenever the project has a pinned key, so a tag-triggered release needs no flag.",
       ),
     cosignatures: z
       .array(
@@ -434,7 +435,7 @@ export const submitReleaseCosignaturesOp = defineOp({
   name: "submit_release_cosignatures",
   summary: "Hand the release lane the co-signature files of a release it holds as a draft.",
   description:
-    "For a release requested with `await_cosignatures`: the lane signed it and keeps the GitHub " +
+    "For a release the lane holds for signatures (a request with no `cosignatures` in a project with a pinned key, or with `await_cosignatures`): the lane signed it and keeps the GitHub " +
     "release a draft. The maintainer signs the exact bytes offline with the key the clients pin " +
     "(`openssl dgst -sha256 -sign key.pem -out <file>.sig <file>`) and sends the `.sig` files " +
     "here, one per missing asset in `get_release_request.awaiting_cosignatures`, named by that " +

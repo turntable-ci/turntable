@@ -360,7 +360,7 @@ describe("the release is held as a draft until the co-signatures arrive", () => 
     expect(gh.release?.draft).toBe(true);
   });
 
-  test("a request without signatures that does not ask to wait is still refused", async () => {
+  test("a request without signatures and without the flag holds by default when a key is pinned", async () => {
     configure(pair);
     const made = await call("request_release", {
       run_id: a.runId,
@@ -369,12 +369,13 @@ describe("the release is held as a draft until the co-signatures arrive", () => 
     });
     expect(made.ok).toBe(true);
     await lane.processNext();
-    expect(await status(idOf(made))).toMatchObject({
-      status: "refused",
-      reason: "cosign_missing",
-    });
-    expect(signed).toBe(0);
-    expect(ghCalls).toBe(0);
+    const held = await status(idOf(made));
+    expect(held.status).toBe("signed");
+    expect(held.awaiting_cosignatures).toEqual([
+      { key: "pinned", file: "manifest.json", asset: "manifest.json.sig" },
+    ]);
+    expect(gh.release?.draft).toBe(true);
+    expect(heldAssets()).not.toContain("manifest.json.sig");
   });
 });
 
@@ -457,8 +458,7 @@ describe("the signature upload op", () => {
     expect((await status(held.id)).awaiting_cosignatures).toHaveLength(1);
   });
 
-  test("a request that was not held cannot receive signatures", async () => {
-    configure(pair);
+  test("a request that was not held (no pinned key) cannot receive signatures", async () => {
     const made = await call("request_release", {
       run_id: a.runId,
       tag: "v1.0.0",
