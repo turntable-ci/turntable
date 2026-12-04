@@ -470,6 +470,33 @@ describe("the signature upload op", () => {
     expect(heldAssets()).toContain("manifest.json.sig");
   });
 
+  test("different signature bytes after a failed publish are named cosign_resubmit_mismatch", async () => {
+    configure(pair);
+    const held = await hold();
+    // What a first attempt that verified, then failed to publish, leaves behind.
+    const first = goodSig();
+    attest.saveVerifiedCosignatures(
+      { ...a.scope, runId: a.runId },
+      [
+        {
+          name: "pinned",
+          outputName: "manifest.json.sig",
+          keyId: "k",
+          signs: "manifest.json",
+          signature: first,
+        },
+      ],
+      Date.now(),
+    );
+    let second = goodSig();
+    while (Buffer.from(second).equals(Buffer.from(first))) second = goodSig();
+    const done = await submitAndRun(held, second);
+    expect(done).toMatchObject({ status: "refused", reason: "cosign_resubmit_mismatch" });
+    expect(gh.release?.draft).toBe(true);
+    // the same bytes still go through
+    expect((await submitAndRun(held, first)).status).toBe("signed");
+  });
+
   test("a bad signature (another key) is refused and the draft stays", async () => {
     configure(pair);
     const held = await hold();
