@@ -52,7 +52,7 @@ export function collectDbStats(req: DbStatsRequest): DbStats {
       Object.values(db.query<Record<string, number>, []>(`PRAGMA ${name}`).get() ?? {})[0] ?? 0;
     const master = db
       .query<{ name: string; type: string; tbl_name: string }, []>(
-        "SELECT name, type, tbl_name FROM sqlite_master WHERE type IN ('table','index') AND name NOT LIKE 'sqlite_autoindex%'",
+        "SELECT name, type, tbl_name FROM sqlite_master WHERE type IN ('table','index')",
       )
       .all();
     const tables = master.filter((m) => m.type === "table");
@@ -85,7 +85,9 @@ export function collectDbStats(req: DbStatsRequest): DbStats {
           .query<{ name: string }, []>(`SELECT name FROM pragma_table_info(${literal(t.name)})`)
           .all();
         if (cols.length === 0) continue;
-        const sum = cols.map((c) => `coalesce(sum(length(${ident(c.name)})), 0)`).join(" + ");
+        const sum = cols
+          .map((c) => `coalesce(sum(length(CAST(${ident(c.name)} AS BLOB))), 0)`)
+          .join(" + ");
         bytes.set(
           t.name,
           db.query<{ b: number }, []>(`SELECT ${sum} AS b FROM ${ident(t.name)}`).get()?.b ?? 0,

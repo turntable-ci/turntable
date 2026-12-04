@@ -108,4 +108,22 @@ sqliteOnly("instance_db_stats", () => {
     const pg = await call({}, env({ backup: { dialect: "pg" } }));
     expect(pg.ok).toBe(false);
   });
+
+  test("lists the autoindexes of TEXT primary keys and counts multibyte text in bytes", () => {
+    const w = new Database(dbPath);
+    w.run("CREATE TABLE logs (k TEXT PRIMARY KEY, v TEXT)");
+    for (let i = 0; i < 200; i++)
+      w.run("INSERT INTO logs VALUES (?, ?)", [`key-${i}`, "é".repeat(50)]);
+    w.close();
+    const s = collectDbStats({ dbPath, busyTimeoutMs: 1000 });
+    expect(
+      s.objects.some(
+        (o) =>
+          o.kind === "index" && o.table === "logs" && o.name.startsWith("sqlite_autoindex_logs"),
+      ),
+    ).toBe(true);
+    const f = collectDbStats({ dbPath, busyTimeoutMs: 1000, noDbstat: true });
+    const logs = f.objects.find((o) => o.name === "logs");
+    expect(logs?.bytes).toBeGreaterThanOrEqual(200 * 100); // 2 bytes per é, not 1
+  });
 });
