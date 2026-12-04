@@ -21,6 +21,8 @@ export type FakeS3 = {
   bytesServed: number;
   /** Store a different body than the one sent (a corrupting store). */
   corrupt: boolean;
+  /** Report an ETag that is 32 hex characters but not the body's MD5 (SSE-KMS). */
+  kmsEtag: boolean;
 };
 
 // Built at runtime: secret-like literals never live in the repo.
@@ -36,6 +38,7 @@ export function fakeS3(bucket: string, region: string): FakeS3 {
     down: undefined,
     bytesServed: 0,
     corrupt: false,
+    kmsEtag: false,
     fetch: undefined as unknown as SafeFetch,
   };
   f.fetch = async (input, init) => {
@@ -82,7 +85,10 @@ export function fakeS3(bucket: string, region: string): FakeS3 {
     if (headers.get("authorization") !== want.authorization) {
       return new Response("<Code>SignatureDoesNotMatch</Code>", { status: 403 });
     }
-    const etag = (b: Buffer): string => `"${createHash("md5").update(b).digest("hex")}"`;
+    const etag = (b: Buffer): string =>
+      `"${createHash("md5")
+        .update(f.kmsEtag ? Buffer.concat([b, b]) : b)
+        .digest("hex")}"`;
     if (isList) {
       const q = url.searchParams;
       const pre = q.get("prefix") ?? "";

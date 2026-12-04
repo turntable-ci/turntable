@@ -161,6 +161,18 @@ describe("the disk adapter", () => {
     expect((await b.tail(K(1), 9)).bytes.toString()).toBe("line 004\n");
   });
 
+  test("an append in flight survives cache eviction: no two chunks share a position", async () => {
+    const dir = tmp();
+    const a = new DiskLogStore(dir);
+    const first = a.append(K(1), 0, enc("aaaa"));
+    const others = Array.from({ length: 528 }, (_, i) => a.stat(K(i + 2)));
+    const second = a.append(K(1), 4, enc("bbbb"));
+    await Promise.all([first, second, ...others]);
+    await a.append(K(1), 8, enc("cccc"));
+    const b = new DiskLogStore(dir);
+    expect((await b.range(K(1), 0, 12)).toString()).toBe("aaaabbbbcccc");
+  });
+
   test("an unindexed tail (a crash between the data and its index) and a torn index record are ignored", async () => {
     const dir = tmp();
     const a = new DiskLogStore(dir);
@@ -272,6 +284,14 @@ describe("the s3 adapter", () => {
     expect((await x.store.stat(K(1))).chunks).toBe(40);
     await x.store.finish(K(1));
     expect(x.fake.objects.size).toBe(1);
+  });
+
+  test("an ETag that is not the MD5 (SSE-KMS) does not fail the finish", async () => {
+    const x = setup();
+    x.fake.kmsEtag = true;
+    await fill(x.store, K(1));
+    await x.store.finish(K(1));
+    expect(existsSync(join(x.dir, "org1", "proj1", "att1.log"))).toBe(false);
   });
 
   test("a tail and a range fetch only the members they need", async () => {

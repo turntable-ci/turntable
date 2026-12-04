@@ -312,10 +312,10 @@ export class ClickHouseLogStore implements LogStore {
     await this.#post(body, { query, async_insert: "1", wait_for_async_insert: "1" });
   }
 
-  /** Sends everything queued now, waiting for it. Throws while the store is unreachable. */
   /** Nothing to do: ClickHouse expires chunks by its own TTL. */
   async finish(): Promise<void> {}
 
+  /** Sends everything queued now, waiting for it. Throws while the store is unreachable. */
   async flush(): Promise<void> {
     if (this.#timer !== undefined) {
       clearTimeout(this.#timer);

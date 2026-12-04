@@ -69,6 +69,8 @@ export class DiskLogStore implements LogStore {
   readonly kind = "disk";
   readonly dir: string;
   #cache = new Map<string, Promise<Entry>>();
+  // Entries with an append in flight: kept out of eviction so one attempt never has two writers.
+  #live = new Map<string, { p: Promise<Entry>; n: number }>();
 
   constructor(dir: string) {
     this.dir = dir;
@@ -122,7 +124,7 @@ export class DiskLogStore implements LogStore {
 
   #entry(k: LogKey): Promise<Entry> {
     const id = `${k.orgId}/${k.projectId}/${k.attemptId}`;
-    let p = this.#cache.get(id);
+    let p = this.#cache.get(id) ?? this.#live.get(id)?.p;
     if (p) {
       // Most recently used last.
       this.#cache.delete(id);
@@ -160,7 +162,20 @@ export class DiskLogStore implements LogStore {
   }
 
   async append(key: LogKey, offset: number, bytes: Uint8Array): Promise<void> {
-    const e = await this.#entry(key);
+    const id = `${key.orgId}/${key.projectId}/${key.attemptId}`;
+    const ep = this.#entry(key);
+    const live = this.#live.get(id) ?? { p: ep, n: 0 };
+    live.n += 1;
+    this.#live.set(id, live);
+    try {
+      await this.#append(key, offset, bytes, await ep);
+    } finally {
+      live.n -= 1;
+      if (live.n === 0 && this.#live.get(id) === live) this.#live.delete(id);
+    }
+  }
+
+  async #append(key: LogKey, offset: number, bytes: Uint8Array, e: Entry): Promise<void> {
     const run = async (): Promise<void> => {
       if (e.offsets.has(offset)) return;
       const p = this.#paths(key);

@@ -9,7 +9,6 @@
 // the last member is the offset index: the chunk offsets each member covers and its byte range in
 // the object. The index's own position is in the object's `tt-index` metadata, so a read is one
 // HEAD, one ranged GET for the index (cached) and ranged GETs for only the members it needs.
-import { createHash } from "node:crypto";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { chunkMatcher } from "./db-store";
 import type { DiskLogStore } from "./disk-store";
@@ -266,21 +265,17 @@ export class S3LogStore implements LogStore {
       const ok = objectKeyOf(key);
       const chunks = mergeChunks(await this.#objectChunks(key), await this.spool.read(key));
       const built = buildObject(chunks, this.#memberBytes);
-      const md5 = createHash("md5").update(built.body).digest("hex");
       await this.s3.put(ok, built.body, { "tt-index": `${built.indexAt[0]}-${built.indexAt[1]}` });
       this.#forgetObject(key);
       await this.#opts.afterWrite?.();
-      // Verify what the bucket holds: its size and index pointer, and its ETag when that is a
-      // plain MD5 (not a multipart one).
+      // Verify what the bucket holds: its size and index pointer. The ETag is not checked: it is
+      // not an MD5 under SSE-KMS or SSE-C, and the signed payload hash covers the bytes.
       const head = await this.s3.head(ok);
       if (!head || head.size !== built.body.length) {
         throw new Error("the bucket does not hold the log object that was just written");
       }
       if (head.meta["tt-index"] !== `${built.indexAt[0]}-${built.indexAt[1]}`) {
         throw new Error("the bucket lost the log object's index pointer");
-      }
-      if (head.etag && /^[0-9a-f]{32}$/.test(head.etag) && head.etag !== md5) {
-        throw new Error("the bucket's copy of the log object does not match what was written");
       }
       await this.#opts.afterVerify?.();
       this.#done.add(ok);

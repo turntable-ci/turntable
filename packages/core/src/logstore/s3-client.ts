@@ -219,7 +219,7 @@ export class S3Client {
     const max = range ? range[1] - range[0] + 1 : 512 * 1024 * 1024;
     const res = await this.#send("GET", key, {
       ...(range ? { range } : {}),
-      maxBytes: max + 1024,
+      maxBytes: range ? 512 * 1024 * 1024 : max + 1024,
     });
     if (res.status === 404) return undefined;
     if (!res.ok) return this.#fail(res, "get");
