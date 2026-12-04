@@ -94,10 +94,12 @@ import { FsCacheStore } from "./cache/store";
 import { S3CacheStore } from "./cache/s3-store";
 import { bucketFromEnv, createBucket } from "./blob/s3";
 import { SecretVault } from "./secrets/vault";
-import { logStoreConfigFromEnv, openBucketBackend, openLogStore } from "./logstore/config";
-import { startBucketSweeper } from "./logstore/bucket-sweeper";
+import { logStoreConfig, openLogStore, type LogStoreInputs } from "./logstore/config";
+import { logStoreInfoReader } from "./logstore/info";
+import { needsSweeper, startLogSweeper } from "./logstore/log-sweeper";
+import type { LogKey, LogStore, LogStoreKind } from "./logstore/types";
 import { createDropReporter } from "./logstore/outage";
-import { setBucketBackend, setLogStore } from "./logstore/registry";
+import { setLogStore, setLogStoreFactory, setLogStoreInfo } from "./logstore/registry";
 import { bootstrapExpiryDays, bootstrapInstanceToken } from "./ops/instance-bootstrap";
 import { generateInstanceToken, generateToken, hashToken } from "./ops/tokens";
 import { DispatchError, Poller, type PathFilteredWorkflow, type RunDispatcher } from "./poll";
@@ -1133,20 +1135,52 @@ async function serve(args: string[]): Promise<void> {
     onError: (err) => console.error("[turntable] could not record a dropped log chunk:", err),
   });
   await ensureInstance(db);
-  // The log store (#717): `db` keeps job logs in this database; `clickhouse` sends them to a
-  // ClickHouse service through a bounded queue that never blocks the event loop. A bad setting
-  // or an unreachable store at boot stops the boot, so a typo does not silently fall back.
-  const logStoreConfig = logStoreConfigFromEnv();
-  const logStore = await openLogStore(logStoreConfig, (k, o, n) => dropReport.report(k, o, n));
+  // The log store (#717, #1012): `disk` (the default) keeps job logs in files under the log
+  // directory, `s3` spools them there and uploads one object per finished attempt, `clickhouse`
+  // sends them to a ClickHouse service through a bounded queue that never blocks the event loop,
+  // and `sqlite` keeps them in this database. A bad setting or an unreachable store at boot stops
+  // the boot, so a typo does not silently fall back.
+  const logSetting = async <T>(key: string): Promise<T> =>
+    (await resolveSetting(settings, db, key)).value as T;
+  const logInputs = async (): Promise<LogStoreInputs> => ({
+    dataDir,
+    dir: await logSetting<string>("log_dir"),
+    s3: {
+      endpoint: await logSetting<string>("log_s3_endpoint"),
+      bucket: await logSetting<string>("log_s3_bucket"),
+      region: await logSetting<string>("log_s3_region"),
+    },
+    env: process.env,
+  });
+  const logKind = await logSetting<LogStoreKind>("log_store");
+  const logCfg = logStoreConfig(logKind, await logInputs());
+  const onDrop = (k: LogKey, o: number, n: number): void => dropReport.report(k, o, n);
+  const logStore = await openLogStore(logCfg, onDrop);
   setLogStore(logStore);
-  // `bucket` (#1012): live logs stay in this database; a sweep moves finished attempts' logs to the
-  // bucket, completes any move a crash interrupted, and deletes objects past `log_retention_days`.
-  const logBucket = await openBucketBackend(logStoreConfig);
-  setBucketBackend(logBucket);
-  if (logBucket) {
-    startBucketSweeper(db, logBucket, {
-      retentionDays: async () =>
-        (await resolveSetting(settings, db, "log_retention_days")).value as number,
+  // `log_store_migrate` opens any adapter from its own settings; the configured one is shared.
+  const adapters = new Map<LogStoreKind, LogStore | undefined>([[logKind, logStore]]);
+  setLogStoreFactory(async (kind) => {
+    if (!adapters.has(kind)) {
+      adapters.set(kind, await openLogStore(logStoreConfig(kind, await logInputs()), onDrop));
+    }
+    return adapters.get(kind);
+  });
+  const logRetentionDays = (): Promise<number> => logSetting<number>("log_retention_days");
+  const logMaxBytes = (): Promise<number> => logSetting<number>("log_max_bytes");
+  setLogStoreInfo(
+    logStoreInfoReader({
+      cfg: logCfg,
+      store: logStore,
+      db,
+      retentionDays: logRetentionDays,
+      maxBytes: logMaxBytes,
+    }),
+  );
+  // Rotation for disk, and for s3 the boot sweeper that uploads the spools a crash left behind.
+  if (logStore && needsSweeper(logStore)) {
+    startLogSweeper(db, logStore, {
+      retentionDays: logRetentionDays,
+      maxBytes: logMaxBytes,
       log: (m) => console.log(`[turntable] ${m}`),
     });
   }

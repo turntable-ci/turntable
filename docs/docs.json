@@ -16,6 +16,7 @@
           "overview",
           "quickstart",
           "configuration",
+          "storage-adapters",
           "doctor",
           "skills"
         ]
@@ -47,7 +48,6 @@
           "tenant-isolation",
           "postgres",
           "log-store",
-          "log-store-reclaim",
           "instance-admin",
           "deploy/railway",
           "deploy/sqlite-to-postgres",

@@ -23734,8 +23734,8 @@
     "/instance/log-store-migrate": {
       "post": {
         "operationId": "log_store_migrate",
-        "summary": "Copy recent job logs into the external log store (instance administrator only).",
-        "description": "Copies the logs of attempts created in the last `days` days (default `TURNTABLE_LOG_MIGRATE_DAYS`, 14) from the main database into the configured log store (`TURNTABLE_LOG_STORE=clickhouse`), then compares chunk count and size per attempt. It is idempotent: an attempt already copied is skipped, and a second run changes nothing. Rows in the database are not deleted. It refuses when no external store is configured. With `TURNTABLE_LOG_STORE=bucket` it instead moves the logs of finished attempts into the bucket in batches of `limit` attempts (default 100): each log is written, verified and recorded, then its rows are deleted. Call it again with `after` set to the returned `next` until `remaining` is 0; it is safe to repeat. Afterwards, reclaim the database space (see the log store page). Only the instance administrator can call it. Not an MCP tool.\n\nInstance administrator only: a `tti_` token minted on the host with `turntable token create --instance`. No org token of any role can call it. Not an MCP tool. Side effects: write; audited.",
+        "summary": "Copy job logs from one log adapter to another (instance administrator only).",
+        "description": "Copies the logs of attempts created in the last `days` days (default `TURNTABLE_LOG_MIGRATE_DAYS`, 14) from the `from` adapter (default `sqlite`, the `log_chunks` table) to the `to` adapter (default the configured `log_store`), then compares chunk count and size per attempt. Each adapter is opened from its own settings, so to move disk to s3 set `log_store=s3` with the bucket settings, keep `log_dir`, and call it with `from=disk`. It works in batches of `limit` attempts (default 100): call it again with `after` set to the returned `next` until `next` is null. It is idempotent: an attempt already copied is skipped, and a second run changes nothing. The source is never deleted; after moving off `sqlite`, reclaim the database space (see the Storage adapters page). Only the instance administrator can call it. Not an MCP tool.\n\nInstance administrator only: a `tti_` token minted on the host with `turntable token create --instance`. No org token of any role can call it. Not an MCP tool. Side effects: write; audited.",
         "parameters": [],
         "requestBody": {
           "required": false,
@@ -23751,15 +23751,25 @@
                     "maximum": 3650
                   },
                   "limit": {
-                    "description": "Bucket store: most attempts moved in this call. Default 100.",
+                    "description": "Most attempts looked at in this call. Default 100.",
                     "type": "integer",
                     "minimum": 1,
-                    "maximum": 500
+                    "maximum": 1000
                   },
                   "after": {
-                    "description": "Bucket store: continue after this attempt id (the `next` of the last call).",
+                    "description": "Continue after this attempt id (the `next` of the last call).",
                     "type": "string",
                     "maxLength": 64
+                  },
+                  "from": {
+                    "description": "The adapter to copy from, opened from its own settings. Default `sqlite`.",
+                    "type": "string",
+                    "enum": ["disk", "s3", "clickhouse", "sqlite"]
+                  },
+                  "to": {
+                    "description": "The adapter to copy to. Default: the configured `log_store`.",
+                    "type": "string",
+                    "enum": ["disk", "s3", "clickhouse", "sqlite"]
                   }
                 },
                 "additionalProperties": false
@@ -23780,14 +23790,8 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "remaining": {
-                      "description": "Bucket store: finished attempts that still have rows in the database.",
-                      "type": "integer",
-                      "minimum": -9007199254740991,
-                      "maximum": 9007199254740991
-                    },
                     "next": {
-                      "description": "Bucket store: pass as `after` to continue, null when the batch reached the end.",
+                      "description": "Pass as `after` to continue; null when the batch reached the end.",
                       "type": ["string", "null"]
                     },
                     "attempts": {
@@ -23828,6 +23832,7 @@
                     }
                   },
                   "required": [
+                    "next",
                     "attempts",
                     "copied",
                     "skipped",

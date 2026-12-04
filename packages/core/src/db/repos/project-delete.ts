@@ -4,13 +4,13 @@
 //
 // The rows to delete are found from the schema's own foreign keys, so a table added later that
 // points at a project (or at a table that does) is deleted with it and cannot block the delete.
-import { and, eq, getTableName, is, sql, type SQL } from "drizzle-orm";
+import { getTableName, is, sql, type SQL } from "drizzle-orm";
 import { getTableConfig as pgConfig, PgTable } from "drizzle-orm/pg-core";
 import { getTableConfig as sqliteConfig, SQLiteTable } from "drizzle-orm/sqlite-core";
 import type { Db } from "..";
 import { DIALECT } from "../dialect";
 import * as s from "../schema";
-import { bucketBackend, externalLogStore } from "../../logstore/registry";
+import { externalLogStore } from "../../logstore/registry";
 import { forgetOrgBytes } from "./quotas";
 import type { Scope } from "./scope";
 
@@ -129,7 +129,6 @@ const KEPT_TABLES: ReadonlySet<string> = new Set(["audit_log", "job_usage"]);
  */
 export function deleteProjectCascade(db: Db, scope: Scope, projectId: string): Promise<boolean> {
   const ext = externalLogStore();
-  const bucket = bucketBackend();
   return db.transaction(async (tx) => {
     const deps = new Set(projectDependents());
     const exists = await tx.orm
@@ -139,15 +138,6 @@ export function deleteProjectCascade(db: Db, scope: Scope, projectId: string): P
     if (exists.length === 0) return false;
     // Rows that name the project with no foreign key (approval records and the like), except the
     // audit chains and the usage rows, which stay (usage feeds billing, #743).
-    // The bucket's objects are named by rows this delete removes: read the keys first.
-    const objectKeys = bucket
-      ? (
-          await tx.orm
-            .select({ k: s.logObjects.objectKey })
-            .from(s.logObjects)
-            .where(and(eq(s.logObjects.orgId, scope.orgId), eq(s.logObjects.projectId, projectId)))
-        ).map((r) => r.k)
-      : [];
     for (const t of tables().values()) {
       if (t.name === "projects" || KEPT_TABLES.has(t.name) || deps.has(t.name)) continue;
       if (t.columns.has("project_id") && t.columns.has("org_id")) {
@@ -176,15 +166,6 @@ export function deleteProjectCascade(db: Db, scope: Scope, projectId: string): P
           .deleteProject(scope.orgId, projectId)
           .catch(() => {})
           .then(() => forgetOrgBytes(scope.orgId));
-      });
-    }
-    // The bucket's objects go the same way: after the commit, in the background. One that is left
-    // behind is removed by the retention sweep's lifecycle backstop on the bucket.
-    if (bucket && objectKeys.length > 0) {
-      tx.afterCommit(() => {
-        void (async () => {
-          for (const k of objectKeys) await bucket.s3.delete(k).catch(() => {});
-        })();
       });
     }
     return true;

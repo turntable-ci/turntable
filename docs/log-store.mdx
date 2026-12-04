@@ -1,18 +1,17 @@
 ---
-title: Log store
-description: Keep job logs in ClickHouse or an S3-compatible bucket instead of the main database.
+title: ClickHouse log adapter
+description: Keep job logs in a ClickHouse service. Details of the clickhouse log adapter.
 ---
 
-Job logs are the largest data Turntable writes. By default they live in the main database, in
-`log_chunks`, so one binary needs nothing else. A hosted server can keep them in a dedicated
-**log store** instead. The first backend besides the database is ClickHouse. The main database
-keeps only metadata: cuts, notices and the incomplete flags.
+This page covers the `clickhouse` adapter. For the choice between adapters, the `disk` default,
+`s3`, retention and migration, see [Storage adapters](/storage-adapters). The main database keeps
+only metadata: cuts, notices and the incomplete flags.
 
-## Choose a store
+## Settings
 
 | Setting | Value |
 | --- | --- |
-| `TURNTABLE_LOG_STORE` | `db` (default) or `clickhouse` |
+| `TURNTABLE_LOG_STORE` | `clickhouse` |
 | `TURNTABLE_CLICKHOUSE_URL` | Base URL of the HTTP interface, for example `http://clickhouse:8123` |
 | `TURNTABLE_CLICKHOUSE_USER`, `TURNTABLE_CLICKHOUSE_PASSWORD` | Credentials, sent as headers |
 | `TURNTABLE_CLICKHOUSE_DATABASE` | Database for the table (the default database when unset) |
@@ -78,69 +77,6 @@ are lost; a clean stop gives the queue a few seconds to drain.
 
 ## Move existing logs
 
-`log_store_migrate` (instance administrator, REST only) copies the logs of attempts created in the
-last `days` days (default `TURNTABLE_LOG_MIGRATE_DAYS`, 14) from `log_chunks` into the store, then
-compares chunk count and size for each attempt and reports any difference. It is idempotent: an
-attempt that already matches is skipped, so run it again after an interruption. It does not delete
-database rows. Once the server runs on `clickhouse`, reads go to ClickHouse only: logs older than
-the window that were not copied are no longer served, so choose a window that covers what people
-still open before you switch.
-
-## The bucket store
-
-`TURNTABLE_LOG_STORE=bucket` keeps job logs in any S3-compatible object store: Cloudflare R2
-(recommended, no egress fees), AWS S3, MinIO. It adds no dependency: requests are signed with AWS
-Signature Version 4 and sent through the same outbound client as everything else, which lets only
-the bucket's own host be private or plain http.
-
-| Setting | Value |
-| --- | --- |
-| `TURNTABLE_LOG_STORE` | `bucket` |
-| `TURNTABLE_LOG_BUCKET_ENDPOINT` | Base URL of the S3 API, path-style, no credentials in it |
-| `TURNTABLE_LOG_BUCKET_NAME` | The private bucket |
-| `TURNTABLE_LOG_BUCKET_REGION` | Signing region, default `auto` (R2) |
-| `TURNTABLE_LOG_BUCKET_ACCESS_KEY_ID`, `TURNTABLE_LOG_BUCKET_SECRET_ACCESS_KEY` | Credentials, from the environment only |
-| `TURNTABLE_LOG_CACHE_MIB` | Memory for recently read log members, default 64 |
-| `log_retention_days` (`TURNTABLE_LOG_RETENTION_DAYS`) | Days a finished attempt's log is kept, default 90 |
-
-At boot the server checks the settings and writes, reads back and deletes a probe object
-(`logs/.turntable-probe`). A missing setting, a bad endpoint or bucket name, wrong credentials or
-an unreachable bucket stops the boot with a message.
-
-### How it works
-
-- **A running attempt** keeps its chunks in `log_chunks`, exactly as with the `db` store, so the
-  live tail, `range` and `grep` are unchanged.
-- **A finished attempt** is moved, 60 seconds after it ends, into one object:
-  `logs/<org>/<project>/<run>/<attempt>.jsonl.gz`. The object is a run of gzip members, so `gunzip`
-  reads the whole file. Each member is a batch of about 1 MiB of chunks, one JSON object per
-  chunk: `{"o": <offset>, "b": "<base64 bytes>"}`.
-- **The move is ordered so a crash loses nothing.** The server writes the object, checks the
-  size (and the ETag when it is a plain MD5) and records the key, sizes and sha256 in
-  `log_objects`. Only then does it delete the rows, and only if they are still exactly what was
-  written. A crash at any point leaves both copies, and the sweeper, which also runs at boot,
-  finishes the move. A chunk that arrives after the move joins the object on the next one.
-- **Reads of a finished attempt** use the index kept with the record (the offsets and byte range of
-  each member), so `read`, `range`, `tail` and `grep` fetch only the members they need with ranged
-  GETs, and keep recently read members in memory (`TURNTABLE_LOG_CACHE_MIB`). A tail of a large log
-  is one member. `stat` is answered from the record with no bucket call.
-- **Quota.** `orgBytes` adds the rows still in the database and the sizes recorded on the
-  attempts. The bucket is never listed.
-- **The bucket is private.** The server proxies every read. No presigned URL reaches a client.
-
-### Retention
-
-The server deletes the object of an attempt that finished more than `log_retention_days` ago, a
-batch at a time. Set a lifecycle rule on the bucket for the same number of days as a backstop: it
-also removes an object the server could not delete, for example after a project was deleted while
-the bucket was unreachable. Deleting a project, or resetting an attempt, deletes its objects.
-
-### Move existing logs
-
-`log_store_migrate` (instance administrator, REST only) moves the logs of finished attempts that
-are still in `log_chunks` to the bucket in batches. Pass `limit` (default 100 attempts per call)
-and, to continue, `after` set to the `next` of the last answer. The answer reports `remaining`,
-the finished attempts that still have rows. Call it until `remaining` is 0. It is idempotent: an
-attempt that is already moved is skipped, and an interrupted move is finished. Without it the
-sweeper does the same work in the background, a few attempts a minute. After the rows are gone,
-[reclaim the database space](/log-store-reclaim).
+Use `log_store_migrate`, described in [Storage adapters](/storage-adapters#migrate-between-adapters).
+Once the server runs on `clickhouse`, reads go to ClickHouse first and fall through to `log_chunks`
+for attempts it does not hold.

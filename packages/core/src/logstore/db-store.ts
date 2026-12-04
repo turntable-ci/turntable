@@ -32,7 +32,7 @@ export function chunkMatcher(q: LogGrepQuery): (text: string) => boolean {
 }
 
 export class DbLogStore implements LogStore {
-  readonly kind = "db";
+  readonly kind = "sqlite";
   readonly #db: Db;
   constructor(db: Db) {
     this.#db = db;
@@ -149,5 +149,17 @@ export class DbLogStore implements LogStore {
     return Number(row?.n ?? 0);
   }
 
+  async finish(): Promise<void> {}
+
   async flush(): Promise<void> {}
+}
+
+/** Total bytes in `log_chunks`, for `doctor` and the reclaim docs. */
+export async function dbLogBytes(db: Db): Promise<number> {
+  const [row] = await db.run((h) =>
+    h.orm
+      .select({ n: sql<number>`coalesce(sum(length(${s.logChunks.bytes})), 0)`.mapWith(Number) })
+      .from(s.logChunks),
+  );
+  return Number(row?.n ?? 0);
 }

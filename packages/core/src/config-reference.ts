@@ -1210,9 +1210,23 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
   {
     name: "TURNTABLE_LOG_STORE",
     area: "Server",
-    default: "db",
+    default: "disk",
     description:
-      "Where job logs are stored: `db` (the main database, one binary), `clickhouse` (a ClickHouse service, over HTTP) or `bucket` (finished attempts' logs as one object each in an S3-compatible bucket; running attempts stay in the database). `clickhouse` needs `TURNTABLE_CLICKHOUSE_URL`; `bucket` needs the bucket endpoint, name and credentials settings below. The store's host may be private or plain http without an allow-list entry. See [Log store](/log-store).",
+      "Where job logs are stored, chosen once at setup: `disk` (append-only files under `TURNTABLE_LOG_DIR`, the default), `s3` (any S3-compatible bucket; the running attempt is spooled to disk and uploaded as one object when it ends), `clickhouse` (a ClickHouse service, over HTTP) or `sqlite` (the main database's `log_chunks`). `db` is still accepted for `sqlite`. Also the `log_store` setting (`log.store` in `turntable.toml`); the environment locks it. Read at boot. Logs still in `log_chunks` stay readable; copy them with `log_store_migrate`. See [Storage adapters](/storage-adapters).",
+  },
+  {
+    name: "TURNTABLE_LOG_DIR",
+    area: "Server",
+    default: "<data dir>/logs",
+    description:
+      "Directory of the `disk` log adapter (`<dir>/<org>/<project>/<attempt>.log` and a `.idx` index). In the Docker image this is `/data/logs` on the `/data` volume. Also the `log_dir` setting (`log.dir`). The server refuses to start when it is not writable.",
+  },
+  {
+    name: "TURNTABLE_LOG_MAX_BYTES",
+    area: "Server",
+    default: "0",
+    description:
+      "Most bytes the `disk` log adapter keeps in total; when over, a sweeper removes the oldest finished attempts first and never a running one. `0` means no cap. Also the `log_max_bytes` setting (`log.max_bytes`).",
   },
   {
     name: "TURNTABLE_CLICKHOUSE_URL",
@@ -1243,51 +1257,51 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
   {
     name: "TURNTABLE_LOG_RETENTION_DAYS",
     area: "Server",
-    default: "90",
+    default: "30",
     description:
-      "Days the ClickHouse log store keeps a chunk before its TTL removes it (1 to 36500), applied at boot. For the bucket store, the environment name of the `log_retention_days` setting, which `turntable.toml` and `instance_set_setting` also set: the server deletes a finished attempt's log object after this many days.",
+      "Days the `disk` and `s3` log adapters keep a finished attempt's log (1 to 36500); a sweeper deletes older ones and never a running attempt. Also the `log_retention_days` setting (`log.retention_days`, `instance_set_setting`). For `clickhouse` it is the chunk TTL, applied at boot, and defaults to 90 there.",
   },
   {
-    name: "TURNTABLE_LOG_BUCKET_ENDPOINT",
+    name: "TURNTABLE_LOG_S3_ENDPOINT",
     area: "Server",
     default: "unset",
     description:
-      "Base URL of the S3-compatible API for `TURNTABLE_LOG_STORE=bucket`, for example `https://<account>.r2.cloudflarestorage.com` or `http://minio:9000`. Path-style requests. No credentials in the URL. Required for `bucket`; the server writes and deletes a probe object at boot and refuses to start when that fails.",
+      "Base URL of the S3-compatible API for `TURNTABLE_LOG_STORE=s3`, for example `https://<account>.r2.cloudflarestorage.com` or `http://minio:9000`. Path-style requests. No credentials in the URL. Required for `s3`; the server writes and deletes a probe object at boot and refuses to start when that fails. Also the `log_s3_endpoint` setting (`log.s3.endpoint`).",
   },
   {
-    name: "TURNTABLE_LOG_BUCKET_NAME",
+    name: "TURNTABLE_LOG_S3_BUCKET",
     area: "Server",
     default: "unset",
     description:
-      "Name of the private bucket that holds the log objects. Required for `bucket`. The server proxies every read; it never hands out presigned URLs.",
+      "Name of the private bucket that holds the log objects. Required for `s3`. The server proxies every read; it never hands out presigned URLs. Also the `log_s3_bucket` setting (`log.s3.bucket`).",
   },
   {
-    name: "TURNTABLE_LOG_BUCKET_REGION",
+    name: "TURNTABLE_LOG_S3_REGION",
     area: "Server",
     default: "auto",
     description:
-      "Region used to sign requests to the log bucket. `auto` fits Cloudflare R2; use the real region (for example `eu-west-1`) for AWS S3.",
+      "Region used to sign requests to the log bucket. `auto` fits Cloudflare R2; use the real region (for example `eu-west-1`) for AWS S3. Also the `log_s3_region` setting (`log.s3.region`).",
   },
   {
-    name: "TURNTABLE_LOG_BUCKET_ACCESS_KEY_ID",
+    name: "TURNTABLE_LOG_S3_ACCESS_KEY_ID",
     area: "Server",
     default: "unset",
     description:
-      "Access key id for the log bucket. Required for `bucket`. Set it in the environment, never in a config file. Never logged.",
+      "Access key id for the log bucket. Required for `s3`. Set it in the environment, never in a config file. Never logged.",
   },
   {
-    name: "TURNTABLE_LOG_BUCKET_SECRET_ACCESS_KEY",
+    name: "TURNTABLE_LOG_S3_SECRET_ACCESS_KEY",
     area: "Server",
     default: "unset",
     description:
-      "Secret access key for the log bucket. Required for `bucket`. Set it in the environment, never in a config file. Never logged.",
+      "Secret access key for the log bucket. Required for `s3`. Set it in the environment, never in a config file. Never logged.",
   },
   {
     name: "TURNTABLE_LOG_CACHE_MIB",
     area: "Server",
     default: "64",
     description:
-      "Memory the bucket log store keeps for decoded log members it just read (1 to 4096 MiB, least recently used out first).",
+      "Memory the `s3` log adapter keeps for decoded log members it just read (1 to 4096 MiB, least recently used out first).",
   },
   {
     name: "TURNTABLE_LOG_QUEUE_MIB",

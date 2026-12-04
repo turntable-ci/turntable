@@ -1,7 +1,7 @@
 // A small S3-compatible client (#1012): path-style requests signed with AWS Signature Version 4,
 // sent through the control plane's one outbound client, so there is no SDK dependency. It does
-// only what the bucket log store needs: put, get (optionally a byte range), head and delete of
-// one object. Works with Cloudflare R2 (region `auto`), AWS S3, MinIO and any compatible store.
+// only what the s3 log store needs: put (with metadata), get (optionally a byte range), head,
+// delete and list. Works with Cloudflare R2 (region `auto`), AWS S3, MinIO and any compatible store.
 import { createHash, createHmac } from "node:crypto";
 import { createHttpClient, type SafeFetch } from "@turntable/net";
 
@@ -56,6 +56,8 @@ export type SignInput = {
   at: number;
   /** More headers to sign (lower-case names), for example `range`. */
   extra?: Record<string, string> | undefined;
+  /** The canonical query string: sorted `name=value` pairs, percent-encoded. Default none. */
+  query?: string | undefined;
 };
 
 /** The signed headers for one request (Signature Version 4, `Authorization` header form). */
@@ -72,7 +74,7 @@ export function signV4(i: SignInput): Record<string, string> {
   const canonical = [
     i.method,
     i.path,
-    "", // no query string
+    i.query ?? "",
     ...names.map((n) => `${n}:${headers[n]}`),
     "",
     names.join(";"),
@@ -92,7 +94,17 @@ export function signV4(i: SignInput): Record<string, string> {
   };
 }
 
-export type S3Head = { size: number; etag: string | undefined };
+export type S3Head = {
+  size: number;
+  etag: string | undefined;
+  /** The `x-amz-meta-*` headers, names without the prefix. */
+  meta: Record<string, string>;
+};
+
+export type S3Listed = { key: string; size: number; lastModified: number };
+
+/** Percent-encodes one query component the way SigV4 canonicalises it. */
+export const encodeQuery = (s: string): string => encodeSegment(s);
 
 export class S3Client {
   readonly #o: S3Options;
@@ -129,9 +141,23 @@ export class S3Client {
   async #send(
     method: string,
     key: string,
-    o: { body?: Uint8Array; range?: [number, number]; maxBytes?: number } = {},
+    o: {
+      body?: Uint8Array;
+      range?: [number, number];
+      maxBytes?: number;
+      query?: Record<string, string>;
+      meta?: Record<string, string>;
+    } = {},
   ): Promise<Response> {
-    const path = this.#path(key);
+    const path = key === "" ? this.#path("").replace(/\/$/, "") : this.#path(key);
+    const query = o.query
+      ? Object.keys(o.query)
+          .sort()
+          .map((k) => `${encodeQuery(k)}=${encodeQuery(o.query?.[k] ?? "")}`)
+          .join("&")
+      : undefined;
+    const metaHeaders: Record<string, string> = {};
+    for (const [k, v] of Object.entries(o.meta ?? {})) metaHeaders[`x-amz-meta-${k}`] = v;
     const range = o.range ? `bytes=${o.range[0]}-${o.range[1]}` : undefined;
     const signed = signV4({
       method,
@@ -143,13 +169,14 @@ export class S3Client {
       accessKeyId: this.#o.accessKeyId,
       secretAccessKey: this.#o.secretAccessKey,
       at: (this.#o.now ?? Date.now)(),
-      extra: range ? { range } : undefined,
+      extra: { ...(range ? { range } : {}), ...metaHeaders },
+      query,
     });
-    const headers: Record<string, string> = { ...signed };
+    const headers: Record<string, string> = { ...signed, ...metaHeaders };
     if (range) headers.range = range;
     if (o.body) headers["content-type"] = "application/gzip";
     try {
-      return await this.#fetch(new URL(path, this.#base.origin), {
+      return await this.#fetch(new URL(`${path}${query ? `?${query}` : ""}`, this.#base.origin), {
         method,
         headers,
         ...(o.body ? { body: o.body } : {}),
@@ -172,8 +199,16 @@ export class S3Client {
   }
 
   /** Stores an object. The signed payload hash makes the store verify the bytes it received. */
-  async put(key: string, body: Uint8Array): Promise<{ etag: string | undefined }> {
-    const res = await this.#send("PUT", key, { body, maxBytes: 1024 * 1024 });
+  async put(
+    key: string,
+    body: Uint8Array,
+    meta?: Record<string, string>,
+  ): Promise<{ etag: string | undefined }> {
+    const res = await this.#send("PUT", key, {
+      body,
+      maxBytes: 1024 * 1024,
+      ...(meta ? { meta } : {}),
+    });
     if (!res.ok) return this.#fail(res, "put");
     await res.arrayBuffer().catch(() => {});
     return { etag: res.headers.get("etag")?.replace(/"/g, "") ?? undefined };
@@ -202,7 +237,45 @@ export class S3Client {
     if (!res.ok) return this.#fail(res, "head");
     const len = Number(res.headers.get("content-length"));
     if (!Number.isInteger(len) || len < 0) throw new S3Error("bucket head sent no size");
-    return { size: len, etag: res.headers.get("etag")?.replace(/"/g, "") ?? undefined };
+    const meta: Record<string, string> = {};
+    res.headers.forEach((v, k) => {
+      if (k.startsWith("x-amz-meta-")) meta[k.slice("x-amz-meta-".length)] = v;
+    });
+    return { size: len, etag: res.headers.get("etag")?.replace(/"/g, "") ?? undefined, meta };
+  }
+
+  /** One page of objects under a prefix (ListObjectsV2), and where the next page starts. */
+  async list(
+    prefix: string,
+    token?: string,
+  ): Promise<{ objects: S3Listed[]; next: string | undefined }> {
+    const query: Record<string, string> = { "list-type": "2", prefix, "max-keys": "1000" };
+    if (token) query["continuation-token"] = token;
+    const res = await this.#send("GET", "", { query, maxBytes: 16 * 1024 * 1024 });
+    if (!res.ok) return this.#fail(res, "list");
+    const xml = await res.text();
+    const unesc = (s: string): string =>
+      s
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/&quot;/g, '"')
+        .replace(/&apos;/g, "'")
+        .replace(/&amp;/g, "&");
+    const objects: S3Listed[] = [];
+    for (const m of xml.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)) {
+      const body = m[1] ?? "";
+      const k = /<Key>([\s\S]*?)<\/Key>/.exec(body)?.[1];
+      if (k === undefined) continue;
+      objects.push({
+        key: unesc(k),
+        size: Number(/<Size>(\d+)<\/Size>/.exec(body)?.[1] ?? 0),
+        lastModified:
+          Date.parse(/<LastModified>([^<]+)<\/LastModified>/.exec(body)?.[1] ?? "") || 0,
+      });
+    }
+    const truncated = /<IsTruncated>true<\/IsTruncated>/.test(xml);
+    const next = /<NextContinuationToken>([\s\S]*?)<\/NextContinuationToken>/.exec(xml)?.[1];
+    return { objects, next: truncated && next ? unesc(next) : undefined };
   }
 
   /** Removes an object. A missing one is fine. */

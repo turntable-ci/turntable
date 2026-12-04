@@ -623,41 +623,6 @@ export const logChunks = pgTable(
   ],
 );
 
-/**
- * A finished attempt's log, compacted into one object in the log bucket (#1012). The rows of
- * `log_chunks` are deleted once this row is written, so a reader of a finished attempt looks here
- * first. `members` is the JSON index of the object's gzip members: the chunk offsets each covers
- * and its byte range in the object, so a read fetches only the members it needs.
- */
-export const logObjects = pgTable(
-  "log_objects",
-  {
-    orgId: text("org_id").notNull(),
-    projectId: text("project_id").notNull(),
-    attemptId: text("attempt_id").notNull(),
-    objectKey: text("object_key").notNull(),
-    chunks: bigint("chunks", { mode: "number" }).notNull(),
-    /** The end of the highest chunk: what `stat` reports as the log size. */
-    size: bigint("size", { mode: "number" }).notNull(),
-    /** The sum of the chunk lengths: what the org's log quota counts. */
-    storedBytes: bigint("stored_bytes", { mode: "number" }).notNull(),
-    /** The size of the compressed object. */
-    objectBytes: bigint("object_bytes", { mode: "number" }).notNull(),
-    sha256: text("sha256").notNull(),
-    members: text("members").notNull(),
-    createdAt: bigint("created_at", { mode: "number" }).notNull(),
-  },
-  (t) => [
-    primaryKey({ columns: [t.attemptId] }),
-    foreignKey({
-      columns: [t.attemptId, t.orgId, t.projectId],
-      foreignColumns: [jobAttempts.id, jobAttempts.orgId, jobAttempts.projectId],
-    }),
-    index("log_objects_org_idx").on(t.orgId, t.projectId),
-    index("log_objects_created_idx").on(t.createdAt),
-  ],
-);
-
 // ---- agent access ----
 
 /**

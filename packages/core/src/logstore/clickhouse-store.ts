@@ -313,6 +313,9 @@ export class ClickHouseLogStore implements LogStore {
   }
 
   /** Sends everything queued now, waiting for it. Throws while the store is unreachable. */
+  /** Nothing to do: ClickHouse expires chunks by its own TTL. */
+  async finish(): Promise<void> {}
+
   async flush(): Promise<void> {
     if (this.#timer !== undefined) {
       clearTimeout(this.#timer);

@@ -23,7 +23,10 @@ import {
   resetAttemptOutput,
   requeueInfraFailureOnce,
 } from "../src/db";
-import { BucketBackend, BucketLogStore, compactAttempt } from "../src/logstore/bucket-store";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { DiskLogStore } from "../src/logstore/disk-store";
+import { S3LogStore } from "../src/logstore/s3-store";
 import { S3Client } from "../src/logstore/s3-client";
 import { fakeS3, FAKE_KEY_ID, FAKE_SECRET } from "./s3-fake";
 import { ClickHouseLogStore, createTableSql, ttlDaysOf } from "../src/logstore/clickhouse-store";
@@ -31,7 +34,7 @@ import { DbLogStore } from "../src/logstore/db-store";
 import { migrateLogs } from "../src/logstore/migrate";
 import { createDropReporter, LOG_STORE_CUT_REASON } from "../src/logstore/outage";
 import { setLogStore } from "../src/logstore/registry";
-import { logStoreConfigFromEnv } from "../src/logstore/config";
+import { logStoreConfig } from "../src/logstore/config";
 import type { LogKey, LogStore } from "../src/logstore/types";
 import { fakeClickHouse } from "./clickhouse-fake";
 import { seedTenant, type Tenant } from "./ops-helpers";
@@ -40,12 +43,27 @@ import { within } from "../../../scripts/perf-bound";
 afterEach(() => setLogStore(undefined));
 
 const enc = (s: string) => new TextEncoder().encode(s);
+const INPUTS = {
+  dataDir: "/data",
+  dir: "",
+  s3: { endpoint: "", bucket: "", region: "auto" },
+  env: {} as Record<string, string | undefined>,
+};
 
-type Backend = { name: string; make(): Promise<{ store: LogStore; key: LogKey; other: LogKey }> };
+type Backend = {
+  name: string;
+  make(): Promise<{
+    store: LogStore;
+    key: LogKey;
+    other: LogKey;
+    /** `stored`: orgBytes counts what is stored (an object is compressed), so only a range is checked. */
+    bytes?: "stored";
+  }>;
+};
 
 const backends: Backend[] = [
   {
-    name: "db",
+    name: "sqlite",
     async make() {
       const db = openDatabase(":memory:");
       const a = await seedTenant(db, "org-a");
@@ -72,45 +90,61 @@ const backends: Backend[] = [
     },
   },
   {
-    // The live path of the bucket store: the attempt is still running, so reads come from rows.
-    name: "bucket (running attempt)",
+    name: "disk",
     async make() {
-      const x = await bucketBackends();
-      return { store: new BucketLogStore(x.db, x.be), key: x.key, other: x.other };
+      const dir = mkdtempSync(join(tmpdir(), "tt-logs-"));
+      cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+      return { store: new DiskLogStore(dir), key: DISK_KEY, other: DISK_OTHER };
     },
   },
   {
-    // The finished path: every read first moves the attempt's log to the (fake) bucket, so the
-    // answers come from the object. A chunk written after a move joins the object on the next one.
-    name: "bucket (moved to object)",
+    // The live path of the s3 store: the attempt is still running, so reads come from the spool.
+    name: "s3 (running attempt, spool)",
     async make() {
-      const x = await bucketBackends();
-      const inner = new BucketLogStore(x.db, x.be);
-      const move = async (): Promise<void> => {
-        for (const k of [x.key, x.other]) await compactAttempt(x.db, x.be, k);
+      const x = s3World();
+      return { store: x.store, key: x.key, other: x.other, bytes: "stored" };
+    },
+  },
+  {
+    // The finished path: every read first finishes the attempts, so the answers come from the
+    // uploaded object. A chunk written after a finish is merged with the object until the next one.
+    name: "s3 (finished, one object)",
+    async make() {
+      const x = s3World();
+      const inner = x.store;
+      const done = async (): Promise<void> => {
+        for (const k of [x.key, x.other]) await inner.finish(k);
       };
       const store: LogStore = {
-        kind: "bucket",
+        kind: "s3",
         append: (k, o, b) => inner.append(k, o, b),
-        read: async (k, f) => (await move(), inner.read(k, f)),
-        range: async (k, f, t) => (await move(), inner.range(k, f, t)),
-        tail: async (k, n) => (await move(), inner.tail(k, n)),
-        stat: async (k) => (await move(), inner.stat(k)),
-        grep: async (k, q) => (await move(), inner.grep(k, q)),
+        read: async (k, f) => (await done(), inner.read(k, f)),
+        range: async (k, f, t) => (await done(), inner.range(k, f, t)),
+        tail: async (k, n) => (await done(), inner.tail(k, n)),
+        stat: async (k) => (await done(), inner.stat(k)),
+        grep: async (k, q) => (await done(), inner.grep(k, q)),
         deleteAttempt: (k) => inner.deleteAttempt(k),
         deleteProject: (o, p) => inner.deleteProject(o, p),
-        orgBytes: async (o) => (await move(), inner.orgBytes(o)),
+        orgBytes: async (o) => (await done(), inner.orgBytes(o)),
+        finish: (k) => inner.finish(k),
         flush: () => inner.flush(),
       };
-      return { store, key: x.key, other: x.other };
+      return { store, key: x.key, other: x.other, bytes: "stored" };
     },
   },
 ];
 
-async function bucketBackends() {
-  const db = openDatabase(":memory:");
-  const a = await seedTenant(db, "org-a");
-  const b = await seedTenant(db, "org-b");
+const DISK_KEY: LogKey = { orgId: "o1", projectId: "p1", attemptId: "a1" };
+const DISK_OTHER: LogKey = { orgId: "o2", projectId: "p2", attemptId: "a2" };
+const cleanups: (() => void)[] = [];
+afterEach(() => {
+  for (const c of cleanups.splice(0)) c();
+});
+
+/** An s3 store over the in-repo fake, spooling to a temp dir. A tiny member size runs the multi-member paths. */
+function s3World() {
+  const dir = mkdtempSync(join(tmpdir(), "tt-spool-"));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   const fake = fakeS3("logs-bucket", "auto");
   const s3 = new S3Client({
     endpoint: "http://s3.test:9000",
@@ -120,9 +154,8 @@ async function bucketBackends() {
     secretAccessKey: FAKE_SECRET,
     fetch: fake.fetch,
   });
-  // A tiny member size so the multi-member paths run on the small contract logs.
-  const be = new BucketBackend(s3, { memberBytes: 16 });
-  return { db, be, fake, key: keyOf(a), other: keyOf(b) };
+  const store = new S3LogStore(s3, new DiskLogStore(dir), { memberBytes: 16 });
+  return { store, fake, key: DISK_KEY, other: DISK_OTHER };
 }
 
 function keyOf(t: Tenant): LogKey {
@@ -229,8 +262,9 @@ for (const b of backends) {
     });
 
     test("deleteAttempt removes the log and orgBytes follows", async () => {
-      const { store, key } = await seeded();
-      expect(await store.orgBytes(key.orgId)).toBe(47);
+      const { store, key, bytes } = await seeded();
+      if (bytes === "stored") expect(await store.orgBytes(key.orgId)).toBeGreaterThan(0);
+      else expect(await store.orgBytes(key.orgId)).toBe(47);
       await store.deleteAttempt(key);
       expect(await store.read(key)).toEqual([]);
       expect(await store.orgBytes(key.orgId)).toBe(0);
@@ -335,20 +369,23 @@ describe("the ClickHouse wire", () => {
   });
 
   test("settings: db by default, clickhouse needs a URL, bad values stop the boot", () => {
-    expect(logStoreConfigFromEnv({})).toEqual({ kind: "db" });
-    expect(() => logStoreConfigFromEnv({ TURNTABLE_LOG_STORE: "clickhouse" })).toThrow(/URL/);
-    expect(() => logStoreConfigFromEnv({ TURNTABLE_LOG_STORE: "s3" })).toThrow();
+    expect(logStoreConfig("sqlite", INPUTS)).toEqual({ kind: "sqlite" });
+    expect(logStoreConfig("disk", INPUTS)).toEqual({ kind: "disk", dir: "/data/logs" });
+    expect(logStoreConfig("disk", { ...INPUTS, dir: "/mnt/l" })).toEqual({
+      kind: "disk",
+      dir: "/mnt/l",
+    });
+    expect(() => logStoreConfig("clickhouse", INPUTS)).toThrow(/URL/);
+    expect(() => logStoreConfig("s3", INPUTS)).toThrow();
     expect(() =>
-      logStoreConfigFromEnv({
-        TURNTABLE_LOG_STORE: "clickhouse",
-        TURNTABLE_CLICKHOUSE_URL: "http://h",
-        TURNTABLE_LOG_RETENTION_DAYS: "0",
+      logStoreConfig("clickhouse", {
+        ...INPUTS,
+        env: { TURNTABLE_CLICKHOUSE_URL: "http://h", TURNTABLE_LOG_RETENTION_DAYS: "0" },
       }),
     ).toThrow();
-    const c = logStoreConfigFromEnv({
-      TURNTABLE_LOG_STORE: "clickhouse",
-      TURNTABLE_CLICKHOUSE_URL: "http://h",
-      TURNTABLE_LOG_RETENTION_DAYS: "30",
+    const c = logStoreConfig("clickhouse", {
+      ...INPUTS,
+      env: { TURNTABLE_CLICKHOUSE_URL: "http://h", TURNTABLE_LOG_RETENTION_DAYS: "30" },
     });
     expect(c.kind === "clickhouse" && c.options.retentionDays).toBe(30);
   });

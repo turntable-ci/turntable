@@ -1,8 +1,11 @@
-// The log store (#717): where a job attempt's log bytes live. The main database keeps only
-// metadata (cuts, notices, incomplete flags). `db` stores chunks in `log_chunks` (the default, one
-// binary); `clickhouse` stores them in a ClickHouse service over its HTTP interface; `bucket` keeps
-// a running attempt's chunks in the database and moves a finished attempt's log to one object in an
-// S3-compatible bucket (#1012).
+// The log store (#717, #1012): where a job attempt's log bytes live. The main database keeps only
+// metadata (cuts, notices, incomplete flags). One adapter is chosen at setup: `disk` (the default:
+// append-only files on a volume), `s3` (any S3-compatible bucket, spooling the open attempt to
+// disk and uploading one object when it ends), `clickhouse` (a ClickHouse service over HTTP) or
+// `sqlite` (chunks in `log_chunks` of the main database, the store before #1012).
+
+export const LOG_STORE_KINDS = ["disk", "s3", "clickhouse", "sqlite"] as const;
+export type LogStoreKind = (typeof LOG_STORE_KINDS)[number];
 
 /** Whose log: every call is scoped by org, project and attempt, never by attempt alone. */
 export type LogKey = { orgId: string; projectId: string; attemptId: string };
@@ -28,7 +31,7 @@ export type LogGrepResult = {
 };
 
 export interface LogStore {
-  readonly kind: "db" | "clickhouse" | "bucket";
+  readonly kind: LogStoreKind;
   /** Stores a chunk at a byte offset. A second write at the same offset is ignored. */
   append(key: LogKey, offset: number, bytes: Uint8Array): Promise<void>;
   /** Chunks with offset >= `fromOffset`, in order. */
@@ -50,6 +53,11 @@ export interface LogStore {
   deleteProject(orgId: string, projectId: string): Promise<void>;
   /** Total stored bytes of an org (the log quota). */
   orgBytes(orgId: string): Promise<number>;
+  /**
+   * The attempt ended: no more chunks are expected. An adapter may compact, upload or mark the log
+   * as removable by retention. Idempotent, and a chunk that still arrives later is kept.
+   */
+  finish(key: LogKey): Promise<void>;
   /** Waits until everything accepted so far is durable. Throws when the store is unreachable. */
   flush(): Promise<void>;
 }
