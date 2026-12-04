@@ -145,7 +145,7 @@ In the same project, add a second service from the same image, with its **own vo
 | `TURNTABLE_ROLES` | `release` |
 | `TURNTABLE_DATABASE_URL` | the `turntable_release` URL, `sslmode=require`. Not the owner's, not the main role's. |
 | `TURNTABLE_PG_MIGRATE` | `0` |
-| `TURNTABLE_RELEASE_MASTER_KEY` | see step 5: generated on this service. Never set on the main service. |
+| `TURNTABLE_RELEASE_MASTER_KEY` | 32 random bytes as base64, **generated for this service** (the platform's secret generator, or `openssl rand -base64 32` entered straight into this service's variable). Never set on the main service, never in a chat or a file, and also kept in your secrets manager: losing it loses every key sealed under it. The signing key made in step 5 is sealed under it. |
 | `TURNTABLE_RELEASE_DATA_DIR` | `/data/release` |
 | `TURNTABLE_RELEASE_GITHUB_TOKEN` | read-only token for contents and refs of the release repository |
 | `TURNTABLE_RELEASE_GITHUB_PUBLISH_TOKEN` | only if publishing a GitHub release |
