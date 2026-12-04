@@ -93,6 +93,15 @@ const signer: ReleaseSigner = {
       envelope: { payload: "eA==", signatures: [{ keyid: "k1", sig: "eQ==" }] },
       keyid: "k1",
       subjects: req.verified.subjects.map((x) => ({ ...x })),
+      ...(req.verified.cosignatures
+        ? {
+            cosignatures: req.verified.cosignatures.map((c) => ({
+              name: c.name,
+              sha256: c.sha256,
+              annotations: { cosign_key_id: c.keyId, cosign_key: c.key },
+            })),
+          }
+        : {}),
     };
   },
 };
@@ -732,10 +741,12 @@ describe("a dry run", () => {
     nothingHappened();
   });
 
-  test("a real request with no co-signatures is still refused when a key is configured", async () => {
+  test("a real request with no co-signatures holds the draft when a key is configured", async () => {
     const { row } = await release([]);
-    expect(row).toMatchObject({ status: "refused", reason: "cosign_missing" });
-    nothingHappened();
+    expect(row.status).toBe("signed");
+    expect(
+      JSON.parse(row.facts!).cosignatures.map((c: { status: string }) => c.status),
+    ).not.toContain("verified");
   });
 
   test("with no target configured the plan says so", async () => {

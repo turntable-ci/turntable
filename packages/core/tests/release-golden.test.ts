@@ -10,7 +10,7 @@
 // recorded as finished). It is slower than a unit test, so it has its own CI job.
 import { dbTrust } from "./helpers/db-trust";
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { createHash, createHmac, randomBytes } from "node:crypto";
+import { createHash, createHmac, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -55,7 +55,8 @@ import type { FileKeyVault } from "../src/release/key-vault";
 import { dirArtifacts } from "../src/release/artifacts";
 import { githubForge } from "../src/release/forge";
 import { fileKeyVault } from "../src/release/key-vault";
-import { ReleaseLane } from "../src/release/lane";
+import { cosignKeyId } from "../src/release/cosign";
+import { ReleaseLane, type ReleaseSigner } from "../src/release/lane";
 import { keysDir, signingWiring } from "../src/release/serve";
 import { SecretVault } from "../src/secrets/vault";
 import { builtinKeyRef } from "../src/signing";
@@ -153,6 +154,10 @@ function internet(): Internet {
         }
         if (method === "GET" && assetId)
           return new Response(net.release!.assets.get(Number(assetId))!.bytes, { status: 200 });
+        if (method === "DELETE" && assetId) {
+          net.release!.assets.delete(Number(assetId));
+          return new Response(null, { status: 204 });
+        }
         if (method === "PATCH" && relId) {
           net.release!.draft = (JSON.parse(text) as { draft: boolean }).draft;
           return Response.json(view());
@@ -181,6 +186,8 @@ interface World {
   keys: FileKeyVault;
   binary: Uint8Array;
   tarball: Uint8Array;
+  /** The lane's signing service, to call it as the lane does. */
+  signer: ReleaseSigner;
   request(artifacts?: string[]): Promise<string>;
   /**
    * Approve the run again, under the lane's configuration as it now is. The release job waits for
@@ -639,6 +646,8 @@ async function world(
     masterKey,
     dataDir: dir,
     builderId: BUILDER,
+    cosignKeyIds: (sc) =>
+      attest.cosignKeys(sc.orgId, sc.projectId).map((k) => cosignKeyId(k.public_key_pem)),
   });
   await new SecretVault({ db, masterKey }).set(org.id, "test", { name: "NPM_TOKEN" }, NPM_TOKEN, {
     destinations: ["registry.test"],
@@ -719,6 +728,7 @@ async function world(
       await approveOnce(100 + reapprovals++);
       await finish();
     },
+    signer: w.signer,
     async request(artifacts = ["cli-linux", "web-1.0.0.tgz"]) {
       const r = await call(releaseTok, "request_release", {
         run_id: runId,
@@ -1359,5 +1369,177 @@ describe("get_release_request serves the lane's provenance, and it verifies agai
     );
     expect(refused.ok && (refused.output as { status: string }).status).toBe("refused");
     expect(refused.ok && (refused.output as { provenance: unknown }).provenance).toBeNull();
+  });
+});
+
+describe("the lane's statement binds each co-signature asset (#593)", () => {
+  /** `turntable verify` of one released file against the statement, by the subject's name. */
+  async function verifyAs(file: string, name: string, provenance: string, pubkey: string) {
+    const out: string[] = [];
+    const log = console.log;
+    const err = console.error;
+    console.log = (m: string) => void out.push(String(m));
+    console.error = (m: string) => void out.push(String(m));
+    try {
+      const code = await verifyCommand([
+        file,
+        "--provenance",
+        provenance,
+        "--pubkey",
+        pubkey,
+        "--name",
+        name,
+      ]);
+      return { code, out: out.join("\n") };
+    } finally {
+      console.log = log;
+      console.error = err;
+    }
+  }
+
+  async function cosignedRelease(mode: "carried" | "held") {
+    w = await world();
+    const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    const pem = publicKey.export({ type: "spki", format: "pem" }).toString();
+    w.attest.setCosignKey(
+      w.scope.orgId,
+      w.scope.projectId,
+      {
+        name: "pinned",
+        public_key_pem: pem,
+        signs: "cli-linux",
+        output_name: "cli-linux.sig",
+        format: "detached-der-p256-sha256",
+      },
+      0,
+    );
+    await w.reapprove(); // the key moved the lane's configuration version
+    const sig = new Uint8Array(sign("sha256", w.binary, { key: privateKey, dsaEncoding: "der" }));
+    const ask = (op: string, input: Record<string, unknown>) =>
+      dispatch({ registry, db: w.db }, { kind: "bearer", token: w.releaseTok }, op, {
+        ...input,
+        project: "web",
+      });
+    const base = { run_id: w.runId, tag: TAG, artifacts: ["cli-linux", "web-1.0.0.tgz"] };
+    let finalId: string;
+    if (mode === "carried") {
+      const r = await ask("request_release", {
+        ...base,
+        cosignatures: [
+          { key: "pinned", file: "cli-linux", signature_b64: Buffer.from(sig).toString("base64") },
+        ],
+      });
+      expect(r.ok).toBe(true);
+      finalId = (r.ok && (r.output as { id: string }).id) as string;
+      await w.lane.processNext();
+    } else {
+      const r = await ask("request_release", { ...base, await_cosignatures: true });
+      expect(r.ok).toBe(true);
+      const heldId = (r.ok && (r.output as { id: string }).id) as string;
+      await w.lane.processNext();
+      expect(await w.state(heldId)).toMatchObject({ status: "signed" });
+      expect(w.net.release!.draft).toBe(true);
+      const up = await ask("submit_release_cosignatures", {
+        id: heldId,
+        signatures: [
+          { asset: "cli-linux.sig", signature_b64: Buffer.from(sig).toString("base64") },
+        ],
+      });
+      expect(up.ok).toBe(true);
+      finalId = (up.ok && (up.output as { id: string }).id) as string;
+      await w.lane.processNext();
+    }
+    expect(await w.state(finalId)).toMatchObject({ status: "signed" });
+    expect(w.net.release!.draft).toBe(false);
+    const held = new Map([...w.net.release!.assets.values()].map((x) => [x.name, x.bytes]));
+    expect([...held.keys()].sort()).toEqual([
+      "cli-linux",
+      "cli-linux.sig",
+      "provenance.intoto.json",
+    ]);
+    const d = mkdtempSync(join(tmp, "cosig-"));
+    writeFileSync(join(d, "cli-linux"), held.get("cli-linux")!);
+    writeFileSync(join(d, "cli-linux.sig"), held.get("cli-linux.sig")!);
+    writeFileSync(join(d, "provenance.intoto.json"), held.get("provenance.intoto.json")!);
+    writeFileSync(join(d, "release.pub"), w.publicKeyPem);
+    return { d, sig, pem, held };
+  }
+
+  for (const mode of ["carried", "held"] as const) {
+    test(`${mode}: the published statement lists the .sig asset with its sha256 and the pinned key id`, async () => {
+      const { d, sig, pem } = await cosignedRelease(mode);
+      const prov = join(d, "provenance.intoto.json");
+      // the published .sig verifies as a subject, under the lane's public key
+      const ok = await verifyAs(
+        join(d, "cli-linux.sig"),
+        "cli-linux.sig",
+        prov,
+        join(d, "release.pub"),
+      );
+      expect(ok.code).toBe(0);
+      // the statement names it with name, digest and the key that verified it
+      const env = JSON.parse(readFileSync(prov, "utf8")) as { payload: string };
+      const st = JSON.parse(Buffer.from(env.payload, "base64").toString("utf8")) as {
+        subject: {
+          name: string;
+          digest: { sha256: string };
+          annotations?: Record<string, string>;
+        }[];
+      };
+      const hit = st.subject.find((x) => x.name === "cli-linux.sig")!;
+      expect(hit.digest.sha256).toBe(createHash("sha256").update(sig).digest("hex"));
+      expect(hit.annotations).toEqual({ cosign_key_id: cosignKeyId(pem), cosign_key: "pinned" });
+      expect(st.subject.map((x) => x.name)).toContain("cli-linux");
+    });
+
+    test(`${mode}: a release whose .sig asset bytes differ from the bound digest fails verification`, async () => {
+      const { d, held } = await cosignedRelease(mode);
+      const swapped = Buffer.from(held.get("cli-linux.sig")!);
+      swapped[swapped.length - 1] = swapped[swapped.length - 1]! ^ 0x01;
+      writeFileSync(join(d, "cli-linux.sig"), swapped);
+      const bad = await verifyAs(
+        join(d, "cli-linux.sig"),
+        "cli-linux.sig",
+        join(d, "provenance.intoto.json"),
+        join(d, "release.pub"),
+      );
+      expect(bad.code).toBe(1);
+      expect(bad.out).toContain("NOT VERIFIED");
+    });
+  }
+
+  test("the statement after co-signing is refused for a release the service never signed", async () => {
+    w = await world();
+    const digest = createHash("sha256").update(w.binary).digest("hex");
+    const out = await w.signer.signRelease(w.scope, {
+      runId: w.runId,
+      artifacts: ["cli-linux", "web-1.0.0.tgz"],
+      verified: {
+        sha: "a".repeat(40),
+        repo: "acme/web",
+        ref: `refs/tags/${TAG}`,
+        subjects: [{ name: "cli-linux", sha256: digest }],
+        cosignatures: [
+          { name: "cli-linux.sig", sha256: "b".repeat(64), keyId: "k", key: "pinned" },
+        ],
+        afterCosign: true,
+      },
+    });
+    expect(out).toMatchObject({ ok: false, reason: "no_approval" });
+  });
+
+  test("held: the second signature is audited as made after co-signing, with the signature digests and key id", async () => {
+    const { sig, pem } = await cosignedRelease("held");
+    const audits = (await listAudit(w.db, w.scope)).filter((x) => x.op === "sign_release");
+    const after = audits.find((x) => x.outcome === "ok:cosigned")!;
+    expect(JSON.parse(after.input).cosignatures).toEqual([
+      {
+        name: "cli-linux.sig",
+        sha256: createHash("sha256").update(sig).digest("hex"),
+        key_id: cosignKeyId(pem),
+      },
+    ]);
+    // one approval, spent once: the statement after co-signing reads and spends no other
+    expect(audits.filter((x) => x.outcome === "ok")).toHaveLength(1);
   });
 });

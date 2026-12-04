@@ -833,3 +833,162 @@ describe("the artifact store", () => {
     ).toEqual([]);
   });
 });
+
+describe("a statement after co-signing (#593)", () => {
+  const KEY_ID = "0123456789abcdef";
+  const svc = (pinned: string[] | null = [KEY_ID]) =>
+    new SigningService({
+      db,
+      signers: { builtin: spy },
+      approvals: approve,
+      builderId: "https://ci.example.test/turntable",
+      ...(pinned ? { cosignKeyIds: () => pinned } : {}),
+    });
+  const SUBJECT = "turntable-linux-x64";
+  const sig = (over: Partial<{ name: string; sha256: string; keyId: string }> = {}) => ({
+    name: `${SUBJECT}.sig`,
+    sha256: "c".repeat(64),
+    keyId: KEY_ID,
+    key: "pinned",
+    ...over,
+  });
+  async function first() {
+    const run = await releaseRun();
+    const subjects = [{ name: SUBJECT, sha256: sha256Hex(BINARY) }];
+    const verified = { sha: SHA, repo: "acme/web", ref: "refs/tags/v1.2.3", subjects };
+    const out = await svc().signRelease(a.scope, { runId: run.id, artifacts: [SUBJECT], verified });
+    if (!out.ok) throw new Error(`first signature refused: ${out.reason}`);
+    return { run, verified, envelope: out.envelope };
+  }
+  const second = (
+    f: Awaited<ReturnType<typeof first>>,
+    over: {
+      cosignatures?: ReturnType<typeof sig>[];
+      envelope?: unknown;
+      service?: SigningService;
+      subjects?: { name: string; sha256: string }[];
+    } = {},
+  ) =>
+    (over.service ?? svc()).signRelease(a.scope, {
+      runId: f.run.id,
+      artifacts: [SUBJECT],
+      verified: {
+        ...f.verified,
+        ...(over.subjects ? { subjects: over.subjects } : {}),
+        cosignatures: over.cosignatures ?? [sig()],
+        afterCosign: true,
+        firstEnvelope: over.envelope ?? f.envelope,
+      },
+    });
+  const refused = async (p: Promise<Awaited<ReturnType<typeof second>>>, detail: string) => {
+    const out = await p;
+    expect(out).toMatchObject({ ok: false, reason: "verification_mismatch" });
+    expect(out.ok ? "" : out.detail).toContain(detail);
+  };
+
+  test("a held release gets its second statement once, listing the co-signature", async () => {
+    const f = await first();
+    const out = await second(f);
+    expect(out.ok).toBe(true);
+    const again = await second(f);
+    await refused(Promise.resolve(again), "already co-signed");
+    // also across a restart of the service: the audit trail remembers
+    await refused(second(f, { service: svc() }), "already co-signed");
+  });
+
+  test("signatures prepended to the real one cannot buy a second statement", async () => {
+    const f = await first();
+    expect((await second(f)).ok).toBe(true);
+    const env = f.envelope as { payload: string; signatures: { keyid: string; sig: string }[] };
+    const padded = {
+      ...env,
+      signatures: [
+        { keyid: "decoy-1", sig: Buffer.from("one").toString("base64") },
+        { keyid: "decoy-2", sig: Buffer.from("two").toString("base64") },
+        ...env.signatures,
+      ],
+    };
+    await refused(second(f, { envelope: padded }), "already co-signed");
+    await refused(second(f, { envelope: padded, service: svc() }), "already co-signed");
+  });
+
+  test("the carried-signature path (no afterCosign) applies the same checks", async () => {
+    const run = await releaseRun();
+    const subjects = [{ name: SUBJECT, sha256: sha256Hex(BINARY) }];
+    const base = { sha: SHA, repo: "acme/web", ref: "refs/tags/v1.2.3", subjects };
+    const go = (c: ReturnType<typeof sig>) =>
+      svc().signRelease(a.scope, {
+        runId: run.id,
+        artifacts: [SUBJECT],
+        verified: { ...base, cosignatures: [c] },
+      });
+    for (const [c, why] of [
+      [sig({ name: "other.sig" }), "<file subject>.sig"],
+      [sig({ sha256: "C".repeat(64) }), "sha256"],
+      [sig({ keyId: "f".repeat(16) }), "not pinned"],
+    ] as const) {
+      const out = await go(c);
+      expect(out).toMatchObject({ ok: false, reason: "verification_mismatch" });
+      expect(out.ok ? "" : out.detail).toContain(why);
+    }
+  });
+
+  test("a co-signature not named <file subject>.sig is refused", async () => {
+    const f = await first();
+    await refused(second(f, { cosignatures: [sig({ name: "cli-darwin" })] }), "<file subject>.sig");
+    await refused(second(f, { cosignatures: [sig({ name: "other.sig" })] }), "<file subject>.sig");
+  });
+
+  test("a co-signature digest that is not 64 lowercase hex is refused", async () => {
+    const f = await first();
+    await refused(second(f, { cosignatures: [sig({ sha256: "c".repeat(63) })] }), "sha256");
+    await refused(second(f, { cosignatures: [sig({ sha256: "C".repeat(64) })] }), "sha256");
+  });
+
+  test("no co-signature at all is refused", async () => {
+    const f = await first();
+    await refused(second(f, { cosignatures: [] }), "no co-signatures");
+  });
+
+  test("a key id that is not pinned is refused, and so is a service that knows no pinned key", async () => {
+    const f = await first();
+    await refused(second(f, { cosignatures: [sig({ keyId: "f".repeat(16) })] }), "not pinned");
+    await refused(second(f, { service: svc(null) }), "not pinned");
+  });
+
+  test("a first statement that is missing, forged or for other subjects is refused", async () => {
+    const f = await first();
+    const none = await svc().signRelease(a.scope, {
+      runId: f.run.id,
+      artifacts: [SUBJECT],
+      verified: { ...f.verified, cosignatures: [sig()], afterCosign: true },
+    });
+    expect(none).toMatchObject({ ok: false, reason: "no_approval" });
+    // signed by another key
+    const other = new LocalSigner(
+      (() => {
+        const m = new Map<string, string>();
+        return { get: async (n) => m.get(n), set: async (n, v) => void m.set(n, v) };
+      })(),
+    );
+    await other.ensureKey("x");
+    const forged = await (
+      await import("@turntable/signer")
+    ).signEnvelope(PAYLOAD_TYPE, Buffer.from(JSON.stringify({ subject: [] })), other, "x");
+    await refused(second(f, { envelope: forged }), "not signed by the project's key");
+    await refused(second(f, { envelope: { payload: 1 } }), "not signed by the project's key");
+    // a genuine statement of the same key but of other subjects (a different run's)
+    const g = await first();
+    await refused(second(f, { envelope: g.envelope }), "another run");
+  });
+
+  test("a second call whose subjects differ from the first statement is refused", async () => {
+    const f = await first();
+    await refused(
+      second(f, {
+        subjects: [{ name: SUBJECT, sha256: "d".repeat(64) }],
+      }),
+      "other subjects",
+    );
+  });
+});

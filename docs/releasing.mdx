@@ -240,13 +240,15 @@ The set must cover `manifest.json` and every binary the manifest lists: no extra
 
 **What gets published.** Each verified signature is attached to the GitHub release as raw bytes under its output name (`manifest.json.sig`, and `<filename>.sig` per binary), next to the provenance. The request result lists each co-signature's name, key id and signature digest.
 
+**The lane's statement binds the signatures.** The signed provenance lists every accepted co-signature asset as a subject, with the asset's name, its sha256 and the id of the pinned key that verified it (`annotations.cosign_key_id`, `annotations.cosign_key`). So the lane's own signature covers exactly which `.sig` files were published, and a `.sig` that differs from what was bound is detectable: `turntable verify manifest.json.sig --name manifest.json.sig --provenance provenance.intoto.json --pubkey release.pub` exits 1 for a changed file. When the request waited for the signatures (above), the lane signs a second statement after it verified them, with no approval read or spent again (the signing service makes it only after it verified its own signature over the first statement, for this run and these files, and makes one per first statement; a retry after a failed publish reuses the kept statement), and that statement replaces the first on the draft before it is published, so the first is never public. Verifiers must use the final statement, the `provenance.intoto.json` on the published release.
+
 **See the status.** `get_release_request` returns `cosignatures`: one per file, each with its `key` and `file`, and a status `present` (carried, not yet checked), `verified`, `missing`, `invalid` or `unexpected`, with the key's public fingerprint only.
 
 ### Co-sign after the lane has signed (hold the draft)
 
 When the key owner signs offline and not in the same step as the request, ask the lane to sign now and wait. The lane holds the GitHub release as a draft until the `.sig` files arrive, and never makes it public without them. This is the flow for a signer that runs on the maintainer's machine.
 
-1. `request_release` with `await_cosignatures: true` (and no `cosignatures`). The lane runs every check, signs once (this is the one that spends the approval), puts the files and the provenance on a draft release and stops. npm publish is not held back by the signatures. `get_release_request` shows `awaiting_cosignatures`: the `.sig` assets still missing, each with the key and file it covers.
+1. `request_release` with no `cosignatures`. When the project has a pinned co-signing key the lane holds by default, so a tag-triggered release needs no flag; `await_cosignatures: true` asks for the same explicitly. (A project with no pinned key is not held.) The lane runs every check, signs once (this is the one that spends the approval), puts the files and the provenance on a draft release and stops. npm publish is not held back by the signatures. `get_release_request` shows `awaiting_cosignatures`: the `.sig` assets still missing, each with the key and file it covers.
 2. Download the files (`get_artifact_file`) and sign each with the pinned key, in minimal DER:
 
 ```sh
@@ -254,7 +256,9 @@ openssl dgst -sha256 -sign key.pem -out manifest.json.sig manifest.json
 openssl dgst -sha256 -sign key.pem -out app-1.2.3-linux-x64.sig app-1.2.3-linux-x64
 ```
 
-3. Send the files with `submit_release_cosignatures` (REST `POST /api/v1/release-requests/{id}/cosignatures`, release_operator, never MCP). `id` is the held request, and each entry names the missing asset (`manifest.json.sig`) with `signature_b64`, the base64 of the `.sig` file's bytes. An asset the request does not wait for, a repeat or a missing one is refused at once with the list of what is missing.
+3. Send the files with `turntable release cosign <request-id> --dir <sigs> --url https://ci.example.com --token-file <path>` (add `--project <slug>` with an org-wide token; a thin client of the op below, with your own token, one `<file>.sig` per asset in the folder), or call `submit_release_cosignatures` directly:
+
+   The op `submit_release_cosignatures` (REST `POST /api/v1/release-requests/{id}/cosignatures`, release_operator, never MCP). `id` is the held request, and each entry names the missing asset (`manifest.json.sig`) with `signature_b64`, the base64 of the `.sig` file's bytes. An asset the request does not wait for, a repeat or a missing one is refused at once with the list of what is missing.
 ```sh
 curl -sS -X POST "https://ci.example.com/api/v1/release-requests/$REQUEST_ID/cosignatures" \
   -H "Authorization: Bearer $TURNTABLE_TOKEN" -H "Content-Type: application/json" \
@@ -306,7 +310,7 @@ A `reason` on a release request comes from the lane (`release/lane.ts`) or the s
 | `artifact_bytes_missing`, `digest_mismatch`, `size_mismatch` | The lane could not read the bytes, or they differ from the record. | Check `TURNTABLE_RELEASE_ARTIFACT_DIR`; rebuild. |
 | `unpack_failed`, `duplicate_subject` | A zip the lane refuses to unpack, or two files with one name. | See the limits in [Artifacts from jobs](/release-lane#artifacts-from-jobs). |
 | `attestation_mismatch` | The tag was attested before with other digests. | Release a new tag. |
-| `cosign_missing`, `cosign_unexpected`, `cosign_duplicate`, `cosign_bad_encoding` | A signature for a file was not carried, one names a key or file the lane does not ask for, one repeats, or one is not base64. | Send exactly one `cosignatures` entry per file: `manifest.json` and every binary in it. |
+| `cosign_missing`, `cosign_unexpected`, `cosign_duplicate`, `cosign_bad_encoding` | A signature for a file was not carried (in a dry run, or in a request that carries some but not all), one names a key or file the lane does not ask for, one repeats, or one is not base64. | Send exactly one `cosignatures` entry per file: `manifest.json` and every binary in it. |
 | `cosign_hold_open`, `no_hold`, `config_changed`, `approval_expired`, `superseded` | A release already waits for its signatures, the lane holds no signed release to attach them to, or the approval it waited under no longer stands (configuration changed, expired, or a newer release was approved). | Submit the signatures for the held request. After `config_changed` or `approval_expired`, request the release again with `await_cosignatures` (same run) to re-approve and hold it anew. |
 | `signature_invalid`, `signature_not_minimal_der` | The signature does not verify over the exact bytes under the configured key, or is not minimal DER. | Sign this release's file with the pinned key and emit minimal DER. |
 | `cosign_artifact_missing`, `cosign_artifact_differs`, `cosign_manifest_check`, `cosign_config_error` | The signed file is not in the release, differs from the approved digest, fails the manifest check (key id, version, a binary's digest, a missing or unlisted binary), or the lane's co-signing configuration is unreadable. | Check the `signs` file is in a requested artifact, and the manifest's `signing_key_id`, `version` and `sha256` values. |

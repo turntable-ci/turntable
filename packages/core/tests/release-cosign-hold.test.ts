@@ -42,6 +42,7 @@ let a: Tenant;
 let attest: AttestationStore;
 let blobs: Map<string, Uint8Array>;
 let signed = 0;
+let signCalls: { afterCosign?: boolean | undefined; cosignatures: string[] }[] = [];
 let pair: Pair;
 let lane: ReleaseLane;
 let gh: {
@@ -53,6 +54,8 @@ let gh: {
   next: number;
 };
 let ghCalls = 0;
+/** When set, the next GitHub publish call (the PATCH that makes the release public) fails once. */
+let failPublishOnce = false;
 let clock = 1_800_000_000_000;
 /** The tag GitHub serves as "latest" (a newer published release), if any. */
 let latestTag: string | undefined;
@@ -76,18 +79,63 @@ async function tarball(): Promise<Uint8Array> {
 
 const signer: ReleaseSigner = {
   async signRelease(_scope, req) {
+    // As the real service: one statement after co-signing per first statement.
+    if (req.verified.afterCosign && signCalls.some((c) => c.afterCosign))
+      return {
+        ok: false,
+        reason: "verification_mismatch",
+        detail: "this statement was already co-signed",
+      };
     signed += 1;
+    signCalls.push({
+      afterCosign: req.verified.afterCosign,
+      cosignatures: (req.verified.cosignatures ?? []).map((c) => c.name),
+    });
     return {
       ok: true,
-      envelope: { payload: "eA==", signatures: [{ keyid: "k1", sig: "eQ==" }] },
+      envelope: {
+        payload: req.verified.afterCosign
+          ? Buffer.from(
+              JSON.stringify({
+                subject: [
+                  ...req.verified.subjects.map((x) => ({
+                    name: x.name,
+                    digest: { sha256: x.sha256 },
+                  })),
+                  ...(req.verified.cosignatures ?? []).map((c) => ({
+                    name: c.name,
+                    digest: { sha256: c.sha256 },
+                    annotations: { cosign_key_id: c.keyId, cosign_key: c.key },
+                  })),
+                ],
+              }),
+            ).toString("base64")
+          : "eA==",
+        signatures: [{ keyid: "k1", sig: "eQ==" }],
+      },
       keyid: "k1",
       subjects: req.verified.subjects.map((x) => ({ ...x })),
+      ...(req.verified.cosignatures
+        ? {
+            cosignatures: req.verified.cosignatures.map((c) => ({
+              name: c.name,
+              sha256: c.sha256,
+              annotations: { cosign_key_id: c.keyId, cosign_key: c.key },
+            })),
+          }
+        : {}),
     };
   },
 };
 
+/** The kept statement as each outbound call saw it, once the second statement was signed. */
+let keptDuringPublish: string[] = [];
 const fakeFetch: SafeFetch = async (input, init) => {
   ghCalls += 1;
+  if (signCalls.some((c) => c.afterCosign)) {
+    const kept = attest.approvedRelease({ ...a.scope, runId: a.runId })?.envelope;
+    keptDuringPublish.push(kept ? (JSON.parse(kept) as { payload: string }).payload : "none");
+  }
   const u = new URL(String(input));
   const method = init?.method ?? "GET";
   const raw = init?.body;
@@ -142,7 +190,15 @@ const fakeFetch: SafeFetch = async (input, init) => {
     const x = gh.release?.assets.get(Number(assetId));
     return x ? new Response(x.bytes, { status: 200 }) : json(404);
   }
+  if (method === "DELETE" && assetId) {
+    gh.release?.assets.delete(Number(assetId));
+    return json(204);
+  }
   if (method === "PATCH" && relId) {
+    if (failPublishOnce) {
+      failPublishOnce = false;
+      return json(500);
+    }
     events.push("publish");
     patchBody = JSON.parse(text) as Record<string, unknown>;
     gh.release!.draft = (JSON.parse(text) as { draft: boolean }).draft;
@@ -195,7 +251,10 @@ beforeEach(async () => {
   ]);
   npmVersions = new Map();
   signed = 0;
+  signCalls = [];
+  keptDuringPublish = [];
   ghCalls = 0;
+  failPublishOnce = false;
   clock = 1_800_000_000_000;
   latestTag = undefined;
   events = [];
@@ -345,7 +404,7 @@ describe("the release is held as a draft until the co-signatures arrive", () => 
     expect(gh.release?.draft).toBe(true);
   });
 
-  test("a request without signatures that does not ask to wait is still refused", async () => {
+  test("a request without signatures and without the flag holds by default when a key is pinned", async () => {
     configure(pair);
     const made = await call("request_release", {
       run_id: a.runId,
@@ -354,12 +413,13 @@ describe("the release is held as a draft until the co-signatures arrive", () => 
     });
     expect(made.ok).toBe(true);
     await lane.processNext();
-    expect(await status(idOf(made))).toMatchObject({
-      status: "refused",
-      reason: "cosign_missing",
-    });
-    expect(signed).toBe(0);
-    expect(ghCalls).toBe(0);
+    const held = await status(idOf(made));
+    expect(held.status).toBe("signed");
+    expect(held.awaiting_cosignatures).toEqual([
+      { key: "pinned", file: "manifest.json", asset: "manifest.json.sig" },
+    ]);
+    expect(gh.release?.draft).toBe(true);
+    expect(heldAssets()).not.toContain("manifest.json.sig");
   });
 });
 
@@ -370,8 +430,16 @@ describe("the signature upload op", () => {
     const sig = goodSig();
     const done = await submitAndRun(held, sig);
     expect(done).toMatchObject({ status: "signed" });
-    expect(signed).toBe(1); // the first signature covers it: nothing is signed again
+    // the first statement is signed before the signatures exist; the second, after them, binds
+    // each accepted .sig as a subject (#593) and spends no approval
+    expect(signCalls).toEqual([
+      { cosignatures: [] },
+      { afterCosign: true, cosignatures: ["manifest.json.sig"] },
+    ]);
     expect(gh.release?.draft).toBe(false);
+    // the first statement is replaced before anything is published, never visible to a publish
+    expect(keptDuringPublish.length).toBeGreaterThan(0);
+    expect(keptDuringPublish.every((p) => p !== "eA==" && p !== "none")).toBe(true);
     expect(heldAssets()).toEqual([
       "cli-linux",
       "manifest.json",
@@ -383,6 +451,23 @@ describe("the signature upload op", () => {
     // nothing is awaited any more, and npm was not published twice
     expect((await status(held.id)).awaiting_cosignatures).toEqual([]);
     expect(npmVersions.size).toBe(1);
+  });
+
+  test("a transient GitHub failure after the second statement is recovered by resubmitting, without a second statement", async () => {
+    configure(pair);
+    const held = await hold();
+    const sig = goodSig();
+    failPublishOnce = true;
+    const first = await submitAndRun(held, sig);
+    expect(first.status).toBe("signed");
+    expect(gh.release?.draft).toBe(true);
+    expect(signCalls.filter((c) => c.afterCosign)).toHaveLength(1);
+    // the wait is not over: the same files again publish, and the signer is not asked again
+    const again = await submitAndRun(held, sig);
+    expect(again.status).toBe("signed");
+    expect(gh.release?.draft).toBe(false);
+    expect(signCalls.filter((c) => c.afterCosign)).toHaveLength(1);
+    expect(heldAssets()).toContain("manifest.json.sig");
   });
 
   test("a bad signature (another key) is refused and the draft stays", async () => {
@@ -437,8 +522,7 @@ describe("the signature upload op", () => {
     expect((await status(held.id)).awaiting_cosignatures).toHaveLength(1);
   });
 
-  test("a request that was not held cannot receive signatures", async () => {
-    configure(pair);
+  test("a request that was not held (no pinned key) cannot receive signatures", async () => {
     const made = await call("request_release", {
       run_id: a.runId,
       tag: "v1.0.0",

@@ -29,4 +29,6 @@ export interface Artifact {
   name: string;
   /** Lower-case hex sha256. */
   sha256: string;
+  /** Extra facts the statement states about this subject (the key that verified a co-signature). */
+  annotations?: Readonly<Record<string, string>>;
 }
