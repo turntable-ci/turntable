@@ -1,3 +1,4 @@
+import { dbTrust } from "./helpers/db-trust";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash, randomBytes } from "node:crypto";
 import {
@@ -366,6 +367,7 @@ describe("what is signed is exactly what the lane verified", () => {
       };
       const wired = signingWiring({
         db,
+        approvalTrust: dbTrust(db),
         masterKey: randomBytes(32),
         dataDir: mkdtempSync(join(tmpdir(), "ls-rl-")),
         builderId: "https://ci.example.com",
@@ -782,6 +784,7 @@ describe("roles", () => {
     try {
       const w = signingWiring({
         db,
+        approvalTrust: dbTrust(db),
         masterKey: randomBytes(32),
         dataDir: tmp,
         builderId: "https://ci.example.com",

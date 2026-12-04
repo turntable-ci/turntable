@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { LocalSigner } from "@turntable/signer";
-import { createApprovalVerifier } from "../approvals/verifier";
+import { type ApprovalTrust, createApprovalVerifier } from "../approvals/verifier";
 import { type Db, ensureInstance, openDatabase } from "../db";
 import { DIALECT } from "../db/dialect";
 import { schema } from "../db";
@@ -13,6 +13,7 @@ import { type ReleaseConfig, releaseConfigFromEnv, releaseMasterKey } from "../r
 import { systemOrgId } from "../audit/failures";
 import { rewrapReleaseKey } from "./rewrap";
 import { AttestationStore } from "./attest";
+import { pinnedApprovalTrust } from "./approver-trust";
 import { LaneConfig } from "./config";
 import { resolveData } from "./lane-layout";
 import { LANE_SOCKET_GROUP_ENV } from "./supervisor";
@@ -33,6 +34,8 @@ export interface ReleaseWiring {
 
 export type WiringFactory = (deps: {
   db: Db;
+  /** The lane's own approver keys and policy: approvals are verified against these, never the database's. */
+  approvalTrust: ApprovalTrust;
   masterKey: Buffer;
   dataDir: string;
   builderId: string;
@@ -43,14 +46,20 @@ export const keysDir = (dataDir: string): string => join(resolve(dataDir), "keys
 
 /**
  * The real wiring: the signing service with the built-in backend (keys sealed under the release
- * master key, in the lane's own directory), approvals verified from the main database, and the
+ * master key, in the lane's own directory), approvals verified against the lane's own pinned approvers and policy, and the
  * recorded artifact digests read from it only to compare with the bytes.
  */
-export const signingWiring: WiringFactory = ({ db, masterKey, dataDir, builderId }) => {
+export const signingWiring: WiringFactory = ({
+  db,
+  approvalTrust,
+  masterKey,
+  dataDir,
+  builderId,
+}) => {
   const service = new SigningService({
     db,
     signers: { builtin: new LocalSigner(fileKeyVault(keysDir(dataDir), masterKey)) },
-    approvals: createApprovalVerifier(db),
+    approvals: createApprovalVerifier(db, { trust: approvalTrust }),
     builderId,
   });
   return {
@@ -125,6 +134,7 @@ export async function serveRelease(
   const attest = new AttestationStore(join(resolve(cfg.dataDir), "attested.db"));
   const { signer, records } = await wiring({
     db,
+    approvalTrust: pinnedApprovalTrust(attest),
     masterKey,
     dataDir: resolve(cfg.dataDir),
     builderId: cfg.builderId,

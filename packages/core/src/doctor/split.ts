@@ -6,6 +6,7 @@ import { sql } from "drizzle-orm";
 import { join } from "node:path";
 import { DIALECT } from "../db/dialect";
 import { pgMigrateFromEnv } from "../db/pg";
+import { laneSupervised } from "../release/supervisor";
 import { releaseEnvPresent } from "../roles";
 import type { DoctorCheck, DoctorInputs } from "./types";
 
@@ -71,7 +72,7 @@ export function roleCheck(
 
 /** The main service: no release variables, no signing material, a limited database role. */
 export async function checkMainSplit(i: DoctorInputs): Promise<DoctorCheck[]> {
-  if (i.releaseLane || i.env.TURNTABLE_LANE_SUPERVISED?.trim() === "1") {
+  if (i.releaseLane || laneSupervised(i.env)) {
     return [
       mk(
         "warn",

@@ -21,3 +21,4 @@ packages/core/tests/release-split.test.ts
 packages/core/tests/db-roles-sql.test.ts
 packages/core/tests/release-env-material.test.ts
 packages/core/tests/release-channel-env.test.ts
+packages/core/tests/release-approver-trust.test.ts

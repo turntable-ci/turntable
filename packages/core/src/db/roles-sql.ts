@@ -9,8 +9,19 @@
 //                   tables, EXCEPT the lane's: it may insert and read release requests but never
 //                   write their outcome, and it may insert approval records but never spend one.
 //  turntable_release  the release lane. Reads only what it re-checks a request against, writes only
-//                   the request outcome, the spend of an approval, the vault's use record and the
-//                   audit chain. It cannot read sessions, tokens, logs, events or user data.
+//                   the request outcome, the spend of an approval, the audit chain and the vault
+//                   rows that grant the release class (row security hides every other secret).
+//                   It cannot read sessions, tokens, logs, events or user data.
+//
+// What a leaked turntable_main credential can and cannot do. It cannot: sign anything, write a
+// request's claim or outcome, spend, delete or replay an approval, read the release key (that is
+// not in the database), or touch a vault secret that does not grant the release class by way of
+// the lane's role. It CAN: write every other table, including runs, artifact rows, approver keys,
+// policy settings and the release-class vault rows, and enqueue requests. None of that makes the
+// lane sign: the lane trusts only the approver keys and policy pinned in its own file (set
+// through its config channel), re-derives every digest from the bytes it fetches and asks the
+// forge about the tag. A main compromise can therefore deny releases (refuse bytes, spam requests)
+// and can read what the main role can read, but cannot make the lane sign an unapproved release.
 //
 // Neither role owns a table or may create one, so neither can change a grant (including its own).
 import { getTableName, is } from "drizzle-orm";
@@ -77,7 +88,9 @@ const RELEASE_GRANTS: Record<string, Grant> = {
   // The lane's writes. Approval records: it spends one (spent_at) and cannot add or edit any.
   approval_records: { verbs: ["select", "update"], updateColumns: ["spent_at"] },
   release_requests: { verbs: ["select", "update"], updateColumns: REQUEST_LANE_COLUMNS },
-  // The audit chain is append-only for everyone: insert and read, never update or delete.
+  // The audit chain: the lane inserts and reads, never updates or deletes. (The main role holds
+  // every verb on it, since the control plane appends to it; the grant is not what protects it: the chain's hash
+  // links make an edit or a deletion detectable, and the main role is not trusted to keep it.)
   audit_log: { verbs: ["select", "insert"] },
   // Publish credentials are sealed under the lane's own key and used and configured by the lane.
   vault_secrets: { verbs: ["select", "insert", "update", "delete"] },
@@ -152,6 +165,8 @@ export function roleBootstrapStatements(o: RoleSqlOptions = {}): string[] {
     `revoke all on all tables in schema ${q(schema)} from ${q(main)}, ${q(release)}`,
     `revoke all on all sequences in schema ${q(schema)} from ${q(main)}, ${q(release)}`,
     `revoke all on schema ${q(schema)} from ${q(main)}, ${q(release)}`,
+    // PostgreSQL 14 and older let PUBLIC create objects in public: take that from both roles too.
+    `revoke create on schema ${q(schema)} from public`,
     `grant usage on schema ${q(schema)} to ${q(main)}, ${q(release)}`,
   );
   for (const [role, grants] of [
@@ -180,6 +195,50 @@ export function roleBootstrapStatements(o: RoleSqlOptions = {}): string[] {
     const name = q(`${role}_${kind}`);
     out.push(`drop policy if exists ${name} on ${t}`);
     out.push(`create policy ${name} on ${t} for ${kind} to ${q(role)} ${body}`);
+  }
+  // The vault: the release role sees and changes only the secrets that grant the release class (the
+  // publish credentials it is entitled to use). Every other secret, of any org, is invisible to it.
+  // The owner bypasses row security. Enabling it denies every role without a policy, so the main
+  // role gets an open one: its access to the vault is unchanged.
+  const grantsRelease = `trust_classes::jsonb ? 'release'`;
+  const vs = `${q(schema)}.vault_secrets`;
+  const vv = `${q(schema)}.vault_secret_versions`;
+  out.push(
+    `alter table ${vs} enable row level security`,
+    `alter table ${vv} enable row level security`,
+  );
+  for (const table of [vs, vv]) {
+    for (const kind of ["select", "insert", "update", "delete"] as const) {
+      const name = q(`${main}_${kind}`);
+      out.push(`drop policy if exists ${name} on ${table}`);
+      out.push(
+        `create policy ${name} on ${table} for ${kind} to ${q(main)} ${
+          kind === "insert"
+            ? "with check (true)"
+            : kind === "update"
+              ? "using (true) with check (true)"
+              : "using (true)"
+        }`,
+      );
+    }
+  }
+  // A version row has no class of its own: it is the lane's when its secret grants the release class.
+  const ofReleaseSecret = `exists (select 1 from ${vs} s where s.id = ${vv}.secret_id and s.org_id = ${vv}.org_id and s.${grantsRelease})`;
+  for (const [table, check] of [
+    [vs, grantsRelease],
+    [vv, ofReleaseSecret],
+  ] as const) {
+    for (const kind of ["select", "insert", "update", "delete"] as const) {
+      const name = q(`${release}_${kind}`);
+      out.push(`drop policy if exists ${name} on ${table}`);
+      const body =
+        kind === "insert"
+          ? `with check (${check})`
+          : kind === "update"
+            ? `using (${check}) with check (${check})`
+            : `using (${check})`;
+      out.push(`create policy ${name} on ${table} for ${kind} to ${q(release)} ${body}`);
+    }
   }
   // The identity columns of the event feed and the log: the main service appends to them.
   out.push(`grant usage, select on all sequences in schema ${q(schema)} to ${q(main)}`);

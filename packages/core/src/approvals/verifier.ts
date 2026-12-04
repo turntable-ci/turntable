@@ -4,8 +4,9 @@
 // must bind exactly this subject, be unexpired, and its signature must verify against the
 // approver key (the org's enrolled keys, or the caller's own key store).
 import { approverIdentity } from "./identity";
-import { keyPolicyViolation } from "./key-policy";
+import { keyPolicyViolation, type KeyPolicy } from "./key-policy";
 import type { Db } from "../db";
+import type { EnvPolicy } from "../db/repos";
 import {
   effectiveKeyPolicy,
   getEnvPolicy,
@@ -106,9 +107,20 @@ export interface ReleaseApprovalVerifier extends ApprovalVerifier {
   ): Promise<boolean>;
 }
 
+/**
+ * Where a verifier takes its trust from, when it must not be the main database (#352): the
+ * approver keys and the policy the signing service holds itself. With it, a key or a policy that
+ * only the database knows counts for nothing.
+ */
+export interface ApprovalTrust {
+  keys(orgId: string): ApproverKeyStore;
+  envPolicy(orgId: string, environment: string): EnvPolicy | Promise<EnvPolicy>;
+  keyPolicy(orgId: string): KeyPolicy | Promise<KeyPolicy>;
+}
+
 export function createApprovalVerifier(
   db: Db,
-  defaults: { rp?: RelyingParty } = {},
+  defaults: { rp?: RelyingParty; trust?: ApprovalTrust } = {},
 ): ReleaseApprovalVerifier {
   return {
     async spend(subject, approvals, o = {}) {
@@ -120,8 +132,14 @@ export function createApprovalVerifier(
       const now = o.now ?? Date.now();
       const rp = o.rp ?? defaults.rp;
       const scope = { orgId: subject.orgId, projectId: subject.projectId };
-      const policy = await getEnvPolicy(db, subject.orgId, environment);
-      const keyPolicy = effectiveKeyPolicy(await getKeyPolicy(db, subject.orgId), policy);
+      const trust = defaults.trust;
+      const policy = trust
+        ? await trust.envPolicy(subject.orgId, environment)
+        : await getEnvPolicy(db, subject.orgId, environment);
+      const keyPolicy = effectiveKeyPolicy(
+        trust ? await trust.keyPolicy(subject.orgId) : await getKeyPolicy(db, subject.orgId),
+        policy,
+      );
       const run = await getRun(db, scope, subject.runId);
       // A run made from a tag has an author nobody can name: one more approver than usual.
       const required = run ? requiredApprovals(policy, run) : policy.required;
@@ -136,12 +154,12 @@ export function createApprovalVerifier(
         reason,
       });
       if (!run) return denied("run_not_found");
-      const trust = parseTrust(run);
+      const runTrust = parseTrust(run);
       if (
         run.sha === null ||
         run.sha.toLowerCase() !== subject.headSha.toLowerCase() ||
-        !trust ||
-        trust.workflowHash !== subject.workflowHash.toLowerCase()
+        !runTrust ||
+        runTrust.workflowHash !== subject.workflowHash.toLowerCase()
       ) {
         return denied("sha_mismatch");
       }
@@ -158,7 +176,7 @@ export function createApprovalVerifier(
         manifest === undefined ? bind : { ...bind, manifest },
         now,
       );
-      const keys = o.keys ?? dbKeyStore(db, subject.orgId);
+      const keys = o.keys ?? (trust ? trust.keys(subject.orgId) : dbKeyStore(db, subject.orgId));
       const good: VerifiedApproval[] = [];
       let selfApproved = false;
       let staleConfig = false;

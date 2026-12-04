@@ -16,6 +16,7 @@ import { FsArtifactStore } from "../src/artifacts/store";
 import { dispatch, registry } from "../src/ops";
 import { artifactFetchHandler, fetchTokenHash } from "../src/release/artifact-fetch";
 import { releaseEnvPresent } from "../src/roles";
+import { pinnedApprovalTrust } from "../src/release/approver-trust";
 import { AttestationStore } from "../src/release/attest";
 import { dirArtifacts } from "../src/release/artifacts";
 import { fileKeyVault } from "../src/release/key-vault";
@@ -99,6 +100,7 @@ d("the split deploy's database roles", () => {
     const processed = await split.as("release", async (db) => {
       const wired = await signingWiring({
         db,
+        approvalTrust: pinnedApprovalTrust(attest),
         masterKey,
         dataDir: laneDir,
         builderId: "https://ci.example.test",
@@ -196,6 +198,46 @@ d("the split deploy's database roles", () => {
     ).toMatchObject({ status: "pass" });
     const asOwner = await probe(split.owner);
     expect(asOwner.find((c) => c.id === "main_db_role")).toMatchObject({ status: "warn" });
+  });
+
+  test("the release role sees and changes only the vault rows that grant the release class", async () => {
+    const ins = (id: string, classes: string, extra = "") =>
+      `insert into vault_secrets (id, org_id, name, scope_key, trust_classes, destinations, created_by, created_at, updated_at, current_version) values ('${id}', '${world.orgId}', '${id}', '${id}', '${classes}', '[]', 'test', 1, 1, 1)${extra}`;
+    // the owner (the main role's stand-in for what the control plane writes) plants one of each
+    await rawExec(split.owner.orm, sql.raw(ins("rls-main", '["protected"]')));
+    await rawExec(split.owner.orm, sql.raw(ins("rls-rel", '["release"]')));
+    const seen = (await split.as("release", async (db) =>
+      rawRows<{ id: string }>(
+        db.orm,
+        sql.raw(`select id from vault_secrets where id like 'rls-%' order by id`),
+      ),
+    )) as { id: string }[];
+    expect(seen.map((r) => r.id)).toEqual(["rls-rel"]);
+    // it cannot rewrite, delete or add a secret of another class
+    expect(
+      await refused(
+        "release",
+        `update vault_secrets set destinations = '["evil"]' where id = 'rls-main'`,
+      ),
+    ).toBe("allowed");
+    const [row] = await rawRows<{ destinations: string }>(
+      split.owner.orm,
+      sql.raw(`select destinations from vault_secrets where id = 'rls-main'`),
+    );
+    expect(row!.destinations).toBe("[]");
+    expect(await refused("release", ins("rls-new", '["protected"]'))).toMatch(
+      /row-level security/i,
+    );
+    // its own class it can write
+    expect(await refused("release", ins("rls-rel2", '["release"]'))).toBe("allowed");
+    // the main role keeps full access
+    const main = (await split.as("main", async (db) =>
+      rawRows<{ id: string }>(
+        db.orm,
+        sql.raw(`select id from vault_secrets where id like 'rls-%'`),
+      ),
+    )) as { id: string }[];
+    expect(main.length).toBe(3);
   });
 
   test("neither role can create a table, change a grant or become the owner", async () => {

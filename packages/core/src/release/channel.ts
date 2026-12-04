@@ -43,9 +43,22 @@ export const CONFIG_ACTIONS = [
   "cosign_set",
   "cosign_remove",
   "cosign_list",
+  "approver_pin",
+  "approver_revoke",
+  "approver_list",
+  "approval_policy_set",
+  "approval_policy_get",
 ] as const;
-/** Actions about an org's signing keys: they name an org and no project. */
-const ORG_ACTIONS: readonly string[] = ["key_init", "key_public"];
+/** Actions about an org's signing keys and approvers: they name an org and no project. */
+const ORG_ACTIONS: readonly string[] = [
+  "key_init",
+  "key_public",
+  "approver_pin",
+  "approver_revoke",
+  "approver_list",
+  "approval_policy_set",
+  "approval_policy_get",
+];
 export type ConfigAction = (typeof CONFIG_ACTIONS)[number];
 
 /** The MAC fields of a config message: the action and the canonical form of its arguments. */
@@ -217,6 +230,22 @@ export async function startChannel(o: ChannelOptions): Promise<RunningChannel> {
             status: "active",
           });
         }
+        case "approver_pin":
+          return done({
+            approver: cfg.lane.pinApprover(
+              orgId,
+              a.approver,
+              typeof a.expect_sha256 === "string" ? a.expect_sha256 : undefined,
+            ),
+          });
+        case "approver_revoke":
+          return done({ revoked: cfg.lane.revokeApprover(orgId, String(a.id ?? "")) });
+        case "approver_list":
+          return done({ approvers: cfg.lane.listApprovers(orgId) });
+        case "approval_policy_set":
+          return done({ policy: cfg.lane.setApprovalPolicy(orgId, a.policy) });
+        case "approval_policy_get":
+          return done({ policy: cfg.lane.approvalPolicy(orgId) });
         case "snapshot":
           return done(await cfg.lane.snapshot(orgId, projectId!));
         case "signing_changed":

@@ -41,3 +41,11 @@ OAuth grants are reader only. Offer `operator` once the consent page can ask for
 ## Release split (#352)
 
 - Row security on the vault by trust class. `vault_secrets` and `vault_secret_versions` are shared by both database roles: the main role can read the sealed bytes of release-class secrets, which it cannot open because the release key exists only on the release service. Acceptance: the main role cannot select release-class rows (a policy by trust class, pinned by the roles test on Postgres), and the lane's role can.
+
+## Release ops for pinning approvers and the lane policy (#352)
+
+The lane pins approver keys and the approval policy through the config channel and its own CLI. Add
+instance ops (`release_approver_pin`, `release_approver_revoke`, `release_approval_policy_set`) for a
+host with no shell, gated like `release_pin_repo`: a web session of an operator-org owner plus a fresh
+passkey step-up bound to the exact input, including the key's `public_key_sha256`. Acceptance: the
+ops are in `LANE_CONFIG_WRITE_OPS`, refuse tokens and MCP, are audited, and pass the guard tests.

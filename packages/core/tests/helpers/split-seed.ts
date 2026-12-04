@@ -18,6 +18,7 @@ import {
   type Db,
 } from "../../src/db";
 import { dispatch, registry } from "../../src/ops";
+import { LaneConfig } from "../../src/release/config";
 import type { AttestationStore } from "../../src/release/attest";
 import type { LaneConfigClient } from "../../src/release/channel-client";
 import { decideRun } from "../../src/trust";
@@ -156,6 +157,36 @@ export async function seedSplitWorld(
     },
     Date.now(),
   );
+  // The lane trusts only what it pinned itself, so the approver and the policy are pinned in it
+  // (over its channel, or in its file) before the approval, which binds the version they bump.
+  const pinnedApprover = {
+    id: approver.id,
+    kind: "ed25519",
+    publicKey: key.publicSpki,
+    alg: "EdDSA",
+    person: "rel0",
+    forgeLogin: "releaser0",
+    credentialId: null,
+    aaguid: null,
+    attested: false,
+  };
+  const pinnedPolicy = {
+    environments: { release: { required: 1, allow_author_approval: false, key_policy: "any" } },
+    keyPolicy: { mode: "any", presets: [], aaguids: [] },
+  };
+  if ("call" in lane) {
+    for (const [action, args] of [
+      ["approver_pin", { orgId: org.id, approver: pinnedApprover }],
+      ["approval_policy_set", { orgId: org.id, policy: pinnedPolicy }],
+    ] as const) {
+      const r = await lane.call(action, args);
+      if (!r.ok) throw new Error(`${action} over the channel: ${r.reason}`);
+    }
+  } else {
+    const cfg = new LaneConfig({ attest: lane });
+    cfg.pinApprover(org.id, pinnedApprover);
+    cfg.setApprovalPolicy(org.id, pinnedPolicy);
+  }
   const operatorToken = (await mintToken(owner, { orgId: org.id }, "operator", { kind: "person" }))
     .secret;
   const env = { registry, db: owner, releaseConfig: laneClient };

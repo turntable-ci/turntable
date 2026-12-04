@@ -92,6 +92,8 @@ describe("the main service", () => {
     );
     expect(c).toHaveLength(1);
     expect(c[0]).toMatchObject({ id: "release_split", status: "warn" });
+    const word = await checkMainSplit(inputs({ env: { TURNTABLE_LANE_SUPERVISED: "true" } }));
+    expect(word[0]).toMatchObject({ id: "release_split", status: "warn" });
     const live = await checkMainSplit(inputs({ releaseLane: () => ({}) as never }));
     expect(live[0]).toMatchObject({ status: "warn" });
   });
