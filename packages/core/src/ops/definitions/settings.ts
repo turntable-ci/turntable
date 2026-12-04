@@ -169,7 +169,10 @@ export async function setSetting(
   const after = await ctx.db.transaction(async (tx) => {
     // One lock per (org, key) for every scope that feeds the effective value, taken before the
     // first read, so a write at another scope cannot land between the guard's read and the write.
-    if (subject.orgId && (def.strictness || def.instanceAdminOnly || def.trust)) {
+    if (
+      subject.orgId &&
+      (def.strictness || def.instanceAdminOnly || def.trust || def.stepUpToLoosen)
+    ) {
       await lockSettingKey(tx, subject.orgId, def.key);
     }
     for (let attempt = 0; ; attempt++) {

@@ -32,6 +32,7 @@ export {
   type ProviderName,
 } from "./providers";
 export {
+  allowlistEnforceable,
   egressDecision,
   egressForRun,
   withEgressPolicy,

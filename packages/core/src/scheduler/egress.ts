@@ -5,8 +5,9 @@ import type { AttemptContext, AttemptOutcome, AttemptRunner } from "./types";
  * Egress for a run's sandboxes. Deny by default for every trust class: a run gets `none` unless
  * its recorded plan names another policy (set from the project's configuration when the run is
  * created), or the runner was explicitly built with `open` (the local `turntable run` opt-in).
- * `allowlist` is understood so a provider that cannot enforce it is refused rather than silently
- * given more network. Anything else, including a missing, malformed or unknown value, is `none`.
+ * `allowlist` (#704) is realised by Turntable's egress proxy: the sandbox is confined to the proxy
+ * (`deny-all-except-proxy`), and the proxy tunnels only to the project's `egress_allow_hosts`.
+ * Anything else, including a missing, malformed or unknown value, is `none`.
  */
 export type Egress = "none" | "open" | "allowlist";
 
@@ -32,9 +33,19 @@ export function egressForRun(
 export type EgressDecision = { ok: true } | { ok: false; reason: string };
 
 /**
+ * Whether a provider can carry an `allowlist` run (#704): only by confining the sandbox to the
+ * egress proxy, which enforces the list. A provider's own `allowlist` claim is not used: no
+ * conformance test verifies it, and its host list would be enforced by code Turntable does not
+ * check (fail closed).
+ */
+export function allowlistEnforceable(offered: readonly string[]): boolean {
+  return offered.includes("deny-all-except-proxy") || offered.includes("proxy-domain-filtered");
+}
+
+/**
  * Whether a job may run with this egress on this provider:
  * - the provider must be able to enforce the policy it is asked for (`none` included: a provider
- *   that cannot cut the network would only pretend);
+ *   that cannot cut the network would only pretend; `allowlist` through the egress proxy only);
  * - a secret-bearing job never runs on `open`.
  */
 export function egressDecision(o: {
@@ -46,7 +57,11 @@ export function egressDecision(o: {
   if (secretBearing && egress === "open") {
     return { ok: false, reason: "egress: a job with secrets cannot run with open egress" };
   }
-  if (!provider.network.egressPolicy.includes(egress)) {
+  const enforceable =
+    egress === "allowlist"
+      ? allowlistEnforceable(provider.network.egressPolicy)
+      : provider.network.egressPolicy.includes(egress);
+  if (!enforceable) {
     return {
       ok: false,
       reason: `egress: provider ${provider.name} cannot enforce egress ${egress}`,
@@ -74,11 +89,21 @@ export function withEgressPolicy(
   o: EgressPolicyOptions = {},
 ): AttemptRunner {
   return async (ctx: AttemptContext): Promise<AttemptOutcome> => {
-    const d = egressDecision({
-      egress: egressForRun(ctx.run.plan, o.explicit),
+    const egress = egressForRun(ctx.run.plan, o.explicit);
+    let d = egressDecision({
+      egress,
       secretBearing: o.secretBearing?.(ctx) ?? false,
       provider: ctx.provider.info,
     });
+    // `allowlist` is enforced by the egress proxy: an attempt the proxy did not register with the
+    // project's hosts (no proxy on this controller, or none for this attempt) never runs open.
+    if (d.ok && egress === "allowlist" && ctx.proxy?.egressAllowlist !== true) {
+      d = {
+        ok: false,
+        reason:
+          "egress: allowlist is enforced by the egress proxy, and this attempt is not registered with one (is the secrets proxy running?)",
+      };
+    }
     if (!d.ok) {
       if (ctx.resume) return runner({ ...ctx, refuseResume: ctx.refuseResume ?? d.reason });
       return { state: "infra_error", reason: d.reason };

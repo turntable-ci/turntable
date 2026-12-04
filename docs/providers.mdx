@@ -142,7 +142,7 @@ The setting belongs to the instance administrator and is never an MCP tool, beca
 
 ### Not declared, and why
 
-- `allowlist` egress: the API has `domainAllowList` and `networkAllowList`, but they have not been exercised, so the provider does not claim them.
+- `allowlist` egress: the API has `domainAllowList` and `networkAllowList`, but they have not been exercised for an arbitrary host list, so the provider does not claim them. A run with `egress: allowlist` still runs on Daytona: Turntable confines the sandbox to its egress proxy (`deny-all-except-proxy`, or `proxy-domain-filtered` when opted in) and the proxy enforces the project's `egress_allow_hosts`. See [Egress allowlist](/security#egress-allowlist).
 - Proxy reachability and ingress: a sandbox has no route to a controller on a private machine without a tunnel.
 - Isolation: the sandboxes observed are containers sharing a host kernel, which is weaker than a VM. Daytona has a `linux-vm` class that has not been tested. The provider interface has no isolation field yet, so nothing is claimed.
 

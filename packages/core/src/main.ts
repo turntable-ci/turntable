@@ -160,7 +160,11 @@ import { resolveSetting, resolveSettingBeforeDb } from "./settings/resolve";
 import { cachedDoctor } from "./doctor/cache";
 import { runtimeHealth } from "./health/monitor";
 import { runDoctor } from "./doctor/checks";
-import { countHumanWithAnyKeyPolicy, countHumanWithoutApprover } from "./ops/setting-guard";
+import {
+  countHumanWithAnyKeyPolicy,
+  countHumanWithoutApprover,
+  effectiveEgressAllowHosts,
+} from "./ops/setting-guard";
 import { ForwardedObserver } from "./doctor/observe";
 import { readerOf, realInputs } from "./doctor/real";
 import { serveRelease } from "./release/serve";
@@ -599,6 +603,9 @@ async function startBackground(
       secretsProxy
         ? withSecretsProxy(r, {
             proxy: secretsProxy,
+            // The project's egress allowlist (#704), read at each attempt's start.
+            egressAllowHosts: (c) =>
+              effectiveEgressAllowHosts(ambientSettings(), db, c.scope.orgId, c.scope.projectId),
             ...(jobTokens ? { github: githubTargetOf(db) } : {}),
             ...(extras.jobOidc ? { oidc: (c, k) => extras.jobOidc!.proxyTarget(c, k) } : {}),
             ...(extras.artifacts
