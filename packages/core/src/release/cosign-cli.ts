@@ -9,9 +9,9 @@ import { parseArgs } from "node:util";
 import { baseString, parseBaseUrl } from "../channel/api";
 import { readTokenFile } from "../mcp/stdio";
 
-export const COSIGN_USAGE = `Usage: turntable release cosign <request-id> --dir <folder> --url <https://host> [--token-file <path>]
+export const COSIGN_USAGE = `Usage: turntable release cosign <request-id> --dir <folder> --url <https://host> [--token-file <path>] [--allow-insecure]
 Sends every <file>.sig in the folder (manifest.json.sig, <binary>.sig) to the held release request.
-The token file defaults to TURNTABLE_TOKEN_FILE, the url to TURNTABLE_URL. Needs release_operator.`;
+The token file defaults to TURNTABLE_TOKEN_FILE, the url to TURNTABLE_URL. Needs release_operator. --allow-insecure permits plain http to a remote host.`;
 
 const env = (k: string): string | undefined => process.env[k]?.trim() || undefined;
 const ASSET = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,199}$/;

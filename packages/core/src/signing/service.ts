@@ -8,8 +8,10 @@ import {
   type ResolvedAction,
   type Signer,
   buildStatement,
+  sha256Hex,
   signEnvelope,
   statementBytes,
+  verifyEnvelope,
 } from "@turntable/signer";
 import type { Db } from "../db";
 import {
@@ -18,7 +20,7 @@ import {
   signingKeyUsedByOtherOrg,
   getRun,
   getRunArtifactsByName,
-  listAuditByOp,
+  latestAuditContaining,
   listRunArtifacts,
   listRunAttempts,
   parseTrust,
@@ -38,6 +40,11 @@ export interface SigningServiceOptions {
   approvals: ReleaseApprovalVerifier;
   /** The Turntable instance, as a URL: the provenance's builder id. */
   builderId: string;
+  /**
+   * The ids of the project's pinned co-signing keys, from the lane's own store (never the main
+   * database). A co-signature naming any other key is refused; with no reader, none is accepted.
+   */
+  cosignKeyIds?: ((scope: Required<Scope>) => readonly string[]) | undefined;
 }
 
 export interface SignRequest {
@@ -83,10 +90,16 @@ export interface SignRequest {
           readonly { name: string; sha256: string; keyId: string; key: string }[] | undefined;
         /**
          * The statement made AFTER co-signing for a release this service already signed: no
-         * approval is read or spent again. Allowed only when the audit trail holds an earlier
-         * signature of this run and manifest.
+         * approval is read or spent again. It needs `firstEnvelope`, and is made at most once
+         * per first statement.
          */
         afterCosign?: boolean | undefined;
+        /**
+         * The lane's first signed statement of this release. The service verifies its own
+         * signature over it, and that it is for this run and names exactly these file subjects.
+         * That proof, not a row the main database can write, is what allows `afterCosign`.
+         */
+        firstEnvelope?: unknown;
       }
     | undefined;
 }
@@ -134,6 +147,7 @@ export function parseKeyRef(setting: string): { backend: Backend; keyRef: string
 
 export class SigningService {
   readonly #o: SigningServiceOptions;
+  readonly #cosigned = new Set<string>();
 
   constructor(o: SigningServiceOptions) {
     this.#o = o;
@@ -205,24 +219,9 @@ export class SigningService {
           };
     const after = req.verified?.afterCosign === true;
     // A statement after co-signing needs no approval of its own: the first signature spent it.
-    // It is made only for a run and manifest this service signed before, on the record.
-    let signedBefore = false;
-    if (after && manifest !== undefined) {
-      const prior = await listAuditByOp(db, scope, {
-        op: "sign_release",
-        outcome: "ok",
-        limit: 500,
-      });
-      signedBefore = prior.some((row) => {
-        try {
-          const input = JSON.parse(row.input) as Record<string, unknown>;
-          return input.runId === run.id && input.manifest_sha256 === manifest;
-        } catch {
-          return false;
-        }
-      });
-    }
-    if (after && !signedBefore) return deny("no_approval", "no earlier signature of this release");
+    // What allows it is the first statement itself, checked below against the signer's key.
+    if (after && req.verified?.firstEnvelope === undefined)
+      return deny("no_approval", "no earlier signature of this release");
     const approval =
       after || subject === undefined
         ? undefined
@@ -264,6 +263,7 @@ export class SigningService {
     const lower = recorded.find((a) => a.klass !== "release");
     if (lower) return deny("artifact_not_release_class", lower.name);
 
+    let afterKey: string | undefined;
     if (req.verified) {
       const v = req.verified;
       const own = new Map(recorded.map((a) => [a.name, a.sha256]));
@@ -288,6 +288,22 @@ export class SigningService {
         new Set(cosigNames).size !== cosigNames.length ||
         cosigNames.some((n) => subjectNames.has(n) || own.has(n));
       if (cosigClash) return deny("verification_mismatch", "co-signature names");
+      let firstSig: string | undefined;
+      if (after) {
+        const bad = await this.#checkAfterCosign(scope, project, run.id, v);
+        if (typeof bad === "string") return deny("verification_mismatch", bad);
+        firstSig = bad.sig;
+        if (
+          await latestAuditContaining(db, scope, {
+            op: "sign_release",
+            outcome: "ok:cosigned",
+            contains: JSON.stringify({ first_sig_sha256: firstSig }).slice(1, -1),
+            since: 0,
+          })
+        )
+          return deny("verification_mismatch", "this statement was already co-signed");
+        afterKey = firstSig;
+      }
       if (!sameSha || !sameRepo || !sameRef || !sameSubjects) {
         return deny(
           "verification_mismatch",
@@ -362,6 +378,12 @@ export class SigningService {
       startedOn: run.startedAt === null ? undefined : new Date(run.startedAt).toISOString(),
       finishedOn: run.finishedAt === null ? undefined : new Date(run.finishedAt).toISOString(),
     });
+    // One co-signed statement per first statement, also against a racing second call.
+    if (afterKey !== undefined) {
+      if (this.#cosigned.has(afterKey))
+        return deny("verification_mismatch", "this statement was already co-signed");
+      this.#cosigned.add(afterKey);
+    }
     const envelope = await signEnvelope(PAYLOAD_TYPE, statementBytes(statement), signer, keyRef);
     const keyid = envelope.signatures[0]!.keyid;
     // The signature is returned only after the record of it is written.
@@ -381,6 +403,7 @@ export class SigningService {
         : {}),
       approvers: approval?.approved ? approval.approvals.map((a) => a.person) : [],
       manifest_sha256: manifest,
+      ...(afterKey !== undefined ? { first_sig_sha256: afterKey } : {}),
     });
     return {
       ok: true,
@@ -389,6 +412,61 @@ export class SigningService {
       subjects,
       ...(cosigned.length > 0 ? { cosignatures: cosigned } : {}),
     };
+  }
+
+  /**
+   * The checks of a statement made after co-signing, from what the service itself can prove:
+   * the co-signatures are a non-empty list of `<file subject>.sig` with sha256 digests, made by a
+   * key the lane has pinned, and the first statement carries this service's own signature, names
+   * this run and has exactly these file subjects. Returns the problem, or the first signature's
+   * digest.
+   */
+  async #checkAfterCosign(
+    scope: Required<Scope>,
+    project: { signingKey: string | null },
+    runId: string,
+    v: NonNullable<SignRequest["verified"]>,
+  ): Promise<string | { sig: string }> {
+    const cosigs = v.cosignatures ?? [];
+    if (cosigs.length === 0) return "no co-signatures";
+    const files = new Set(v.subjects.map((s) => s.name));
+    const pinned = new Set(this.#o.cosignKeyIds?.(scope) ?? []);
+    for (const c of cosigs) {
+      if (!c.name.endsWith(".sig") || !files.has(c.name.slice(0, -4)))
+        return "co-signature name is not <file subject>.sig";
+      if (!/^[0-9a-f]{64}$/.test(c.sha256)) return "co-signature digest is not sha256";
+      if (!pinned.has(c.keyId)) return "co-signature key is not pinned";
+    }
+    const key = project.signingKey ? parseKeyRef(project.signingKey) : undefined;
+    const signer = key ? this.#o.signers[key.backend] : undefined;
+    if (!key || !signer) return "no signing backend to check the first statement";
+    const keyRef = key.backend === "builtin" ? builtinKeyRef(scope.orgId, key.keyRef) : key.keyRef;
+    let first;
+    try {
+      first = verifyEnvelope(v.firstEnvelope, (await signer.publicKey(keyRef)).publicKeyPem);
+    } catch {
+      return "the first statement cannot be verified";
+    }
+    if (!first.ok) return "the first statement is not signed by the project's key";
+    let stmt: {
+      subject?: { name?: string; digest?: { sha256?: string } }[];
+      predicate?: { runDetails?: { metadata?: { invocationId?: string } } };
+    };
+    try {
+      stmt = JSON.parse(first.payload.toString("utf8"));
+    } catch {
+      return "the first statement is not readable";
+    }
+    if (stmt.predicate?.runDetails?.metadata?.invocationId !== runId)
+      return "the first statement is for another run";
+    const got = (stmt.subject ?? []).map((s) => `${s.name}:${s.digest?.sha256}`).toSorted();
+    const want = v.subjects.map((s) => `${s.name}:${s.sha256}`).toSorted();
+    if (JSON.stringify(got) !== JSON.stringify(want))
+      return "the first statement names other subjects";
+    const sig = (v.firstEnvelope as DsseEnvelope).signatures.find(
+      (s) => s.keyid === first.keyid,
+    )!.sig;
+    return { sig: sha256Hex(Buffer.from(sig, "base64")) };
   }
 
   /** The actions every attempt of the run pinned, from the plans stored when they started. */

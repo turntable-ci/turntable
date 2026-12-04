@@ -61,6 +61,8 @@ export interface ReleaseSigner {
         cosignatures?: readonly { name: string; sha256: string; keyId: string; key: string }[];
         /** The statement after co-signing of a release already signed: no approval is read. */
         afterCosign?: boolean;
+        /** The first signed statement of this release: the service verifies its own signature. */
+        firstEnvelope?: unknown;
       };
     },
   ): Promise<
@@ -297,6 +299,13 @@ export class ReleaseLane {
           now(),
         );
       }
+      if (decision.verified.stage === "cosigned") {
+        // Before any publish: the first statement is never attached anywhere once this one exists.
+        this.#o.attest.replaceEnvelope(
+          { ...scope, runId: req.runId },
+          JSON.stringify(decision.verified.envelope),
+        );
+      }
       if (decision.verified.stage === "hold") {
         // Opened before any publish: from here no target may make the GitHub release public
         // without the signatures.
@@ -323,11 +332,6 @@ export class ReleaseLane {
       }
     }
     if (decision.status === "signed" && decision.verified.stage === "cosigned") {
-      // The provenance a later publish (finalize) attaches is the statement that lists the signatures.
-      this.#o.attest.replaceEnvelope(
-        { ...scope, runId: req.runId },
-        JSON.stringify(decision.verified.envelope),
-      );
       // The wait is over once every target took what it was waiting for.
       if (published.every((r) => ["published", "already", "pending"].includes(r.state))) {
         this.#o.attest.completeCosignHold({ ...scope, runId: req.runId }, now());
@@ -596,11 +600,19 @@ export class ReleaseLane {
             configVersion: approved.configVersion,
             cosignatures: boundCosignatures(cosigs),
             afterCosign: true,
+            firstEnvelope: JSON.parse(approved.envelope),
           },
         });
         if (!out.ok) return refuse(`signer:${out.reason}`, out.detail);
         const bad = checkSigned(out, cosigs);
         if (bad) return refuse("signed_subjects_differ", bad);
+        const gotSubjects = [...out.subjects].toSorted((x, y) => x.name.localeCompare(y.name));
+        const wantSubjects = [...subjects].toSorted((x, y) => x.name.localeCompare(y.name));
+        if (JSON.stringify(gotSubjects) !== JSON.stringify(wantSubjects))
+          return refuse(
+            "signed_subjects_differ",
+            "the signed statement does not name what was verified",
+          );
         keep = true;
         return {
           status: "signed",

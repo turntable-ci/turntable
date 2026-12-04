@@ -646,6 +646,8 @@ async function world(
     masterKey,
     dataDir: dir,
     builderId: BUILDER,
+    cosignKeyIds: (sc) =>
+      attest.cosignKeys(sc.orgId, sc.projectId).map((k) => cosignKeyId(k.public_key_pem)),
   });
   await new SecretVault({ db, masterKey }).set(org.id, "test", { name: "NPM_TOKEN" }, NPM_TOKEN, {
     destinations: ["registry.test"],

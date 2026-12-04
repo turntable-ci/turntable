@@ -14,6 +14,7 @@ import { systemOrgId } from "../audit/failures";
 import { rewrapReleaseKey } from "./rewrap";
 import { AttestationStore } from "./attest";
 import { pinnedApprovalTrust } from "./approver-trust";
+import { cosignKeyId } from "./cosign";
 import { LaneConfig } from "./config";
 import { applyEnvPins } from "./env-pins-apply";
 import { resolveData } from "./lane-layout";
@@ -40,6 +41,8 @@ export type WiringFactory = (deps: {
   masterKey: Buffer;
   dataDir: string;
   builderId: string;
+  /** The ids of a project's pinned co-signing keys, read from the lane's own store. */
+  cosignKeyIds?: (scope: { orgId: string; projectId: string }) => readonly string[];
 }) => ReleaseWiring | Promise<ReleaseWiring>;
 
 /** Where the lane's built-in signing keys are sealed, inside its own data directory. */
@@ -56,12 +59,14 @@ export const signingWiring: WiringFactory = ({
   masterKey,
   dataDir,
   builderId,
+  cosignKeyIds,
 }) => {
   const service = new SigningService({
     db,
     signers: { builtin: new LocalSigner(fileKeyVault(keysDir(dataDir), masterKey)) },
     approvals: createApprovalVerifier(db, { trust: approvalTrust }),
     builderId,
+    ...(cosignKeyIds ? { cosignKeyIds } : {}),
   });
   return {
     signer: {
@@ -143,6 +148,8 @@ export async function serveRelease(
     masterKey,
     dataDir: resolve(cfg.dataDir),
     builderId: cfg.builderId,
+    cosignKeyIds: (sc) =>
+      attest.cosignKeys(sc.orgId, sc.projectId).map((k) => cosignKeyId(k.public_key_pem)),
   });
   // Publishing: the lane's own vault view (it alone can open release-class secrets) and its own
   // GitHub write credential. With no targets declared this does nothing.

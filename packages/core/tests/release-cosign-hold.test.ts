@@ -84,7 +84,10 @@ const signer: ReleaseSigner = {
     });
     return {
       ok: true,
-      envelope: { payload: "eA==", signatures: [{ keyid: "k1", sig: "eQ==" }] },
+      envelope: {
+        payload: req.verified.afterCosign ? "eQ==" : "eA==",
+        signatures: [{ keyid: "k1", sig: "eQ==" }],
+      },
       keyid: "k1",
       subjects: req.verified.subjects.map((x) => ({ ...x })),
       ...(req.verified.cosignatures
@@ -100,8 +103,14 @@ const signer: ReleaseSigner = {
   },
 };
 
+/** The kept statement as each outbound call saw it, once the second statement was signed. */
+let keptDuringPublish: string[] = [];
 const fakeFetch: SafeFetch = async (input, init) => {
   ghCalls += 1;
+  if (signCalls.some((c) => c.afterCosign)) {
+    const kept = attest.approvedRelease({ ...a.scope, runId: a.runId })?.envelope;
+    keptDuringPublish.push(kept ? (JSON.parse(kept) as { payload: string }).payload : "none");
+  }
   const u = new URL(String(input));
   const method = init?.method ?? "GET";
   const raw = init?.body;
@@ -155,6 +164,10 @@ const fakeFetch: SafeFetch = async (input, init) => {
     events.push("read");
     const x = gh.release?.assets.get(Number(assetId));
     return x ? new Response(x.bytes, { status: 200 }) : json(404);
+  }
+  if (method === "DELETE" && assetId) {
+    gh.release?.assets.delete(Number(assetId));
+    return json(204);
   }
   if (method === "PATCH" && relId) {
     events.push("publish");
@@ -210,6 +223,7 @@ beforeEach(async () => {
   npmVersions = new Map();
   signed = 0;
   signCalls = [];
+  keptDuringPublish = [];
   ghCalls = 0;
   clock = 1_800_000_000_000;
   latestTag = undefined;
@@ -393,6 +407,9 @@ describe("the signature upload op", () => {
       { afterCosign: true, cosignatures: ["manifest.json.sig"] },
     ]);
     expect(gh.release?.draft).toBe(false);
+    // the first statement is replaced before anything is published, never visible to a publish
+    expect(keptDuringPublish.length).toBeGreaterThan(0);
+    expect(new Set(keptDuringPublish)).toEqual(new Set(["eQ=="]));
     expect(heldAssets()).toEqual([
       "cli-linux",
       "manifest.json",
