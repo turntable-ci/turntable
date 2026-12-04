@@ -15,6 +15,7 @@ import { rewrapReleaseKey } from "./rewrap";
 import { AttestationStore } from "./attest";
 import { pinnedApprovalTrust } from "./approver-trust";
 import { LaneConfig } from "./config";
+import { applyEnvPins } from "./env-pins-apply";
 import { resolveData } from "./lane-layout";
 import { LANE_SOCKET_GROUP_ENV } from "./supervisor";
 import { type ArtifactBytes, dirArtifacts } from "./artifacts";
@@ -132,9 +133,13 @@ export async function serveRelease(
     ? httpArtifacts({ baseUrl: cfg.artifactUrl, token: cfg.artifactToken! })
     : dirArtifacts(cfg.artifactDir!);
   const attest = new AttestationStore(join(resolve(cfg.dataDir), "attested.db"));
+  // The operator's own pins (this service's variables): read at boot, authoritative, and a change
+  // moves the config version. A bad entry stopped the boot already, in releaseConfigFromEnv.
+  const pinned = await applyEnvPins({ pins: cfg.envPins, attest, db });
+  if (pinned.changed) log("the pins in this service's variables changed: approvals are renewed");
   const { signer, records } = await wiring({
     db,
-    approvalTrust: pinnedApprovalTrust(attest),
+    approvalTrust: pinnedApprovalTrust(attest, cfg.envPins),
     masterKey,
     dataDir: resolve(cfg.dataDir),
     builderId: cfg.builderId,
@@ -215,6 +220,7 @@ export async function serveRelease(
                   vault,
                   db,
                   githubCredential: cfg.githubPublishToken !== undefined,
+                  envApprovers: cfg.envPins.approvers,
                   keys: fileKeyVault(keysDir(resolve(cfg.dataDir)), masterKey),
                 }),
               },
@@ -229,6 +235,9 @@ export async function serveRelease(
                   cert: readFileSync(cfg.channel.tcp.certFile, "utf8"),
                   key: readFileSync(cfg.channel.tcp.keyFile, "utf8"),
                   ca: readFileSync(cfg.channel.tcp.caFile, "utf8"),
+                  ...(cfg.channel.tcp.clientSha256
+                    ? { clientSha256: cfg.channel.tcp.clientSha256 }
+                    : {}),
                 },
               },
             }

@@ -1242,6 +1242,30 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
       "On the lane: the config key itself, instead of `TURNTABLE_RELEASE_CHANNEL_CONFIG_KEY_FILE`. Removed from the environment at boot. With it set, the channel needs no release proxy: a lane that only takes configuration and approval questions runs without one.",
   },
   {
+    name: "TURNTABLE_RELEASE_CHANNEL_CLIENT_SHA256",
+    area: "Release lane",
+    description:
+      "On the lane: the sha256 of the one client certificate the channel serves (hex, colons and case ignored). Without it, any client certificate the CA signed is served. Needs `TURNTABLE_RELEASE_CHANNEL_TCP`. See [Hosted](/hosted#4b-connect-the-two-services-the-config-channel).",
+  },
+  {
+    name: "TURNTABLE_RELEASE_APPROVERS",
+    area: "Release lane",
+    description:
+      "On the release service: a JSON list of approver keys the lane trusts, `{name, kind, public_key, public_key_sha256, credential_id?}` (optional `id`, `forge_login`, `alg`, `aaguid`, `attested`), as `turntable release approver export` prints them. Read at boot, authoritative, and not writable over the config channel. A key whose `public_key_sha256` is not the sha256 of its `public_key` stops the boot. A change bumps the config version. See [Hosted](/hosted#5b-pin-the-approvers-and-the-policy-in-the-release-service).",
+  },
+  {
+    name: "TURNTABLE_RELEASE_APPROVAL_POLICY",
+    area: "Release lane",
+    description:
+      'On the release service: the lane\'s approval policy as JSON `{required, author_may_approve, key_policy}` (`key_policy` is `any` or `hardware`, which also needs `presets` or `aaguids`). A one-person project uses `{"required":1,"author_may_approve":true}`. Replaces the policy in the lane\'s file.',
+  },
+  {
+    name: "TURNTABLE_RELEASE_REPO_PINS",
+    area: "Release lane",
+    description:
+      'On the release service: JSON `{"<org slug>/<project slug>": "owner/name"}`, the repository the lane asks the forge about for each project. Written at boot.',
+  },
+  {
     name: "TURNTABLE_RELEASE_CHANNEL_TLS_CERT_PEM",
     area: "Release lane",
     description:

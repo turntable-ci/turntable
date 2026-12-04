@@ -12,6 +12,8 @@
 import { dirname } from "node:path";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, mkdirSync, rmSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
+import { createServer as createTlsServer } from "node:tls";
 import { and, eq } from "drizzle-orm";
 import { canonicalJson } from "../audit/chain";
 import type { Db } from "../db";
@@ -95,7 +97,17 @@ export const registerFields = (a: {
 export type ChannelListen =
   | { unix: string }
   | {
-      tcp: { host: string; port: number; tls: { cert: string; key: string; ca: string } };
+      tcp: {
+        host: string;
+        port: number;
+        tls: {
+          cert: string;
+          key: string;
+          ca: string;
+          /** Serve only the client certificate with this sha256 (hex of its DER), not any cert the CA signed. */
+          clientSha256?: string;
+        };
+      };
     };
 
 export interface ChannelOptions {
@@ -384,6 +396,14 @@ export async function startChannel(o: ChannelOptions): Promise<RunningChannel> {
     };
   }
   const { host, port, tls } = o.listen.tcp;
+  if (tls.clientSha256) {
+    // Bun's server does not show the handler the client certificate, so a pinned certificate is
+    // served by node:https, which checks the fingerprint on each connection before any request.
+    return await serveWithPinnedClient(
+      { host, port, tls: { ...tls, clientSha256: tls.clientSha256 } },
+      wrapped,
+    );
+  }
   // Mutual TLS: a client without a certificate from the operator's CA is not served at all.
   const server = Bun.serve({
     hostname: host,
@@ -392,4 +412,89 @@ export async function startChannel(o: ChannelOptions): Promise<RunningChannel> {
     fetch: wrapped,
   });
   return { stop: () => void server.stop(true) };
+}
+
+/** The sha256 of a certificate's DER as lower-case hex, from node's `fingerprint256` (AA:BB:...). */
+const fingerprintHex = (fp256: string): string => fp256.replace(/:/g, "").toLowerCase();
+
+/**
+ * Mutual TLS that also pins the client: a certificate from the CA that is not the pinned one is
+ * closed before any request is read, so a client holding another certificate of the same CA is
+ * never served (the CA signs the lane's own server certificate too, so "from the CA" alone is not
+ * "main"). The TLS layer is node:tls, which shows the peer certificate; the HTTP layer is fed the
+ * sockets that pass.
+ */
+async function serveWithPinnedClient(
+  o: {
+    host: string;
+    port: number;
+    tls: { cert: string; key: string; ca: string; clientSha256: string };
+  },
+  handler: (req: Request) => Promise<Response>,
+): Promise<{ stop(): void }> {
+  const want = Buffer.from(o.tls.clientSha256.toLowerCase(), "hex");
+  const http = createHttpServer((incoming, outgoing) => {
+    void (async () => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      for await (const c of incoming as AsyncIterable<Buffer>) {
+        size += c.length;
+        if (size > MAX_CONFIG_BODY + 1024) {
+          outgoing.writeHead(413).end();
+          return;
+        }
+        chunks.push(c);
+      }
+      const headers = new Headers();
+      for (const [k, v] of Object.entries(incoming.headers))
+        if (typeof v === "string") headers.set(k, v);
+      const method = incoming.method ?? "GET";
+      const res = await handler(
+        new Request(`https://${incoming.headers.host ?? "lane"}${incoming.url ?? "/"}`, {
+          method,
+          headers,
+          ...(method === "GET" || method === "HEAD" ? {} : { body: Buffer.concat(chunks) }),
+        }),
+      );
+      const out: Record<string, string> = {};
+      res.headers.forEach((v, k) => (out[k] = v));
+      outgoing.writeHead(res.status, out).end(Buffer.from(await res.arrayBuffer()));
+    })().catch(() => {
+      if (!outgoing.headersSent) outgoing.writeHead(500);
+      outgoing.end();
+    });
+  });
+  const server = createTlsServer(
+    {
+      cert: o.tls.cert,
+      key: o.tls.key,
+      ca: o.tls.ca,
+      requestCert: true,
+      rejectUnauthorized: true,
+    },
+    (socket) => {
+      const have = Buffer.from(
+        fingerprintHex(socket.getPeerCertificate().fingerprint256 ?? ""),
+        "hex",
+      );
+      if (!socket.authorized || have.length !== want.length || !timingSafeEqual(have, want)) {
+        socket.destroy();
+        return;
+      }
+      http.emit("connection", socket);
+    },
+  );
+  // A client that fails the handshake is not an error of the lane.
+  server.on("tlsClientError", () => {});
+  server.on("error", () => {});
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(o.port, o.host, resolve);
+  });
+  return {
+    stop: () => {
+      server.close();
+      http.close();
+    },
+  };
 }

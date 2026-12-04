@@ -96,13 +96,15 @@ What the split gives you, and where it stops:
 | Keys | `TURNTABLE_MASTER_KEY`. No `TURNTABLE_RELEASE_*` variable, and `doctor` fails if one is present. | `TURNTABLE_RELEASE_MASTER_KEY`, generated on this service. Never the main key. |
 | Artifact bytes | Serves them to the release service with a bearer token, holding only the token's SHA-256. | Fetches them over HTTP and recomputes every digest, as it does from a directory. |
 
+`turntable db roles` also runs `revoke create on schema public from public`, which changes that privilege for every role in the database, not only these two. On a Postgres you share with other applications, check that none of them relies on it before you apply the grants.
+
 What a leaked `turntable_main` credential, or a compromise of the main service's code, can and cannot do:
 
 - **It cannot** sign anything, reach the release key (it is not in the database), write a request's claim or outcome, spend, delete or replay an approval record, or read or change a vault secret that does not grant the release class by way of the lane's role. It cannot make the lane trust a key or a policy: see below.
 - **It can** enqueue requests, write every other table (runs, artifact rows, approver keys, policy settings, the audit chain, the vault rows of other classes), and so deny releases or fill the queue. It can read what the main role reads.
-- **The lane's own trust.** The lane verifies a release approval only against the approver keys and the approval policy pinned in its own file (`attested.db` in the release volume), set only with `turntable release approver` and `turntable release approval-policy` on the release service. The config channel refuses both (`lane_cli_only`): the main service holds the config key and its client certificate, so a message they authorise is authorised by main alone. A first `release_pin_repo` may come over the channel, but changing a pinned repository is refused the same way and needs `turntable release pin-repo` on the release service. The `approvers` rows and the policy settings in the database are a display copy: a key enrolled there, a loosened policy or a signed approval record from an unpinned key counts for nothing in the lane. With nothing pinned, no approval counts, and the policy defaults to two distinct approvers with the author excluded.
+- **The lane's own trust.** The lane verifies a release approval only against the approver keys and the approval policy pinned in its own file (`attested.db` in the release volume), set only with `turntable release approver` and `turntable release approval-policy` on the release service, or by the release service's own variables (step 5b). The config channel refuses both (`lane_cli_only`): the main service holds the config key and its client certificate, so a message they authorise is authorised by main alone. A first `release_pin_repo` may come over the channel, but changing a pinned repository is refused the same way and needs `turntable release pin-repo` on the release service (or `TURNTABLE_RELEASE_REPO_PINS`). The `approvers` rows and the policy settings in the database are a display copy: a key enrolled there, a loosened policy or a signed approval record from an unpinned key counts for nothing in the lane. With nothing pinned, no approval counts, and the policy defaults to two distinct approvers with the author excluded.
 - **What the lane re-derives.** The runs and artifact rows stay untrusted inputs. The lane recomputes every digest from the bytes it fetches, compares them with the manifest the approvers signed, and asks the forge whether the tag points at the approved commit.
-- **Two limits.** The vault tables are shared: the lane's role can read and write the rows that grant the release class, including a row whose classes also include `protected`, because it must use them. A compromised main service can withhold bytes or requests, which stops a release. It also serves the bytes and writes the artifact digests they are checked against, so what binds the bytes is the approval's `manifest_sha256`. Approvers must check that digest against a source the main service does not control (the build log, or a digest recorded when the tag was cut), not only against the approval page.
+- **Three limits.** The author exclusion (and the extra approval a tag run needs) compares the approver's forge login with the run's author, a row the main service writes: a compromised main can rename a run's author, so the author rule defends against a careless approver, not against main. The number of approvals the policy asks for and the set of keys that count do not depend on main. The vault tables are shared: the lane's role can read and write the rows that grant the release class, including a row whose classes also include `protected`, because it must use them. A compromised main service can withhold bytes or requests, which stops a release. It also serves the bytes and writes the artifact digests they are checked against, so what binds the bytes is the approval's `manifest_sha256`. Approvers must check that digest against a source the main service does not control (the build log, or a digest recorded when the tag was cut), not only against the approval page.
 
 ### 4b. Connect the two services: the config channel
 
@@ -139,13 +141,14 @@ Which variable goes on which service (paste the PEM files' contents as they are,
 | `TURNTABLE_RELEASE_CHANNEL_TLS_KEY_PEM` | release | `lane.key` |
 | `TURNTABLE_RELEASE_CHANNEL_TLS_CA_PEM` | release | `ca.pem` (the CA's certificate: it decides which clients are served) |
 | `TURNTABLE_RELEASE_CHANNEL_CONFIG_KEY` | release | the config key |
+| `TURNTABLE_RELEASE_CHANNEL_CLIENT_SHA256` | release | the sha256 of `main.pem`: `openssl x509 -in main.pem -noout -fingerprint -sha256` (colons and case do not matter). Recommended: the lane then serves only that certificate, not every certificate the CA signs. |
 | `TURNTABLE_PUBLISH_CHANNEL_URL` | main | `https://release.railway.internal:7443` (the name in the certificate) |
 | `TURNTABLE_PUBLISH_CHANNEL_TLS_CERT_PEM` | main | `main.pem` |
 | `TURNTABLE_PUBLISH_CHANNEL_TLS_KEY_PEM` | main | `main.key` |
 | `TURNTABLE_PUBLISH_CHANNEL_TLS_CA_PEM` | main | `ca.pem` |
 | `TURNTABLE_PUBLISH_CONFIG_KEY` | main | the same config key |
 
-The main service gets its own client certificate and key, the CA certificate (public) and the config key, and nothing else of the lane's: not `lane.key`, not `ca.key`, not a `TURNTABLE_RELEASE_*` variable. The release service needs no release proxy for this channel. The config key lets the main service change the lane's configuration and ask for a version; it cannot sign, publish or read a key. If you also publish through the compat proxy, set `TURNTABLE_RELEASE_PROXY_PORT` and the request key (`TURNTABLE_RELEASE_CHANNEL_KEY` on the release service, `TURNTABLE_PUBLISH_CHANNEL_KEY` on the main service and the worker) as in the [release lane](/release-lane#how-a-job-gets-its-credential-the-release-channel) page. Never put `TURNTABLE_RELEASE_CHANNEL_CONFIG_KEY` on a worker.
+The main service gets its own client certificate and key, the CA certificate (public) and the config key, and nothing else of the lane's: not `lane.key`, not `ca.key`, not a `TURNTABLE_RELEASE_*` variable. With `TURNTABLE_RELEASE_CHANNEL_CLIENT_SHA256` set, a client certificate of the same CA that is not main's is closed at the handshake (the CA signs the lane's own server certificate too); without it, any `clientAuth` certificate from the CA is served, and the config key is the only other check. The release service needs no release proxy for this channel. The config key lets the main service change the lane's configuration and ask for a version; it cannot sign, publish or read a key. If you also publish through the compat proxy, set `TURNTABLE_RELEASE_PROXY_PORT` and the request key (`TURNTABLE_RELEASE_CHANNEL_KEY` on the release service, `TURNTABLE_PUBLISH_CHANNEL_KEY` on the main service and the worker) as in the [release lane](/release-lane#how-a-job-gets-its-credential-the-release-channel) page. Never put `TURNTABLE_RELEASE_CHANNEL_CONFIG_KEY` on a worker.
 
 Check it: `turntable doctor` on the main service reports whether the config channel is reachable (`release lane config channel unreachable` names what is wrong: the address, the certificate, or the key), and `release_pin_repo` then pins the project's repository through it. Rotate by generating new material, setting the new values on both services in one deploy, and restarting both. A message is refused when its clock is more than a minute off.
 
@@ -163,14 +166,35 @@ It prints the public key. Pin that key outside the server (the repository, the r
 
 ### 5b. Pin the approvers and the policy in the release service
 
-Enrol approvers on the main service as usual (the passkey flow in the web UI), then pin each one in the release service, which is what the lane trusts. Get the key's `public_key_sha256` (the sha256 of the public key alone) from the approver's own device or CLI, never from a page the main service serves. The fingerprint on the Approvers page is a different value (it also covers the key kind and credential id) and will not match. Confirm it when you pin:
+The lane verifies a release approval only against approvers and a policy pinned on the release service. The main service cannot write them, so a distroless service with no shell pins them from its own variables. Enrol approvers on the main service as usual, then:
+
+1. **Export on your own device.** On the approver's machine, with the approver's key (the CLI key from `turntable approvals keygen`), run:
+
+   ```sh
+   turntable release approver export --name alice --key ./alice.pem --id <approver id> --forge-login <github login>
+   ```
+
+   It prints one JSON object with the public key and its `public_key_sha256`, computed from the key itself and never from a page the main service serves. `--id` is the approver id the key signs under on the main service (`turntable approvals list` prints it, with each approver's forge login); it defaults to `--name`. `--forge-login` is the login the approval counts as, for the author rule and for counting one person once; it defaults to `--name`, and an approval whose login is missing counts for nothing. For a passkey, pass `--public-key <base64> --kind webauthn --credential-id <id>` instead of `--key`, plus `--attested` and `--aaguid` if the policy needs hardware keys.
+2. **Paste into the release service's environment.** Set these on the release service (not the main service):
+
+   | Variable | Value |
+   | --- | --- |
+   | `TURNTABLE_RELEASE_APPROVERS` | a JSON list of the exported objects: `[{"name":"alice","kind":"ed25519","public_key":"...","public_key_sha256":"...","id":"..."}]` |
+   | `TURNTABLE_RELEASE_APPROVAL_POLICY` | `{"required":2,"author_may_approve":false,"key_policy":"any"}`. A one-person project uses `{"required":1,"author_may_approve":true}`. With `"key_policy":"hardware"`, add `presets` and/or `aaguids`, or no key would count. It applies to every environment the lane asks about. |
+   | `TURNTABLE_RELEASE_REPO_PINS` | `{"<org slug>/<project slug>":"owner/name"}`: the repository the lane asks the forge about for each project. |
+
+3. **Restart the release service.** The lane reads the variables at boot. A key whose `public_key_sha256` is not the sha256 of its `public_key`, a malformed list or an unknown project stops the boot with an error that names the variable. A change to any of the three moves the lane's configuration version, so an approval given earlier must be renewed.
+
+How they combine with `turntable release approver pin` and `approval-policy set` where a shell exists: the variables are authoritative. Keys from the variables and from the lane's file are both trusted, and a variable key wins over a file pin of the same id; a policy variable replaces the file's policy; a repository pin is written at boot and replaces a file pin of that project. Nothing sent over the config channel can add, change or remove them. The main service can only revoke an approver (`approver_revoke`), which denies: a revoked variable key stays revoked until you pin it again with the CLI, and removing it from the variable does not un-revoke it. Reads (`approver_list`, `approval_policy_get`) show each key's source.
+
+Where a shell is available you can still pin from the database's copy, confirming every fact that decides who an approval counts as, not only the fingerprint:
 
 ```sh
-turntable release approver pin --org <org> --id <approver id> --public-key-sha256 <hex>
+turntable release approver pin --org <org> --id <approver id> --public-key-sha256 <hex> --forge-login <login> [--attested] [--aaguid <uuid>]
 turntable release approval-policy set --org <org> --env release --required 2
 ```
 
-The pin copies the key from the database only to save typing and refuses a key whose fingerprint is not the one you confirmed, so a row changed on the main service after enrolment is refused. `turntable release approver revoke` stops a key counting at once. Every pin, revoke and policy change bumps the lane's configuration version, so an approval given earlier must be renewed. Over the config channel the main service can only revoke an approver and read the approvers and policy (`approver_revoke`, `approver_list`, `approval_policy_get`), since those can only deny a release.
+The pin refuses a row whose fingerprint, forge login, hardware flag or AAGUID is not the one you confirmed, so a row changed on the main service after enrolment is refused. The fingerprint on the Approvers page is a different value (it also covers the key kind and credential id) and will not match `public_key_sha256`. `turntable release approver revoke` stops a key counting at once, and every pin, revoke and policy change bumps the configuration version.
 
 ### 6. Prove it with a dry run
 

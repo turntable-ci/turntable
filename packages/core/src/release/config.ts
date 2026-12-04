@@ -185,15 +185,39 @@ export type ApproverView = {
   kind: string;
   public_key_sha256: string;
   revoked: boolean;
+  /** `env`: set by TURNTABLE_RELEASE_APPROVERS on this service; `file`: pinned with the lane CLI. */
+  source: "env" | "file";
 };
-const approverView = (a: PinnedApprover & { revoked: boolean }): ApproverView => ({
+const approverView = (
+  a: PinnedApprover & { revoked: boolean },
+  source: "env" | "file" = "file",
+): ApproverView => ({
   id: a.id,
   person: a.person,
   forge_login: a.forgeLogin,
   kind: a.kind,
   public_key_sha256: createHash("sha256").update(a.publicKey, "utf8").digest("hex"),
   revoked: a.revoked,
+  source,
 });
+
+/**
+ * What the operator confirms when pinning a key copied from the main database, besides its
+ * fingerprint: the facts that decide who an approval counts as. A row main rewrote after
+ * enrolment (the forge login, the hardware flag, the AAGUID) is refused, not copied.
+ */
+export function assertPinFacts(
+  row: { forgeLogin: string | null; attested: boolean; aaguid: string | null },
+  confirm: { forgeLogin: string; attested: boolean; aaguid?: string | undefined },
+): void {
+  if ((row.forgeLogin ?? "").toLowerCase() !== confirm.forgeLogin.trim().toLowerCase())
+    throw new LaneConfigError("the key's forge login is not the one you confirmed");
+  if (row.attested !== confirm.attested)
+    throw new LaneConfigError("the key's hardware attestation is not what you confirmed");
+  const want = confirm.aaguid === undefined ? null : normalizeAaguid(confirm.aaguid);
+  const have = row.aaguid === null ? null : normalizeAaguid(row.aaguid);
+  if (have !== want) throw new LaneConfigError("the key's AAGUID is not the one you confirmed");
+}
 
 export type LaneConfigSnapshot = {
   config_version: number;
@@ -214,6 +238,8 @@ export interface LaneConfigOptions {
    * is not configured here, and creating or reading a key is refused.
    */
   keys?: FileKeyVault | undefined;
+  /** The approver keys this service's own variables pin (env-pins.ts): listed, and revocable (deny only). */
+  envApprovers?: readonly PinnedApprover[] | undefined;
   now?: () => number;
 }
 
@@ -275,12 +301,31 @@ export class LaneConfig {
     return view;
   }
 
+  /**
+   * Revokes a pinned approver, a key pinned by this service's variables included: a revoke only
+   * denies, so it is safe on the channel. A revoked variable key stays revoked until the operator
+   * removes it from the variable and pins it again with the CLI.
+   */
   revokeApprover(orgId: string, id: string): boolean {
-    return this.#o.attest.revokeApprover(orgId, id, (this.#o.now ?? Date.now)());
+    const now = (this.#o.now ?? Date.now)();
+    const env = this.#o.envApprovers?.find((a) => a.id === id);
+    if (env && this.#o.attest.pinnedApprover(orgId, id) === undefined) {
+      // A tombstone: the key's facts with the revoke set, which the trust check reads as revoked.
+      this.#o.attest.pinApprover(orgId, env, now);
+    }
+    return this.#o.attest.revokeApprover(orgId, id, now);
   }
 
   listApprovers(orgId: string): ApproverView[] {
-    return this.#o.attest.listPinnedApprovers(orgId).map(approverView);
+    const filed = this.#o.attest.listPinnedApprovers(orgId);
+    const envIds = new Set((this.#o.envApprovers ?? []).map((a) => a.id));
+    const filedById = new Map(filed.map((a) => [a.id, a]));
+    return [
+      ...filed.filter((a) => !envIds.has(a.id)).map((a) => approverView(a)),
+      ...(this.#o.envApprovers ?? []).map((a) =>
+        approverView({ ...a, revoked: filedById.get(a.id)?.revoked === true }, "env"),
+      ),
+    ].sort((a, b) => a.id.localeCompare(b.id));
   }
 
   /** Sets the approval policy the lane holds for the org. Bumps the config version. */

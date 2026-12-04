@@ -140,8 +140,9 @@ export function httpArtifacts(o: {
   return {
     async read(runId, name) {
       if (!RUN_ID.test(runId) || !NAME.test(name)) return undefined;
+      // A path on the configured URL (a service mounted under a prefix) is kept.
       const url = new URL(
-        `${ARTIFACT_FETCH_PREFIX}${encodeURIComponent(runId)}/${encodeURIComponent(name)}`,
+        `${base.pathname.replace(/\/+$/, "")}${ARTIFACT_FETCH_PREFIX}${encodeURIComponent(runId)}/${encodeURIComponent(name)}`,
         base,
       );
       let res: Response;

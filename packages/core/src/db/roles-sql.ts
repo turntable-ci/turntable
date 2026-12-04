@@ -167,6 +167,7 @@ export function roleBootstrapStatements(o: RoleSqlOptions = {}): string[] {
     `revoke all on all sequences in schema ${q(schema)} from ${q(main)}, ${q(release)}`,
     `revoke all on schema ${q(schema)} from ${q(main)}, ${q(release)}`,
     // PostgreSQL 14 and older let PUBLIC create objects in public: take that from both roles too.
+    // This revoke is for every role in the database, not only these two (the runbook says so).
     `revoke create on schema ${q(schema)} from public`,
     `grant usage on schema ${q(schema)} to ${q(main)}, ${q(release)}`,
   );

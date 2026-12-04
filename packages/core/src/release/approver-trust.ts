@@ -9,19 +9,40 @@ import type { ApprovalTrust } from "../approvals/verifier";
 import type { KeyPolicy } from "../approvals/key-policy";
 import { toPolicy } from "../db/repos";
 import type { AttestationStore } from "./attest";
+import type { EnvPins } from "./env-pins";
 
-export function pinnedApprovalTrust(attest: AttestationStore): ApprovalTrust {
+/**
+ * `envPins` are the operator's variables on this service (env-pins.ts). They are authoritative:
+ * an environment key wins over a file pin of the same id (the file's revoke still denies it), and
+ * an environment policy replaces the file's. They apply to every org the lane serves.
+ */
+export function pinnedApprovalTrust(
+  attest: AttestationStore,
+  envPins?: Pick<EnvPins, "approvers" | "policy">,
+): ApprovalTrust {
+  const fromEnv = new Map((envPins?.approvers ?? []).map((a) => [a.id, a]));
+  const envPolicy = envPins?.policy;
   return {
     keys: (orgId) => ({
       async lookup(id) {
-        const a = attest.pinnedApprover(orgId, id);
-        if (!a) return undefined;
-        return { ...a, signCount: 0 };
+        const filed = attest.pinnedApprover(orgId, id);
+        const env = fromEnv.get(id);
+        if (env) return { ...env, signCount: 0, revoked: filed?.revoked === true };
+        if (!filed) return undefined;
+        return { ...filed, signCount: 0 };
       },
     }),
     envPolicy: (orgId, environment) =>
-      toPolicy(environment, attest.pinnedPolicy(orgId)?.environments ?? {}, true, "strict"),
+      toPolicy(
+        environment,
+        envPolicy
+          ? { [environment]: envPolicy.entry }
+          : (attest.pinnedPolicy(orgId)?.environments ?? {}),
+        true,
+        "strict",
+      ),
     keyPolicy: (orgId): KeyPolicy => {
+      if (envPolicy) return { ...envPolicy.keyPolicy };
       const p = attest.pinnedPolicy(orgId)?.keyPolicy;
       return p
         ? { mode: p.mode, presets: p.presets, aaguids: p.aaguids }

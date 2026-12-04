@@ -1,15 +1,17 @@
 // `turntable release init-key --name <key>`: creates the release lane's built-in signing key,
 // sealed under the release master key in the lane's own data directory, and prints the public key
 // (to pin outside the server, and to verify releases with `turntable verify`).
+import { createPublicKey } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { getApprover, getOrgBySlug, getProjectBySlug, openDatabase } from "../db";
 import { releaseConfigFromEnv, releaseMasterKey } from "../roles";
 import { AttestationStore } from "./attest";
-import { LaneConfig, validateRepo, validateTargetKey } from "./config";
+import { assertPinFacts, LaneConfig, validateRepo, validateTargetKey } from "./config";
 import { initReleaseKey } from "./init-key";
 import { fileKeyVault } from "./key-vault";
+import { approverFromEntry, sha256Hex, EnvPinError, type ApproverEntry } from "./env-pins";
 import { keysDir } from "./serve";
 import { resolveData } from "./lane-layout";
 
@@ -22,7 +24,7 @@ export async function releaseCommand(args: string[]): Promise<number> {
   if (sub === "approval-policy") return approvalPolicy(rest);
   if (sub !== "init-key") {
     console.error(
-      "usage:\n  turntable release init-key --org <slug> --name <key> [--data-dir ./data]\n  turntable release pin-repo --org <slug> --project <slug> --repo <owner/name> [--data-dir ./data]\n  turntable release cosign-key set|remove|list --org <slug> --project <slug> [--name <key>] [...] (see docs/release-lane)\n  turntable release publish-target set|remove|list --org <slug> --project <slug> [--key <name>] [...] (see docs/release-lane)\n  turntable release approver pin|revoke|list --org <slug> [--id <approver id> --public-key-sha256 <hex>]\n  turntable release approval-policy show|set --org <slug> [--env <name> --required <n> [--allow-author] [--key-policy any|hardware]]\nRuns with the release role's environment (TURNTABLE_RELEASE_*).",
+      "usage:\n  turntable release init-key --org <slug> --name <key> [--data-dir ./data]\n  turntable release pin-repo --org <slug> --project <slug> --repo <owner/name> [--data-dir ./data]\n  turntable release cosign-key set|remove|list --org <slug> --project <slug> [--name <key>] [...] (see docs/release-lane)\n  turntable release publish-target set|remove|list --org <slug> --project <slug> [--key <name>] [...] (see docs/release-lane)\n  turntable release approver pin|revoke|list --org <slug> [--id <approver id> --public-key-sha256 <hex> --forge-login <login> [--attested] [--aaguid <uuid>]]\n  turntable release approver export --name <name> (--key <private key file> | --public-key <base64> --kind webauthn --credential-id <id>) [--id <approver id>] [--forge-login <login>]\n  turntable release approval-policy show|set --org <slug> [--env <name> --required <n> [--allow-author] [--key-policy any|hardware]]\nRuns with the release role's environment (TURNTABLE_RELEASE_*).",
     );
     return 2;
   }
@@ -324,15 +326,22 @@ async function withLane<T>(
  */
 async function approver(args: string[]): Promise<number> {
   const [verb, ...rest] = args;
+  if (verb === "export") return approverExport(rest);
   if (verb !== "pin" && verb !== "revoke" && verb !== "list") {
     console.error(
-      "usage: turntable release approver pin --org <slug> --id <approver id> --public-key-sha256 <hex>\n       turntable release approver revoke --org <slug> --id <approver id>\n       turntable release approver list --org <slug>",
+      "usage: turntable release approver pin --org <slug> --id <approver id> --public-key-sha256 <hex> --forge-login <login> [--attested] [--aaguid <uuid>]\n       turntable release approver revoke --org <slug> --id <approver id>\n       turntable release approver list --org <slug>",
     );
     return 2;
   }
   return withLane(
     rest,
-    { id: { type: "string" }, "public-key-sha256": { type: "string" } },
+    {
+      id: { type: "string" },
+      "public-key-sha256": { type: "string" },
+      "forge-login": { type: "string" },
+      attested: { type: "boolean" },
+      aaguid: { type: "string" },
+    },
     async ({ values, org, db, config }) => {
       if (verb === "list") {
         for (const a of config.listApprovers(org.id))
@@ -347,8 +356,15 @@ async function approver(args: string[]): Promise<number> {
         return 0;
       }
       if (!values["public-key-sha256"]) throw new Error("--public-key-sha256 is required");
+      if (!values["forge-login"]) throw new Error("--forge-login is required");
       const row = await getApprover(db, org.id, String(values.id));
       if (!row || row.revokedAt !== null) throw new Error("no such active approver in that org");
+      // The row is main's to write: confirm every fact that decides who the approval counts as.
+      assertPinFacts(row, {
+        forgeLogin: String(values["forge-login"]),
+        attested: values.attested === true,
+        aaguid: values.aaguid === undefined ? undefined : String(values.aaguid),
+      });
       const v = config.pinApprover(
         org.id,
         {
@@ -364,10 +380,74 @@ async function approver(args: string[]): Promise<number> {
         },
         String(values["public-key-sha256"]),
       );
-      console.log(`pinned ${v.id} (${v.person})`);
+      console.log(
+        `pinned ${v.id} (${v.person}, forge login ${row.forgeLogin ?? "-"}, ${row.attested ? "hardware-attested" : "not attested"})`,
+      );
       return 0;
     },
   );
+}
+
+/**
+ * `turntable release approver export`: run on the approver's own machine. Prints the JSON entry
+ * for TURNTABLE_RELEASE_APPROVERS, with the key's fingerprint computed here from the key itself,
+ * so the operator pastes into the release service's variables a fingerprint that never came from
+ * the main service. Reads no database and no lane variables; prints no private key.
+ */
+async function approverExport(args: string[]): Promise<number> {
+  const { values } = parseArgs({
+    args,
+    options: {
+      name: { type: "string" },
+      key: { type: "string" },
+      "public-key": { type: "string" },
+      kind: { type: "string" },
+      "credential-id": { type: "string" },
+      id: { type: "string" },
+      "forge-login": { type: "string" },
+      alg: { type: "string" },
+      aaguid: { type: "string" },
+      attested: { type: "boolean" },
+    },
+    strict: true,
+  });
+  try {
+    if (!values.name) throw new Error("--name is required");
+    if (!values.key === !values["public-key"])
+      throw new Error("give exactly one of --key <private key file> and --public-key <base64>");
+    const kind = values.kind ?? (values.key ? "ed25519" : "");
+    if (kind !== "ed25519" && kind !== "webauthn")
+      throw new Error("--kind must be ed25519 or webauthn");
+    const publicKey = values.key
+      ? createPublicKey(readFileSync(values.key, "utf8"))
+          .export({ type: "spki", format: "der" })
+          .toString("base64")
+      : String(values["public-key"]).trim();
+    const entry: ApproverEntry = {
+      name: values.name,
+      kind,
+      public_key: publicKey,
+      public_key_sha256: sha256Hex(publicKey),
+      ...(values["credential-id"] ? { credential_id: values["credential-id"] } : {}),
+      ...(values.id ? { id: values.id } : {}),
+      ...(values["forge-login"] ? { forge_login: values["forge-login"] } : {}),
+      ...(values.alg ? { alg: values.alg as "ES256" | "EdDSA" } : {}),
+      ...(values.aaguid ? { aaguid: values.aaguid } : {}),
+      ...(values.attested ? { attested: true } : {}),
+    };
+    // The same checks the lane makes at boot, so a bad entry is found here and not there.
+    approverFromEntry(entry, "entry");
+    console.log(JSON.stringify(entry));
+    console.error(
+      "Paste this object into the list in TURNTABLE_RELEASE_APPROVERS on the release service (a JSON list of such objects).",
+    );
+    return 0;
+  } catch (e) {
+    console.error(
+      `turntable release approver export: ${e instanceof EnvPinError || e instanceof Error ? e.message : "failed"}`,
+    );
+    return 1;
+  }
 }
 
 /** Shows or sets the approval policy the lane holds (one environment per call). */

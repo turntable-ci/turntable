@@ -12,6 +12,7 @@
 // `releaseConfigFromEnv`, which only the release role calls, looks at those variables.
 import { readFileSync } from "node:fs";
 import { LANE_CHANNEL_MATERIAL, materializeEnvFiles } from "./release/env-material";
+import { type EnvPins, parseEnvPins } from "./release/env-pins";
 import { loadMasterKey } from "./secrets/crypto";
 import { parseMasterKeyValue } from "./secrets/master-key";
 export const ROLES = ["web", "worker", "poller", "release"] as const;
@@ -112,6 +113,8 @@ export interface ReleaseConfig {
         tlsKeyFile: string | undefined;
       }
     | undefined;
+  /** The operator's pins from this service's variables (env-pins.ts): approvers, policy, repositories. */
+  envPins: EnvPins;
   /**
    * How the worker asks the lane for a publish job's proxy credential. Needs the proxy. A unix
    * socket by default; TCP with mutual TLS when the worker is on another host.
@@ -132,10 +135,30 @@ export interface ReleaseConfig {
         configKeyFile: string | undefined;
         socket: string;
         tcp:
-          | { host: string; port: number; certFile: string; keyFile: string; caFile: string }
+          | {
+              host: string;
+              port: number;
+              certFile: string;
+              keyFile: string;
+              caFile: string;
+              /** The one client certificate allowed (sha256 of its DER, lower-case hex). Absent: any cert from the CA. */
+              clientSha256: string | undefined;
+            }
           | undefined;
       }
     | undefined;
+}
+
+/** The pinned client certificate fingerprint: hex, with or without colons, any case. */
+function clientSha256(env: Record<string, string | undefined>): string | undefined {
+  const raw = env.TURNTABLE_RELEASE_CHANNEL_CLIENT_SHA256?.trim();
+  if (!raw) return undefined;
+  const hex = raw.replace(/:/g, "").toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(hex))
+    throw new Error(
+      "TURNTABLE_RELEASE_CHANNEL_CLIENT_SHA256 must be the sha256 of the certificate in hex",
+    );
+  return hex;
 }
 
 function channelConfig(
@@ -157,7 +180,10 @@ function channelConfig(
       certFile: need("TURNTABLE_RELEASE_CHANNEL_TLS_CERT_FILE"),
       keyFile: need("TURNTABLE_RELEASE_CHANNEL_TLS_KEY_FILE"),
       caFile: need("TURNTABLE_RELEASE_CHANNEL_TLS_CA_FILE"),
+      clientSha256: clientSha256(env),
     };
+  } else if (env.TURNTABLE_RELEASE_CHANNEL_CLIENT_SHA256?.trim()) {
+    throw new Error("TURNTABLE_RELEASE_CHANNEL_CLIENT_SHA256 needs TURNTABLE_RELEASE_CHANNEL_TCP");
   }
   const configKeyFile = env.TURNTABLE_RELEASE_CHANNEL_CONFIG_KEY_FILE?.trim() || undefined;
   if (configKeyFile !== undefined && key.configKey !== undefined) {
@@ -279,6 +305,7 @@ export function releaseConfigFromEnv(env: Record<string, string | undefined>): R
       throw new Error("TURNTABLE_RELEASE_PROXY_PORT must be a port number (0 for any free port)");
   }
   return {
+    envPins: parseEnvPins(env),
     ...(masterKey
       ? { masterKey }
       : { masterKeyFile: keyFile || need("TURNTABLE_RELEASE_MASTER_KEY_FILE") }),

@@ -7,7 +7,7 @@
 // commands the hosted runbook gives. SQLite only: both processes open the same database file
 // (the Postgres roles are covered by release-split.test.ts).
 import { afterAll, describe, expect, test } from "bun:test";
-import { randomBytes } from "node:crypto";
+import { randomBytes, X509Certificate } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -47,7 +47,9 @@ const openssl = async (args: string[], cwd: string): Promise<void> => {
 /** The runbook's commands: one CA, a server certificate for the lane, a client certificate for main. */
 async function pki(
   dir: string,
-): Promise<Record<"ca" | "laneCert" | "laneKey" | "mainCert" | "mainKey", string>> {
+): Promise<
+  Record<"ca" | "laneCert" | "laneKey" | "mainCert" | "mainKey" | "otherCert" | "otherKey", string>
+> {
   await openssl(
     [
       "req",
@@ -118,6 +120,8 @@ async function pki(
   };
   await leaf("lane", "serverAuth");
   await leaf("main", "clientAuth");
+  // a second client certificate from the same CA: valid, but not the one the lane pins
+  await leaf("other", "clientAuth");
   const read = (f: string): string => readFileSync(join(dir, f), "utf8");
   return {
     ca: read("ca.pem"),
@@ -125,6 +129,8 @@ async function pki(
     laneKey: read("lane.key"),
     mainCert: read("main.pem"),
     mainKey: read("main.key"),
+    otherCert: read("other.pem"),
+    otherKey: read("other.key"),
   };
 }
 
@@ -169,6 +175,8 @@ d("the config channel with its material in environment variables", () => {
       TURNTABLE_RELEASE_CHANNEL_TLS_KEY_PEM: m.laneKey,
       TURNTABLE_RELEASE_CHANNEL_TLS_CA_PEM: m.ca,
       TURNTABLE_RELEASE_CHANNEL_CONFIG_KEY: configKey,
+      // only main's certificate is served, not any other certificate the CA signed
+      TURNTABLE_RELEASE_CHANNEL_CLIENT_SHA256: new X509Certificate(m.mainCert).fingerprint256,
       TT_STUB_TAG_SHA: SPLIT_SHA,
       TT_LANE_DATA_DIR: mainDir,
     };
@@ -237,6 +245,17 @@ d("the config channel with its material in environment variables", () => {
     expect(
       await wrongKey.call("version", { orgId: world.orgId, projectId: world.projectId }),
     ).toMatchObject({ ok: false, kind: "refused" });
+    // another client certificate from the SAME CA is not served either: the lane pins main's
+    const sameCa = createLaneConfigClient({
+      key: configKey,
+      target: {
+        url: `https://localhost:${port}`,
+        tls: { cert: m.otherCert, key: m.otherKey, ca: m.ca },
+      },
+    });
+    expect(
+      await sameCa.call("version", { orgId: world.orgId, projectId: world.projectId }),
+    ).toMatchObject({ ok: false, kind: "unreachable" });
     // a client certificate from some other CA is not served at all
     mkdirSync(join(tmp, "pki2"), { recursive: true });
     const other = await pki(join(tmp, "pki2"));

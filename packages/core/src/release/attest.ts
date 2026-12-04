@@ -138,6 +138,29 @@ export class AttestationStore {
     );
   }
 
+  /**
+   * Records the hash of the operator's environment pins (TURNTABLE_RELEASE_APPROVERS and its
+   * siblings) and bumps the config version when it is not the one the last boot saw, so an
+   * approval given under other pins is renewed. True when it changed. Nothing set is the empty
+   * digest, so a lane that never used them is not bumped.
+   */
+  syncEnvPinsDigest(digest: string): boolean {
+    this.#db.run(
+      "CREATE TABLE IF NOT EXISTS env_pins_state (id INTEGER PRIMARY KEY CHECK (id = 1), digest TEXT NOT NULL)",
+    );
+    const have = this.#db
+      .query<{ digest: string }, []>("SELECT digest FROM env_pins_state WHERE id = 1")
+      .get()?.digest;
+    if ((have ?? "") === digest) return false;
+    this.#db
+      .query(
+        "INSERT INTO env_pins_state (id, digest) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET digest = excluded.digest",
+      )
+      .run(digest);
+    this.bumpConfigVersion();
+    return true;
+  }
+
   /** Pins (or replaces) an approver key of an org. Bumps the config version. */
   pinApprover(orgId: string, facts: PinnedApprover, now: number): void {
     this.#db
