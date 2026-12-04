@@ -18,10 +18,11 @@ import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { afterEach, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
-import { appendLog, logSize, openDatabase, readLog, updateAttempt } from "../src/db";
+import { appendLog, createAttempt, logSize, openDatabase, readLog, updateAttempt } from "../src/db";
 import * as s from "../src/db/schema";
 import { logStoreConfig, openLogStore } from "../src/logstore/config";
 import { DiskLogStore } from "../src/logstore/disk-store";
+import { migrateLogs } from "../src/logstore/migrate";
 import { startLogSweeper } from "../src/logstore/log-sweeper";
 import { checkLogStorage } from "../src/doctor/checks";
 import { setLogStore, setLogStoreFactory, setLogStoreInfo } from "../src/logstore/registry";
@@ -623,6 +624,56 @@ describe("log_store_migrate between adapters", () => {
     setLogStoreFactory(async (k) => (k === "disk" ? back : k === "s3" ? w.store : undefined));
     expect(await run(x.db, { from: "s3" })).toMatchObject({ copied: 1, verified: 1 });
     expect((await back.range(x.key, 0, 54)).length).toBe(54);
+  });
+
+  test("attempts copy concurrently; the cursor stops before a failed one and a rerun finishes", async () => {
+    const x = await world();
+    const ids = [x.t.attemptId];
+    for (let n = 0; n < 5; n++) {
+      const a = (await createAttempt(x.db, x.t.scope, { jobId: x.t.jobId, provider: "test" }))!;
+      await appendLog(x.db, x.t.scope, a.id, 0, enc(`other ${n}\n`));
+      ids.push(a.id);
+    }
+    const sorted = [...ids].sort();
+    const bad = sorted[3] as string;
+    const disk = new DiskLogStore(tmp());
+    let fail = true;
+    let live = 0;
+    let peak = 0;
+    const store = new Proxy(disk, {
+      get(target, prop) {
+        if (prop !== "append") {
+          const v = Reflect.get(target, prop, target) as unknown;
+          return typeof v === "function" ? (v as Function).bind(target) : v;
+        }
+        // Later attempts finish first, so completion order differs from id order.
+        return async (k: LogKey, off: number, b: Uint8Array) => {
+          live += 1;
+          peak = Math.max(peak, live);
+          await new Promise((r) => setTimeout(r, 30 - sorted.indexOf(k.attemptId) * 4));
+          live -= 1;
+          if (fail && k.attemptId === bad) throw new Error("boom");
+          return target.append(k, off, b);
+        };
+      },
+    }) as LogStore;
+    const opts = { days: 3650, now: Date.now(), from: undefined, concurrency: 4 };
+    const first = await migrateLogs(x.db, store, opts);
+    expect(peak).toBeGreaterThan(1);
+    expect(first.next).toBe(sorted[2] as string);
+    expect(first.attempts).toBe(3);
+    expect(first.mismatches[0]).toContain(`${bad}: copy failed: boom`);
+    fail = false;
+    const second = await migrateLogs(x.db, store, { ...opts, after: first.next as string });
+    expect(second).toMatchObject({ next: null, mismatches: [] });
+    for (const id of ids) {
+      expect((await disk.stat({ ...x.key, attemptId: id })).chunks).toBeGreaterThan(0);
+    }
+    // Order-independent: a serial run over a fresh store gives the same totals.
+    const serial = await migrateLogs(x.db, new DiskLogStore(tmp()), { ...opts, concurrency: 1 });
+    const par = await migrateLogs(x.db, new DiskLogStore(tmp()), { ...opts, concurrency: 32 });
+    expect(par).toEqual(serial);
+    expect(serial).toMatchObject({ attempts: 6, copied: 6, verified: 6 });
   });
 
   test("copying an adapter onto itself is refused", async () => {

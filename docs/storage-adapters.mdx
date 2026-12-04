@@ -138,6 +138,8 @@ logs from one adapter to another:
 - `from` (default `sqlite`) and `to` (default the configured `log_store`) each name an adapter. Each
   is opened from its own settings, so to move `disk` to `s3` set `TURNTABLE_LOG_STORE=s3` with the
   bucket settings, keep `TURNTABLE_LOG_DIR`, and call it with `from: "disk"`.
+- Attempts in a call are copied `concurrency` at a time (default 8, most 32). `next` is the highest
+  id before which every attempt finished, so a failed attempt is retried by the next call.
 - It works in batches. `limit` (default 100) attempts per call and `days` (default
   `TURNTABLE_LOG_MIGRATE_DAYS`, 14) back. The answer has `attempts`, `copied`, `skipped`, `verified`,
   `mismatches` and `next`. Call it again with `after` set to `next` until `next` is null.
