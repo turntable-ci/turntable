@@ -137,6 +137,23 @@ describe("the lane's pinned approver trust", () => {
     empty.close();
   });
 
+  test("main cannot pick the weaker of several pinned environments by renaming the project's", async () => {
+    const cfg = new LaneConfig({ attest });
+    cfg.setApprovalPolicy(world.orgId, {
+      environments: {
+        production: { required: 3, allow_author_approval: false, key_policy: "hardware" },
+        staging: { required: 1, allow_author_approval: true, key_policy: "any" },
+      },
+      keyPolicy: { mode: "any", presets: [], aaguids: [] },
+    });
+    const trust = pinnedApprovalTrust(attest);
+    expect(await trust.envPolicy(world.orgId, "staging")).toMatchObject({
+      required: 3,
+      allowAuthorApproval: false,
+      keyPolicy: "hardware",
+    });
+  });
+
   test("a revoked pin stops counting, and a pin needs the key's fingerprint", async () => {
     const cfg = new LaneConfig({ attest });
     expect(cfg.revokeApprover(world.orgId, cfg.listApprovers(world.orgId)[0]!.id)).toBe(true);
