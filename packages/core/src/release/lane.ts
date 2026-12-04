@@ -20,7 +20,12 @@ import {
 } from "../db/repos";
 import { CONFIG_CHANGED_REASON, type AttestationStore } from "./attest";
 import type { ArtifactBytes } from "./artifacts";
-import { verifyCosignatures, type CosignInput, type VerifiedCosign } from "./cosign";
+import {
+  verifyCosignatures,
+  type CosignExpectation,
+  type CosignInput,
+  type VerifiedCosign,
+} from "./cosign";
 import { ReleaseFiles } from "./files";
 import type { ForgeFacts } from "./forge";
 import { planAssets, publishGithubRelease } from "./publish/github-release";
@@ -97,6 +102,9 @@ export type LaneDenial =
   | "cosign_artifact_missing"
   | "cosign_artifact_differs"
   | "cosign_manifest_check"
+  | "cosign_hold_open"
+  | "config_changed"
+  | "no_hold"
   | "run_not_successful"
   | "no_signing_key"
   | "npm_tarball_check"
@@ -146,6 +154,13 @@ type Decision =
         cosignatures: VerifiedCosign[];
         /** The signed files, still unpacked; the lane removes them when it is done. */
         files: ReleaseFiles;
+        /**
+         * hold: signed, and the GitHub release stays a draft until the co-signatures come.
+         * cosigned: the co-signatures of a held release, verified now; nothing is signed again.
+         */
+        stage?: "hold" | "cosigned";
+        /** What a hold waits for. */
+        expected?: CosignExpectation[];
       };
     }
   | {
@@ -224,18 +239,31 @@ export class ReleaseLane {
         decision.verified.cosignatures,
         now(),
       );
-      this.#o.attest.approveRelease(
-        { ...scope, runId: req.runId },
-        {
-          repo: decision.verified.repo,
-          tag: req.tag,
-          sha: decision.verified.sha,
-          artifacts: Object.keys(decision.verified.digests),
-          envelope: JSON.stringify(decision.verified.envelope),
-          configVersion: decision.verified.configVersion,
-        },
-        now(),
-      );
+      // The second stage of a held release reuses the approval of the first: it is not renewed,
+      // so a configuration change in between is not blessed by it.
+      if (decision.verified.stage !== "cosigned") {
+        this.#o.attest.approveRelease(
+          { ...scope, runId: req.runId },
+          {
+            repo: decision.verified.repo,
+            tag: req.tag,
+            sha: decision.verified.sha,
+            artifacts: Object.keys(decision.verified.digests),
+            envelope: JSON.stringify(decision.verified.envelope),
+            configVersion: decision.verified.configVersion,
+          },
+          now(),
+        );
+      }
+      if (decision.verified.stage === "hold") {
+        // Opened before any publish: from here no target may make the GitHub release public
+        // without the signatures.
+        this.#o.attest.openCosignHold(
+          { ...scope, runId: req.runId },
+          { requestId: req.id, tag: req.tag, expected: decision.verified.expected ?? [] },
+          now(),
+        );
+      }
       try {
         published = await this.#publish(
           req,
@@ -252,6 +280,12 @@ export class ReleaseLane {
         await this.#audit(scope, req, "error:publish_error", { detail: msg.slice(0, 200) });
       }
     }
+    if (decision.status === "signed" && decision.verified.stage === "cosigned") {
+      // The wait is over once every target took what it was waiting for.
+      if (published.every((r) => ["published", "already", "pending"].includes(r.state))) {
+        this.#o.attest.completeCosignHold({ ...scope, runId: req.runId }, now());
+      }
+    }
     if (decision.status === "signed") await decision.verified.files.dispose();
     await finishReleaseRequest(
       this.#o.db,
@@ -263,6 +297,9 @@ export class ReleaseLane {
             result: {
               ...(decision.result as Record<string, unknown>),
               ...(published.length > 0 ? { published } : {}),
+              ...(decision.verified.stage === "hold"
+                ? { awaiting_cosignatures: decision.verified.expected }
+                : {}),
             },
             facts: decision.facts,
           }
@@ -372,6 +409,12 @@ export class ReleaseLane {
       // over the exact bytes it re-hashed, before anything is attested, signed or published.
       let cosigs: VerifiedCosign[] = [];
       let cosigOutputs: string[] = [];
+      let holdExpected: CosignExpectation[] | undefined;
+      let hold = false;
+      const runId = { ...scope, runId: req.runId };
+      const held = this.#o.attest.cosignHold(runId);
+      // The second stage: the signatures of a release this lane signed and is holding.
+      let stage2 = false;
       {
         let keys;
         let carried: CosignInput[] = [];
@@ -389,6 +432,14 @@ export class ReleaseLane {
         } catch {
           return refuse("cosign_bad_request", "the carried co-signatures are not readable");
         }
+        // An explicit empty list asks the lane to sign now and hold the release for the signatures.
+        hold = !dry && req.cosignatures === "[]" && keys.length > 0;
+        if (hold && held?.open)
+          return refuse(
+            "cosign_hold_open",
+            `request ${held.requestId} already waits for signatures`,
+          );
+        stage2 = !dry && carried.length > 0 && held?.open === true && held.tag === req.tag;
         if (keys.length > 0 || carried.length > 0) {
           const out = await verifyCosignatures(
             keys,
@@ -400,12 +451,13 @@ export class ReleaseLane {
             },
             digests,
             req.tag,
-            { signaturesOptional: dry },
+            { signaturesOptional: dry || hold },
           );
           facts.cosignatures = out.reports;
           if (!out.ok) return refuse(out.reason as LaneDenial, out.detail);
           cosigs = out.verified;
           cosigOutputs = out.outputs;
+          if (hold) holdExpected = out.expected;
         }
       }
       // ...and what this lane attested for this TAG before, in a store the main process cannot
@@ -444,6 +496,49 @@ export class ReleaseLane {
               : {}),
           },
           facts: { ...facts, dry_run: true },
+        };
+      }
+      if (stage2) {
+        // A held release is signed already. Nothing is signed again and no approval is read: the
+        // bytes are exactly the attested ones (checked above), the signatures verified, and the
+        // approval the first stage spent must still stand under the configuration in force.
+        if (c.state !== "same")
+          return refuse("attestation_mismatch", "the held release was not attested");
+        const approved = this.#o.attest.approvedRelease(runId);
+        if (!approved?.envelope || approved.tag !== req.tag)
+          return refuse("no_hold", "the lane has no signed release to attach these to");
+        if (this.#o.attest.configChangedSince(runId)) return refuse("config_changed");
+        if ((await getFreeze(this.#o.db, scope)).frozen) return refuse("frozen");
+        const envelope = JSON.parse(approved.envelope) as {
+          signatures?: { keyid?: string }[];
+        };
+        const subjects = Object.keys(digests).map((name) => ({ name, sha256: digests[name]! }));
+        keep = true;
+        return {
+          status: "signed",
+          result: {
+            keyid: envelope.signatures?.[0]?.keyid,
+            envelope,
+            subjects,
+            cosignatures: cosigs.map((x) => ({
+              key: x.key,
+              file: x.signs,
+              key_id: x.keyId,
+              output_name: x.outputName,
+              signature_sha256: x.signatureSha256,
+            })),
+          },
+          facts,
+          verified: {
+            repo: pinned,
+            sha: tag.sha,
+            digests,
+            envelope,
+            cosignatures: cosigs,
+            files,
+            configVersion: approved.configVersion,
+            stage: "cosigned",
+          },
         };
       }
       const now = (this.#o.now ?? Date.now)();
@@ -507,6 +602,7 @@ export class ReleaseLane {
           cosignatures: cosigs,
           files,
           configVersion,
+          ...(hold ? { stage: "hold" as const, expected: holdExpected ?? [] } : {}),
         },
       };
     } finally {
@@ -735,7 +831,14 @@ export class ReleaseLane {
       // that failed leaves npm untouched, never attempted.
       if (t.kind === "npm") {
         const gh = out.filter((r) => targets[r.target]?.kind === "github-release");
-        const blocked = gh.filter((r) => r.state !== "published" && r.state !== "already");
+        // A release held as a draft for its co-signatures does not hold npm back: the package is
+        // not the release asset the clients pin.
+        const blocked = gh.filter(
+          (r) =>
+            r.state !== "published" &&
+            r.state !== "already" &&
+            r.reason !== "awaiting_cosignatures",
+        );
         if (blocked.length > 0) {
           await record({
             target: key,
@@ -817,13 +920,20 @@ export class ReleaseLane {
             }),
           );
         } else {
+          // A signed release that still waits for the pinned key's signatures never goes public.
+          const hold = this.#o.attest.cosignHold({ ...scope, runId: req.runId });
+          const waiting = hold?.open === true && ctx.cosignatures.length < hold.expected.length;
+          if (waiting && t.mode === "compat") {
+            await record({ target: key, state: "pending", reason: "awaiting_cosignatures" });
+            continue;
+          }
           const token = await w.credentials.githubToken();
           if (!token) {
             await record({ target: key, state: "failed", reason: "credential_unavailable" });
             continue;
           }
           await record(
-            await publishGithubRelease(key, t, ctx, token, {
+            await publishGithubRelease(key, t, { ...ctx, hold: waiting }, token, {
               ...(w.githubApi ? { api: w.githubApi } : {}),
               ...(w.githubUploads ? { uploads: w.githubUploads } : {}),
               ...(w.fetch ? { fetch: w.fetch } : {}),

@@ -152,6 +152,7 @@ test("MCP tool list equals the registry minus signature ops", () => {
     "set_proxy_rule",
     "set_secret",
     "start_installation_claim",
+    "submit_release_cosignatures",
   ]);
   expect(
     hiddenFromMcp

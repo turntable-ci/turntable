@@ -268,6 +268,14 @@ export async function publishGithubRelease(
     );
   }
 
+  if (ctx.hold) {
+    return {
+      target: key,
+      state: "pending",
+      reason: "awaiting_cosignatures",
+      facts: { release: draft.id, assets: expected },
+    };
+  }
   const pub = await json("PATCH", `/repos/${repo}/releases/${draft.id}`, {
     draft: false,
     prerelease: ctx.tag.includes("-"),

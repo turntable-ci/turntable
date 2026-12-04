@@ -22,6 +22,8 @@ export function createReleaseRequest(
     artifacts: readonly string[];
     /** Co-signatures the requester carries (#544): untrusted, verified only by the lane. */
     cosignatures?: readonly { key: string; file: string; signature_b64: string }[];
+    /** Sign now and hold the release as a draft until the co-signatures arrive: stored as `[]`. */
+    awaitCosignatures?: boolean;
     dryRun?: boolean;
     requestedBy: string;
   },
@@ -35,7 +37,11 @@ export function createReleaseRequest(
       runId: input.runId,
       tag: input.tag,
       artifacts: JSON.stringify(input.artifacts),
-      cosignatures: input.cosignatures?.length ? JSON.stringify(input.cosignatures) : null,
+      cosignatures: input.cosignatures?.length
+        ? JSON.stringify(input.cosignatures)
+        : input.awaitCosignatures
+          ? "[]"
+          : null,
       dryRun: input.dryRun === true,
       status: "pending",
       requestedBy: input.requestedBy,

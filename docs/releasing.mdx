@@ -242,6 +242,29 @@ The set must cover `manifest.json` and every binary the manifest lists: no extra
 
 **See the status.** `get_release_request` returns `cosignatures`: one per file, each with its `key` and `file`, and a status `present` (carried, not yet checked), `verified`, `missing`, `invalid` or `unexpected`, with the key's public fingerprint only.
 
+### Co-sign after the lane has signed (hold the draft)
+
+When the key owner signs offline and not in the same step as the request, ask the lane to sign now and wait. The lane holds the GitHub release as a draft until the `.sig` files arrive, and never makes it public without them. This is the flow for a signer that runs on the maintainer's machine.
+
+1. `request_release` with `await_cosignatures: true` (and no `cosignatures`). The lane runs every check, signs once (this is the one that spends the approval), puts the files and the provenance on a draft release and stops. npm publish is not held back by the signatures. `get_release_request` shows `awaiting_cosignatures`: the `.sig` assets still missing, each with the key and file it covers.
+2. Download the files (`get_artifact_file`) and sign each with the pinned key, in minimal DER:
+
+```sh
+openssl dgst -sha256 -sign key.pem -out manifest.json.sig manifest.json
+openssl dgst -sha256 -sign key.pem -out app-1.2.3-linux-x64.sig app-1.2.3-linux-x64
+```
+
+3. Send the files with `submit_release_cosignatures` (REST `POST /api/v1/release-requests/{id}/cosignatures`, release_operator, never MCP). `id` is the held request, and each entry names the missing asset (`manifest.json.sig`) with `signature_b64`, the base64 of the `.sig` file's bytes. An asset the request does not wait for, a repeat or a missing one is refused at once with the list of what is missing.
+```sh
+curl -sS -X POST "https://ci.example.com/api/v1/release-requests/$REQUEST_ID/cosignatures" \
+  -H "Authorization: Bearer $TURNTABLE_TOKEN" -H "Content-Type: application/json" \
+  -d "{\"signatures\":[{\"asset\":\"manifest.json.sig\",\"signature_b64\":\"$(base64 -w0 manifest.json.sig)\"}]}"
+```
+
+4. The op queues a request and the lane works it: it verifies every signature under the pinned public key over the bytes whose digests it attested (a wrong key, wrong bytes or a non-DER encoding is refused with a reason, and the draft stays), uploads the signatures next to their files, re-downloads every asset and hashes it, and only then publishes the release. Nothing is signed a second time and no approval is read again, but a change of the lane's configuration while it waited (a key, a target, a secret) refuses the publish: approve and release again.
+
+Poll `get_release_request` on the new id for the outcome; the held request's `awaiting_cosignatures` is empty once the signatures were accepted and published.
+
 ### Dry run
 
 `request_release` with `dry_run: true` (an `operator` or `release_operator` may ask) runs every check a real request runs, in the lane, and stops before it signs: the run is finished, successful and built from `refs/tags/<tag>`, every artifact digest, the manifest and every `.sig` as above, the version against the tag, an npm tarball's own version, and that the lane holds the project's signing key. It needs no approval and spends none, signs nothing and publishes nothing, and is audited. `cosignatures` are optional: with none, the manifest is still checked against the key id, the tag and the bytes (and no unsigned binary may sit beside it) and the signatures are reported `missing`; with some, they are all verified. `get_release_request` then shows status `verified` and a `plan`: the configured targets in publish order with the assets each would publish, or `none configured`. Run it before asking for approval.
@@ -281,6 +304,7 @@ A `reason` on a release request comes from the lane (`release/lane.ts`) or the s
 | `unpack_failed`, `duplicate_subject` | A zip the lane refuses to unpack, or two files with one name. | See the limits in [Artifacts from jobs](/release-lane#artifacts-from-jobs). |
 | `attestation_mismatch` | The tag was attested before with other digests. | Release a new tag. |
 | `cosign_missing`, `cosign_unexpected`, `cosign_duplicate`, `cosign_bad_encoding` | A signature for a file was not carried, one names a key or file the lane does not ask for, one repeats, or one is not base64. | Send exactly one `cosignatures` entry per file: `manifest.json` and every binary in it. |
+| `cosign_hold_open`, `no_hold`, `config_changed` | A release already waits for its signatures, the lane holds no signed release to attach them to, or its configuration changed while the release waited. | Submit the signatures for the held request, or release again and approve again. |
 | `signature_invalid`, `signature_not_minimal_der` | The signature does not verify over the exact bytes under the configured key, or is not minimal DER. | Sign this release's file with the pinned key and emit minimal DER. |
 | `cosign_artifact_missing`, `cosign_artifact_differs`, `cosign_manifest_check`, `cosign_config_error` | The signed file is not in the release, differs from the approved digest, fails the manifest check (key id, version, a binary's digest, a missing or unlisted binary), or the lane's co-signing configuration is unreadable. | Check the `signs` file is in a requested artifact, and the manifest's `signing_key_id`, `version` and `sha256` values. |
 | `run_not_successful`, `no_signing_key`, `publish_plan_refused` | A dry run: the run is not `success`, the lane holds no signing key for the project, or a target could not publish (the detail names it). | Fix it, then dry-run again. |

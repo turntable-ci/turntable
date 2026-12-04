@@ -112,6 +112,8 @@ const MCP_OFF: Record<string, string> = {
     "REST only: it streams bytes, which an MCP tool result cannot carry (get_artifact_files lists them)",
   get_release_approval:
     "REST only: it is what a client that co-signs reads to compare its own hash with the approved digest, and no agent should be the one that signs",
+  submit_release_cosignatures:
+    "REST only: the maintainer's signatures come from an offline signer by the CLI, and no agent should hand the lane a signature that publishes a release",
   release_cosign_key_set:
     "web only: the release lane's configuration decides where signed bytes go, and only a signed-in owner of the operator org, in the browser, with a passkey step-up, may change it",
   release_cosign_key_remove:
