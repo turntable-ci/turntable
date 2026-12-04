@@ -9,6 +9,8 @@ The goal is one instance that safely runs PR CI, website publishing and signed r
 
 Scoped, versioned secrets with policy evaluated by the core: bound to an org (and optionally a project, environment and ref pattern), usable only by the trust classes named (never `untrusted_pr`) and only toward named destination hosts. Values are sealed under a per-org, per-domain key derived from the master key, are never returned by any operation, and every use and denial is audited with the run, job, attempt and destination. Child processes the server starts get an allowlisted environment only. Design and threat model: [Secrets vault](/secrets-vault).
 
+**Secret writes are a human act.** `set_secret`, `rotate_secret` and `delete_secret` take a signed-in owner or admin with a fresh passkey step-up bound to the op, the name and scope, and the value's digest, or a person's token over REST. An agent token is refused for all three over REST and MCP, whatever its role, and none of them is an MCP tool. See [Who may write a secret](/secrets-vault#who-may-write-a-secret).
+
 ### The master key and the data volume
 
 A key file on the same volume as the sealed store puts the key into every volume backup. On a hosted instance set the key as `TURNTABLE_MASTER_KEY` instead: it is read once at boot, deleted from the process environment before anything else starts, and never passed to a child (children get an allowlist). Both the variable and a key file is an error. `doctor` warns when a key file sits inside the data directory, or is left there after the key moved to the variable.

@@ -124,6 +124,7 @@ test("MCP tool list equals the registry minus signature ops", () => {
   // signed are REST, UI and CLI only too (an agent may relay a signed one, never make one).
   // The setters that decide where secrets flow, widen egress, bless a moved action tag or end an
   // incident stop are human acts too (removing a rule or a host, which only narrows, stays on MCP).
+  // Deleting a secret is a secret write, a human act (#660), though it carries no value.
   expect(hiddenFromMcp.map((o) => o.name).toSorted()).toEqual([
     "accept_action_move",
     "add_proxy_passthrough_host",
@@ -133,6 +134,7 @@ test("MCP tool list equals the registry minus signature ops", () => {
     "approve_run_challenge",
     "create_api_token",
     "delete_project_var",
+    "delete_secret",
     "enrolment_challenge",
     "get_artifact",
     "get_artifact_file",

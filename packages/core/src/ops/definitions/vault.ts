@@ -119,7 +119,53 @@ const scopeOf = (
 
 const VALUE_NOTE =
   "The value is in the request body and is never returned, logged or audited. Send it only over " +
-  "https; prefer `turntable secret set --value-file`. Not available over MCP.";
+  "https; prefer `turntable secret set --value-file`.";
+
+/**
+ * Writing, rotating and deleting a secret is a human act (#660). The three writes take only
+ *
+ * - a person's token (`kind: person`) over REST, with the op's role; a project token stays in its
+ *   project. An agent token is refused whatever its role, on every transport;
+ * - a web session of an owner or admin, with a fresh passkey step-up the dispatcher verified for
+ *   exactly this op and this input (the value bound by its digest, never by itself);
+ * - the trusted in-process caller (`member`, the host CLI).
+ *
+ * None of them is an MCP tool, and a call that still arrives over MCP is refused here too.
+ */
+const HUMAN_ONLY =
+  " A person only: an agent token is refused whatever its role, a web session needs a fresh " +
+  "passkey step-up bound to this exact request (the value by its digest), and it is not " +
+  "available over MCP.";
+
+function requireHumanWriter(ctx: OpContext, op: string): void {
+  if (ctx.viaMcp === true || ctx.transport === "mcp") {
+    throw new OpError("forbidden", `${op} is not available over MCP`, {
+      reason: "secrets_human_only",
+    });
+  }
+  const p = ctx.principal;
+  if (p.kind === "token") {
+    if (p.tokenKind !== "person") {
+      throw new OpError(
+        "forbidden",
+        `an agent token cannot write secrets: ${op} needs a person's token or the web app`,
+        { reason: "agent_token_refused" },
+      );
+    }
+    return;
+  }
+  if (p.kind === "session") {
+    // The dispatcher refuses a session with no verified step-up first; this is the second wall.
+    if (ctx.stepUp?.action !== op) {
+      throw new OpError("forbidden", `${op} needs a fresh passkey step-up (step_up_required)`, {
+        reason: "step_up_required",
+      });
+    }
+    return;
+  }
+  if (p.kind === "member") return;
+  throw new OpError("forbidden", `${op} is for a person`, { reason: "secrets_human_only" });
+}
 
 export const setSecretOp = defineOp({
   name: "set_secret",
@@ -132,6 +178,7 @@ export const setSecretOp = defineOp({
     "existing scope adds a version and retires the old one at once; use rotate_secret for an " +
     "overlap. " +
     VALUE_NOTE +
+    HUMAN_ONLY +
     " Needs release_operator or admin. Audited by name and scope, never by value.",
   input: z.object({
     name: nameField,
@@ -169,6 +216,7 @@ export const setSecretOp = defineOp({
   secretInputFields: ["value"],
   mcp: false,
   async handler(ctx, i) {
+    requireHumanWriter(ctx, "set_secret");
     const patterns = await deployPatterns(ctx);
     const r = await guarded(async () => {
       const d = applyDeployPolicy(patterns, {
@@ -205,6 +253,7 @@ export const rotateSecretOp = defineOp({
     "started, or a system you have not updated yet, keeps working. Scope and policy do not " +
     "change. " +
     VALUE_NOTE +
+    HUMAN_ONLY +
     " Needs release_operator or admin; audited by name, scope and version, never by value.",
   input: z.object({
     name: nameField,
@@ -231,6 +280,7 @@ export const rotateSecretOp = defineOp({
   secretInputFields: ["value"],
   mcp: false,
   async handler(ctx, i) {
+    requireHumanWriter(ctx, "rotate_secret");
     const r = await guarded(() =>
       vaultOf(ctx).rotate(
         ctx.scope.orgId,
@@ -251,7 +301,9 @@ export const deleteSecretOp = defineOp({
   summary: "Delete a secret and every version of it.",
   description:
     "Permanently deletes the secret under that exact name and scope, with all its versions. " +
-    "Irreversible. Needs release_operator or admin; audited by name and scope.",
+    "Irreversible." +
+    HUMAN_ONLY +
+    " Needs release_operator or admin; audited by name and scope.",
   input: z.object({ name: nameField, environment: environmentField, ref_pattern: refField }),
   output: z.object({ name: z.string(), versions_removed: z.int() }),
   effect: "destructive",
@@ -259,7 +311,9 @@ export const deleteSecretOp = defineOp({
   untrustedOutput: false,
   scope: "org",
   http: { method: "DELETE", path: "/secrets" },
+  mcp: false,
   async handler(ctx, i) {
+    requireHumanWriter(ctx, "delete_secret");
     const r = await guarded(() => vaultOf(ctx).delete(ctx.scope.orgId, scopeOf(ctx, i)));
     if (!r) throw new OpError("not_found", "no secret with that name and scope");
     return { name: r.name, versions_removed: r.versions.length };
