@@ -110,6 +110,7 @@ describe("the release service", () => {
     TURNTABLE_RELEASE_DATA_DIR: "/srv/release",
     TURNTABLE_RELEASE_ARTIFACT_URL: "https://main.example.com",
     TURNTABLE_RELEASE_ARTIFACT_TOKEN: "t",
+    TURNTABLE_RELEASE_SECRET_NPM_TOKEN: "s",
   };
   const volume: Files = {
     "/srv/release": { isDirectory: true },
@@ -117,9 +118,15 @@ describe("the release service", () => {
     "/srv/release/keys/signing_abc": {},
   };
 
+  test("warns, by name only, when no publish secret comes from its own variables", async () => {
+    const { TURNTABLE_RELEASE_SECRET_NPM_TOKEN: _drop, ...bare } = good;
+    const c = await checkReleaseSplit(inputs({ role: "release", env: bare, files: volume }));
+    expect(c.find((x) => x.id === "release_secrets_env")?.status).toBe("warn");
+  });
+
   test("passes with its key, its own volume holding a signing key, and a fetch token", async () => {
     const c = await checkReleaseSplit(inputs({ role: "release", env: good, files: volume }));
-    expect(c.map((x) => x.status)).toEqual(["pass", "pass", "pass"]);
+    expect(c.map((x) => x.status)).toEqual(["pass", "pass", "pass", "pass"]);
   });
 
   test("fails without the release master key, or when it holds the main service's key", async () => {
