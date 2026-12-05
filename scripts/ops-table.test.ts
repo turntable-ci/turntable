@@ -179,6 +179,12 @@ const MCP_OFF: Record<string, string> = {
     "instance administrator ops are REST only: deleting a tenant's projects in bulk is the operator's act, never an agent's",
   instance_drain:
     "instance administrator ops are REST only: pausing every tenant's scheduling for a deploy is the operator's act, never an agent's",
+  instance_ingest_pause:
+    "instance administrator ops are REST only: pausing every tenant's webhook and poll ingest is the operator's act, never an agent's",
+  instance_ingest_resume:
+    "instance administrator ops are REST only: resuming ingest and redelivering webhooks for every tenant is the operator's act, never an agent's",
+  instance_ingest_pause_status:
+    "instance administrator ops are REST only: it reports the instance's ingest state and its writers, the operator's view, never an agent's",
   instance_drain_status:
     "instance administrator ops are REST only: it reports cross-tenant running counts, which never land in an agent's context",
   instance_revoke_org_token:

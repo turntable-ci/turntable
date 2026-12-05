@@ -27,6 +27,8 @@ import { syncInstallation } from "./installations";
 import { noteInstaller } from "./installer-record";
 import { clientAddress, parseTrustedProxies, type TrustedProxies } from "./trusted-proxies";
 
+import { processIngest } from "../ingest/pause";
+
 export const WEBHOOK_PATH = "/api/v1/webhooks/github";
 /** GitHub's maximum webhook payload. */
 export const MAX_BODY_BYTES = 25 * 1024 * 1024;
@@ -203,7 +205,10 @@ export function createWebhookHandler(o: WebhookOptions): WebhookHandler {
         noteFailure(key);
         // A client the limiter already refuses is counted in aggregate; others get an entry
         // (throttled per client address).
-        if (throttled) await auditAggregate(o.db, app.orgId, "github_webhook_throttled");
+        // Paused (#1023): the limiter still counts, but nothing is written.
+        if (await processIngest.paused(o.db)) {
+          // no audit row while a copy may be running
+        } else if (throttled) await auditAggregate(o.db, app.orgId, "github_webhook_throttled");
         else {
           await auditFailure(o.db, {
             orgId: app.orgId,
@@ -219,6 +224,17 @@ export function createWebhookHandler(o: WebhookOptions): WebhookHandler {
         return throttled
           ? json(429, { error: "too many invalid requests" })
           : json(401, { error: "invalid signature" });
+      }
+
+      // Ingest pause (#1023): a signed delivery is refused with a retry hint and NOTHING is
+      // written (no delivery row, no audit row, no wake), so a db copy sees a quiet database.
+      // GitHub records the 503 and the resume redelivers it. Unsigned requests above are
+      // handled as before: they write only failure audit rows, which a paused instance also avoids.
+      if (await processIngest.paused(o.db)) {
+        return Response.json(
+          { error: "ingest is paused" },
+          { status: 503, headers: { "retry-after": "60" } },
+        );
       }
 
       const delivery = req.headers.get("x-github-delivery") ?? "";

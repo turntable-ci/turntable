@@ -12,6 +12,7 @@ import {
   openSnapshotSource,
 } from "../../db/copy-to-pg";
 import { DIALECT } from "../../db/dialect";
+import { processIngest } from "../../ingest/pause";
 import { processDrain } from "../../scheduler/drain";
 import { appendAudit, countRunning } from "../../db/repos";
 import { defineOp } from "../define";
@@ -40,7 +41,7 @@ export const instanceDbCopyOp = defineOp({
     "server on SQLite must not set); it is never an input and never in the output. `dry_run` " +
     "applies the migrations to the target, checks it is empty (a target that holds any row in a copied table is refused), " +
     "and reports per-table row counts; it needs no drain. A real run needs the instance drained " +
-    "(`instance_drain`, no running attempts). It copies every table except `exclude_tables` " +
+    "(`instance_drain`, no running attempts) and ingest paused (`instance_ingest_pause`, or `force`). It copies every table except `exclude_tables` " +
     "(for example the log tables once logs live in the log store) in foreign-key order and in " +
     "batches, yielding between them so the server keeps answering; resets identity sequences so " +
     "the next id is above every copied one; then verifies per-table counts and a checksum over " +
@@ -58,6 +59,10 @@ export const instanceDbCopyOp = defineOp({
       .max(100)
       .describe("Name of the environment variable that holds the Postgres URL."),
     dry_run: z.boolean().describe("true checks and counts only; false copies (needs a drain)."),
+    force: z
+      .boolean()
+      .default(false)
+      .describe("Copy although ingest is not paused (the copy then fails if anything writes)."),
     exclude_tables: z
       .array(z.string().min(1).max(100))
       .max(100)
@@ -124,6 +129,12 @@ export const instanceDbCopyOp = defineOp({
           "drain the instance first (`instance_drain`, then wait for no running attempts), or use dry_run",
         );
       }
+    }
+    if (!i.dry_run && !i.force && !(await processIngest.snapshot(ctx.db, 0)).paused) {
+      throw new OpError(
+        "conflict",
+        "pause ingest first (`instance_ingest_pause`), or pass force; webhooks, the poller and the audit checkpointer write during a copy and fail it",
+      );
     }
     // One real copy at a time; refused before the audit entry, so a second call leaves no trace.
     let releaseSlot: (() => void) | undefined;

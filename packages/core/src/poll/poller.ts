@@ -28,6 +28,7 @@ import {
 } from "./dispatch";
 import { newTagCaches, pollRepo, targetScope, type PathFilteredWorkflow } from "./ingest";
 import { githubNoticeWriter, type PrNoticeWriter } from "./pr-notices";
+import { processIngest } from "../ingest/pause";
 import type { DefaultBranchRunResult, RepoReader } from "./onboarding-forge";
 import {
   ingestStatus,
@@ -111,6 +112,9 @@ export const MIN_NUDGE_GAP_MS = 5000;
  * `Retry-After` or the rate-limit reset GitHub reported; a success resets the backoff. When the
  * remaining budget is nearly gone the poller waits for the reset instead of spending it.
  */
+/** How often a paused poller looks at the pause flag again. */
+const PAUSED_RECHECK_MS = 10_000;
+
 export class Poller {
   readonly #o: PollerOptions;
   readonly #github: GithubClient;
@@ -875,10 +879,39 @@ export class Poller {
     return true;
   }
 
+  /** Polls every idle repo now (after an ingest resume), ignoring the nudge spacing and backoff. */
+  catchUp(): number {
+    if (!this.#running) return 0;
+    let n = 0;
+    for (const repo of this.#repoNames()) {
+      if (this.#busy.has(repo)) {
+        this.#again.add(repo);
+        continue;
+      }
+      const t = this.#timers.get(repo);
+      if (t) clearTimeout(t);
+      this.#timers.set(
+        repo,
+        setTimeout(() => void this.#loop(repo), 0),
+      );
+      n++;
+    }
+    return n;
+  }
+
   async #loop(repo: string): Promise<void> {
     if (!this.#running) return;
     // A binding that lost its settings (or was unbound) stops here.
     if (!this.#cfg(repo)) return;
+    // Ingest pause (#1023): poll nothing and write nothing; look again shortly. The resume
+    // hook (or this retry) catches up.
+    if (this.#o.db && (await processIngest.paused(this.#o.db))) {
+      this.#timers.set(
+        repo,
+        setTimeout(() => void this.#loop(repo), PAUSED_RECHECK_MS),
+      );
+      return;
+    }
     this.#busy.add(repo);
     this.#lastStart.set(repo, this.#now());
     let next: number;

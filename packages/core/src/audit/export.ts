@@ -3,6 +3,7 @@
 // its seq and hash so a receiver can dedupe and re-verify.
 import { appendFileSync, existsSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { createHmac } from "node:crypto";
+import { processIngest } from "../ingest/pause";
 import { join } from "node:path";
 import { safeFetch } from "@turntable/net";
 import type { Db } from "../db";
@@ -185,7 +186,11 @@ export function startExporter(
 ): () => void {
   const log = opts.log ?? ((m: string) => console.warn(m));
   const timer = setInterval(() => {
-    exportAll(db, sinks).catch((e: unknown) => log(`audit export failed: ${String(e)}`));
+    // Ingest pause (#1023): the export moves the cursor (a copied table), so it waits.
+    processIngest
+      .paused(db)
+      .then((paused) => (paused ? 0 : exportAll(db, sinks)))
+      .catch((e: unknown) => log(`audit export failed: ${String(e)}`));
   }, opts.intervalMs ?? 60_000);
   return () => clearInterval(timer);
 }

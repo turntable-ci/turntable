@@ -11,6 +11,7 @@ import {
   verify,
 } from "node:crypto";
 import type { Db } from "../db";
+import { processIngest } from "../ingest/pause";
 import {
   auditHead,
   latestCheckpoint,
@@ -415,10 +416,16 @@ export function startCheckpointer(
 ): () => void {
   const log = opts.log ?? ((m: string) => console.warn(m));
   const timer = setInterval(() => {
+    // Ingest pause (#1023): neither the flush nor a checkpoint writes while paused.
+    void processIngest.paused(db).then((paused) => {
+      if (!paused) run();
+    });
+  }, opts.intervalMs ?? 30_000);
+  const run = (): void => {
     void flushAggregates(db).catch(() => {});
     checkpointDue(db, store, anchor, opts).catch((e: unknown) =>
       log(`audit checkpoint failed: ${String(e)}`),
     );
-  }, opts.intervalMs ?? 30_000);
+  };
   return () => clearInterval(timer);
 }

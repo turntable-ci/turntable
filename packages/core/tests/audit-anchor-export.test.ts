@@ -1,3 +1,4 @@
+import { processIngest } from "../src/ingest/pause";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHmac, randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -241,6 +242,42 @@ describe("anchor export", () => {
     expect(mine.length).toBe(1);
     expect(mine[0]!.outcome).toBe("ok");
     expect(mine[0]!.input).toContain("anchors.example.test/hook");
+  });
+
+  test("a retry that comes due during an ingest pause waits and sends after the resume (#1023)", async () => {
+    await setUp();
+    await createCheckpoint(db, store, anchor, a.orgId);
+    let sends = 0;
+    const timers: (() => void)[] = [];
+    let status = 500;
+    const ex = createAnchorExporter({
+      db,
+      settings: runtime(),
+      fetch: (() => {
+        sends++;
+        return Promise.resolve({ ok: status < 400, status });
+      }) as never,
+      log: () => {},
+      setTimer: (f) => {
+        timers.push(f);
+        return () => {};
+      },
+    });
+    await ex.flush();
+    expect(sends).toBe(1);
+    status = 200;
+    processIngest.reset();
+    await processIngest.pause(db, "copy", "test", Date.now());
+    timers.at(-1)!();
+    await Bun.sleep(30);
+    expect(sends).toBe(1);
+    // the retry re-armed itself instead of sending
+    expect(timers.length).toBe(2);
+    await processIngest.resume(db, "test", Date.now());
+    timers.at(-1)!();
+    await Bun.sleep(50);
+    expect(sends).toBe(2);
+    processIngest.reset();
   });
 
   test("a failing sink is audited once per streak and retried with a growing backoff", async () => {

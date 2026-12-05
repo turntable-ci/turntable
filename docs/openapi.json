@@ -20503,6 +20503,307 @@
         "x-turntable-untrusted-output": false
       }
     },
+    "/instance/ingest/pause": {
+      "post": {
+        "operationId": "instance_ingest_pause",
+        "summary": "Pause webhook and poll ingest, the audit checkpointer and the anchor export.",
+        "description": "Quiets the writers drain does not stop, so `instance_db_copy` can finish. While paused the GitHub webhook endpoint verifies the signature and then answers 503 with `Retry-After`, and stores nothing (no delivery row, no audit row); the poller skips its polls; the audit checkpointer and the anchor export wait. The pause is persisted, so a restart (and the first boot on Postgres after a copy) is still paused until `instance_ingest_resume`. The result lists `still_active` writers the pause does not stop. Pausing twice keeps the first time. Only the instance administrator can call it. Not an MCP tool.\n\nInstance administrator only: a `tti_` token minted on the host with `turntable token create --instance`. No org token of any role can call it. Not an MCP tool. Side effects: write; audited.",
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "reason": {
+                    "default": "db copy",
+                    "description": "Why, for the status and audit.",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "headers": {
+              "Turntable-Version": {
+                "$ref": "#/components/headers/TurntableVersion"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "paused": {
+                      "type": "boolean"
+                    },
+                    "since": {
+                      "description": "When the pause began (ISO 8601), or null.",
+                      "type": ["string", "null"]
+                    },
+                    "reason": {
+                      "type": ["string", "null"]
+                    },
+                    "deferred": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "What a pause stops: the writers this op controls."
+                    },
+                    "still_active": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Writers to copied tables a pause does not stop (found by audit)."
+                    }
+                  },
+                  "required": ["paused", "since", "reason", "deferred", "still_active"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-turntable-effect": "write",
+        "x-turntable-instance-only": true,
+        "x-turntable-untrusted-output": false
+      },
+      "get": {
+        "operationId": "instance_ingest_pause_status",
+        "summary": "Whether ingest is paused, and which writers a pause does not stop.",
+        "description": "Returns `paused`, `since`, `reason`, `deferred` (what a pause stops) and `still_active` (writers to copied tables it does not). Only the instance administrator can call it. Read-only. Not an MCP tool.\n\nInstance administrator only: a `tti_` token minted on the host with `turntable token create --instance`. No org token of any role can call it. Not an MCP tool. Read-only.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "headers": {
+              "Turntable-Version": {
+                "$ref": "#/components/headers/TurntableVersion"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "paused": {
+                      "type": "boolean"
+                    },
+                    "since": {
+                      "description": "When the pause began (ISO 8601), or null.",
+                      "type": ["string", "null"]
+                    },
+                    "reason": {
+                      "type": ["string", "null"]
+                    },
+                    "deferred": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "What a pause stops: the writers this op controls."
+                    },
+                    "still_active": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Writers to copied tables a pause does not stop (found by audit)."
+                    }
+                  },
+                  "required": ["paused", "since", "reason", "deferred", "still_active"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-turntable-effect": "read",
+        "x-turntable-instance-only": true,
+        "x-turntable-untrusted-output": false
+      }
+    },
+    "/instance/ingest/resume": {
+      "post": {
+        "operationId": "instance_ingest_resume",
+        "summary": "Resume ingest and ask GitHub to redeliver the webhooks that failed while paused.",
+        "description": "Ends the pause. The poller catches up at once. Then, when a GitHub App is configured, lists the App's deliveries since the pause (`GET /app/hook/deliveries`) and re-sends those whose every attempt was non-2xx (`POST /app/hook/deliveries/{id}/attempts`), at most 200 per call and spaced out; `redelivery.truncated` says more remain: call again, and it continues for the last pause window (kept after the resume, or pass `since`), oldest first. The window opens 5 minutes before the pause start to allow for clock skew against GitHub. A redelivery reuses its delivery id, so it is ingested once. Redelivery failures are reported, never undo the resume. Only the instance administrator can call it. Not an MCP tool.\n\nInstance administrator only: a `tti_` token minted on the host with `turntable token create --instance`. No org token of any role can call it. Not an MCP tool. Side effects: write; audited.",
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "since": {
+                    "description": "Redeliver from this time (ISO 8601) instead of the last pause start.",
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "headers": {
+              "Turntable-Version": {
+                "$ref": "#/components/headers/TurntableVersion"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "paused": {
+                      "type": "boolean"
+                    },
+                    "since": {
+                      "description": "When the pause began (ISO 8601), or null.",
+                      "type": ["string", "null"]
+                    },
+                    "reason": {
+                      "type": ["string", "null"]
+                    },
+                    "deferred": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "What a pause stops: the writers this op controls."
+                    },
+                    "still_active": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Writers to copied tables a pause does not stop (found by audit)."
+                    },
+                    "was_paused": {
+                      "type": "boolean"
+                    },
+                    "redelivery": {
+                      "type": "object",
+                      "properties": {
+                        "failed_found": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "redelivered": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "errors": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "truncated": {
+                          "type": "boolean"
+                        },
+                        "skipped_reason": {
+                          "type": ["string", "null"]
+                        }
+                      },
+                      "required": [
+                        "failed_found",
+                        "redelivered",
+                        "errors",
+                        "truncated",
+                        "skipped_reason"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "paused",
+                    "since",
+                    "reason",
+                    "deferred",
+                    "still_active",
+                    "was_paused",
+                    "redelivery"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-turntable-effect": "write",
+        "x-turntable-instance-only": true,
+        "x-turntable-untrusted-output": false
+      }
+    },
     "/instance/org-summary": {
       "get": {
         "operationId": "instance_org_summary",
@@ -24512,7 +24813,7 @@
       "post": {
         "operationId": "instance_db_copy",
         "summary": "Copy the SQLite database into Postgres (instance administrator only).",
-        "description": "Moves an instance off SQLite. The Postgres URL is read from the environment variable named by `target_url_env` (a `TURNTABLE_*_URL` variable other than `TURNTABLE_DATABASE_URL`, which a server on SQLite must not set); it is never an input and never in the output. `dry_run` applies the migrations to the target, checks it is empty (a target that holds any row in a copied table is refused), and reports per-table row counts; it needs no drain. A real run needs the instance drained (`instance_drain`, no running attempts). It copies every table except `exclude_tables` (for example the log tables once logs live in the log store) in foreign-key order and in batches, yielding between them so the server keeps answering; resets identity sequences so the next id is above every copied one; then verifies per-table counts and a checksum over primary keys, and walks every org's audit chain on the target (links, hashes, checkpoint positions, head equal to the source). The source is read in one read transaction on a separate read-only connection, so every table comes from one snapshot, and the source is re-read at the end: a row that changed during the copy fails the run. A target that holds any row in a copied table is refused before it is migrated. A failed copy empties the target again; a real run writes its own audit entry before copying, so the copy carries it. The SQLite file is never modified. Only the instance administrator can call it. Not an MCP tool.\n\nInstance administrator only: a `tti_` token minted on the host with `turntable token create --instance`. No org token of any role can call it. Not an MCP tool. Side effects: write; audited.",
+        "description": "Moves an instance off SQLite. The Postgres URL is read from the environment variable named by `target_url_env` (a `TURNTABLE_*_URL` variable other than `TURNTABLE_DATABASE_URL`, which a server on SQLite must not set); it is never an input and never in the output. `dry_run` applies the migrations to the target, checks it is empty (a target that holds any row in a copied table is refused), and reports per-table row counts; it needs no drain. A real run needs the instance drained (`instance_drain`, no running attempts) and ingest paused (`instance_ingest_pause`, or `force`). It copies every table except `exclude_tables` (for example the log tables once logs live in the log store) in foreign-key order and in batches, yielding between them so the server keeps answering; resets identity sequences so the next id is above every copied one; then verifies per-table counts and a checksum over primary keys, and walks every org's audit chain on the target (links, hashes, checkpoint positions, head equal to the source). The source is read in one read transaction on a separate read-only connection, so every table comes from one snapshot, and the source is re-read at the end: a row that changed during the copy fails the run. A target that holds any row in a copied table is refused before it is migrated. A failed copy empties the target again; a real run writes its own audit entry before copying, so the copy carries it. The SQLite file is never modified. Only the instance administrator can call it. Not an MCP tool.\n\nInstance administrator only: a `tti_` token minted on the host with `turntable token create --instance`. No org token of any role can call it. Not an MCP tool. Side effects: write; audited.",
         "parameters": [],
         "requestBody": {
           "required": true,
@@ -24530,6 +24831,11 @@
                   "dry_run": {
                     "type": "boolean",
                     "description": "true checks and counts only; false copies (needs a drain)."
+                  },
+                  "force": {
+                    "default": false,
+                    "description": "Copy although ingest is not paused (the copy then fails if anything writes).",
+                    "type": "boolean"
                   },
                   "exclude_tables": {
                     "default": [],
