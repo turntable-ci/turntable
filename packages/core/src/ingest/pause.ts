@@ -58,6 +58,20 @@ export class IngestPause {
     return (await this.snapshot(db)).paused;
   }
 
+  /**
+   * Whether a last-used stamp may be written now (#1026). A fresh read, never the cached flag: a
+   * stamp that lands in the window before the cache expires would fail a copy. A failed read answers
+   * false (skip), since a stamp is best effort and an unreadable database cannot take it anyway.
+   */
+  async mayTouch(db: Db): Promise<boolean> {
+    try {
+      const row = await getStoredSetting(db, TARGET, INGEST_PAUSE_KEY);
+      return !(row && parseStored(row.value).paused);
+    } catch {
+      return false;
+    }
+  }
+
   /** The start of the most recent pause that ended (null when none): a redelivery window anchor. */
   async lastPauseSince(db: Db): Promise<number | null> {
     const row = await getStoredSetting(db, TARGET, INGEST_LAST_PAUSE_KEY);
