@@ -296,6 +296,10 @@
     {
       "tag": "0074_runs_group_live_idx",
       "sha256": "c892313dc9469096b9dfe6110062b1bae10bc4b3d3814e300e46c30c3c12489d"
+    },
+    {
+      "tag": "0075_test_timings_shard_plans",
+      "sha256": "024a89c6dc162b9b36392d987e45e0e744c297efc5aa4f664758d2d56d08b475"
     }
   ],
   "pg": [
@@ -478,6 +482,10 @@
     {
       "tag": "0045_runs_group_live_idx",
       "sha256": "44cd09443d06a7d3cfc795c001b95d08bd5147697ee78758c81890d01e3fa345"
+    },
+    {
+      "tag": "0046_test_timings_shard_plans",
+      "sha256": "c108fe17cafca366927f339964be0ffd9ccffcd12d44bcbfccf014c5c0bfe734"
     }
   ]
 }

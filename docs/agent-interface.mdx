@@ -63,6 +63,9 @@ Every operation in the registry, as it is wired today. REST is the route under `
 | `get_run` | `GET /api/v1/runs/{run_id}` | yes |  | read | reader | token | One run with its jobs, attempts and durations. |
 | `job_log` | `GET /api/v1/jobs/{job_id}/log` | yes |  | read | reader | token | Read a job's log: head, tail, or a byte range, capped and redacted. |
 | `job_steps` | `GET /api/v1/jobs/{job_id}/steps` | yes |  | read | reader | token | The steps of a job attempt, with results and where each starts in the log. |
+| `upload_test_timings` | `POST /api/v1/test-timings` | yes | `turntable shard upload` | write | operator | token | Record per-file test durations from a job's JUnit XML. |
+| `get_test_timings` | `GET /api/v1/test-timings` | yes |  | read | reader | token | The median duration per test file for a workflow and job. |
+| `shard_test_files` | `POST /api/v1/test-shards` | yes | `turntable shard` | write | operator | token | Which of the given test files belong to shard `index` of `total`. |
 | `job_cuts` | `GET /api/v1/jobs/{job_id}/cuts` | yes |  | read | reader | token | Where a job log had bytes omitted (head and tail caps). |
 | `failure_digest` | `GET /api/v1/failure-digest` | yes |  | read | reader | token | Why a job (or a run's failed jobs) failed: the failing step and the first error, ~2 KiB. |
 | `events` | `GET /api/v1/events` | yes |  | read | reader | token | The event feed from a cursor, with optional long-poll. |

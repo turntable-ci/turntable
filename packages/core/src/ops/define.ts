@@ -192,6 +192,11 @@ export type OpSpec<I extends z.ZodObject, O extends z.ZodType> = {
    * token is refused by the op.
    */
   projectIsNew?: boolean;
+  /**
+   * The largest REST request body, in bytes, for an op that takes bulky text (a JUnit report).
+   * Default 64 KiB. MCP keeps its own 1 MiB request cap.
+   */
+  maxBodyBytes?: number;
   /** False keeps the op out of MCP tools: a value in tool input sits in an agent's context. */
   mcp?: boolean;
   /**
@@ -232,6 +237,7 @@ export type Op = {
   secretInputFields: readonly string[];
   logOmitFields: readonly string[];
   mcp: boolean;
+  maxBodyBytes: number | undefined;
   projectIsNew: boolean;
   outsideTransaction: boolean;
   crossOrg: boolean;
@@ -325,6 +331,7 @@ export function defineOp<I extends z.ZodObject, O extends z.ZodType>(spec: OpSpe
     secretInputFields: spec.secretInputFields ?? [],
     logOmitFields: spec.logOmitFields ?? [],
     mcp: spec.mcp ?? true,
+    maxBodyBytes: spec.maxBodyBytes,
     projectIsNew: spec.projectIsNew ?? false,
     outsideTransaction: spec.outsideTransaction ?? false,
     crossOrg: spec.crossOrg ?? false,

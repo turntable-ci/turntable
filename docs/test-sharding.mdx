@@ -1,0 +1,71 @@
+---
+title: Test sharding
+description: Split a test suite across a matrix by past timings, so the shards finish together.
+---
+
+A test suite split across a matrix is only as fast as its slowest shard. Turntable keeps the duration of each test file from past runs and hands each shard a balanced share. The first run has no timings, so it splits by hash; each run after it improves the split.
+
+## How it works
+
+1. A job uploads the JUnit XML its tests wrote (`upload_test_timings`). Turntable parses it with fixed caps and keeps one number per test file: the summed time of its test cases. Test names and case names are not stored. Only the newest 30 uploads per workflow and job are kept.
+2. A step in the matrix asks for its shard's files (`shard_test_files`, or `turntable shard`). Files with a timing are placed longest first onto the lightest shard (LPT, using the median of the newest 10 uploads). Files with no timing are placed by a hash of the commit, the shard count and the file name, so a new file never waits for a timing. With no timings at all, every file is split by hash.
+3. The split is stored for the commit and shard count the first time it is asked for. A rerun of the same commit gets the same split, even if newer timings arrived in between. If the list of files changes, the split is made again.
+
+## Token
+
+Both calls need a token of at least operator role for the project. Store it as a secret, write it to a file with mode 0600 in a step, and pass the file with `--token-file` or `TURNTABLE_TOKEN_FILE`. The CLI never takes a token on the command line.
+
+## GitHub Actions example
+
+```yaml
+name: test
+on: [push, pull_request]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    env:
+      TURNTABLE_URL: https://turntable.example.com
+      TURNTABLE_ORG: acme
+      TURNTABLE_TOKEN_FILE: ${{ runner.temp }}/turntable-token
+    steps:
+      - uses: actions/checkout@v4
+      - run: bun install --frozen-lockfile
+      - name: Write the token
+        env:
+          TURNTABLE_TOKEN: ${{ secrets.TURNTABLE_TOKEN }}
+        run: (umask 077; printf '%s' "$TURNTABLE_TOKEN" > "$TURNTABLE_TOKEN_FILE")
+      - name: Pick this shard's files
+        run: turntable shard --index ${{ matrix.shard }} --project app --total 4 --glob 'tests/**/*.test.ts' > shard-files.txt
+      - name: Test
+        run: bun test --reporter=junit --reporter-outfile=junit.xml $(cat shard-files.txt)
+      - name: Record timings
+        if: always()
+        run: turntable shard upload --project app --junit junit.xml
+```
+
+`--workflow`, `--job` and `--sha` default to `GITHUB_WORKFLOW`, `GITHUB_JOB` and `GITHUB_SHA`. Every shard of one run must pass the same globs, so they all see the same file list.
+
+Any JUnit reporter works. A test case is attributed to its `file` attribute, else to its test suite's `file` or path-like name, else to a path-like `classname`. A recorded path matches a glob result when it is the same path or ends with it, so absolute paths in the report still match relative globs. Cases with no file are counted as unattributed and skipped.
+
+## REST and MCP
+
+| Operation | REST | Role |
+| --- | --- | --- |
+| `upload_test_timings` | `POST /api/v1/test-timings` | operator |
+| `get_test_timings` | `GET /api/v1/test-timings` | reader |
+| `shard_test_files` | `POST /api/v1/test-shards` | operator |
+
+The same operations are MCP tools. `get_test_timings` returns the median per file, slowest first, so an agent can see what holds a shard back. See [the agent interface](/agent-interface) for the full table.
+
+## Limits
+
+- A JUnit upload is at most 1,000,000 bytes, 5,000 files and 200,000 elements, nested at most 64 deep. DOCTYPE declarations and custom entities are never read.
+- A file list is at most 20,000 paths of 512 characters, and at most 256 shards.
+- A project keeps timings for at most 200 workflow and job pairs.
+- Stored splits are deleted after 14 days.
+- Timings are kept per project. Pull requests from forks upload with the token you give that job, so give the token only to jobs you trust with it.

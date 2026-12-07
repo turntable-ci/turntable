@@ -76,3 +76,5 @@ export const jobResultShadow = (DIALECT === "pg" ? pg.jobResultShadow : sqlite.j
 export const approvalGates = (DIALECT === "pg" ? pg.approvalGates : sqlite.approvalGates) as unknown as typeof sqlite.approvalGates;
 export const gateApprovals = (DIALECT === "pg" ? pg.gateApprovals : sqlite.gateApprovals) as unknown as typeof sqlite.gateApprovals;
 export const feedback = (DIALECT === "pg" ? pg.feedback : sqlite.feedback) as unknown as typeof sqlite.feedback;
+export const testTimings = (DIALECT === "pg" ? pg.testTimings : sqlite.testTimings) as unknown as typeof sqlite.testTimings;
+export const testShardPlans = (DIALECT === "pg" ? pg.testShardPlans : sqlite.testShardPlans) as unknown as typeof sqlite.testShardPlans;

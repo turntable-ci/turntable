@@ -2219,3 +2219,65 @@ export const feedback = sqliteTable(
     index("feedback_org_idx").on(t.orgId, t.createdAt),
   ],
 );
+
+// ---- test timings and shard plans (#1039) ----
+
+/**
+ * One file's duration from one upload (`batch_id`), parsed from a job's JUnit XML. Keyed by
+ * project, workflow, job and test file. The file path is the test's own (untrusted text, bounded
+ * and stored as data); no test or case names are kept. Retention is a count of the newest batches
+ * per (project, workflow, job), enforced on every upload.
+ */
+export const testTimings = sqliteTable(
+  "test_timings",
+  {
+    id: text("id").primaryKey(),
+    orgId: text("org_id").notNull(),
+    projectId: text("project_id").notNull(),
+    workflow: text("workflow").notNull(),
+    job: text("job").notNull(),
+    file: text("file").notNull(),
+    batchId: text("batch_id").notNull(),
+    durationMs: integer("duration_ms", { mode: "number" }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({ columns: [t.projectId, t.orgId], foreignColumns: [projects.id, projects.orgId] }),
+    unique("test_timings_batch_file_unique").on(t.orgId, t.projectId, t.batchId, t.file),
+    index("test_timings_lookup_idx").on(t.orgId, t.projectId, t.workflow, t.job, t.createdAt),
+  ],
+);
+
+/**
+ * The split handed out for (sha, total) of a job, kept so a rerun of the same commit gets the same
+ * split even after newer timings arrive. `files_hash` is the digest of the sorted file list the
+ * plan was made for; a different list replaces the plan. `assignment` is JSON: one array of files
+ * per shard.
+ */
+export const testShardPlans = sqliteTable(
+  "test_shard_plans",
+  {
+    id: text("id").primaryKey(),
+    orgId: text("org_id").notNull(),
+    projectId: text("project_id").notNull(),
+    workflow: text("workflow").notNull(),
+    job: text("job").notNull(),
+    sha: text("sha").notNull(),
+    total: integer("total", { mode: "number" }).notNull(),
+    filesHash: text("files_hash").notNull(),
+    assignment: text("assignment").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({ columns: [t.projectId, t.orgId], foreignColumns: [projects.id, projects.orgId] }),
+    unique("test_shard_plans_key_unique").on(
+      t.orgId,
+      t.projectId,
+      t.workflow,
+      t.job,
+      t.sha,
+      t.total,
+    ),
+    index("test_shard_plans_age_idx").on(t.orgId, t.projectId, t.createdAt),
+  ],
+);

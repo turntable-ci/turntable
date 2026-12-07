@@ -231,6 +231,7 @@ Usage:
   turntable db migrate | roles [--apply] --database-url <owner url>   (split deploy: the owner migrates and creates the service roles)
   turntable quotas show|set --org <slug> [--max-concurrent <n|none> ...] [--data-dir ./data]
   turntable artifacts list|check --url <https://host> --org <slug> --project <slug> [--run <id>] [--token-file <path>]
+  turntable shard --index <i> --total <n> --glob <pattern> --url <https://host> --org <slug> --project <slug> [--token-file <path>]  (this shard's test files; \`shard upload --junit <file>\` records timings)
   turntable quotas get --url <https://host> --org <slug> [--token-file <path>]  (remote read)
   turntable feedback send|list|triage ...   (tell the maintainers about a problem; see turntable feedback)
   turntable usage --url <https://host> [--days <n>] [--by-project] [--token-file <path>]  (sandbox minutes per day, remote read)
@@ -2126,6 +2127,10 @@ async function main(argv: string[]): Promise<void> {
     case "artifacts": {
       const { artifactsCommand } = await import("./artifacts/cli");
       process.exit(await artifactsCommand(rest));
+    }
+    case "shard": {
+      const { shardCommand } = await import("./test-timing/cli");
+      process.exit(await shardCommand(rest));
     }
     case "channel": {
       const { channelCommand } = await import("./channel/cli");

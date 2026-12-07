@@ -903,6 +903,47 @@
     }
   },
   {
+    "name": "get_test_timings",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workflow": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "The workflow, as its path or name. Timings are kept per workflow and job."
+        },
+        "job": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "The job id within the workflow."
+        },
+        "runs": {
+          "default": 10,
+          "description": "How many of the newest uploads to take the median over, 1 to 30.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30
+        },
+        "org": {
+          "description": "Org slug. Defaults to the caller's org; a token can only name its own.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "project": {
+          "description": "Project slug. Required unless the token is scoped to one project.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": ["workflow", "job"],
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "github_app_status",
     "inputSchema": {
       "type": "object",
@@ -2383,6 +2424,77 @@
     }
   },
   {
+    "name": "shard_test_files",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workflow": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "The workflow, as its path or name. Timings are kept per workflow and job."
+        },
+        "job": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "The job id within the workflow."
+        },
+        "sha": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 64,
+          "pattern": "^[0-9a-fA-F]+$",
+          "description": "The commit being tested. The same sha and total give the same split."
+        },
+        "index": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255,
+          "description": "This shard, from 0."
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 256,
+          "description": "How many shards."
+        },
+        "files": {
+          "minItems": 1,
+          "maxItems": 20000,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "description": "Every test file of the job, relative paths."
+        },
+        "runs": {
+          "default": 10,
+          "description": "How many of the newest uploads to take the median over, 1 to 30.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30
+        },
+        "org": {
+          "description": "Org slug. Defaults to the caller's org; a token can only name its own.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "project": {
+          "description": "Project slug. Required unless the token is scoped to one project.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": ["workflow", "job", "sha", "index", "total", "files"],
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "submit_approval",
     "inputSchema": {
       "type": "object",
@@ -2517,6 +2629,46 @@
         }
       },
       "required": ["statement", "signature"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "upload_test_timings",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workflow": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "The workflow, as its path or name. Timings are kept per workflow and job."
+        },
+        "job": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "The job id within the workflow."
+        },
+        "junit_xml": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000000,
+          "description": "The JUnit XML text. Large: it is left out of the audit log."
+        },
+        "org": {
+          "description": "Org slug. Defaults to the caller's org; a token can only name its own.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "project": {
+          "description": "Project slug. Required unless the token is scoped to one project.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": ["workflow", "job", "junit_xml"],
       "additionalProperties": false
     }
   },
