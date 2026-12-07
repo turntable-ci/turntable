@@ -110,6 +110,7 @@ export async function fetchSourceCommand(
       "token-stdin": { type: "boolean", default: false },
       "full-history": { type: "boolean", default: false },
       depth: { type: "string" },
+      store: { type: "string" },
       manifest: { type: "string" },
       "module-git-dir": { type: "string" },
       pack: { type: "boolean", default: false },
@@ -204,6 +205,7 @@ export async function fetchSourceCommand(
         ...(token ? { token } : {}),
         ...(values["full-history"] ? { fullHistory: true } : {}),
         ...(depth ? { depth } : {}),
+        ...(values.store ? { storeDir: values.store } : {}),
       });
       clearInterval(watchdog);
       out(

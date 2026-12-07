@@ -627,6 +627,20 @@ async function startBackground(
                   config: checkoutConfigFromEnv(),
                   ...(checkoutBlobs ? { blobs: checkoutBlobs } : {}),
                   ...(extras.dataDir ? { tmpDir: join(extras.dataDir, "tmp") } : {}),
+                  // Per-repository object stores for full-history and depth-N checkouts (#1031),
+                  // capped by the `checkout_store_max_mib` setting (0 keeps none).
+                  ...(extras.dataDir
+                    ? {
+                        storeRoot: join(extras.dataDir, "git-store"),
+                        storeMaxBytes: async () =>
+                          Number(
+                            (await resolveSetting(ambientSettings(), db, "checkout_store_max_mib"))
+                              .value,
+                          ) *
+                          1024 *
+                          1024,
+                      }
+                    : {}),
                   log,
                   ...(extras.auth
                     ? {
