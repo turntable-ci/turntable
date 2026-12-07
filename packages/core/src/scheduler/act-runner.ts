@@ -1238,7 +1238,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
           ...(githubToken !== undefined || oidc ? { secretBearing: true } : {}),
           signal: ctx.signal,
           ...(ctx.detach ? { detach: ctx.detach } : {}),
-          ...(ctx.track ? { track: ctx.track } : {}),
+          ...(ctx.track ? { track: ctx.track, releaseBeforeDestroy: true } : {}),
           ...(ctx.notices ? { notices: ctx.notices } : {}),
           ...(ctx.resume || !repoTarball ? {} : { image: o.image ?? DEFAULT_IMAGE, repoTarball }),
           ...(ctx.resume ? {} : patchOf(ctx.run.plan)),
