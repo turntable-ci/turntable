@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { phasesOf, phasesSchema } from "../../scheduler/phase-timing";
 import { attemptsWithCuts, cancelReason, listSteps } from "../../db/repos";
 import { STEP_RESULTS, STEP_STAGES } from "../../db/schema";
 import { toWaiting, waitingFields } from "../waiting";
@@ -20,6 +21,7 @@ export const jobSteps = defineOp({
     job_id: z.string(),
     attempt: z.int().nullable().describe("Attempt number; null when the job has no attempt yet."),
     ...waitingFields,
+    phases: phasesSchema.nullable(),
     cancel_reason: z
       .string()
       .nullable()
@@ -63,6 +65,7 @@ export const jobSteps = defineOp({
         attempt: null,
         waiting_reason: job.state === "awaiting_approval" ? "approval" : null,
         queued_ms_by_reason: {},
+        phases: null,
         cancel_reason: null,
         log_incomplete: false,
         steps: [],
@@ -74,6 +77,7 @@ export const jobSteps = defineOp({
       job_id: job.id,
       attempt: attempt.attempt,
       ...toWaiting(attempt, Date.now()),
+      phases: phasesOf(attempt),
       cancel_reason: cancelReason(attempt.state, attempt.errorClass),
       log_incomplete: incomplete,
       steps: steps.map((s) => ({

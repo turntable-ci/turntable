@@ -47,6 +47,12 @@ export interface AttemptStore {
     adoptBlock?: string | null;
     /** What another controller needs to rebuild the attempt's credentials (#787); never a secret. */
     adoptSpec?: string | null;
+    /** Per-phase times in ms (#1032). */
+    checkoutMs?: number;
+    resolveMs?: number;
+    providerCreateMs?: number;
+    uploadMs?: number;
+    setupMs?: number;
   }): Promise<void>;
   /** Records a sandbox whose create settled after the attempt was cut (#827); see `recordLateSandbox`. */
   setLateSandbox?(sandboxId: string, createdAt: number): Promise<void>;

@@ -258,6 +258,17 @@ function mapAttempt(a: WireAttempt, job: WireJob, run: WireRun, org: string): Jo
     sandboxSeconds: a.sandbox_seconds,
     waitingReason: a.waiting_reason ?? null,
     queuedMsByReason: a.queued_ms_by_reason ?? {},
+    ...(a.phases
+      ? {
+          phases: {
+            checkout: a.phases.checkout_ms,
+            resolve: a.phases.resolve_ms,
+            provider_create: a.phases.provider_create_ms,
+            upload: a.phases.upload_ms,
+            setup: a.phases.setup_ms,
+          },
+        }
+      : {}),
   };
 }
 

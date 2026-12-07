@@ -439,6 +439,7 @@ export async function executeJob(
           .then(() => setWait(ids.attemptId, event, at))
           .catch((e) => env.out(`warning: could not record capacity wait: ${String(e)}\n`));
       };
+      const createStarted = Date.now();
       const createCall = env.provider.create(
         {
           name: `tt-run-${ids.attemptId.toLowerCase()}`,
@@ -518,13 +519,17 @@ export async function executeJob(
       // A provider with its own cap (Daytona) may end the sandbox sooner than asked: that is how
       // long it can outlive the attempt, so the quota grace follows it.
       const cap = env.provider.info.ttlSeconds;
+      const createdAt = Date.now();
       await env.store.setSandbox(
         ids.attemptId,
         sb.id,
-        Date.now(),
+        createdAt,
         cap === undefined ? undefined : Math.min(ttlSeconds, cap),
         sb.imageIdentity,
       );
+      await env.store
+        .setPhases?.(ids.attemptId, { providerCreateMs: createdAt - createStarted })
+        .catch(() => {});
       // `provider.create` takes no signal, so a stop (a drain cut, a cancel) that landed while it
       // ran is seen only now: settle before anything is uploaded or act starts, so a cut attempt
       // provably never ran a step (#784).
@@ -653,6 +658,9 @@ export async function executeJob(
         {
           pollMs: env.pollMs ?? 500,
           ...(env.timeoutSeconds ? { timeoutSeconds: env.timeoutSeconds } : {}),
+          onPhases: (ms) => {
+            void env.store.setPhases?.(ids.attemptId, ms)?.catch(() => {});
+          },
           // As soon as the exec exists, record it: a restarted controller needs it to re-attach.
           onExec: ({ execId }) => {
             armReader();

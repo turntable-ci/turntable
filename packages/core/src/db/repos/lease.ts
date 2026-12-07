@@ -792,12 +792,25 @@ export function recordExec(
     adoptBlock?: string | null | undefined;
     /** What another controller needs to rebuild the attempt's credentials (#787); never a secret. */
     adoptSpec?: string | null | undefined;
+    /** Per-phase times in ms (#1032). */
+    checkoutMs?: number | undefined;
+    resolveMs?: number | undefined;
+    providerCreateMs?: number | undefined;
+    uploadMs?: number | undefined;
+    setupMs?: number | undefined;
   },
 ): Promise<boolean> {
   return db.run(async (h) => {
     const rows = await h.orm
       .update(s.jobAttempts)
       .set({
+        ...(where.checkoutMs === undefined ? {} : { checkoutMs: where.checkoutMs }),
+        ...(where.resolveMs === undefined ? {} : { resolveMs: where.resolveMs }),
+        ...(where.providerCreateMs === undefined
+          ? {}
+          : { providerCreateMs: where.providerCreateMs }),
+        ...(where.uploadMs === undefined ? {} : { uploadMs: where.uploadMs }),
+        ...(where.setupMs === undefined ? {} : { setupMs: where.setupMs }),
         ...(where.sandboxId === undefined ? {} : { sandboxId: where.sandboxId }),
         ...(where.execId === undefined ? {} : { execId: where.execId }),
         // The first exec is the moment the sandbox was ready (#743); a re-attach keeps it.
