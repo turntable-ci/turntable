@@ -337,6 +337,7 @@ describe("not over MCP, and not without a lane", () => {
     "release_secret_status",
     "release_cosign_key_set",
     "release_cosign_key_remove",
+    "release_npm_waits_for_cosign_set",
     "release_cosign_key_list",
   ];
 

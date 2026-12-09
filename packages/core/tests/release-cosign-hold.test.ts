@@ -241,20 +241,11 @@ function configure(p: Pair, manifest = false): void {
   );
 }
 
-/** The project's `npm_waits_for_cosign` (#1042). The tests below were written for it off. */
-const setWaits = (on: boolean): Promise<boolean> =>
-  putStoredSetting(
-    db,
-    { kind: "project", id: a.projectId, orgId: a.orgId },
-    "npm_waits_for_cosign",
-    on,
-    "test",
-    0,
-  );
+/** The lane's own `npm_waits_for_cosign` (#1042). The tests below were written for it off. */
+const setWaits = (on: boolean): void => attest.setNpmWaitsForCosign(a.orgId, a.projectId, on, 0);
 
 beforeEach(async () => {
   ({ db, a } = await seedWorld());
-  await setWaits(false);
   resetFailureThrottle();
   pair = newPair();
   blobs = new Map([
@@ -275,6 +266,7 @@ beforeEach(async () => {
   gh = { next: 100 };
   attest = new AttestationStore(":memory:");
   attest.pinRepo(a.orgId, a.projectId, "acme/web", 0);
+  setWaits(false);
   attest.setPublishTarget(
     a.orgId,
     a.projectId,
@@ -897,17 +889,57 @@ describe("npm waits for the co-signatures (npm_waits_for_cosign, #1042)", () => 
     expect(await npmOf(held.id)).toBe("published");
   });
 
-  test("the default is on", async () => {
+  test("the default is on: a lane that never set it waits", async () => {
+    attest = new AttestationStore(":memory:");
+    expect(attest.npmWaitsForCosign(a.orgId, a.projectId)).toBe(true);
+  });
+
+  test("a write in the main database cannot change what the lane does", async () => {
+    // The lane's copy says on; the main database is made to say off in every way a compromised
+    // server could (a project, an org and an instance row of the old setting's key).
+    setWaits(true);
+    const key = "npm_waits_for_cosign";
+    await putStoredSetting(
+      db,
+      { kind: "project", id: a.projectId, orgId: a.orgId },
+      key,
+      false,
+      "evil",
+      0,
+    );
+    await putStoredSetting(db, { kind: "org", id: a.orgId, orgId: a.orgId }, key, false, "evil", 0);
+    await putStoredSetting(
+      db,
+      { kind: "instance", id: "instance", orgId: null },
+      key,
+      false,
+      "evil",
+      0,
+    );
+    configure(pair);
+    const held = await hold();
+    expect(npmVersions.size).toBe(0);
+    expect(await npmOf(held.id)).toBe("skipped:awaiting_cosignatures");
+  });
+
+  test("the lane's copy off is what lets npm publish, whatever the main database says", async () => {
+    setWaits(false);
     await putStoredSetting(
       db,
       { kind: "project", id: a.projectId, orgId: a.orgId },
       "npm_waits_for_cosign",
-      undefined,
-      "test",
+      true,
+      "x",
       0,
     );
     configure(pair);
     await hold();
-    expect(npmVersions.size).toBe(0);
+    expect(npmVersions.size).toBe(1);
+  });
+
+  test("changing it bumps the lane's config version", () => {
+    const v = attest.configVersion();
+    setWaits(true);
+    expect(attest.configVersion()).toBe(v + 1);
   });
 });

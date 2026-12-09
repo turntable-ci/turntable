@@ -33,9 +33,6 @@ import { verifyOciImage } from "./publish/oci";
 import { resolveDistTag } from "./publish/dist-tag";
 import { inspectNpmTarball, npmTarballOf, publishNpm } from "./publish/npm";
 import type { PublishTarget, PublishWiring, TargetResult } from "./publish/types";
-import { ambientSettings } from "../settings/ambient";
-import { npmWaitsForCosignSetting } from "../settings/definitions";
-import { resolveSetting } from "../settings/resolve";
 
 /** The part of the signing service the lane uses (SigningService.signRelease). */
 export interface ReleaseSigner {
@@ -971,16 +968,16 @@ export class ReleaseLane {
     // Where signed bytes go is the lane's configuration. An approval given under an older version
     // of it (a target, the pin or a lane secret changed since) publishes nothing: approve again.
     const stale = this.#o.attest.configChangedSince({ ...scope, runId: req.runId });
-    // Whether npm holds back for a release waiting on its co-signatures (#1042). Read once per
-    // pass; a failed read keeps the safe value.
-    const npmWaits = keys.some((k) => targets[k]!.kind === "npm")
-      ? await resolveSetting(ambientSettings(), this.#o.db, npmWaitsForCosignSetting.key, {
-          orgId: scope.orgId,
-          projectId: scope.projectId,
-        })
-          .then((r) => r.value !== false)
-          .catch(() => true)
-      : true;
+    // Whether npm holds back for a release waiting on its co-signatures (#1042). Read from the
+    // lane's own file only: the main database is outside the lane's trust boundary, and a
+    // setting there never changes what the lane publishes. A failed read keeps the safe value.
+    const npmWaits = ((): boolean => {
+      try {
+        return this.#o.attest.npmWaitsForCosign(scope.orgId, scope.projectId);
+      } catch {
+        return true;
+      }
+    })();
     for (const key of keys) {
       const t = targets[key]!;
       const record = async (r: TargetResult): Promise<void> => {

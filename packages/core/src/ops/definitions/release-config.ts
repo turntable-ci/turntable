@@ -827,6 +827,41 @@ export const releaseCosignKeyRemove = defineOp({
   },
 });
 
+export const releaseNpmWaitsForCosignSet = defineOp({
+  name: "release_npm_waits_for_cosign_set",
+  summary: "Set whether npm waits for a held release's co-signatures, in the release lane.",
+  description:
+    "Sets, in the release lane's own file, whether an npm target of a project waits for the " +
+    "co-signatures of a release the lane holds as a draft. `true` (the default, also when never " +
+    "set) records npm as skipped with reason `awaiting_cosignatures` in the first stage and " +
+    "publishes it in the second, after every co-signature verifies and the GitHub release is " +
+    "public. `false` publishes npm in the first stage, so a package can be public while its " +
+    "release is still a draft; an npm publish cannot be undone. The lane reads only its own " +
+    "copy at publish time, never a setting in the main database. Bumps the lane's config " +
+    "version, so a release approved earlier must be approved again. " +
+    stepUpNote +
+    "Audited with the project and the value. Refused when the lane is not configured. Not an MCP tool.",
+  input: z.object({
+    ...scopeFields,
+    wait: z.boolean().describe("true: npm waits for the co-signatures. false: it does not."),
+  }),
+  output: z.object({ wait: z.boolean(), config_version: version }),
+  effect: "write",
+  auth: { type: "token", minRole: "owner" },
+  untrustedOutput: false,
+  scope: "org",
+  http: { method: "POST", path: "/release-lane/npm-waits-for-cosign" },
+  mcp: false,
+  outsideTransaction: true,
+  async handler(ctx, i) {
+    requireStepUp(ctx, "release_npm_waits_for_cosign_set");
+    const scope = await resolveLaneTarget(ctx.db, i);
+    // The version is bumped by the lane when it stores the value: an approval made before is stale.
+    const r = await toLane(ctx, "npm_waits_set", scope, { wait: i.wait });
+    return { wait: r.wait === true, config_version: Number(r.config_version) };
+  },
+});
+
 export const releaseCosignKeyList = defineOp({
   name: "release_cosign_key_list",
   summary: "A project's co-signing keys, by fingerprint.",

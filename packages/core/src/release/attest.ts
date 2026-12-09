@@ -127,6 +127,13 @@ export class AttestationStore {
          state TEXT NOT NULL, created_at INTEGER NOT NULL, done_at INTEGER,
          PRIMARY KEY (org_id, project_id, run_id))`,
     );
+    // Whether npm waits for the co-signatures of a held release (#1042). Lane-owned: the lane reads
+    // only this row at publish time, never a setting in the main database. No row means it waits.
+    this.#db.run(
+      `CREATE TABLE IF NOT EXISTS npm_cosign_wait (
+         org_id TEXT NOT NULL, project_id TEXT NOT NULL, wait INTEGER NOT NULL,
+         set_at INTEGER NOT NULL, PRIMARY KEY (org_id, project_id))`,
+    );
     this.#db.run(
       `CREATE TABLE IF NOT EXISTS pinned_repos (
          org_id TEXT NOT NULL, project_id TEXT NOT NULL, repo TEXT NOT NULL,
@@ -546,6 +553,29 @@ export class AttestationStore {
   configChangedSince(id: { orgId: string; projectId: string; runId: string }): boolean {
     const a = this.approvedRelease(id);
     return a !== undefined && a.configVersion !== this.configVersion();
+  }
+
+  /**
+   * True when npm waits for the co-signatures of a held release (the default). Only an explicit
+   * stored `false` turns it off; a row that cannot be read keeps the safe value.
+   */
+  npmWaitsForCosign(orgId: string, projectId: string): boolean {
+    const row = this.#db
+      .query<{ wait: number }, [string, string]>(
+        "SELECT wait FROM npm_cosign_wait WHERE org_id = ? AND project_id = ?",
+      )
+      .get(orgId, projectId);
+    return row === null || row.wait !== 0;
+  }
+
+  /** Sets whether npm waits. Bumps the config version, so an earlier approval must be given again. */
+  setNpmWaitsForCosign(orgId: string, projectId: string, wait: boolean, now: number): void {
+    this.#db
+      .query(
+        "INSERT INTO npm_cosign_wait VALUES (?, ?, ?, ?) ON CONFLICT (org_id, project_id) DO UPDATE SET wait = excluded.wait, set_at = excluded.set_at",
+      )
+      .run(orgId, projectId, wait ? 1 : 0, now);
+    this.bumpConfigVersion();
   }
 
   /** Sets the co-signing keys the environment pins. They win over a stored key of the same name. */
