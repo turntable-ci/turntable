@@ -193,6 +193,7 @@ describe("one repository, two workflows", () => {
         `acme/web|${CI_PATH}|pr-mode-enabled|since`,
         `acme/web|${CI_PATH}|push|${sha}`,
         `acme/web|${RELEASE_PATH}|push|${sha}`,
+        `acme/web|${RELEASE_PATH}|tag-baseline|first`,
         `acme/web|${RELEASE_PATH}|tag-listed:v1.2.3|first`,
         `acme/web|${RELEASE_PATH}|tag-protected:refs/tags/v*|since`,
         `acme/web|${RELEASE_PATH}|tag:v1.2.3|${sha}`,

@@ -85,6 +85,17 @@ export const ingestStatusOp = defineOp({
           .describe(
             "Open pull requests the last successful poll did not run, so a skipped PR is never silent. Fix an author with change_project_pr_policy.",
           ),
+        tag_refusals: z
+          .array(
+            z.object({
+              tag: z.string(),
+              reason: z.string().describe("Why no run was made. Untrusted text."),
+              since: z.string().describe("When a poll first saw the tag refused for this reason."),
+            }),
+          )
+          .describe(
+            "Recent tags the poller refused to run (a commit off the mainline, a moved tag), so a tag that makes no run is never silent.",
+          ),
       }),
     ),
   }),
@@ -132,6 +143,11 @@ export const ingestStatusOp = defineOp({
           number: p.number,
           reason: p.reason,
           since: iso(p.at)!,
+        })),
+        tag_refusals: (r.tagRefusals ?? []).map((t) => ({
+          tag: t.tag,
+          reason: t.reason,
+          since: iso(t.at)!,
         })),
       })),
     };

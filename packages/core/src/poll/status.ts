@@ -26,7 +26,47 @@ export type RepoStatus = {
   rateLimit: RateLimitInfo | undefined;
   /** Open PRs the last successful poll refused to run, with why; never silent (#807). */
   skippedPrs?: SkippedPr[] | undefined;
+  /** Recent tags the poller refused to run, with why; never silent (#1047). */
+  tagRefusals?: TagRefusal[] | undefined;
 };
+
+/** A tag the tag gate did not turn into a run. */
+export type TagRefusal = {
+  tag: string;
+  reason: string;
+  /** When this tag was first seen refused for this reason (ms). */
+  at: number;
+};
+
+/** The most tag refusals kept per repo. */
+export const MAX_TAG_REFUSALS = 20;
+
+/** Moved-tag refusals are said once by the poller, so the list keeps them; others are re-said each poll. */
+const STICKY = /^tag_moved/;
+
+/**
+ * The tag refusals of one poll as the repo's list: the ones this poll said, plus earlier moved-tag
+ * ones (said once), first-seen time kept while the reason is unchanged, newest first, capped.
+ */
+export function tagRefusalsFromRefused(
+  refused: readonly { what: string; reason: string }[],
+  prior: readonly TagRefusal[] | undefined,
+  now: number,
+): TagRefusal[] {
+  const out = new Map<string, TagRefusal>();
+  const add = (tag: string, reason: string, at: number) =>
+    out.set(`${tag}\n${reason}`, { tag, reason, at });
+  for (const p of prior ?? []) if (STICKY.test(p.reason)) add(p.tag, p.reason, p.at);
+  for (const r of refused) {
+    const m = /^tag (.+)$/.exec(r.what);
+    if (!m) continue;
+    const was = prior?.find((p) => p.tag === m[1] && p.reason === r.reason);
+    add(m[1]!, r.reason, was?.at ?? now);
+  }
+  return [...out.values()]
+    .toSorted((a, b) => b.at - a.at || (a.tag < b.tag ? -1 : 1))
+    .slice(0, MAX_TAG_REFUSALS);
+}
 
 /** A pull request the PR gate did not turn into a run. */
 export type SkippedPr = {

@@ -5243,6 +5243,28 @@
                               "additionalProperties": false
                             },
                             "description": "Open pull requests the last successful poll did not run, so a skipped PR is never silent. Fix an author with change_project_pr_policy."
+                          },
+                          "tag_refusals": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "tag": {
+                                  "type": "string"
+                                },
+                                "reason": {
+                                  "type": "string",
+                                  "description": "Why no run was made. Untrusted text."
+                                },
+                                "since": {
+                                  "type": "string",
+                                  "description": "When a poll first saw the tag refused for this reason."
+                                }
+                              },
+                              "required": ["tag", "reason", "since"],
+                              "additionalProperties": false
+                            },
+                            "description": "Recent tags the poller refused to run (a commit off the mainline, a moved tag), so a tag that makes no run is never silent."
                           }
                         },
                         "required": [
@@ -5256,7 +5278,8 @@
                           "runs_created",
                           "auth_mode",
                           "rate_limit",
-                          "skipped_prs"
+                          "skipped_prs",
+                          "tag_refusals"
                         ],
                         "additionalProperties": false
                       }
