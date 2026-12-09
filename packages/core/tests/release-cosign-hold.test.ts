@@ -18,6 +18,7 @@ import { cosignKeyId } from "../src/release/cosign";
 import { ReleaseLane, type ReleaseSigner } from "../src/release/lane";
 import { tagIsOlder } from "../src/release/publish/github-release";
 import type { PublishWiring } from "../src/release/publish/types";
+import { putStoredSetting } from "../src/db/repos/settings";
 import { mintToken, seedWorld, type Tenant } from "./ops-helpers";
 
 const SHA = "a".repeat(40);
@@ -240,8 +241,20 @@ function configure(p: Pair, manifest = false): void {
   );
 }
 
+/** The project's `npm_waits_for_cosign` (#1042). The tests below were written for it off. */
+const setWaits = (on: boolean): Promise<boolean> =>
+  putStoredSetting(
+    db,
+    { kind: "project", id: a.projectId, orgId: a.orgId },
+    "npm_waits_for_cosign",
+    on,
+    "test",
+    0,
+  );
+
 beforeEach(async () => {
   ({ db, a } = await seedWorld());
+  await setWaits(false);
   resetFailureThrottle();
   pair = newPair();
   blobs = new Map([
@@ -778,5 +791,123 @@ describe("the publish order", () => {
     const reads = events.slice(up + 1, pub).filter((e) => e === "read");
     expect(reads.length).toBe(4);
     expect(events.slice(up + 1, pub).every((e) => e === "read")).toBe(true);
+  });
+});
+
+/** What the lane recorded for the npm target of v1.0.0: `state` or `state:reason`. */
+const npmOf = async (_id?: string): Promise<string | undefined> => {
+  const r = attest.publishState(
+    { orgId: a.orgId, projectId: a.projectId, repo: "acme/web", tag: "v1.0.0" },
+    "npm",
+  );
+  return r ? `${r.state}${r.detail ? `:${r.detail}` : ""}` : undefined;
+};
+
+describe("npm waits for the co-signatures (npm_waits_for_cosign, #1042)", () => {
+  test("on: a held release publishes no npm in stage 1 and records it skipped", async () => {
+    await setWaits(true);
+    configure(pair);
+    const held = await hold();
+    expect(npmVersions.size).toBe(0);
+    expect(gh.release?.draft).toBe(true);
+    expect(await npmOf(held.id)).toBe("skipped:awaiting_cosignatures");
+  });
+
+  test("on: stage 2 publishes the GitHub release, then npm once", async () => {
+    await setWaits(true);
+    configure(pair);
+    const held = await hold();
+    events = [];
+    const done = await submitAndRun(held, goodSig());
+    expect(done.status).toBe("signed");
+    expect(gh.release?.draft).toBe(false);
+    expect(npmVersions.size).toBe(1);
+    expect(await npmOf(done.id)).toBe("published");
+    expect(npmVersions.size).toBe(1);
+  });
+
+  test("on: a failed GitHub publish in stage 2 leaves npm unpublished; the retry publishes it once", async () => {
+    await setWaits(true);
+    configure(pair);
+    const held = await hold();
+    const sig = goodSig();
+    failPublishOnce = true;
+    await submitAndRun(held, sig);
+    expect(gh.release?.draft).toBe(true);
+    expect(npmVersions.size).toBe(0);
+    await submitAndRun(held, sig);
+    expect(gh.release?.draft).toBe(false);
+    expect(npmVersions.size).toBe(1);
+    expect(await npmOf()).toBe("published");
+  });
+
+  for (const [name, arrange, reason] of [
+    ["a bad key", async (h: View) => submitAndRun(h, goodSig(newPair())), "signature_invalid"],
+    [
+      "wrong bytes",
+      async (h: View) => submitAndRun(h, goodSig(pair, enc("another manifest"))),
+      "signature_invalid",
+    ],
+    [
+      "config_changed",
+      async (h: View) => {
+        attest.bumpConfigVersion();
+        return submitAndRun(h, goodSig());
+      },
+      "config_changed",
+    ],
+    [
+      "approval_expired",
+      async (h: View) => {
+        clock += 7 * 24 * 3_600_000;
+        return submitAndRun(h, goodSig());
+      },
+      "approval_expired",
+    ],
+    [
+      "superseded",
+      async (h: View) => {
+        attest.approveRelease(
+          { orgId: a.orgId, projectId: a.projectId, runId: "run-newer" },
+          { repo: "acme/web", tag: "v1.1.0", sha: SHA, artifacts: ["cli-linux"] },
+          clock + 1000,
+        );
+        return submitAndRun(h, goodSig());
+      },
+      "superseded",
+    ],
+  ] as const) {
+    test(`on: a refused co-signature (${name}) leaves npm unpublished`, async () => {
+      await setWaits(true);
+      configure(pair);
+      const held = await hold();
+      const done = await arrange(held);
+      expect(done).toMatchObject({ status: "refused", reason });
+      expect(npmVersions.size).toBe(0);
+      expect(gh.release?.draft).toBe(true);
+    });
+  }
+
+  test("off: npm publishes in stage 1 as before", async () => {
+    await setWaits(false);
+    configure(pair);
+    const held = await hold();
+    expect(npmVersions.size).toBe(1);
+    expect(gh.release?.draft).toBe(true);
+    expect(await npmOf(held.id)).toBe("published");
+  });
+
+  test("the default is on", async () => {
+    await putStoredSetting(
+      db,
+      { kind: "project", id: a.projectId, orgId: a.orgId },
+      "npm_waits_for_cosign",
+      undefined,
+      "test",
+      0,
+    );
+    configure(pair);
+    await hold();
+    expect(npmVersions.size).toBe(0);
   });
 });

@@ -585,6 +585,31 @@ export const prCodeScanningUploadSetting = defineSetting({
   toml: "pr_code_scanning_upload",
 });
 
+/** Whether npm waits for the co-signatures of a held release (#1042). On unless a project opts out. */
+export const npmWaitsForCosignSetting = defineSetting({
+  key: "npm_waits_for_cosign",
+  scope: "project",
+  type: z.boolean(),
+  default: true,
+  // Turning it off is a loosening: a web session needs a fresh passkey step-up and no token
+  // (org, instance or MCP) may turn it off.
+  role: "owner",
+  trust: "tighten_only",
+  strictValue: true,
+  mcpEditable: false,
+  mcpReason:
+    "it decides whether an npm version can go public before its co-signatures, so only a person changes it",
+  description:
+    "When a project has a pinned co-signing key and a release request carries no co-signatures, the release is held as a draft until `submit_release_cosignatures`. With this on (the default), an npm target is not published then: it shows `skipped` with reason `awaiting_cosignatures`, and publishes in the second stage, after every co-signature verifies and the GitHub release is published. A refused co-signature leaves npm unpublished. Off publishes npm in the first stage, as before, so a package can be public while its GitHub release is still a draft. An npm publish cannot be undone.",
+  warning:
+    "With this off, an npm version can go public before its co-signatures arrive, and stays public if they never do.",
+  loosens: (before, after) =>
+    before === true && after === false
+      ? ["npm can now publish before the co-signatures of a held release arrive"]
+      : [],
+  toml: "npm_waits_for_cosign",
+});
+
 /** One summary comment per pull request, edited in place (#735). Off unless a project opts in. */
 export const prSummaryCommentSetting = defineSetting({
   key: "pr_summary_comment",
@@ -1346,6 +1371,7 @@ export const settingsRegistry = createSettingsRegistry([
   resultCacheTtlDaysSetting,
   prCodeScanningUploadSetting,
   prSummaryCommentSetting,
+  npmWaitsForCosignSetting,
   stepRetrySetting,
   concurrencyQueueMaxSetting,
   runDispatchAgentsSetting,
