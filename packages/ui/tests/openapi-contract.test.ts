@@ -543,6 +543,7 @@ test("human approvals: status, approvers, challenges, enrolment and the signatur
     "not_counting",
     "attested",
     "aaguid",
+    "mine",
   ]);
   expectKeys(approvers.properties!.pending_enrolments!.items!, [
     "id",

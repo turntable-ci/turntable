@@ -634,12 +634,27 @@ export function createHttpApi(options: HttpApiOptions): TurntableApi {
       };
     },
 
-    async approveRun({ runId, headSha, workflowHash }): Promise<ApproveResult> {
+    async runApprovalChallenge({ runId, approver }) {
+      const w = await call<WireChallenge>(
+        "POST",
+        `/runs/${encodeURIComponent(runId)}/approve-challenge`,
+        {},
+        { approver, org: org() },
+      );
+      return challengeOf<Record<string, unknown>>(w);
+    },
+
+    async approveRun({ runId, headSha, workflowHash, signed }): Promise<ApproveResult> {
       const w = await call<WireApprove>(
         "POST",
         `/runs/${encodeURIComponent(runId)}/approve`,
         {},
-        { head_sha: headSha, workflow_hash: workflowHash, org: org() },
+        {
+          head_sha: headSha,
+          workflow_hash: workflowHash,
+          org: org(),
+          ...(signed ? { statement: signed.statement, signature: signed.signature } : {}),
+        },
       );
       return {
         runId: w.run_id,
@@ -1516,6 +1531,7 @@ export function createHttpApi(options: HttpApiOptions): TurntableApi {
           notCounting: a.not_counting,
           attested: a.attested,
           aaguid: a.aaguid,
+          mine: a.mine,
         })),
         keyPolicy: w.key_policy,
         pendingEnrolments: w.pending_enrolments.map((e) => ({

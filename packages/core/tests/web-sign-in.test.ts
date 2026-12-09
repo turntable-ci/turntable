@@ -788,7 +788,7 @@ describe.each(dialects)("web sign-in (%s)", (_name, open) => {
       );
     const names = writes.map((o) => o.name);
     // the step-up actions of #430 are among them
-    for (const n of ["create_api_token", "approve_run", "request_enrolment"]) {
+    for (const n of ["create_api_token", "request_enrolment"]) {
       expect(names).toContain(n);
     }
     for (const op of writes) {
@@ -842,6 +842,8 @@ describe.each(dialects)("web sign-in (%s)", (_name, open) => {
 
       "cancel", // operator role, as for a token; no step-up
       "rerun", // same
+      "approve_run_challenge", // a session only relays the person's own passkey-signed statement (#1048)
+      "approve_run", // refused without that statement, in the handler
     ]);
   });
 
