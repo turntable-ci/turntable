@@ -12,8 +12,12 @@ import {
   isOauthToken,
   type NewTokenForm,
   proofFrom,
+  roleOptions,
+  statement,
+  type TokenRole,
   sortTokens,
 } from "@/lib/api-tokens";
+import { useWhoami } from "@/lib/directory";
 import { useAsync } from "@/lib/use-async";
 import { signWithPasskey } from "@/lib/webauthn";
 
@@ -35,7 +39,9 @@ export function ApiTokensPage() {
   const { api } = getBackend();
   const org = scope.org?.slug ?? null;
   const tokens = useAsync(() => (org ? api.listApiTokens() : Promise.resolve([])), [org]);
+  const who = useWhoami();
   const [form, setForm] = useState<NewTokenForm>(EMPTY);
+  const roles = roleOptions(form.kind, who.data?.role ?? null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [created, setCreated] = useState<CreatedApiToken | null>(null);
@@ -141,11 +147,17 @@ export function ApiTokensPage() {
               className="mt-1 h-9 w-full rounded-md border border-line-strong bg-surface px-2 text-sm"
               value={form.role}
               onChange={(e) =>
-                setForm({ ...form, role: e.target.value === "operator" ? "operator" : "reader" })
+                setForm({
+                  ...form,
+                  role: roles.find((r) => r === e.target.value) ?? "reader",
+                })
               }
             >
               <option value="reader">reader: read only</option>
               <option value="operator">operator: also cancel and rerun</option>
+              {roles.includes("release_operator") ? (
+                <option value="release_operator">release_operator: also request releases</option>
+              ) : null}
             </select>
           </div>
           <div>
@@ -156,9 +168,13 @@ export function ApiTokensPage() {
               id="tok-kind"
               className="mt-1 h-9 w-full rounded-md border border-line-strong bg-surface px-2 text-sm"
               value={form.kind}
-              onChange={(e) =>
-                setForm({ ...form, kind: e.target.value === "person" ? "person" : "agent" })
-              }
+              onChange={(e) => {
+                const kind = e.target.value === "person" ? "person" : "agent";
+                // An agent token is capped at operator, so drop a release_operator pick.
+                const role: TokenRole =
+                  kind === "agent" && form.role === "release_operator" ? "operator" : form.role;
+                setForm({ ...form, kind, role });
+              }}
             >
               <option value="agent">agent: an MCP client or script</option>
               <option value="person">person: a human&apos;s own</option>
@@ -187,6 +203,9 @@ export function ApiTokensPage() {
             />
           </div>
         </div>
+        <p data-testid="step-up-statement" className="text-sm font-medium">
+          Your passkey will confirm: {statement(form)}
+        </p>
         <p className="text-sm text-dim">
           The role is at most your own, and creating a token needs a passkey tap.
         </p>
