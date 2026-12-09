@@ -5250,7 +5250,8 @@
                               "type": "object",
                               "properties": {
                                 "tag": {
-                                  "type": "string"
+                                  "type": "string",
+                                  "description": "The tag name. Untrusted text: anyone with write access picks it."
                                 },
                                 "reason": {
                                   "type": "string",

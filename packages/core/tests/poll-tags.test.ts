@@ -1025,6 +1025,25 @@ describe("old tags, newest first, and the baseline (#1047)", () => {
     expect(callsTo(w, `/commits/${SHA("b")}`)).toEqual([]);
   });
 
+  test("two workflows on one repo each keep their own listed markers, so a restart does not make old tags run", async () => {
+    const w = world({ prime: false });
+    const cfgB = { ...w.cfg, workflow: ".github/workflows/other.yml" };
+    w.gh.state.extra.set(cfgB.workflow, WORKFLOW);
+    const pollB = (caches: typeof w.tagCaches) =>
+      pollRepo(
+        { db, github: w.github, provider: "docker", now: () => now, tagCaches: caches },
+        cfgB,
+      );
+    await poll(w); // workflow A: baseline with v1.0.0 present
+    now += 1_000;
+    await pollB(w.tagCaches); // workflow B: its own baseline; v1.0.0 predates it
+    now += 1_000;
+    const before = (await tagRuns()).length;
+    await pollB(newTagCaches()); // a restart: B's markers are read back, not rewritten later
+    expect((await tagRuns()).length).toBe(before);
+    expect((await tagRuns()).filter((r) => r.workflowPath === cfgB.workflow)).toEqual([]);
+  });
+
   test("within a poll the highest name goes first; across polls the newest listing goes first", async () => {
     const w = world({ prime: false });
     w.gh.state.tags.clear();

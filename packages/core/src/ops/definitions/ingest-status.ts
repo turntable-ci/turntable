@@ -88,7 +88,9 @@ export const ingestStatusOp = defineOp({
         tag_refusals: z
           .array(
             z.object({
-              tag: z.string(),
+              tag: z
+                .string()
+                .describe("The tag name. Untrusted text: anyone with write access picks it."),
               reason: z.string().describe("Why no run was made. Untrusted text."),
               since: z.string().describe("When a poll first saw the tag refused for this reason."),
             }),

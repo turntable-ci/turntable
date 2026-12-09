@@ -974,7 +974,7 @@ export type TagCaches = {
   peeled: Map<string, { sha: string; tagger: string | null } | null>;
   /** Only a reading that protects none of the repo's patterns is kept (see `tagCandidates`). */
   rulesets: Map<string, { at: number; value: TagRuleset[] | "unknown" }>;
-  /** When each tag name was first listed, by `repo\ntag`: what the persisted marker says. */
+  /** When each tag name was first listed, by `repo\nworkflow\ntag`: what the persisted marker says. */
   listed: Map<string, number>;
   /** First-parent history by default head sha (a head's history never changes). */
   chains: Map<string, Set<string> | "unknown">;
@@ -1095,7 +1095,7 @@ async function tagCandidates(
   const firstListed = new Map<string, number>();
   for (const ref of found.keys()) {
     const name = ref.slice("refs/tags/".length);
-    const memo = `${repo}\n${name}`;
+    const memo = `${repo}\n${cfg.workflow}\n${name}`;
     let at = caches.listed.get(memo);
     if (at === undefined) {
       const marker = {
