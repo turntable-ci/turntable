@@ -78,6 +78,60 @@ export function expectedFor(dataDir: string, env: Env): Expected {
   return { files, stateDirs };
 }
 
+/**
+ * Every directory the server itself creates directly under its data directory. A test
+ * (privileges-data-entries.test.ts) fails when a `join(dataDir, "<name>")` in `src` is not here, so
+ * a new directory cannot be added without deciding how a root start treats it.
+ */
+export const SERVER_DATA_ENTRIES = [
+  "artifacts",
+  "audit-state",
+  "backups",
+  "cache",
+  "db",
+  "keys",
+  "log-spool",
+  "logs",
+  "status",
+  "tmp",
+] as const;
+
+/**
+ * Of those, the ones a root start owns as a top directory (0700) with no walk of the contents:
+ * the server recreates or rewrites what is inside, and a cache or a log tree can be large.
+ */
+export const SERVER_TOP_ONLY_DIRS: ReadonlySet<string> = new Set([
+  "tmp",
+  "cache",
+  "log-spool",
+  "logs",
+]);
+/** Small and flat: the files in them are owned one by one (0600). Anything but a plain file stops the start. */
+export const SERVER_FLAT_DIRS: ReadonlySet<string> = new Set(["status", "keys"]);
+
+/**
+ * What a root start (with `TURNTABLE_DROP_PRIVILEGES`, or the lane layout when `shared`) would
+ * refuse in a data directory, as readable lines. Read-only, by name only: it mirrors the allowlist
+ * of `chownData` and is what `turntable doctor` shows before an operator flips the variable.
+ */
+export function refusedDataEntries(
+  names: readonly string[],
+  dataDir: string,
+  env: Env,
+  shared: boolean,
+): string[] {
+  const expected = expectedFor(dataDir, env);
+  const out: string[] = [];
+  for (const name of names) {
+    if (SKIP.has(name) || DB_FILE.test(name) || expected.files.has(name)) continue;
+    if (expected.stateDirs.has(name) || name === BACKUPS_DIR) continue;
+    if (SERVER_TOP_ONLY_DIRS.has(name) || SERVER_FLAT_DIRS.has(name)) continue;
+    if (shared && (name === "db" || name === "artifacts")) continue;
+    out.push(name);
+  }
+  return out;
+}
+
 export type FchownFn = (fd: number, uid: number, gid: number) => void;
 export type FchmodFn = (fd: number, mode: number) => void;
 
@@ -210,9 +264,10 @@ export function chownData(
     dev: number | undefined,
     mode: number | undefined,
     inside?: (fd: number, st: Stats) => void,
+    always = false,
   ): void => {
     chownChecked(route, shown, want, uid, gid, dev, fchown, (fd, st) => {
-      if (shared && mode !== undefined) fchmod(fd, mode);
+      if ((shared || always) && mode !== undefined) fchmod(fd, mode);
       inside?.(fd, st);
     });
   };
@@ -226,6 +281,7 @@ export function chownData(
     what: string,
     fileMode: number,
     deep?: { dirMode: number; depth: number },
+    always = false,
   ): void => {
     const inRoute = HAS_PROC_FD ? `/proc/self/fd/${dirFd}` : dirPath;
     for (const inner of readdirSync(inRoute)) {
@@ -245,7 +301,7 @@ export function chownData(
           }),
         );
       } else {
-        own(route, shown, "file", dev, fileMode);
+        own(route, shown, "file", dev, fileMode, undefined, always);
       }
       if (!HAS_PROC_FD) assertSameDir(dirPath, dir);
     }
@@ -278,6 +334,32 @@ export function chownData(
         // `db_backup` writes here: only its exact file names, each a plain single-link file.
         own(route, shown, "dir", top.dev, M.privateDir, (dirFd, dir) =>
           walk(dirFd, shown, dir, top.dev, isBackupEntryName, "backups directory", M.privateFile),
+        );
+      } else if (SERVER_TOP_ONLY_DIRS.has(name)) {
+        // Owned as a top directory only: the server recreates its contents, and a cache or log
+        // tree can be large, so there is no walk (nothing inside is touched as root).
+        own(route, shown, "dir", top.dev, M.privateDir, undefined, true);
+      } else if (SERVER_FLAT_DIRS.has(name)) {
+        // Private whatever the layout, so the modes apply without `shared` too.
+        own(
+          route,
+          shown,
+          "dir",
+          top.dev,
+          M.privateDir,
+          (dirFd, dir) =>
+            walk(
+              dirFd,
+              shown,
+              dir,
+              top.dev,
+              () => true,
+              `${name} directory`,
+              M.privateFile,
+              undefined,
+              true,
+            ),
+          true,
         );
       } else if (shared && name === "db") {
         // The database directory: the lane's uid writes the database and its `-wal` and `-shm`.
