@@ -40,6 +40,8 @@ import type {
   RerunResult,
   Setting,
   LaneAction,
+  LaneSetupPlan,
+  LaneSetupReview,
   LaneConfig,
   LaneKey,
   LaneCosignKey,
@@ -402,6 +404,12 @@ export interface TurntableApi {
     stepUp: StepUpProof;
   }): Promise<Record<string, unknown>>;
   laneConfig(args: { targetOrg: string; targetProject: string }): Promise<LaneConfig>;
+  /** The dry run of a setup plan (`release_setup_review`): validation, readiness, the digest. Writes nothing. */
+  laneSetupReview(args: {
+    targetOrg: string;
+    targetProject: string;
+    plan: LaneSetupPlan;
+  }): Promise<LaneSetupReview>;
   laneKey(args: { targetOrg: string; name: string }): Promise<LaneKey>;
   /** A project's co-signing keys (public information: fingerprints, what each signs). */
   laneCosignKeys(args: {

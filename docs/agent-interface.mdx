@@ -215,6 +215,10 @@ Every operation in the registry, as it is wired today. REST is the route under `
 | `release_cosign_key_set` | `POST /api/v1/release-lane/cosign-keys` | no |  | write | owner | token | Set a project's co-signing key (a client-pinned public key), in the release lane. |
 | `release_cosign_key_remove` | `POST /api/v1/release-lane/cosign-keys/delete` | no |  | destructive | owner | token | Remove a project's co-signing key, in the release lane. |
 | `release_cosign_key_list` | `GET /api/v1/release-lane/cosign-keys` | no |  | read | owner | token | A project's co-signing keys, by fingerprint. |
+| `release_setup_propose` | `POST /api/v1/release-setup/propose` | yes |  | write | release_operator | token | Propose a project's whole release setup for a person to approve in the browser. |
+| `release_setup_status` | `GET /api/v1/release-setup/status` | yes |  | read | reader | token | Whether a project's release setup is ready: key, pin, targets, credentials, co-signing. |
+| `release_setup_review` | `POST /api/v1/release-lane/setup/review` | no |  | read | owner | token | Dry-run a release setup plan: validate it and report what would be ready. |
+| `release_setup_apply` | `POST /api/v1/release-lane/setup/apply` | no |  | write | owner | token | Apply a reviewed release setup plan with one passkey step-up bound to its digest. |
 | `release_pin_repo` | `POST /api/v1/release-lane/pin-repo` | no |  | write | owner | token | Pin the repository a project releases from, in the release lane. |
 | `release_publish_target_set` | `POST /api/v1/release-lane/publish-targets` | no |  | write | owner | token | Declare or replace a publish target of a project, in the release lane. |
 | `release_publish_target_list` | `GET /api/v1/release-lane/publish-targets` | no |  | read | owner | token | A project's release lane configuration: the pin and each publish target. |

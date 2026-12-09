@@ -15,6 +15,7 @@ import { UsagePage } from "@/features/runs/usage-page";
 import { OrgSettingsPage } from "@/features/settings/org-settings-page";
 import { ApiTokensPage } from "@/features/settings/api-tokens-page";
 import { ReleaseLanePage } from "@/features/settings/release-lane-page";
+import { ReleaseSetupPage } from "@/features/settings/release-setup-page";
 import { InstanceSettingsPage } from "@/features/instance/settings-page";
 import { InstanceProvidersPage } from "@/features/instance/providers-page";
 import { InstanceQuotasPage } from "@/features/instance/quotas-page";
@@ -192,6 +193,12 @@ const releaseLaneRoute = createRoute({
   component: ReleaseLanePage,
 });
 
+const releaseSetupRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/$org/-/release-lane/setup",
+  component: ReleaseSetupPage,
+});
+
 // The instance-administrator area. The shell renders it with its own sign-in instead of the org
 // shell (see Shell). "-" is not a valid org slug, so these never collide with an org.
 const instanceIndexRoute = createRoute({
@@ -237,6 +244,7 @@ export const routeTree = rootRoute.addChildren([
   orgSettingsRoute,
   apiTokensRoute,
   releaseLaneRoute,
+  releaseSetupRoute,
   settingsRoute,
   notificationsRoute,
   notificationPrefsRoute,

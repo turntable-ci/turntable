@@ -48,6 +48,7 @@ import {
   releaseSecretSet,
   releaseSetProjectSigning,
 } from "./release-config";
+import { releaseSetupApply } from "./release-setup";
 import type { Op } from "../define";
 import { resolveLaneOrg, resolveLaneTarget, secretDigest } from "../lane-target";
 
@@ -84,6 +85,7 @@ for (const op of [
   releaseSetProjectSigning,
   releaseCosignKeySet,
   releaseCosignKeyRemove,
+  releaseSetupApply,
 ]) {
   LANE_OPS[op.name] = op;
   SCHEMAS[op.name] = op.input as z.ZodObject;
@@ -164,15 +166,31 @@ export const sessionStepUpChallenge = defineOp({
     const digests: Record<string, string> = {};
     for (const f of lane?.secretInputFields ?? []) {
       const d = given[`${f}_sha256`];
-      if (f in given || typeof d !== "string" || !SHA256.test(d)) {
+      if (f in given) {
         throw new OpError(
           "invalid_input",
           `send ${f}_sha256 (sha256 hex of the value) instead of ${f}: the value never goes into a step-up`,
         );
       }
-      digests[`${f}_sha256`] = d;
+      if (typeof d === "string" && SHA256.test(d)) {
+        digests[`${f}_sha256`] = d;
+        given[f] = "x";
+      } else if (
+        d !== null &&
+        typeof d === "object" &&
+        !Array.isArray(d) &&
+        Object.values(d).every((x) => typeof x === "string" && SHA256.test(x))
+      ) {
+        // A map of values (a setup's credentials): one digest per name, a placeholder per value.
+        digests[`${f}_sha256`] = d as never;
+        given[f] = Object.fromEntries(Object.keys(d).map((n) => [n, "x"]));
+      } else {
+        throw new OpError(
+          "invalid_input",
+          `send ${f}_sha256 (sha256 hex of the value) instead of ${f}: the value never goes into a step-up`,
+        );
+      }
       delete given[`${f}_sha256`];
-      given[f] = "x";
     }
     for (const f of plainSecretFields) {
       if (typeof given[f] === "string") digests[`${f}_sha256`] = secretDigest(f, given[f]);

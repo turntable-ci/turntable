@@ -335,6 +335,7 @@ export function createFixture(options: FixtureOptions = {}): Fixture {
     removeOrgProvider: () => Promise.reject(new Error("The demo cannot change providers.")),
     laneWrite: () => Promise.reject(new Error("The demo has no release lane to configure.")),
     laneConfig: () => Promise.reject(new Error("The demo has no release lane to configure.")),
+    laneSetupReview: () => Promise.reject(new Error("The demo has no release lane to configure.")),
     laneKey: () => Promise.reject(new Error("The demo has no release lane to configure.")),
     laneCosignKeys: () => Promise.reject(new Error("The demo has no release lane to configure.")),
     laneSecretStatus: () => Promise.reject(new Error("The demo has no release lane to configure.")),

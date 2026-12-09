@@ -2,6 +2,7 @@
 // (the target org is implied, the project is a picker). Every write
 // runs the passkey step-up first (src/lib/release-lane.ts). The secret form is write-only: its
 // value is held in this component only until the call is made, then cleared, never shown again.
+import { Link } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
 import { getBackend } from "@/api";
 import type { LaneAction, LaneConfig, LaneCosignKey, LaneKey, LaneSecretStatus } from "@/api/types";
@@ -20,9 +21,17 @@ import {
 } from "@/lib/release-lane";
 import { signWithPasskey } from "@/lib/webauthn";
 
-const field = "flex flex-col gap-1 text-xs text-dim";
+export const field = "flex flex-col gap-1 text-xs text-dim";
 
-function Section({ title, children, hint }: { title: string; children: ReactNode; hint?: string }) {
+export function Section({
+  title,
+  children,
+  hint,
+}: {
+  title: string;
+  children: ReactNode;
+  hint?: string;
+}) {
   return (
     <section className="mt-6 rounded-lg border border-line p-4">
       <h2 className="text-sm font-semibold">{title}</h2>
@@ -32,7 +41,7 @@ function Section({ title, children, hint }: { title: string; children: ReactNode
   );
 }
 
-function Text({
+export function Text({
   label,
   value,
   onChange,
@@ -57,7 +66,7 @@ function Text({
   );
 }
 
-function Outcome({ error, notice }: { error: string | null; notice: string | null }) {
+export function Outcome({ error, notice }: { error: string | null; notice: string | null }) {
   if (error)
     return (
       <p role="alert" className="text-xs text-st-failure">
@@ -232,8 +241,8 @@ function SigningKey({ org }: Pick<Scope, "org">) {
   );
 }
 
-const KINDS = ["npm", "github-release", "oci-image"] as const;
-const KIND_FIELDS: Record<(typeof KINDS)[number], [string, string][]> = {
+export const KINDS = ["npm", "github-release", "oci-image"] as const;
+export const KIND_FIELDS: Record<(typeof KINDS)[number], [string, string][]> = {
   npm: [
     ["package", "Package name"],
     ["artifact", "Artifact holding the tarball (its single .tgz is published)"],
@@ -674,6 +683,20 @@ export function ReleaseLanePage() {
       </p>
       <div className="mt-4 max-w-xs">
         <ProjectPicker projects={list} value={project} onChange={setPicked} />
+      </div>
+      <div className="mt-4 rounded-lg border border-line p-4">
+        <h2 className="text-sm font-semibold">First release of a project?</h2>
+        <p className="mt-0.5 text-xs text-dim">
+          The setup wizard does every step below in order and asks for ONE passkey confirmation for
+          the whole reviewed batch.
+        </p>
+        <Link
+          to="/$org/-/release-lane/setup"
+          params={{ org: who.data.org }}
+          className="mt-2 inline-block text-sm underline"
+        >
+          Open the release setup wizard
+        </Link>
       </div>
       <PinRepo {...scope} />
       <SigningKey org={scope.org} />

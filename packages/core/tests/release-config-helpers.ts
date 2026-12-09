@@ -200,7 +200,13 @@ export async function opsHarness(o: {
   ): Promise<StepUp> {
     const asked: Record<string, unknown> = { ...input };
     for (const f of registry.get(action)!.secretInputFields) {
-      asked[`${f}_sha256`] = secretDigest(f, String(asked[f]));
+      const v = asked[f];
+      asked[`${f}_sha256`] =
+        typeof v === "object" && v !== null
+          ? Object.fromEntries(
+              Object.entries(v).map(([n, x]) => [n, secretDigest(`${f}.${n}`, String(x))]),
+            )
+          : secretDigest(f, String(v));
       delete asked[f];
     }
     const cookie = over.cookie ?? owner.cookie;
