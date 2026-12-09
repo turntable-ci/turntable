@@ -63,7 +63,7 @@ A provider declares only what it has verified. Docker declares `container`, or `
 
 The scheduler enforces a minimum before a job starts:
 
-- A job from an untrusted author needs `gvisor` or stronger. A job is untrusted when it needed the untrusted-author approval, or its run's plan says `"trust": "untrusted"`.
+- A job from an untrusted author needs `gvisor` or stronger. A job is untrusted when it needed the untrusted-author approval, or its run's plan says `"trust": "untrusted"`. A release hold (a tag no ruleset protects, or a dispatch at a release ref) is not an untrusted author: after a release operator approves it, its jobs need the isolation of the run's stored class (`release`).
 - On a hosted instance (`serve --hosted`, or `TURNTABLE_HOSTED=1`), every job needs `microvm` or `vm`.
 - Otherwise any provider will do.
 

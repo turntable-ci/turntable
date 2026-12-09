@@ -761,7 +761,10 @@ export function createWorld(options: { now?: () => number; seed?: string } = {})
       throw new Error("workflow changed since approval was requested");
     let released = 0;
     for (const j of jobsOf(runId)) {
-      if (j.state === "awaiting_approval" && j.approval === "untrusted_author") {
+      if (
+        j.state === "awaiting_approval" &&
+        (j.approval === "untrusted_author" || j.approval === "release_hold")
+      ) {
         j.state = "queued";
         j.approval = null;
         released += 1;

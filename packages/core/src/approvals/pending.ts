@@ -236,7 +236,7 @@ async function orgItems(
         created_at: iso(job.createdAt),
         link: approvalLink.environment(org.slug, project, run.id, environment),
       });
-    } else if (job.approvalKind === "untrusted_author") {
+    } else if (job.approvalKind === "untrusted_author" || job.approvalKind === "release_hold") {
       const id = job.runId;
       if (seen.has(`run:${id}`)) continue;
       seen.add(`run:${id}`);

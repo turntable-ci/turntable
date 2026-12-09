@@ -99,7 +99,9 @@ export function approveRun(
       throw new ApproveError("workflow_hash is not the hash of this run's workflow");
     }
     const jobs = (await listJobs(tx, scope, runId)).filter(
-      (j) => j.state === "awaiting_approval" && j.approvalKind === "untrusted_author",
+      (j) =>
+        j.state === "awaiting_approval" &&
+        (j.approvalKind === "untrusted_author" || j.approvalKind === "release_hold"),
     );
     if (jobs.length === 0) throw new ApproveError("no job of this run is waiting for approval");
     let released = 0;

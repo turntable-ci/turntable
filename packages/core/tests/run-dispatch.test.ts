@@ -521,7 +521,7 @@ describe("trust and the release lane", () => {
     expect(jobs.length).toBe(2);
     for (const j of jobs) {
       expect(j.state).toBe("awaiting_approval");
-      expect(j.approvalKind).toBe("untrusted_author");
+      expect(j.approvalKind).toBe("release_hold");
     }
     // Bound to the exact workflow file: the decision carries its hash.
     expect(JSON.parse(run.trust!).workflowHash).toMatch(/^[0-9a-f]{64}$/);

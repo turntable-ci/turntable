@@ -287,6 +287,10 @@ export function isolationTrust(
   },
 ): "trusted" | "untrusted" {
   if (job.approvalKind === "untrusted_author") return "untrusted";
+  // A release hold (a tag no ruleset protects, or a dispatch at a release ref) waits for a release
+  // operator. It is not an untrusted author: it gets no verdict of its own and falls through to the
+  // run's stored class below, which fails closed (only protected, release and trusted_pr are
+  // trusted). A release hold on a run whose class is untrusted is still untrusted.
   // A named gate (#816) relabels a job the hold had marked untrusted_author. A run that carries a
   // hold approval was held, so a gate never lowers the isolation the hold required.
   if (job.approvalKind === "gate" && run.approval) return "untrusted";
