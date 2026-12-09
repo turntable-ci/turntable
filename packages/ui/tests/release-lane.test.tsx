@@ -6,7 +6,7 @@ import type { TurntableApi } from "../src/api/client";
 import { createFixture } from "../src/api/fixture/adapter";
 import { createHttpApi } from "../src/api/http-adapter";
 import type { LaneAction, StepUpChallenge, StepUpProof } from "../src/api/types";
-import { SecretFormView, KeyView } from "../src/features/settings/release-lane-page";
+import { ProjectPicker, SecretFormView, KeyView } from "../src/features/settings/release-lane-page";
 import {
   canConfigureLane,
   cosignKeyInput,
@@ -50,11 +50,10 @@ function fakeApi(over: { passkeys?: StepUpChallenge["passkeys"]; refuse?: string
 }
 
 describe("who sees the page", () => {
-  test("only an owner of the operator org", () => {
-    expect(canConfigureLane({ role: "owner", operatorOrg: true })).toBe(true);
-    expect(canConfigureLane({ role: "owner", operatorOrg: false })).toBe(false);
+  test("only an owner of the org the page is scoped to", () => {
+    expect(canConfigureLane({ role: "owner" })).toBe(true);
     for (const role of ["admin", "member", "viewer", "operator", "reader"]) {
-      expect(canConfigureLane({ role, operatorOrg: true })).toBe(false);
+      expect(canConfigureLane({ role })).toBe(false);
     }
     expect(canConfigureLane(undefined)).toBe(false);
   });
@@ -62,6 +61,41 @@ describe("who sees the page", () => {
   test("the fixture says whether its org is the operator org", async () => {
     expect((await createFixture({ operatorOrg: false }).api.whoami()).operatorOrg).toBe(false);
     expect((await createFixture({}).api.whoami()).operatorOrg).toBe(true);
+  });
+});
+
+describe("the page is scoped to its org (#1044)", () => {
+  test("the project is a picker over the org's projects and no section asks for an org", () => {
+    const html = renderToStaticMarkup(
+      <ProjectPicker
+        projects={[
+          { slug: "web", name: "Web" },
+          { slug: "api", name: "Api" },
+        ]}
+        value="api"
+        onChange={() => {}}
+      />,
+    );
+    expect(html).toContain("<select");
+    expect(html).toContain('<option value="web">Web</option>');
+    const secret = renderToStaticMarkup(
+      <SecretFormView
+        project="web"
+        org="acme"
+        name="N"
+        value=""
+        status={null}
+        busy={false}
+        error={null}
+        notice={null}
+        onName={() => {}}
+        onValue={() => {}}
+        onStatus={() => {}}
+        onSubmit={() => {}}
+      />,
+    );
+    expect(secret).not.toContain("Target org");
+    expect(secret).not.toContain("Target project");
   });
 });
 
@@ -226,8 +260,6 @@ describe("the write-only secret form", () => {
         busy={false}
         error={null}
         notice={null}
-        onOrg={() => {}}
-        onProject={() => {}}
         onName={() => {}}
         onValue={() => {}}
         onStatus={() => {}}

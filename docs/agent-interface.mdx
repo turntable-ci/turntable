@@ -210,7 +210,7 @@ Every operation in the registry, as it is wired today. REST is the route under `
 | `list_user_installations` | `GET /api/v1/account/installations` | no |  | read | viewer | account | List the App installations the signed-in GitHub user can reach. |
 | `invite_member` | `POST /api/v1/members/invites` | no |  | write | release_operator | token | Invite a GitHub login to this org. |
 | `session_step_up_challenge` | `POST /api/v1/session/step-up` | no |  | write | viewer | token | Start a passkey step-up for one sensitive action from a web session. |
-| `release_key_show` | `GET /api/v1/release-lane/keys/{name}` | no |  | read | owner | token | The public half of an org's release signing key, for the operator org's owner. |
+| `release_key_show` | `GET /api/v1/release-lane/keys/{name}` | no |  | read | owner | token | The public half of an org's release signing key, for that org's owner. |
 | `release_secret_status` | `GET /api/v1/release-lane/secrets` | no |  | read | owner | token | Whether a lane secret was set for a project, when and by whom. Never the value. |
 | `release_cosign_key_set` | `POST /api/v1/release-lane/cosign-keys` | no |  | write | owner | token | Set a project's co-signing key (a client-pinned public key), in the release lane. |
 | `release_cosign_key_remove` | `POST /api/v1/release-lane/cosign-keys/delete` | no |  | destructive | owner | token | Remove a project's co-signing key, in the release lane. |

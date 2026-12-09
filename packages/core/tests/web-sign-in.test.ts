@@ -799,7 +799,7 @@ describe.each(dialects)("web sign-in (%s)", (_name, open) => {
         expect(r.error.message, op.name).toContain("step-up");
       }
     }
-    // the release lane config ops (#541) take a session of an operator org owner plus a step-up;
+    // the release lane config ops (#541, #1044) take a session of an owner of the org they name plus a step-up;
     // this session is not one, so each is refused for its own reason, before any step-up check
     expect(LANE_CONFIG_WRITE_OPS.size).toBeGreaterThan(0);
     for (const op of [...LANE_CONFIG_WRITE_OPS, ...LANE_CONFIG_READ_OPS]) {
@@ -807,7 +807,7 @@ describe.each(dialects)("web sign-in (%s)", (_name, open) => {
       expect(r.ok, op).toBe(false);
       if (!r.ok) {
         expect(r.error.code, op).toBe("forbidden");
-        expect(r.error.details, op).toEqual({ reason: "lane_operator_owner_only" });
+        expect(r.error.details, op).toEqual({ reason: "lane_owner_only" });
       }
     }
     // nothing was minted

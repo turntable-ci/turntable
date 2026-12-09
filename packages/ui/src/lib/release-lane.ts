@@ -1,4 +1,4 @@
-// The release lane's configuration from the operator org owner's browser (#541). Each write runs
+// The release lane's configuration from an org owner's browser (#541). Each write runs
 // the passkey step-up first: ask the server for a challenge bound to this exact input, sign it with
 // the person's own passkey, then send the input with the assertion. A secret value never goes into
 // the challenge: its digest does, so the device and the challenge request never see the value.
@@ -64,9 +64,9 @@ export function listOf(text: string): string[] {
     .filter((x) => x !== "");
 }
 
-/** Who sees the page: an owner of the operator org. The server enforces it either way. */
-export function canConfigureLane(who: { role: string; operatorOrg: boolean } | undefined): boolean {
-  return who?.role === "owner" && who.operatorOrg === true;
+/** Who sees the page: an owner of the org it is scoped to. The server enforces it either way. */
+export function canConfigureLane(who: { role: string } | undefined): boolean {
+  return who?.role === "owner";
 }
 
 /** The input of `release_set_project_signing` from the form's text fields. */

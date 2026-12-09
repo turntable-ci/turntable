@@ -1,12 +1,13 @@
-// Release lane configuration for instances with no shell (#541): the operator org's owner sets
+// Release lane configuration for instances with no shell (#541, #1044): an org's owner sets
 // the pinned repository, the publish targets and the lane's secrets through REST, for a project of
 // an org. Nothing here writes the main database: each change is a signed message over the release
 // channel to the lane, which writes its own file (and, for a secret, its own vault view). The
 // lane is not configured here: without its config channel every op is refused.
 //
-// A write needs a signed-in WEB SESSION of an owner of the operator org (the org that owns the
-// GitHub App) AND a fresh passkey step-up in that org, bound to the op and the exact input (see
-// ../lane-target.ts and ../step-up.ts). A `tti_` instance token, an org token and MCP are refused.
+// A write needs a signed-in WEB SESSION of an owner of the org it names (`target_org` is the org
+// the session acts in: an owner configures only their own org's lane) AND a fresh passkey step-up
+// from an approver of that org, bound to the op and the exact input (see ../lane-target.ts and
+// ../step-up.ts). An owner of the operator org may also READ any org's lane state, never write it. A `tti_` instance token, an org token and MCP are refused.
 // None of these is an MCP tool.
 import { z } from "zod";
 import {
@@ -38,8 +39,9 @@ const scopeFields = {
 };
 
 const stepUpNote =
-  "Needs a signed-in web session of an OWNER of the operator org (`org`) AND a fresh passkey " +
-  "step-up in that org: call session_step_up_challenge for this exact input, sign its challenge " +
+  "Needs a signed-in web session of an OWNER of the org (`org`), which must be `target_org` " +
+  "itself (an owner configures only their own org's lane), AND a fresh passkey step-up from an " +
+  "approver of that org: call session_step_up_challenge for this exact input, sign its challenge " +
   "with your passkey, and send the assertion as `step_up` beside the input. The step-up is bound " +
   "to this op and input, single-use, and lasts 5 minutes. A `tti_` instance token, an org token " +
   "and MCP are refused. ";
@@ -532,7 +534,7 @@ export const releaseSetProjectSigning = defineOp({
       throw new OpError("invalid_input", e instanceof Error ? e.message : String(e));
     }
     const scope = await resolveLaneTarget(ctx.db, i);
-    // A project's release policy is its tenant's: the operator org's owner must also own that org.
+    // A project's release policy is its tenant's: the session's org is the target org, so its owner owns it (kept as defence in depth).
     await requireOwnerOf(ctx, scope.orgId);
     if (i.signing_key.startsWith("builtin:")) {
       // The lane is asked first: a name it does not hold is refused, and an unreachable lane is too.
@@ -622,11 +624,11 @@ export const releaseProjectSigning = defineOp({
 
 export const releaseKeyShow = defineOp({
   name: "release_key_show",
-  summary: "The public half of an org's release signing key, for the operator org's owner.",
+  summary: "The public half of an org's release signing key, for that org's owner.",
   description:
     "Returns `keyid`, `public_key_pem` and `created_at` of the release signing key `name` the lane " +
     "holds for `target_org`: public material only, never the private key. The caller is a " +
-    "signed-in owner of the operator org (`org`); no step-up, since nothing changes. Compare the " +
+    "signed-in owner of `target_org` (or of the operator org, for any org); no step-up, since nothing changes. Compare the " +
     "key id with the one recorded out of band. Refused when the lane is not configured or holds " +
     "no such key. Not an MCP tool.",
   input: z.object({ target_org: scopeFields.target_org, name: keyName }),
@@ -667,8 +669,8 @@ export const releaseSecretStatus = defineOp({
   summary: "Whether a lane secret was set for a project, when and by whom. Never the value.",
   description:
     "Returns whether `release_secret_set` has stored the lane secret `name` for the project, and " +
-    "if so when and by whom (from the operator org's audit chain). The value is write-only and " +
-    "is not readable by any operation. The caller is a signed-in owner of the operator org " +
+    "if so when and by whom (from the org's audit chain). The value is write-only and " +
+    "is not readable by any operation. The caller is a signed-in owner of `target_org` (or of the operator org) " +
     "(`org`); no step-up. Not an MCP tool.",
   input: z.object({
     ...scopeFields,
@@ -686,10 +688,11 @@ export const releaseSecretStatus = defineOp({
   http: { method: "GET", path: "/release-lane/secrets" },
   mcp: false,
   async handler(ctx, i) {
-    await resolveLaneTarget(ctx.db, i);
+    // Writes are audited in the target org's own chain (a write names only the caller's org).
+    const { orgId } = await resolveLaneTarget(ctx.db, i);
     const rows = await listAuditByOp(
       ctx.db,
-      { orgId: ctx.scope.orgId },
+      { orgId },
       { op: "release_secret_set", outcome: "ok", limit: 200 },
     );
     for (const row of rows) {
