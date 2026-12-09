@@ -7,13 +7,18 @@ import { createFixture } from "../src/api/fixture/adapter";
 import { createHttpApi } from "../src/api/http-adapter";
 import type { LaneAction, StepUpChallenge, StepUpProof } from "../src/api/types";
 import { ProjectPicker, SecretFormView, KeyView } from "../src/features/settings/release-lane-page";
+import { ReviewView } from "../src/features/settings/release-setup-page";
 import {
   canConfigureLane,
   cosignKeyInput,
+  credentialNames,
   fingerprintOf,
   listOf,
+  planFromDraft,
+  planFromFragment,
   runLaneWrite,
   secretDigest,
+  setupApplyInput,
   signingInput,
   targetInput,
 } from "../src/lib/release-lane";
@@ -404,5 +409,82 @@ describe("the wire", () => {
       }),
     );
     expect((await api.whoami()).operatorOrg).toBe(true);
+  });
+});
+
+describe("the setup wizard's plan and its batch step-up (#1045)", () => {
+  const draft = {
+    repo: "acme/web",
+    keyName: "release",
+    createKey: true,
+    environment: "",
+    refs: "",
+    targets: [
+      {
+        key: "npm",
+        kind: "npm" as const,
+        fields: { package: "@acme/web", artifact: "web.tgz", secret: "NPM_TOKEN" },
+        acceptLongLived: true,
+      },
+    ],
+    cosign: [],
+  };
+
+  test("the plan carries no org field the person typed, and names its secrets, never values", () => {
+    const plan = planFromDraft(draft, { org: "acme", project: "web" }, 1_000);
+    expect(plan.org).toBe("acme");
+    expect(plan.project).toBe("web");
+    expect(plan.secrets).toEqual(["NPM_TOKEN"]);
+    expect(plan.targets[0]).not.toHaveProperty("target_org");
+    expect(plan.expires_at).toBe(1_000 + 20 * 60_000);
+    expect(credentialNames(draft.targets)).toEqual(["NPM_TOKEN"]);
+  });
+
+  test("the challenge binds each credential by digest and never sends a value", async () => {
+    const { api, log } = fakeApi();
+    const plan = planFromDraft(draft, { org: "acme", project: "web" }, 1_000);
+    const input = setupApplyInput(plan, "d".repeat(64), { NPM_TOKEN: MARKER });
+    await runLaneWrite(api, async () => sig, "release_setup_apply", input);
+    const asked = log[0]!.arg as { input: Record<string, unknown> };
+    expect(JSON.stringify(asked)).not.toContain(MARKER);
+    expect(asked.input.secret_values).toBeUndefined();
+    expect(asked.input.secret_values_sha256).toEqual({
+      NPM_TOKEN: await secretDigest("secret_values.NPM_TOKEN", MARKER),
+    });
+    // the write itself carries the values for the lane, with the one assertion
+    expect((log[1]!.arg as { input: Record<string, unknown> }).input.secret_values).toEqual({
+      NPM_TOKEN: MARKER,
+    });
+    expect(log.map((l) => l.step)).toEqual(["challenge", "write"]);
+  });
+
+  test("an agent's approval link is read back, and a bad fragment is not", () => {
+    const plan = planFromDraft(draft, { org: "acme", project: "web" }, 1_000);
+    const frag = Buffer.from(JSON.stringify(plan), "utf8").toString("base64url");
+    const got = planFromFragment(`#digest=${"a".repeat(64)}&plan=${frag}`);
+    expect(got?.plan).toEqual(plan);
+    expect(got?.digest).toBe("a".repeat(64));
+    expect(planFromFragment("#plan=not json")).toBeNull();
+    expect(planFromFragment("")).toBeNull();
+  });
+
+  test("the review shows the missing passkey with an enrol link before any write", () => {
+    const html = renderToStaticMarkup(
+      <ReviewView
+        org="acme"
+        digestNote={null}
+        enrol={<a href="/acme/-/approvers">Enrol one</a>}
+        review={{
+          planDigest: "c".repeat(64),
+          ready: false,
+          approverPasskey: false,
+          configVersion: 0,
+          checks: [{ name: "approver passkey", ok: false, detail: "enrol one first" }],
+        }}
+      />,
+    );
+    expect(html).toContain("You need an approver passkey in acme");
+    expect(html).toContain("Enrol one");
+    expect(html).toContain("c".repeat(64));
   });
 });

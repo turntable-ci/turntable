@@ -165,6 +165,12 @@ import {
   releaseProjectSigning,
 } from "./definitions/release-config";
 import {
+  releaseSetupApply,
+  releaseSetupPropose,
+  releaseSetupReview,
+  releaseSetupStatus,
+} from "./definitions/release-setup";
+import {
   addPassthroughHostOp,
   deletePassthroughHostOp,
   deleteProxyRuleOp,
@@ -392,6 +398,10 @@ export const registry = createRegistry([
   releaseCosignKeySet,
   releaseCosignKeyRemove,
   releaseCosignKeyList,
+  releaseSetupPropose,
+  releaseSetupStatus,
+  releaseSetupReview,
+  releaseSetupApply,
   releasePinRepo,
   releasePublishTargetSet,
   releasePublishTargetList,

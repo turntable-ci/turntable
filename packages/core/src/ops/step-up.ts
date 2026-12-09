@@ -78,6 +78,8 @@ export const LANE_CONFIG_WRITE_OPS: ReadonlySet<string> = new Set([
   "release_set_project_signing",
   "release_cosign_key_set",
   "release_cosign_key_remove",
+  // A whole reviewed setup, one step-up bound to its plan digest (#1045).
+  "release_setup_apply",
 ]);
 
 /** The lane's configuration reads: the same credential, no step-up. */
@@ -86,6 +88,7 @@ export const LANE_CONFIG_READ_OPS: ReadonlySet<string> = new Set([
   "release_key_show",
   "release_secret_status",
   "release_cosign_key_list",
+  "release_setup_review",
 ]);
 
 /**

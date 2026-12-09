@@ -34,6 +34,7 @@ import type {
   RerunResult,
   Setting,
   LaneAction,
+  LaneSetupReview,
   LaneConfig,
   LaneKey,
   LaneCosignKey,
@@ -310,6 +311,7 @@ const LANE_PATHS: Record<LaneAction, string> = {
   release_secret_set: "/release-lane/secrets",
   release_cosign_key_set: "/release-lane/cosign-keys",
   release_cosign_key_remove: "/release-lane/cosign-keys/delete",
+  release_setup_apply: "/release-lane/setup/apply",
 };
 
 type WirePrApprovalLabel = {
@@ -950,6 +952,28 @@ export function createHttpApi(options: HttpApiOptions): TurntableApi {
           hasCredential: t.has_credential,
           settings: t.settings,
         })),
+      };
+    },
+
+    async laneSetupReview({ targetOrg, targetProject, plan }): Promise<LaneSetupReview> {
+      const w = await call<{
+        plan_digest: string;
+        ready: boolean;
+        checks: { name: string; ok: boolean; detail: string }[];
+        approver_passkey: boolean;
+        config_version: number;
+      }>(
+        "POST",
+        "/release-lane/setup/review",
+        {},
+        { org: org(), target_org: targetOrg, target_project: targetProject, plan },
+      );
+      return {
+        planDigest: w.plan_digest,
+        ready: w.ready,
+        checks: w.checks,
+        approverPasskey: w.approver_passkey,
+        configVersion: w.config_version,
       };
     },
 

@@ -99,21 +99,21 @@ const MCP_OFF: Record<string, string> = {
   audit_list:
     "org owner or admin only, and a token role never reaches admin: the org's audit log is read from the web app or REST by a person",
   release_set_project_signing:
-    "web only: the release lane's configuration decides where signed bytes go, and only a signed-in owner of the operator org, in the browser, with a passkey step-up, may change it",
+    "web only: the release lane's configuration decides where signed bytes go, and only a signed-in owner of the org being configured, in the browser, with a passkey step-up, may change it",
   release_init_key:
-    "web only: the release lane's configuration decides where signed bytes go, and only a signed-in owner of the operator org, in the browser, with a passkey step-up, may change it",
+    "web only: the release lane's configuration decides where signed bytes go, and only a signed-in owner of the org being configured, in the browser, with a passkey step-up, may change it",
   release_pin_repo:
-    "web only: the release lane's configuration decides where signed bytes go, and only a signed-in owner of the operator org, in the browser, with a passkey step-up, may change it",
+    "web only: the release lane's configuration decides where signed bytes go, and only a signed-in owner of the org being configured, in the browser, with a passkey step-up, may change it",
   release_publish_target_set:
-    "web only: the release lane's configuration decides where signed bytes go, and only a signed-in owner of the operator org, in the browser, with a passkey step-up, may change it",
+    "web only: the release lane's configuration decides where signed bytes go, and only a signed-in owner of the org being configured, in the browser, with a passkey step-up, may change it",
   release_publish_target_delete:
-    "web only: the release lane's configuration decides where signed bytes go, and only a signed-in owner of the operator org, in the browser, with a passkey step-up, may change it",
+    "web only: the release lane's configuration decides where signed bytes go, and only a signed-in owner of the org being configured, in the browser, with a passkey step-up, may change it",
   release_secret_set:
-    "web only: the release lane's configuration decides where signed bytes go, and only a signed-in owner of the operator org, in the browser, with a passkey step-up, may change it",
+    "web only: the release lane's configuration decides where signed bytes go, and only a signed-in owner of the org being configured, in the browser, with a passkey step-up, may change it",
   release_publish_target_list:
-    "web only: the release lane's configuration is the operator org owner's view in the browser, never an agent's",
+    "web only: the release lane's configuration is the org owner's view in the browser, never an agent's",
   release_key_show:
-    "web only: the release lane's configuration is the operator org owner's view in the browser, never an agent's",
+    "web only: the release lane's configuration is the org owner's view in the browser, never an agent's",
   get_artifact:
     "REST only: it streams bytes, which an MCP tool result cannot carry (get_artifact_files lists them)",
   get_artifact_file:
@@ -123,13 +123,17 @@ const MCP_OFF: Record<string, string> = {
   submit_release_cosignatures:
     "REST only: the maintainer's signatures come from an offline signer by the CLI, and no agent should hand the lane a signature that publishes a release",
   release_cosign_key_set:
-    "web only: the release lane's configuration decides where signed bytes go, and only a signed-in owner of the operator org, in the browser, with a passkey step-up, may change it",
+    "web only: the release lane's configuration decides where signed bytes go, and only a signed-in owner of the org being configured, in the browser, with a passkey step-up, may change it",
   release_cosign_key_remove:
-    "web only: the release lane's configuration decides where signed bytes go, and only a signed-in owner of the operator org, in the browser, with a passkey step-up, may change it",
+    "web only: the release lane's configuration decides where signed bytes go, and only a signed-in owner of the org being configured, in the browser, with a passkey step-up, may change it",
   release_cosign_key_list:
-    "web only: the release lane's configuration is the operator org owner's view in the browser, never an agent's",
+    "web only: the release lane's configuration is the org owner's view in the browser, never an agent's",
+  release_setup_review:
+    "web only: the review is the org owner's dry run of a setup plan in the browser, where it also checks the person's own approver passkey; an agent reads readiness with release_setup_status",
+  release_setup_apply:
+    "web only: applying a whole release setup is the one human approval, a passkey step-up bound to the plan's digest, with credential values typed by the person; an agent only proposes with release_setup_propose",
   release_secret_status:
-    "web only: it shows when and by whom a lane secret was set, never the value, to the operator org owner in the browser",
+    "web only: it shows when and by whom a lane secret was set, never the value, to the org's owner in the browser",
   set_quotas: "instance administrator ops are REST only, and quotas are a limit-raising setter",
   set_project_settings:
     "instance administrator ops are REST only: a project's snapshot and cap are operator controls, never an agent's",

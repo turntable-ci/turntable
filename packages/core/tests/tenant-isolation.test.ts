@@ -764,6 +764,10 @@ const UNREACHABLE: Record<string, string> = {
     "lane configuration (#541, #544): a signed-in WEB SESSION of an owner of the operator org only; every token principal of A and B is refused alike. Who may call it, per op and per credential, is release-lane-owner.test.ts and release-cosign-manifest.test.ts",
   release_cosign_key_list:
     "lane configuration (#541, #544): a signed-in WEB SESSION of an owner of the operator org only; every token principal of A and B is refused alike. Who may call it, per op and per credential, is release-lane-owner.test.ts and release-cosign-manifest.test.ts",
+  release_setup_review:
+    "lane configuration (#1045): a signed-in WEB SESSION of an owner of the org it names only (the operator org's owners may read any org); every token principal of A and B is refused alike. Who may call it is release-lane-owner.test.ts and release-setup.test.ts",
+  release_setup_apply:
+    "lane configuration (#1045): a signed-in WEB SESSION of an owner of the org it names, with a step-up bound to the plan digest; every token principal of A and B is refused alike. Who may call it, and the cross-org refusals, are release-lane-owner.test.ts and release-setup.test.ts",
   release_secret_status:
     "lane configuration (#541): a signed-in WEB SESSION of an owner of the operator org only; every token principal of A and B is refused alike. Who may call it, per op and per credential, is release-lane-owner.test.ts",
   doctor:

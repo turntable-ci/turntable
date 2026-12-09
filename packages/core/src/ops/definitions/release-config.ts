@@ -29,7 +29,7 @@ import { principalLabel } from "../principal";
 import { releaseKeyReads } from "../read-rate-limit";
 import { resolveLaneOrg, resolveLaneTarget } from "../lane-target";
 
-const scopeFields = {
+export const scopeFields = {
   target_org: z.string().min(1).max(64).describe("Slug of the org that owns the project."),
   target_project: z
     .string()
@@ -38,7 +38,7 @@ const scopeFields = {
     .describe("Slug of the project, looked up inside that org."),
 };
 
-const stepUpNote =
+export const stepUpNote =
   "Needs a signed-in web session of an OWNER of the org (`org`), which must be `target_org` " +
   "itself (an owner configures only their own org's lane), AND a fresh passkey step-up from an " +
   "approver of that org: call session_step_up_challenge for this exact input, sign its challenge " +
@@ -47,7 +47,7 @@ const stepUpNote =
   "and MCP are refused. ";
 
 /** Sends one message to the lane, or refuses with the reason. Never echoes an input value. */
-async function toLane(
+export async function toLane(
   ctx: OpContext,
   action: ConfigAction,
   scope: { orgId: string; projectId?: string },
@@ -79,7 +79,7 @@ async function toLane(
 }
 
 /** Defence in depth: the dispatcher spends the step-up before the handler; the handler insists. */
-function requireStepUp(ctx: OpContext, name: string): void {
+export function requireStepUp(ctx: OpContext, name: string): void {
   if (ctx.principal.kind !== "session" || ctx.stepUp?.action !== name) {
     throw new OpError("forbidden", `${name} needs a fresh passkey step-up`, {
       reason: "step_up_required",
@@ -104,7 +104,7 @@ async function requireOwnerOf(ctx: OpContext, orgId: string): Promise<void> {
   }
 }
 
-const mapLaneError = <T>(f: () => T): T => {
+export const mapLaneError = <T>(f: () => T): T => {
   try {
     return f();
   } catch (e) {
@@ -113,7 +113,7 @@ const mapLaneError = <T>(f: () => T): T => {
   }
 };
 
-const version = z.int().describe("The lane's configuration version after the change.");
+export const version = z.int().describe("The lane's configuration version after the change.");
 
 export const releasePinRepo = defineOp({
   name: "release_pin_repo",
@@ -145,7 +145,7 @@ export const releasePinRepo = defineOp({
 
 const kindEnum = z.enum(["npm", "github-release", "oci-image"]);
 
-const targetFields = {
+export const targetFields = {
   key: z.string().min(1).max(32).describe("A short lower-case name for the target."),
   kind: kindEnum,
   mode: z
@@ -362,7 +362,7 @@ export const releasePublishTargetList = defineOp({
   },
 });
 
-const keyName = z
+export const keyName = z
   .string()
   .min(1)
   .max(64)
@@ -460,17 +460,17 @@ export const releasePublicKey = defineOp({
 });
 
 /** What the lane answers for a key: checked, so a malformed answer is an error, not a crash. */
-const laneKey = z.object({
+export const laneKey = z.object({
   keyid: z.string().min(1),
   public_key_pem: z.string().min(1),
   created_at: z.number().int().nonnegative(),
 });
-const unexpected = (): OpError =>
+export const unexpected = (): OpError =>
   new OpError("unavailable", "the release lane gave an unexpected answer", {
     reason: "lane_refused",
   });
 
-const signingFields = {
+export const signingFields = {
   signing_key: z
     .string()
     .min(1)
@@ -695,20 +695,19 @@ export const releaseSecretStatus = defineOp({
       { orgId },
       { op: "release_secret_set", outcome: "ok", limit: 200 },
     );
-    for (const row of rows) {
+    const setups = await listAuditByOp(
+      ctx.db,
+      { orgId },
+      { op: "release_setup_apply", outcome: "ok", limit: 200 },
+    );
+    for (const row of [...rows, ...setups].sort((x, y) => y.createdAt - x.createdAt)) {
       let input: Record<string, unknown>;
       try {
         input = JSON.parse(row.input) as Record<string, unknown>;
       } catch {
         continue;
       }
-      if (
-        input.name !== i.name ||
-        input.target_org !== i.target_org ||
-        input.target_project !== i.target_project
-      ) {
-        continue;
-      }
+      if (!setsSecret(input, i)) continue;
       const who = await getIdentityByUserId(ctx.db, row.principalId);
       return {
         set: true,
@@ -719,6 +718,19 @@ export const releaseSecretStatus = defineOp({
     return { set: false, set_at: null, set_by: null };
   },
 });
+
+/** Whether an audited input (a single secret write or a whole setup) set the named secret. */
+function setsSecret(
+  input: Record<string, unknown>,
+  want: { name: string; target_org: string; target_project: string },
+): boolean {
+  if (input.target_org !== want.target_org || input.target_project !== want.target_project) {
+    return false;
+  }
+  if (input.name === want.name) return true;
+  const plan = input.plan as { secrets?: unknown } | undefined;
+  return Array.isArray(plan?.secrets) && plan.secrets.includes(want.name);
+}
 
 const cosignOutput = z.object({
   name: z.string(),
@@ -732,10 +744,31 @@ const cosignOutput = z.object({
   manifest: z.boolean(),
 });
 
-const cosignName = z
+export const cosignName = z
   .string()
   .regex(/^[a-z0-9][a-z0-9-]{0,39}$/)
   .describe("A short lower-case name for the co-signing key.");
+
+/** The fields of a co-signing key, shared with the setup plan. */
+export const cosignKeyFields = {
+  name: cosignName,
+  public_key_pem: z.string().min(1).max(4096).describe("The public key, SPKI PEM (ECDSA P-256)."),
+  signs: z
+    .string()
+    .min(1)
+    .max(200)
+    .describe("The file in the release the key signs, by its path in the artifact."),
+  output_name: z
+    .string()
+    .min(1)
+    .max(200)
+    .describe("The release asset name of the signature (a plain name)."),
+  format: z.string().max(64).default("detached-der-p256-sha256"),
+  manifest_binaries: z
+    .boolean()
+    .optional()
+    .describe("The signed file is a manifest with a `binaries` map, each binary co-signed too."),
+};
 
 export const releaseCosignKeySet = defineOp({
   name: "release_cosign_key_set",
@@ -752,26 +785,7 @@ export const releaseCosignKeySet = defineOp({
     stepUpNote +
     "Audited with the key's fingerprint and name, never the key. Refused when the lane is not " +
     "configured. Not an MCP tool.",
-  input: z.object({
-    ...scopeFields,
-    name: cosignName,
-    public_key_pem: z.string().min(1).max(4096).describe("The public key, SPKI PEM (ECDSA P-256)."),
-    signs: z
-      .string()
-      .min(1)
-      .max(200)
-      .describe("The file in the release the key signs, by its path in the artifact."),
-    output_name: z
-      .string()
-      .min(1)
-      .max(200)
-      .describe("The release asset name of the signature (a plain name)."),
-    format: z.string().max(64).default("detached-der-p256-sha256"),
-    manifest_binaries: z
-      .boolean()
-      .optional()
-      .describe("The signed file is a manifest with a `binaries` map, each binary co-signed too."),
-  }),
+  input: z.object({ ...scopeFields, ...cosignKeyFields }),
   output: cosignOutput.extend({ config_version: version }),
   effect: "write",
   auth: { type: "token", minRole: "owner" },

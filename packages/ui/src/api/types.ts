@@ -729,7 +729,36 @@ export type LaneAction =
   | "release_set_project_signing"
   | "release_secret_set"
   | "release_cosign_key_set"
-  | "release_cosign_key_remove";
+  | "release_cosign_key_remove"
+  | "release_setup_apply";
+
+/** A release setup plan as the ops take it (snake_case): what one passkey confirmation approves. */
+export type LaneSetupPlan = {
+  version: 1;
+  org: string;
+  project: string;
+  expires_at: number;
+  repo?: string;
+  signing?: {
+    key_name: string;
+    create_key: boolean;
+    environment?: string;
+    release_refs?: string[];
+  };
+  targets: Record<string, unknown>[];
+  cosign_keys: Record<string, unknown>[];
+  /** The NAMES of the lane secrets the approver types values for. Never a value. */
+  secrets: string[];
+};
+
+/** The dry run of a plan: its digest and each readiness check. */
+export type LaneSetupReview = {
+  planDigest: string;
+  ready: boolean;
+  checks: { name: string; ok: boolean; detail: string }[];
+  approverPasskey: boolean;
+  configVersion: number;
+};
 
 /** A publish target as the lane's file holds it: never a secret value. */
 export type LaneTarget = {

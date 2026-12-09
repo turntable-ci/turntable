@@ -22,7 +22,8 @@ export function secretDigest(field: string, value: string): string {
 
 /**
  * The input a step-up binds: the validated input with each secret field replaced by its digest
- * under `<field>_sha256`.
+ * under `<field>_sha256`. A secret field holding a map of values is bound by a map of digests,
+ * each over `<field>.<name>`.
  */
 export function boundInput(
   input: Record<string, unknown>,
@@ -30,8 +31,18 @@ export function boundInput(
 ): Record<string, unknown> {
   const out: Record<string, unknown> = { ...input };
   for (const f of secretFields) {
-    if (typeof out[f] === "string") {
-      out[`${f}_sha256`] = secretDigest(f, out[f]);
+    const v = out[f];
+    if (typeof v === "string") {
+      out[`${f}_sha256`] = secretDigest(f, v);
+      delete out[f];
+    } else if (v !== null && typeof v === "object" && !Array.isArray(v)) {
+      // A map of named values (a setup's credentials): one digest per name, field-qualified.
+      out[`${f}_sha256`] = Object.fromEntries(
+        Object.entries(v as Record<string, string>).map(([n, x]) => [
+          n,
+          secretDigest(`${f}.${n}`, x),
+        ]),
+      );
       delete out[f];
     }
   }

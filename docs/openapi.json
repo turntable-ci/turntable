@@ -14845,6 +14845,455 @@
         "x-turntable-untrusted-output": false
       }
     },
+    "/release-setup/propose": {
+      "post": {
+        "operationId": "release_setup_propose",
+        "summary": "Propose a project's whole release setup for a person to approve in the browser.",
+        "description": "Validates a release setup PLAN for this project (pinned repo, signing key, publish targets, co-signing keys, and the NAMES of the secrets a person must enter) with the same checks as the single lane operations, and returns its `plan_digest` and a short-lived `approval_path`: a link, relative to the instance, that opens the plan in the web app. NOTHING is applied and nothing is written to the lane: a person opens the link, reviews the plan, types any credential values there and confirms with ONE passkey step-up bound to the plan's digest. This operation takes no secret value and no agent can apply a plan. The plan expires after 30 minutes. Compare `plan_digest` with the one the approval page shows.\n\nRequired role: release_operator. Side effects: write; audited.",
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "repo": {
+                    "description": "owner/name to pin.",
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 200
+                  },
+                  "signing": {
+                    "description": "The project's signing key (`builtin:<key_name>`), environment and release refs.",
+                    "type": "object",
+                    "properties": {
+                      "key_name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64,
+                        "description": "The key's name, as a project's `builtin:<name>` signing key setting."
+                      },
+                      "create_key": {
+                        "type": "boolean",
+                        "description": "Create the key inside the lane when it does not exist (never overwrites)."
+                      },
+                      "environment": {
+                        "type": "string",
+                        "maxLength": 64
+                      },
+                      "release_refs": {
+                        "maxItems": 50,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "maxLength": 220
+                        }
+                      }
+                    },
+                    "required": ["key_name", "create_key"],
+                    "additionalProperties": false
+                  },
+                  "targets": {
+                    "default": [],
+                    "maxItems": 10,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "key": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 32,
+                          "description": "A short lower-case name for the target."
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": ["npm", "github-release", "oci-image"]
+                        },
+                        "mode": {
+                          "description": "npm and github-release; an image is always compat.",
+                          "type": "string",
+                          "enum": ["strict", "compat"]
+                        },
+                        "package": {
+                          "description": "npm: the package name.",
+                          "type": "string",
+                          "maxLength": 214
+                        },
+                        "artifact": {
+                          "description": "npm: the ARTIFACT holding the tarball; the lane publishes its single .tgz file.",
+                          "type": "string",
+                          "maxLength": 200
+                        },
+                        "secret": {
+                          "description": "npm and oci-image: the NAME of the lane secret (see release_secret_set), never a value.",
+                          "type": "string",
+                          "maxLength": 128
+                        },
+                        "tag": {
+                          "description": "npm: the dist-tag (default latest), or auto: the version's prerelease channel (1.2.3-beta.4 is beta), latest for a plain version.",
+                          "type": "string",
+                          "maxLength": 64
+                        },
+                        "access": {
+                          "description": "npm: access.",
+                          "type": "string",
+                          "enum": ["public", "restricted"]
+                        },
+                        "assets": {
+                          "description": "github-release: individual files to attach, by their path in the release.",
+                          "maxItems": 50,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "maxLength": 200
+                          }
+                        },
+                        "asset_artifacts": {
+                          "description": "github-release: artifact names (upload-artifact names) whose EVERY file is attached under its own basename. The name stays the same across releases.",
+                          "maxItems": 20,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "maxLength": 200
+                          }
+                        },
+                        "provenance_asset": {
+                          "description": "github-release: the provenance asset name, or `none`.",
+                          "type": "string",
+                          "maxLength": 200
+                        },
+                        "accept_long_lived_token": {
+                          "description": "npm: say you accept that publishing uses a long-lived registry token (required).",
+                          "type": "boolean"
+                        },
+                        "registry": {
+                          "description": "oci-image: the registry host.",
+                          "type": "string",
+                          "maxLength": 253
+                        },
+                        "repository": {
+                          "description": "oci-image: owner/name.",
+                          "type": "string",
+                          "maxLength": 200
+                        },
+                        "manifest": {
+                          "description": "oci-image: the manifest artifact.",
+                          "type": "string",
+                          "maxLength": 200
+                        },
+                        "tags": {
+                          "description": "oci-image: tags to push.",
+                          "maxItems": 10,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "maxLength": 128
+                          }
+                        },
+                        "username": {
+                          "description": "oci-image: the registry user.",
+                          "type": "string",
+                          "maxLength": 64
+                        },
+                        "realm_host": {
+                          "description": "oci-image: the token host, when not the registry's.",
+                          "type": "string",
+                          "maxLength": 253
+                        }
+                      },
+                      "required": ["key", "kind"],
+                      "additionalProperties": false
+                    },
+                    "description": "Publish targets, with the fields of release_publish_target_set."
+                  },
+                  "cosign_keys": {
+                    "default": [],
+                    "maxItems": 10,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "pattern": "^[a-z0-9][a-z0-9-]{0,39}$",
+                          "description": "A short lower-case name for the co-signing key."
+                        },
+                        "public_key_pem": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 4096,
+                          "description": "The public key, SPKI PEM (ECDSA P-256)."
+                        },
+                        "signs": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200,
+                          "description": "The file in the release the key signs, by its path in the artifact."
+                        },
+                        "output_name": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200,
+                          "description": "The release asset name of the signature (a plain name)."
+                        },
+                        "format": {
+                          "default": "detached-der-p256-sha256",
+                          "type": "string",
+                          "maxLength": 64
+                        },
+                        "manifest_binaries": {
+                          "description": "The signed file is a manifest with a `binaries` map, each binary co-signed too.",
+                          "type": "boolean"
+                        }
+                      },
+                      "required": ["name", "public_key_pem", "signs", "output_name"],
+                      "additionalProperties": false
+                    },
+                    "description": "Co-signing keys (public keys a client pins)."
+                  },
+                  "secrets": {
+                    "default": [],
+                    "maxItems": 20,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "description": "The NAMES of lane secrets the approver will enter. Never a value: values are typed by a person on the approval page."
+                  },
+                  "org": {
+                    "description": "Org slug. Defaults to the caller's org; a token can only name its own.",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "project": {
+                    "description": "Project slug. Required unless the token is scoped to one project.",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "headers": {
+              "Turntable-Version": {
+                "$ref": "#/components/headers/TurntableVersion"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "plan_digest": {
+                      "type": "string"
+                    },
+                    "approval_path": {
+                      "type": "string"
+                    },
+                    "expires_at": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["plan_digest", "approval_path", "expires_at"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-turntable-effect": "write",
+        "x-turntable-min-role": "release_operator",
+        "x-turntable-untrusted-output": false
+      }
+    },
+    "/release-setup/status": {
+      "get": {
+        "operationId": "release_setup_status",
+        "summary": "Whether a project's release setup is ready: key, pin, targets, credentials, co-signing.",
+        "description": "Reports the project's release readiness from the release lane's own file and the project's signing settings: whether the lane process answers, the signing key is set and held by the lane (with its key id), the repository is pinned, each publish target has its credential set or not, and which co-signing keys are set. Read-only; it never returns a secret, only whether one is set. Over REST and MCP.\n\nRequired role: reader. Read-only.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "query",
+            "required": false,
+            "description": "Org slug. Defaults to the caller's org; a token can only name its own.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": false,
+            "description": "Project slug. Required unless the token is scoped to one project.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "headers": {
+              "Turntable-Version": {
+                "$ref": "#/components/headers/TurntableVersion"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "lane": {
+                      "type": "string",
+                      "enum": ["ok", "not_configured", "unreachable"]
+                    },
+                    "ready": {
+                      "type": "boolean"
+                    },
+                    "checks": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "ok": {
+                            "type": "boolean"
+                          },
+                          "detail": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["name", "ok", "detail"],
+                        "additionalProperties": false
+                      }
+                    },
+                    "pinned_repo": {
+                      "type": ["string", "null"]
+                    },
+                    "signing_key": {
+                      "type": ["string", "null"]
+                    },
+                    "keyid": {
+                      "type": ["string", "null"]
+                    },
+                    "config_version": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "targets": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "key": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "vault_name": {
+                            "type": ["string", "null"]
+                          },
+                          "has_credential": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": ["key", "kind", "vault_name", "has_credential"],
+                        "additionalProperties": false
+                      }
+                    },
+                    "cosign_keys": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "key_id": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["name", "key_id"],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "lane",
+                    "ready",
+                    "checks",
+                    "pinned_repo",
+                    "signing_key",
+                    "keyid",
+                    "config_version",
+                    "targets",
+                    "cosign_keys"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-turntable-effect": "read",
+        "x-turntable-min-role": "reader",
+        "x-turntable-untrusted-output": false
+      }
+    },
     "/release/keys/{name}": {
       "get": {
         "operationId": "release_public_key",
