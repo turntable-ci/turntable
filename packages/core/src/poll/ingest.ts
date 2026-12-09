@@ -960,6 +960,7 @@ async function cancelDeletedBranchRuns(
 
 /** Most UNSEEN tags one poll turns into candidates. Seen ones cost nothing and are not counted. */
 const MAX_UNSEEN_TAGS_PER_POLL = 10;
+const MAX_TAG_REFUSALS_PER_POLL = 100;
 /** Most forge requests (tag objects, history pages, rulesets) one poll spends on tags. */
 const MAX_TAG_REQUESTS_PER_POLL = 100;
 /** How far down the default branch's first-parent history a tagged commit may be. */
@@ -1122,15 +1123,17 @@ async function tagCandidates(
   }
 
   // Newest first: a new tag is tried before the old ones however its name sorts.
-  const ordered = [...found]
-    .filter(([ref]) => (firstListed.get(ref) ?? 0) > (baseline as number))
-    .toSorted(
-      ([a], [b]) => (firstListed.get(b) ?? 0) - (firstListed.get(a) ?? 0) || (a < b ? 1 : -1),
-    );
+  // Tags that predate the baseline are kept in the list: they never become candidates, but a
+  // moved one is still said once (the tamper signal for an existing release tag).
+  const ordered = [...found].toSorted(
+    ([a], [b]) => (firstListed.get(b) ?? 0) - (firstListed.get(a) ?? 0) || (a < b ? 1 : -1),
+  );
 
   let unseen = 0;
+  let depthRefused = 0;
   for (const [ref, raw] of ordered) {
     if (unseen >= MAX_UNSEEN_TAGS_PER_POLL || requests >= MAX_TAG_REQUESTS_PER_POLL) break;
+    const predates = (firstListed.get(ref) ?? 0) <= (baseline as number);
     const name = ref.slice("refs/tags/".length);
     const what = `tag ${name}`;
     // The commit: known from the listing for a lightweight tag; an annotated tag is peeled once
@@ -1177,6 +1180,10 @@ async function tagCandidates(
       }
       continue;
     }
+    if (predates) continue; // moved check only: an old tag never becomes a candidate
+
+    // Bounded work per poll: a flood of off-mainline tags cannot cost unbounded lookups.
+    if (depthRefused >= MAX_TAG_REFUSALS_PER_POLL) break;
 
     // On the default branch's first-parent history: the head itself, a commit we already ingested
     // as a default-branch push, or a commit on the chain walked from the head.
@@ -1193,6 +1200,7 @@ async function tagCandidates(
     const refusedReason = `its commit is not on the first-parent history of ${cfg.defaultBranch} (within ${FIRST_PARENT_DEPTH} commits)`;
     // Refused for depth at this very head: nothing can have changed, so no lookups again.
     if (!onMainline && caches.refusedAt.get(refusedKey) === defaultHead) {
+      depthRefused += 1;
       result.refused.push({ what, reason: refusedReason });
       continue;
     }
@@ -1211,6 +1219,7 @@ async function tagCandidates(
       // (tag, commit, head) so a later poll skips it until the head moves; said once in the audit.
       if (caches.refusedAt.size >= 5000) caches.refusedAt.clear();
       caches.refusedAt.set(refusedKey, defaultHead);
+      depthRefused += 1;
       result.refused.push({ what, reason: refusedReason });
       const fresh = await markPollSkipped(deps.db, scope, {
         repo,

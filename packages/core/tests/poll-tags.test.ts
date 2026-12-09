@@ -14,6 +14,7 @@ import {
   listAudit,
   listJobs,
   listRuns,
+  markPollSkipped,
   openDatabase,
   setRunStatus,
   type Db,
@@ -839,6 +840,30 @@ describe("a moved tag", () => {
   });
 });
 
+describe("a moved tag that predates the baseline", () => {
+  test("creates nothing but is still audited once as tag_moved", async () => {
+    const w = world({ prime: false });
+    await poll(w); // the tag is there when tag runs are first enabled: it predates the baseline
+    expect(await tagRuns()).toHaveLength(0);
+    // it was run by hand earlier: the seen marker is the memory of its commit
+    await markPollSkipped(db, scope, {
+      repo: "acme/web",
+      workflowPath: ".github/workflows/ci.yml",
+      event: "tag:v1.0.0",
+      sha: SHA("a"),
+      now,
+    });
+    now += 1_000;
+    w.gh.state.tags.set("v1.0.0", { sha: SHA("c") });
+    const r = await poll(w);
+    expect(await tagRuns()).toHaveLength(0);
+    expect(r.refused.find((x) => x.what === "tag v1.0.0")?.reason).toContain("tag_moved");
+    await poll(w);
+    const audits = (await listAudit(db, scope)).filter((x) => x.op === "poll_tag_moved");
+    expect(audits).toHaveLength(1);
+  });
+});
+
 describe("the project's settings, set only by the local audited CLI path", () => {
   test("policy set --ingest stores tag refs, audits the change, and the poller then ingests the tag into that project", async () => {
     const org = await createOrg(db, { slug: "acme", name: "acme" });
@@ -1029,7 +1054,8 @@ describe("old tags, newest first, and the baseline (#1047)", () => {
     w.gh.state.tags.set("v0.0.992", { sha: SHA("a") });
     const r = await poll(w);
     expect((await tagRuns()).map((x) => x.ref)).toEqual(["refs/tags/v0.0.992"]);
-    expect(r.refused.filter((x) => x.what.startsWith("tag ")).length).toBe(200);
+    // refusals are capped per poll (100): bounded work however many off-mainline tags exist
+    expect(r.refused.filter((x) => x.what.startsWith("tag ")).length).toBe(100);
   });
 
   test("a refusal is remembered per (tag, commit, head): the history is not walked again until the head moves, and the audit says it once", async () => {
