@@ -178,12 +178,12 @@ describe("release_init_key", () => {
     expect(sealedFiles()).toHaveLength(0);
   });
 
-  test("an org that does not exist is not found", async () => {
+  test("an org that is not the session's own is refused, whether or not it exists", async () => {
     const r = await h.call("session_step_up_challenge", {
       action: "release_init_key",
       input: { target_org: "no-such-org", name: "k" },
     });
-    expect(!r.ok && r.error.code).toBe("not_found");
+    expect(!r.ok && r.error.code).toBe("forbidden");
   });
 
   test("it is not an MCP tool", () => {

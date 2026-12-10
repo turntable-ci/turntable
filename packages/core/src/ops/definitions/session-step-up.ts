@@ -4,7 +4,6 @@ import { z } from "zod";
 import {
   countOpenChallenges,
   getOrgById,
-  getOrgBySlug,
   getProjectBySlug,
   insertChallenge,
   purgeExpiredChallenges,
@@ -145,15 +144,17 @@ export const sessionStepUpChallenge = defineOp({
     if (!schema || !SESSION_STEP_UP_OPS.has(i.action)) {
       throw new OpError("invalid_input", `${i.action} does not take a step-up`);
     }
-    // A lane op is for an owner of the operator org alone: refused here before a challenge exists.
+    // A lane op (#1044) is for an owner of the org it configures, acting in that org: the target
+    // org is the session's own, so the challenge is issued to (and the step-up is judged against)
+    // the approvers of the tenant's org. Refused here before a challenge exists.
     const lane = LANE_OPS[i.action];
     if (lane) {
-      const operator = await getOrgBySlug(ctx.db, ctx.operatorOrgSlug ?? "local");
-      if (!operator || operator.id !== ctx.scope.orgId || p.role !== "owner") {
+      const own = await getOrgById(ctx.db, ctx.scope.orgId);
+      if (!own || p.role !== "owner" || i.input.target_org !== own.slug) {
         throw new OpError(
           "forbidden",
-          `${i.action} is for a signed-in owner of the operator org, in the web app`,
-          { reason: "lane_operator_owner_only" },
+          `${i.action} is for a signed-in owner of the org it configures, in the web app`,
+          { reason: "lane_owner_only" },
         );
       }
     }
