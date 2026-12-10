@@ -28,8 +28,10 @@ export interface NpmOptions {
 /** First 500 bytes of a registry body, with the token and control characters removed. */
 async function bodyExcerpt(res: Response, token: string): Promise<string> {
   try {
-    const text = new TextDecoder().decode(new Uint8Array(await res.arrayBuffer()).slice(0, 500));
-    return (token ? text.split(token).join("[redacted]") : text).replace(/[\u0000-\u001f]+/g, " ");
+    // Redact the whole body first, then cut: a token across the cut would otherwise leak a prefix.
+    const text = new TextDecoder().decode(await res.arrayBuffer());
+    const clean = token ? text.split(token).join("[redacted]") : text;
+    return clean.slice(0, 500).replace(/[\u0000-\u001f]+/g, " ");
   } catch {
     return "";
   }
@@ -240,7 +242,8 @@ export async function publishNpm(
     let waited = 0;
     let delay = 2_000;
     for (;;) {
-      const now = await existing();
+      // A failed read while polling is not a failed publish: keep waiting, then stay pending.
+      const now = await existing().catch(() => ({ error: 0 }));
       if (now === integrity) return { target: key, state: "published", facts };
       if (typeof now === "string" && now !== "none")
         return refuse("republish_mismatch", `${t.package}@${version} appeared with other bytes`, {

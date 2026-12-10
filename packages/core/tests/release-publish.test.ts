@@ -403,17 +403,19 @@ describe("npm: the lane publishes the tarball it verified", () => {
     expect(first.published[0]).toMatchObject({ state: "pending", reason: "npm_pending" });
     // the registry finished meanwhile; a retried request reads the packument
     npmVersions.set("1.0.0", integrityOf(npmTar));
-    attest.setPublishState(
-      { orgId: a.orgId, projectId: a.projectId, repo: "acme/web", tag: "v1.0.0" },
-      "npm",
-      "failed",
-      null,
-      0,
-    );
     const puts = registryCalls().filter((r) => r.method === "PUT").length;
     const retry = await run();
     expect(retry.published[0]).toMatchObject({ state: "already" });
     expect(registryCalls().filter((r) => r.method === "PUT")).toHaveLength(puts);
+  });
+
+  test("a token crossing the 500 byte cut is not leaked as a prefix", async () => {
+    declare("npm", NPM);
+    npmPutStatus = 403;
+    npmPutBody = { error: `${"y".repeat(480)}${TOKEN_NPM}` };
+    const { published } = await run();
+    const d = published[0]!.detail!;
+    expect(d).not.toContain(TOKEN_NPM.slice(0, 8));
   });
 
   test("a refusal keeps a redacted excerpt of the registry body", async () => {
