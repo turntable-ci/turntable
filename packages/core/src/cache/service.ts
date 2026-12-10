@@ -474,7 +474,14 @@ export function createCacheService(o: CacheOptions): CacheService {
           const refused = refusedFor(g);
           if (refused.size >= 1000) refused.delete(refused.keys().next().value!);
           refused.set(refusedKey(g, e.key, e.version), err.message);
-          o.onNotice?.(g, "cache: save refused at validation");
+          // The client never prints a refused commit's body, so the reason goes to the job's log.
+          // It can quote archive paths (the client's bytes): control characters are stripped.
+          const reason = err.message.replace(/[^\x20-\x7e]/g, "?");
+          const shownKey = e.key.replace(/[^\x20-\x7e]/g, "?").slice(0, 120);
+          console.warn(
+            `[turntable] cache: save refused at validation (attempt ${g.attemptId}, key ${shownKey}): ${reason}`,
+          );
+          o.onNotice?.(g, `cache: save refused at validation (key ${shownKey}): ${reason}`);
           return await bad(400, `archive refused: ${err.message}`);
         }
         throw err;

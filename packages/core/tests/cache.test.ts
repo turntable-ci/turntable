@@ -7,6 +7,7 @@ import {
   readFileSync,
   readlinkSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1481,5 +1482,123 @@ describe("an absolute link entry stays inside its own root", () => {
     expect((await check(tar(tarEntry("a/l", { type: "2", link: "../../c" }))))?.message).toMatch(
       /escapes/,
     );
+  });
+});
+
+describe("a refused save says why, and a repeat key is refused at reserve", () => {
+  test("reserve answers 409 for a key and version that already exist, so the client skips the upload", async () => {
+    const w = await world();
+    try {
+      const c = client(w, grant(w, "a1", "protected"));
+      expect((await c.save("k", "v", good)).status).toBe(200);
+      const again = await c.save("k", "v", good);
+      expect(again.status).toBe(409);
+      expect(again.cacheId).toBeUndefined();
+      // A different version is a different entry.
+      expect((await c.save("k", "v2", good)).status).toBe(200);
+    } finally {
+      await w.server.stop(true);
+    }
+  });
+
+  test("shape and size are refused at reserve, before any byte is uploaded", async () => {
+    const w = await world({ maxEntry: 2000 });
+    try {
+      const c = client(w, grant(w, "a1", "protected"));
+      const reserve = (body: unknown) =>
+        fetch(`${c.api}/caches`, { method: "POST", body: JSON.stringify(body) });
+      expect((await reserve({ key: "a,b", version: "v", cacheSize: 10 })).status).toBe(400);
+      expect((await reserve({ key: "k", version: "", cacheSize: 10 })).status).toBe(400);
+      expect((await reserve({ key: "k", version: "v".repeat(129), cacheSize: 10 })).status).toBe(
+        400,
+      );
+      expect((await reserve({ key: "k", version: "v", cacheSize: 5000 })).status).toBe(413);
+    } finally {
+      await w.server.stop(true);
+    }
+  });
+
+  test("a save refused at validation raises a notice with the key and the reason", async () => {
+    const notices: string[] = [];
+    const w = await world({ onNotice: (m) => notices.push(m) });
+    const warn = console.warn;
+    const logged: string[] = [];
+    console.warn = (...a: unknown[]) => void logged.push(a.join(" "));
+    try {
+      const c = client(w, grant(w, "a1", "protected"));
+      const evil = tar(tarEntry("../../home/runner/.bashrc", { data: "x" }));
+      expect((await c.save("my-key", "v", evil)).status).toBe(400);
+      const n = notices.find((m) => m.includes("save refused"));
+      expect(n).toContain("key my-key");
+      expect(n).toMatch(/escapes|not allowed/);
+      expect(logged.join("\n")).toMatch(/attempt a1, key my-key/);
+    } finally {
+      console.warn = warn;
+      await w.server.stop(true);
+    }
+  });
+});
+
+describe("a bun workspace node_modules", () => {
+  // Built on disk and archived by the system tar, so the layout is the real one: the .bun store,
+  // links from node_modules into it, and workspace links up into ../packages/*.
+  function fixture(root: string): void {
+    const w = (p: string, data = "x") => {
+      mkdirSync(join(root, p, ".."), { recursive: true });
+      writeFileSync(join(root, p), data);
+    };
+    const l = (p: string, target: string) => {
+      mkdirSync(join(root, p, ".."), { recursive: true });
+      symlinkSync(target, join(root, p));
+    };
+    w("packages/lib/index.js");
+    w("packages/app/index.js");
+    w("node_modules/.bun/left-pad@1.0.0/node_modules/left-pad/index.js");
+    w("node_modules/.bun/@s+dep@2.0.0/node_modules/@s/dep/index.js");
+    w("node_modules/.bun/@s+dep@2.0.0/node_modules/@s/dep/bin/cli.js");
+    // A store package's own dependency, a sibling inside the store.
+    l(
+      "node_modules/.bun/@s+dep@2.0.0/node_modules/left-pad",
+      "../../left-pad@1.0.0/node_modules/left-pad",
+    );
+    l("node_modules/left-pad", ".bun/left-pad@1.0.0/node_modules/left-pad");
+    l("node_modules/@s/dep", "../.bun/@s+dep@2.0.0/node_modules/@s/dep");
+    // A workspace package linked from the root and from another package.
+    l("node_modules/lib", "../packages/lib");
+    l("packages/app/node_modules/lib", "../../lib");
+    l(
+      "packages/app/node_modules/left-pad",
+      "../../../node_modules/.bun/left-pad@1.0.0/node_modules/left-pad",
+    );
+  }
+
+  const archive = (root: string): Buffer => {
+    const out = join(root, "..", "ws.tar");
+    const r = Bun.spawnSync(["tar", "-cf", out, "node_modules", "packages"], { cwd: root });
+    expect(r.exitCode).toBe(0);
+    return readFileSync(out);
+  };
+
+  test("the store layout, workspace links and sibling links are accepted", async () => {
+    const root = join(dir, "ws");
+    mkdirSync(root);
+    fixture(root);
+    expect((await check(archive(root)))?.message).toBeUndefined();
+  });
+
+  test("a bin shim that goes through a package link is refused today, and only when the link was archived first", async () => {
+    // node_modules/.bin/cli -> ../@s/dep/bin/cli.js resolves through the link node_modules/@s/dep.
+    // The rule (see "may not pass through a link at any step") refuses it, and tar's directory
+    // order decides whether the link was already seen, so the same tree can pass or fail.
+    const entries = [
+      tarEntry("node_modules/.bun/d/node_modules/@s/dep/bin/cli.js", { data: "x" }),
+      tarEntry("node_modules/@s/dep", {
+        type: "2",
+        link: "../.bun/d/node_modules/@s/dep",
+      }),
+    ];
+    const shim = tarEntry("node_modules/.bin/cli", { type: "2", link: "../@s/dep/bin/cli.js" });
+    expect((await check(tar(...entries, shim)))?.message).toMatch(/runs through a link/);
+    expect(await check(tar(shim, ...entries))).toBeNull();
   });
 });
