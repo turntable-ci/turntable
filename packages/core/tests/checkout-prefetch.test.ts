@@ -293,3 +293,68 @@ describe("prefetchRunCheckout", () => {
     expect(await ask?.()).toBe(true);
   });
 });
+
+describe("a wide delivery next to the first fetch (#1031)", () => {
+  test("the shallow and the full fetch run together, and the job's wide checkout joins the second", async () => {
+    const run = await newRun();
+    const { inner, calls } = slowInner(150);
+    const shared = sharedCheckout(inner, { maxPrefetch: 2 });
+    const keep = async () => true;
+    shared.prefetch(run, bound, { keep });
+    shared.prefetch(run, bound, { keep, fullHistory: true });
+    // Both started at once: neither waited for the other to finish.
+    expect(calls.length).toBe(2);
+    const t0 = Date.now();
+    const co = await shared(run, bound, { keep, fullHistory: true });
+    expect(calls.length).toBe(2);
+    expect(Date.now() - t0).toBeLessThan(400);
+    co.dispose?.();
+  });
+
+  test("a job that runs as another trust class never joins a fetch made under this one", async () => {
+    const run = await newRun();
+    const { inner, calls } = slowInner(50);
+    const shared = sharedCheckout(inner, { maxPrefetch: 2 });
+    const keep = async () => true;
+    const store = (trust: string) => ({ orgId: scope.orgId, forgeRepoId: "7", trust });
+    shared.prefetch(run, { ...bound, store: store("protected") }, { keep, fullHistory: true });
+    const co = await shared(
+      run,
+      { ...bound, store: store("untrusted_pr") },
+      { keep, fullHistory: true },
+    );
+    expect(calls.length).toBe(2);
+    co.dispose?.();
+  });
+
+  test("the source starts the shapes this repository's jobs asked for before, beside the first fetch", async () => {
+    const { gitRepoSource } = await import("../src/scheduler/act-runner");
+    const { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } =
+      await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { storeDirFor } = await import("../src/run/object-store");
+    const root = mkdtempSync(join(tmpdir(), "tt-shapes-"));
+    const key = { orgId: scope.orgId, forgeRepoId: "7", trust: "protected" };
+    const dir = storeDirFor(join(root, "stores"), key) as string;
+    mkdirSync(join(dir, "shapes"), { recursive: true });
+    writeFileSync(join(dir, "shapes", "full"), "");
+    const log = join(root, "calls.txt");
+    const source = gitRepoSource({
+      storeRoot: join(root, "stores"),
+      tmpDir: join(root, "tmp"),
+      config: { concurrency: 4, keepMax: 4, keepMaxBytes: 1 << 30 },
+      command: ["sh", "-c", `echo "$*" >> ${log}; exit 1`, "sh"],
+    });
+    const run = await newRun();
+    source.prefetch?.(run, { ...bound, store: key }, { keep: async () => true });
+    const read = (): string[] =>
+      existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean) : [];
+    for (let i = 0; i < 100 && read().length < 2; i += 1) await Bun.sleep(50);
+    const lines = read();
+    expect(lines).toHaveLength(2);
+    expect(lines.filter((l) => l.includes("--full-history"))).toHaveLength(1);
+    expect(lines.filter((l) => l.includes("--store"))).toHaveLength(1);
+    source.close?.();
+  });
+});

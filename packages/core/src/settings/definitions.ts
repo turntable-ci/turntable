@@ -1292,6 +1292,24 @@ function checkoutBudgetSettings(b: BudgetSpec): SettingDef[] {
 
 export const checkoutBudgetSettingList = CHECKOUT_BUDGETS.flatMap(checkoutBudgetSettings);
 
+export const checkoutStoreMaxSetting = defineSetting({
+  key: "checkout_store_max_mib",
+  scope: "instance",
+  type: z.int().min(0).max(16777216),
+  default: 20480,
+  role: "instance_admin",
+  instanceAdminOnly: true,
+  mcpEditable: false,
+  mcpReason:
+    "it sets how much of the server's data volume repositories may fill, so a person does it",
+  description:
+    "Most MiB all per-repository git object stores may hold together on the data volume (0 to 16777216; default 20480, 20 GiB; 0 keeps no store). A full-history or `fetch-depth: N` checkout keeps the objects it fetched there, one store per org, repository and trust class, so the next one asks GitHub only for what is new. The least recently used store is removed whole when the total is over the cap (checked at most once a minute, and never a store used in the last 10 minutes), so the volume can run past it briefly. A store that fails a check is emptied and refetched.",
+  warning: "Raising this lets repository history fill more of the data volume.",
+  env: ["TURNTABLE_CHECKOUT_STORE_MAX_MIB"],
+  envParse: mibEnv,
+  toml: "checkout.store_max_mib",
+});
+
 /** The public status page and its availability record (#725). Read once at boot. */
 export const statusPageSetting = defineSetting({
   key: "status_page",
@@ -1373,4 +1391,5 @@ export const settingsRegistry = createSettingsRegistry([
   placementPolicySetting,
   placementEnabledSetting,
   ...checkoutBudgetSettingList,
+  checkoutStoreMaxSetting,
 ]);

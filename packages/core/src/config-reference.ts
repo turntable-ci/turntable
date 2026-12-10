@@ -748,6 +748,13 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
       "Most MiB of tarball the kept shared checkouts may hold in memory in total (0 to 65536; 0 keeps none). Oldest release goes first, and a checkout larger than this is never kept. With `TURNTABLE_CHECKOUT_KEEP_MAX`, memory held by kept checkouts is at most the smaller of this and that count times the tarball budget, per controller.",
   },
   {
+    name: "TURNTABLE_CHECKOUT_STORE_MAX_MIB",
+    area: "Worker and provider",
+    default: "20480",
+    description:
+      "Most MiB all per-repository git object stores may hold together on the data volume (0 to 16777216; 0 keeps none). Also the registry setting `checkout_store_max_mib`.",
+  },
+  {
     name: "TURNTABLE_CHECKOUT_MAX_PACK_MIB",
     area: "Worker and provider",
     default: "128",

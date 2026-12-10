@@ -25,6 +25,7 @@ import {
   materialize,
   type FetchLimits,
 } from "./git-fetch";
+import { ObjectStore } from "./object-store";
 import { resolveSubmodules, writeManifest, type Gitlink } from "./submodules";
 
 export interface CheckoutRequest {
@@ -49,6 +50,11 @@ export interface CheckoutRequest {
   fullHistory?: boolean;
   /** Deliver this many commits (`fetch-depth: N`, N above 1) and no tags (see FetchOptions.depth). */
   depth?: number;
+  /**
+   * The repository's object store directory (see object-store.ts), for a full-history or depth-N
+   * delivery. The caller names the one directory for this (org, repo, trust class).
+   */
+  storeDir?: string;
   /**
    * Write the submodules this tree names (its gitlinks paired with `.gitmodules`, every entry
    * checked) to this file. The caller fetches them, each with its own credential.
@@ -160,6 +166,9 @@ export async function performCheckout(r: CheckoutRequest): Promise<CheckoutResul
     ...(r.token ? { token: r.token } : {}),
     ...(r.fullHistory ? { fullHistory: true } : {}),
     ...(r.depth ? { depth: r.depth } : {}),
+    ...(r.storeDir && (r.fullHistory || (r.depth ?? 0) > 1)
+      ? { store: new ObjectStore(r.storeDir) }
+      : {}),
   });
   const dir = r.dir ?? mkdtempSync(join(tmpdir(), "tt-src-"));
   if (r.dir) {
