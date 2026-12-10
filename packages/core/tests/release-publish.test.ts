@@ -97,6 +97,10 @@ let reqs: Req[];
 let npmVersions: Map<string, string>; // version -> integrity ("" = absent)
 let npmPutStatus: number;
 let npmGetStatus: number;
+let npmPutBody: unknown;
+/** After a 202: the version shows up with this integrity once GET number `after` is made. */
+let npmLate: { after: number; integrity: string } | undefined;
+let npmGets: number;
 let gh: {
   release:
     | {
@@ -132,6 +136,8 @@ const fakeFetch: SafeFetch = async (input, init) => {
 
   if (u.hostname === "registry.test") {
     if (method === "GET") {
+      npmGets += 1;
+      if (npmLate && npmGets >= npmLate.after) npmVersions.set("1.0.0", npmLate.integrity);
       if (npmGetStatus !== 200) return reply(npmGetStatus);
       const versions = Object.fromEntries(
         [...npmVersions].filter(([, i]) => i).map(([v, i]) => [v, { dist: { integrity: i } }]),
@@ -145,7 +151,7 @@ const fakeFetch: SafeFetch = async (input, init) => {
         };
         for (const [v, m] of Object.entries(doc.versions)) npmVersions.set(v, m.dist.integrity);
       }
-      return reply(npmPutStatus);
+      return reply(npmPutStatus, npmPutBody);
     }
   }
   if (u.hostname === "api.gh.test" || u.hostname === "up.gh.test") {
@@ -209,6 +215,7 @@ const wiring = (over: Partial<PublishWiring> = {}): PublishWiring => ({
   credentials,
   fetch: fakeFetch,
   npmRegistry: "https://registry.test",
+  npmPoll: { timeoutMs: 60_000, sleep: async () => {} },
   githubApi: "https://api.gh.test",
   githubUploads: "https://up.gh.test",
   ...over,
@@ -255,6 +262,9 @@ beforeEach(async () => {
   npmVersions = new Map();
   npmPutStatus = 201;
   npmGetStatus = 200;
+  npmPutBody = {};
+  npmLate = undefined;
+  npmGets = 0;
   gh = {
     release: undefined,
     nextId: 100,
@@ -366,6 +376,56 @@ describe("npm: the lane publishes the tarball it verified", () => {
     const other = await run();
     expect(other.published[0]).toMatchObject({ state: "refused", reason: "republish_mismatch" });
     expect(registryCalls().some((r) => r.method === "PUT")).toBe(false);
+  });
+
+  test("a 202 then the version appearing with the attested integrity is published", async () => {
+    declare("npm", NPM);
+    npmPutStatus = 202;
+    npmLate = { after: 3, integrity: integrityOf(npmTar) };
+    const { published } = await run();
+    expect(published).toMatchObject([{ target: "npm", state: "published" }]);
+    expect(registryCalls().filter((r) => r.method === "PUT")).toHaveLength(1);
+    expect((await audits()).map((r) => r.outcome)).toContain("publish:npm:published");
+  });
+
+  test("a 202 then a different integrity is refused as republish_mismatch", async () => {
+    declare("npm", NPM);
+    npmPutStatus = 202;
+    npmLate = { after: 3, integrity: "sha512-someone-elses-bytes" };
+    const { published } = await run();
+    expect(published[0]).toMatchObject({ state: "refused", reason: "republish_mismatch" });
+  });
+
+  test("a 202 with no version in the window is pending, and a retry resolves it", async () => {
+    declare("npm", NPM);
+    npmPutStatus = 202;
+    const first = await run();
+    expect(first.published[0]).toMatchObject({ state: "pending", reason: "npm_pending" });
+    // the registry finished meanwhile; a retried request reads the packument
+    npmVersions.set("1.0.0", integrityOf(npmTar));
+    attest.setPublishState(
+      { orgId: a.orgId, projectId: a.projectId, repo: "acme/web", tag: "v1.0.0" },
+      "npm",
+      "failed",
+      null,
+      0,
+    );
+    const puts = registryCalls().filter((r) => r.method === "PUT").length;
+    const retry = await run();
+    expect(retry.published[0]).toMatchObject({ state: "already" });
+    expect(registryCalls().filter((r) => r.method === "PUT")).toHaveLength(puts);
+  });
+
+  test("a refusal keeps a redacted excerpt of the registry body", async () => {
+    declare("npm", NPM);
+    npmPutStatus = 403;
+    npmPutBody = { error: `forbidden for ${TOKEN_NPM} ${"x".repeat(900)}` };
+    const { published } = await run();
+    expect(published[0]).toMatchObject({ state: "failed", reason: "http_403" });
+    const d = published[0]!.detail!;
+    expect(d).toContain("forbidden");
+    expect(d).not.toContain(TOKEN_NPM);
+    expect(d.length).toBeLessThan(600);
   });
 
   test.each([
