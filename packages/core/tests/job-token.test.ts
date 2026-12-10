@@ -312,6 +312,8 @@ describe("a token only when it is needed", () => {
       contents: "write",
       issues: "write",
       pull_requests: "write",
+      actions: "read",
+      checks: "read",
     });
     const tokens = new JobTokens(new AppAuth({ db, store, fetch: g.impl }), { isPublic });
     return { g, tokens };
@@ -342,11 +344,44 @@ describe("a token only when it is needed", () => {
     expect(minted(pr.g)).toBe(0);
   });
 
-  test("a read beyond contents needs a token", async () => {
+  test("a public repo whose job declares only read scopes gets no token and a notice (#1057)", async () => {
+    for (const scope of ["contents", "actions", "checks"]) {
+      for (const klass of ["untrusted_pr", "trusted_pr", "protected", "release"] as const) {
+        const { g, tokens } = await make(async () => true);
+        const r = await tokens.issue(
+          req(klass, `    permissions:\n      contents: read\n      ${scope}: read\n`),
+        );
+        expect("none" in r && r.none).toContain("is public");
+        if (scope !== "contents" && klass !== "untrusted_pr" && klass !== "trusted_pr") {
+          expect("none" in r && r.none).toContain(scope);
+        }
+        expect(minted(g)).toBe(0);
+      }
+    }
+  });
+
+  test("a public repo with a write scope next to reads still gets a token", async () => {
     const { g, tokens } = await make(async () => true);
-    const r = await tokens.issue(req("protected", "    permissions:\n      issues: read\n"));
+    const r = await tokens.issue(
+      req("release", "    permissions:\n      actions: read\n      issues: write\n"),
+    );
     expect("none" in r).toBe(false);
     expect(minted(g)).toBe(1);
+    // id-token is not a token scope: with a write beside it nothing changes.
+    const w = await make(async () => true);
+    const r2 = await w.tokens.issue(
+      req("release", "    permissions:\n      id-token: write\n      contents: write\n"),
+    );
+    expect("none" in r2).toBe(false);
+  });
+
+  test("a private repo's job with a read beyond contents still gets a token", async () => {
+    for (const scope of ["actions", "checks", "issues"]) {
+      const { g, tokens } = await make(async () => false);
+      const r = await tokens.issue(req("protected", `    permissions:\n      ${scope}: read\n`));
+      expect("none" in r).toBe(false);
+      expect(minted(g)).toBe(1);
+    }
   });
 
   test("a private repo's job with only contents read gets no token: the controller delivers the tree", async () => {
