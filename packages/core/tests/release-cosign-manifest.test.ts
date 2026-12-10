@@ -81,10 +81,16 @@ let gh: {
 };
 let npmPut: { body: string }[];
 let checkKeyResult: { ok: true } | { ok: false; reason: string };
+let approvalResult: Awaited<ReturnType<NonNullable<ReleaseSigner["checkApproval"]>>>;
+let approvalChecks: number;
 
 const signer: ReleaseSigner = {
   async checkKey() {
     return checkKeyResult;
+  },
+  async checkApproval() {
+    approvalChecks += 1;
+    return approvalResult;
   },
   async signRelease(_scope, req) {
     signs += 1;
@@ -247,6 +253,8 @@ beforeEach(async () => {
   ({ db, a } = await seedWorld());
   resetFailureThrottle();
   pair = newPair();
+  approvalResult = { ok: true, pinnedApprovers: 1 };
+  approvalChecks = 0;
   files = new Map<string, Uint8Array>(PLATFORMS.map((p) => [binName(p), enc(`binary ${p}`)]));
   files.set("SHA256SUMS", enc("sums\n"));
   files.set("manifest.json", manifestBytes());
@@ -795,6 +803,24 @@ describe("a dry run", () => {
     });
     expect(signs).toBe(0);
     expect(reqs).toEqual([]);
+  });
+
+  test("a dry run reports the approval verdict and the pinned approver count, and signs nothing", async () => {
+    const ok = await release(goodSigs(), { dry: true });
+    expect(ok.row).toMatchObject({ status: "signed", dryRun: true });
+    expect(JSON.parse(ok.row.result!)).toMatchObject({
+      approval: { verified: true, pinned_approvers: 1 },
+    });
+    expect(approvalChecks).toBe(1);
+    for (const reason of ["no_approval", "config_changed", "manifest_mismatch"] as const) {
+      approvalResult = { ok: false, reason, pinnedApprovers: 0 };
+      const r = await release(goodSigs(), { dry: true });
+      expect(r.row).toMatchObject({ status: "signed", dryRun: true });
+      expect(JSON.parse(r.row.result!)).toMatchObject({
+        approval: { verified: false, reason, pinned_approvers: 0 },
+      });
+    }
+    nothingHappened();
   });
 
   test("a tag that is not the version in the manifest is refused", async () => {

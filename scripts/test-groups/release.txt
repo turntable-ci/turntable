@@ -25,3 +25,4 @@ packages/core/tests/release-approver-trust.test.ts
 packages/core/tests/release-env-pins.test.ts
 packages/core/tests/release-cosign-cli.test.ts
 packages/core/tests/release-hardening.test.ts
+packages/core/tests/release-assertion-key.test.ts

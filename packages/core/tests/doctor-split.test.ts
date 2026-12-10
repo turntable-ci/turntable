@@ -2,7 +2,7 @@
 // the release lane, the release service must hold what the lane needs, on its own volume.
 import { describe, expect, test } from "bun:test";
 import { checkMainSplit } from "../src/doctor/split";
-import { checkReleaseSplit } from "../src/release/doctor";
+import { checkLaneApprovers, checkReleaseSplit } from "../src/release/doctor";
 import { runDoctor } from "../src/doctor/checks";
 import type { DoctorFs, DoctorInputs, FileFacts } from "../src/doctor/types";
 
@@ -130,7 +130,7 @@ describe("the release service", () => {
 
   test("passes with its key, its own volume holding a signing key, and a fetch token", async () => {
     const c = await checkReleaseSplit(inputs({ role: "release", env: good, files: volume }));
-    expect(c.map((x) => x.status)).toEqual(["pass", "pass", "pass", "pass"]);
+    expect(c.map((x) => x.status)).toEqual(["pass", "pass", "pass", "pass", "pass"]);
   });
 
   test("fails without the release master key, or when it holds the main service's key", async () => {
@@ -195,5 +195,48 @@ describe("the release service", () => {
     expect(ids).toContain("release_master_key");
     expect(ids).not.toContain("master_key");
     expect(ids).not.toContain("github_app");
+  });
+});
+
+describe("release_lane_approvers (#1067)", () => {
+  const key = "/srv/release/keys/01ORG.release.sealed";
+  const volume: Files = { "/srv/release": { isDirectory: true }, [key]: {} };
+  const entry = {
+    id: "alice",
+    name: "alice",
+    kind: "webauthn",
+    public_key: "AAAA",
+    public_key_sha256: new Bun.CryptoHasher("sha256").update("AAAA").digest("hex"),
+    credential_id: "cred",
+  };
+
+  test("warns for an org with a signing key and no pinned approver", async () => {
+    const c = await checkLaneApprovers(inputs({ role: "release", files: volume }), "/srv/release");
+    expect(c.status).toBe("warn");
+    expect(c.summary).toContain("01ORG");
+    expect(c.fix).toContain("--from-assertions");
+  });
+
+  test("passes with a pinned approver from the variables, and with no signing key at all", async () => {
+    const env = { TURNTABLE_RELEASE_APPROVERS: JSON.stringify([entry]) };
+    expect(
+      (await checkLaneApprovers(inputs({ role: "release", env, files: volume }), "/srv/release"))
+        .status,
+    ).toBe("pass");
+    const none: Files = { "/srv/release": { isDirectory: true } };
+    expect(
+      (await checkLaneApprovers(inputs({ role: "release", files: none }), "/srv/release")).status,
+    ).toBe("pass");
+  });
+
+  test("is part of the release doctor once the volume holds a key", async () => {
+    const c = await checkReleaseSplit(
+      inputs({
+        role: "release",
+        env: { TURNTABLE_RELEASE_DATA_DIR: "/srv/release" },
+        files: volume,
+      }),
+    );
+    expect(c.find((x) => x.id === "release_lane_approvers")?.status).toBe("warn");
   });
 });

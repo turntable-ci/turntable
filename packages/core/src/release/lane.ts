@@ -41,6 +41,21 @@ export interface ReleaseSigner {
     orgId: string;
     projectId: string;
   }): Promise<{ ok: true } | { ok: false; reason: string }>;
+  /**
+   * A dry run's check that a real signature would find its approval, under the lane's own pins.
+   * Verifies and never spends.
+   */
+  checkApproval?(
+    scope: { orgId: string; projectId: string },
+    req: { runId: string; artifacts: readonly string[]; configVersion: number },
+  ): Promise<
+    | { ok: true; pinnedApprovers: number }
+    | {
+        ok: false;
+        reason: "no_approval" | "config_changed" | "manifest_mismatch";
+        pinnedApprovers: number;
+      }
+  >;
   signRelease(
     scope: { orgId: string; projectId: string },
     req: {
@@ -577,12 +592,31 @@ export class ReleaseLane {
           return refuse("no_signing_key", "this lane's signer cannot check its key");
         const key = await this.#o.signer.checkKey(scope);
         if (!key.ok) return refuse("no_signing_key", key.reason);
+        // The approval a real request would find, read the same way and never spent. It is a
+        // verdict inside the result, never a refusal, so a dry run still works before approving.
+        const approval: { verified: boolean; reason?: string; pinned_approvers?: number } = this.#o
+          .signer.checkApproval
+          ? await this.#o.signer
+              .checkApproval(scope, {
+                runId: req.runId,
+                artifacts: names,
+                configVersion: this.#o.attest.configVersion(),
+              })
+              .then((a) =>
+                a.ok
+                  ? { verified: true, pinned_approvers: a.pinnedApprovers }
+                  : { verified: false, reason: a.reason, pinned_approvers: a.pinnedApprovers },
+              )
+          : { verified: false, reason: "no_approval" };
+        if (approval.pinned_approvers !== undefined)
+          facts.pinnedApprovers = approval.pinned_approvers;
         const planned = await this.#plan(req, scope, files, cosigOutputs);
         if (!planned.ok) return refuse(planned.reason as LaneDenial, planned.detail);
         return {
           status: "planned",
           result: {
             dry_run: true,
+            approval,
             plan: planned.plan,
             ...(cosigs.length > 0
               ? {
