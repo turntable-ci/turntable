@@ -94,6 +94,9 @@ export function titleFor(item: PendingApproval): string {
   }
 }
 
+/** The fixed title of the test notification. It names no org, project or approval. */
+export const TEST_TITLE = "Test notification: this browser can show approval alerts";
+
 /** The fixed title of the second notice, sent when an item is close to expiring. */
 export const expiryTitleFor = (item: PendingApproval): string => `Expiring soon. ${titleFor(item)}`;
 
@@ -125,6 +128,8 @@ export type Notifier = {
   onChange(items: readonly PendingApproval[], now: number): void;
   /** A browser notice with fixed text (#611); shown only when notifications are on here. */
   notice(title: string, tag: string, link: string): void;
+  /** A fixed test notice, so a person can check delivery. False when it cannot be shown here. */
+  sendTest(): boolean;
   /** Ms until the next expiry notice is due, or null when none is pending. */
   nextExpiryDelay(items: readonly PendingApproval[], now: number): number | null;
 };
@@ -204,6 +209,11 @@ export function createNotifier(deps: NotifierDeps): Notifier {
   return {
     notice(title, tag, link) {
       if (active()) show(title, tag, link);
+    },
+    sendTest() {
+      if (!active()) return false;
+      show(TEST_TITLE, "tt-approval-test", "/");
+      return true;
     },
     supported: () => !!N,
     permission: () => (N ? N.permission : "unsupported"),

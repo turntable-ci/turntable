@@ -6,6 +6,7 @@ import {
   createNotifier,
   EXPIRY_NOTICE_MS,
   type NotificationLike,
+  TEST_TITLE,
   titleFor,
   titleWithCount,
   setTabTitle,
@@ -201,5 +202,45 @@ describe("tab title", () => {
     expect(doc.title).toBe("(2) Turntable");
     setTabTitle(doc, 0);
     expect(doc.title).toBe("Turntable");
+  });
+});
+
+describe("deep links and the test notification (#1063)", () => {
+  const kinds: [PendingApproval["kind"], string, string][] = [
+    ["untrusted_run_approval", "/acme/web/runs/r1/approve", "Run approval waiting: acme/web"],
+    [
+      "environment_approval",
+      "/acme/web/runs/r1/approve?environment=production",
+      "Environment approval waiting: acme/web production",
+    ],
+    [
+      "release_approval",
+      "/acme/web/runs/r1/approve?environment=release",
+      "Release approval waiting: acme/web release",
+    ],
+  ];
+  for (const [kind, link, title] of kinds) {
+    test(`${kind}: one notification, clicking opens its own approval screen`, () => {
+      const h = harness();
+      h.notifier.onLoad([], NOW);
+      const env = kind === "untrusted_run_approval" ? undefined : link.split("=")[1];
+      const it = item({ id: `r1:${kind}`, kind, link, ...(env ? { environment: env } : {}) });
+      h.notifier.onChange([it], NOW);
+      h.notifier.onChange([it], NOW);
+      expect(h.shown.map((x) => x.title)).toEqual([title]);
+      h.shown[0]!.click();
+      expect(h.opened).toEqual([link]);
+    });
+  }
+
+  test("the test notification is fixed text, opens no approval, and needs notifications on", () => {
+    const h = harness();
+    expect(h.notifier.sendTest()).toBe(true);
+    expect(h.shown.map((x) => x.title)).toEqual([TEST_TITLE]);
+    h.shown[0]!.click();
+    expect(h.opened).toEqual(["/"]);
+    h.notifier.setPref("off");
+    expect(h.notifier.sendTest()).toBe(false);
+    expect(harness("default").notifier.sendTest()).toBe(false);
   });
 });

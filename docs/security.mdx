@@ -438,6 +438,8 @@ What a notification says: a fixed plain-text template over org and project slugs
 
 What a click does: focuses the tab and opens that item's approval screen. A notification never approves anything; the approval still needs your passkey there.
 
+Under the checkbox, "Send test notification" shows a fixed test notice so you can check delivery. It names no org or approval.
+
 To turn it off, clear the checkbox under Org settings (it only affects this browser), or block notifications for the site in the browser. Notifications need an open tab. Web Push for closed tabs is not built. A web session cannot open the realtime socket (it takes bearer tokens only), so the page polls `my_pending_approvals`: every 30 seconds while the tab is visible, every 120 seconds while it is hidden, and at once when the tab regains focus. A hidden tab can be up to two minutes slow to notice.
 
 ### For the signing service

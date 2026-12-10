@@ -207,6 +207,7 @@ export function ApprovalNotifyToggle() {
   const permission = notifier.permission();
   const on = notifier.active();
   const [, force] = useState(0);
+  const [tested, setTested] = useState<"sent" | "failed" | null>(null);
   if (!isSessionActive()) return null;
   return (
     <section aria-labelledby="notify-h" className="mt-8">
@@ -242,6 +243,24 @@ export function ApprovalNotifyToggle() {
           Notify me in this browser
         </label>
       )}
+      {on ? (
+        <div className="mt-2">
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => setTested(notifier.sendTest() ? "sent" : "failed")}
+          >
+            Send test notification
+          </Button>
+          {tested !== null ? (
+            <span role="status" className="ml-2 text-sm text-dim">
+              {tested === "sent"
+                ? "Sent. If nothing appeared, check your system notification settings."
+                : "Notifications are not on in this browser."}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
     </section>
   );
 }
