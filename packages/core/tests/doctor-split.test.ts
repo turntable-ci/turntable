@@ -3,6 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { checkMainSplit } from "../src/doctor/split";
 import { checkReleaseSplit } from "../src/release/doctor";
+import { sha256Hex } from "../src/release/env-pins";
 import { runDoctor } from "../src/doctor/checks";
 import type { DoctorFs, DoctorInputs, FileFacts } from "../src/doctor/types";
 
@@ -128,9 +129,31 @@ describe("the release service", () => {
     expect(c.find((x) => x.id === "release_secrets_env")?.status).toBe("warn");
   });
 
+  test("warns when a passkey approver is pinned and the lane has no relying party (#1069)", async () => {
+    const pin = JSON.stringify([
+      {
+        name: "pat",
+        kind: "webauthn",
+        public_key: "AAAA",
+        public_key_sha256: sha256Hex("AAAA"),
+        credential_id: "c1",
+        alg: "ES256",
+      },
+    ]);
+    const env = { ...good, TURNTABLE_RELEASE_APPROVERS: pin };
+    const run = async (e: Record<string, string>) =>
+      status(
+        await checkReleaseSplit(inputs({ role: "release", env: e, files: volume })),
+        "release_webauthn_rp",
+      );
+    expect(await run(env)).toBe("warn");
+    expect(await run({ ...env, TURNTABLE_PUBLIC_URL: "https://tt.example.com" })).toBe("pass");
+    expect(await run(good)).toBe("pass");
+  });
+
   test("passes with its key, its own volume holding a signing key, and a fetch token", async () => {
     const c = await checkReleaseSplit(inputs({ role: "release", env: good, files: volume }));
-    expect(c.map((x) => x.status)).toEqual(["pass", "pass", "pass", "pass"]);
+    expect(c.map((x) => x.status)).toEqual(["pass", "pass", "pass", "pass", "pass"]);
   });
 
   test("fails without the release master key, or when it holds the main service's key", async () => {

@@ -5,6 +5,8 @@
 import { join } from "node:path";
 import { keyFiles, mk, roleCheck, roleStanding, set } from "../doctor/split";
 import { envSecretNames } from "./env-secrets";
+import { parseEnvPins } from "./env-pins";
+import { laneRelyingParty } from "./serve";
 import type { DoctorCheck, DoctorInputs } from "../doctor/types";
 
 /** The release service: its key, its own volume, its artifact source, a limited database role. */
@@ -152,5 +154,41 @@ export async function checkReleaseSplit(i: DoctorInputs): Promise<DoctorCheck[]>
             "Set TURNTABLE_RELEASE_SECRETS, or TURNTABLE_RELEASE_SECRET_<NAME> with _HOSTS and _SCOPE, on this service to keep them off the main service. See docs/hosted.mdx.",
           ),
     );
+  out.push(webauthnRpCheck(e));
   return [...out, ...roleCheck("release", await roleStanding(i))];
+}
+
+/**
+ * A passkey approver pinned in this service's variables needs the lane's relying party to be
+ * checked (#1069). Without one every such approval is refused as webauthn_not_configured, so warn.
+ * Only variable pins are seen here; approvers pinned in the lane's file are not read.
+ */
+function webauthnRpCheck(e: Record<string, string | undefined>): DoctorCheck {
+  let pinned = false;
+  try {
+    const p = parseEnvPins(e);
+    pinned = [...p.approvers, ...Object.values(p.orgApprovers).flat()].some(
+      (a) => a.kind === "webauthn",
+    );
+  } catch {
+    // An invalid pin list is reported by the lane at boot; it is not this check's finding.
+  }
+  if (!pinned)
+    return mk(
+      "pass",
+      "release_webauthn_rp",
+      "no passkey approver is pinned in this service's variables",
+    );
+  return laneRelyingParty(e)
+    ? mk(
+        "pass",
+        "release_webauthn_rp",
+        "the lane has a WebAuthn relying party for its pinned passkey approvers",
+      )
+    : mk(
+        "warn",
+        "release_webauthn_rp",
+        "a passkey approver is pinned but the lane has no WebAuthn relying party: its release approvals are refused (webauthn_not_configured)",
+        "Set TURNTABLE_PUBLIC_URL (or TURNTABLE_RELEASE_WEBAUTHN_RP_ID and _ORIGINS) on this service. A URL given only as --public-url on the main service does not reach the lane.",
+      );
 }

@@ -52,6 +52,11 @@ export const CHILD_PASSTHROUGH_ENV = [
   "TZ",
   "TURNTABLE_DROP_PRIVILEGES",
   "TURNTABLE_ALLOW_ROOT",
+  // The relying party inputs (public, not secret): the lane builds its own from them. The
+  // release WebAuthn overrides are release variables and pass with the others.
+  "TURNTABLE_PUBLIC_URL",
+  "TURNTABLE_WEBAUTHN_RP_ID",
+  "TURNTABLE_WEBAUTHN_ORIGINS",
 ] as const;
 
 /**

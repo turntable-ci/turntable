@@ -8,7 +8,11 @@ import {
   randomBytes,
   type KeyObject,
 } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { eq } from "drizzle-orm";
+import { fileKeyVault } from "../src/release/key-vault";
 import { LocalSigner, sha256Hex, type KeyVault } from "@turntable/signer";
 import { canonicalJson } from "../src/audit/chain";
 import { generateEd25519, signEd25519 } from "../src/approvals/keys";
@@ -40,6 +44,8 @@ import * as s from "../src/db/schema";
 import { manifestSha256, manifestText, ManifestError } from "../src/release/manifest";
 import { dispatch, type DispatchEnv, registry } from "../src/ops";
 import { builtinKeyRef, SigningService } from "../src/signing";
+import { keysDir, laneRelyingParty, signingWiring } from "../src/release/serve";
+import { dbTrust } from "./helpers/db-trust";
 import { mintToken } from "./ops-helpers";
 
 // ---- a minimal software WebAuthn authenticator ----
@@ -700,6 +706,115 @@ describe("both signature kinds, and the org key policy", () => {
     await finish(runId);
     expect((await sign(runId)).ok).toBe(true);
     expect(await sign(runId)).toMatchObject({ ok: false, reason: "approval_spent" });
+  });
+
+  describe("a passkey release approval through the lane's signingWiring (#1069)", () => {
+    const wire = async (rp?: RelyingParty) => {
+      const dir = mkdtempSync(join(tmpdir(), "tt-wiring-"));
+      const key = randomBytes(32);
+      const w = await signingWiring({
+        db,
+        approvalTrust: dbTrust(db),
+        masterKey: key,
+        dataDir: dir,
+        builderId: "https://ci.example.test/turntable",
+        ...(rp ? { rp } : {}),
+      });
+      await new LocalSigner(fileKeyVault(keysDir(dir), key)).ensureKey(
+        builtinKeyRef(orgId, "release"),
+      );
+      return { w, dir };
+    };
+    // What the lane hands the signer: the facts it verified itself, at the version the approval bound.
+    const signReq = (runId: string) => ({
+      runId,
+      artifacts: NAMES,
+      verified: {
+        sha: SHA,
+        repo: "acme/web",
+        ref: "refs/tags/v1.2.3",
+        configVersion: 3,
+        subjects: Object.entries(FILES).map(([name, b]) => ({ name, sha256: sha256Hex(b) })),
+      },
+    });
+    const approvedRun = async () => {
+      const dev = softPasskey();
+      const chal = randomBytes(32).toString("base64url");
+      const reg = verifyRegistration(dev.register(chal), { challenge: chal, rp: RP });
+      const a = await insertApprover(
+        db,
+        orgId,
+        {
+          person: "pat",
+          forgeLogin: "pat-gh",
+          kind: "webauthn",
+          credentialId: reg.credentialId,
+          publicKey: reg.publicKey,
+          alg: reg.alg,
+          createdBy: "test",
+        },
+        Date.now(),
+      );
+      const { runId } = await mkRun();
+      const c = await challenge(runId, a.id);
+      expect((await approve(c.statement, dev.assert(c.challenge))).ok).toBe(true);
+      await finish(runId);
+      return runId;
+    };
+
+    test("signs with the lane's relying party", async () => {
+      const runId = await approvedRun();
+      const { w, dir } = await wire(RP);
+      try {
+        const out = await w.signer.signRelease(scope, signReq(runId));
+        expect(out.ok).toBe(true);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    test("with no relying party it refuses as webauthn_not_configured, not no_approval", async () => {
+      const runId = await approvedRun();
+      const { w, dir } = await wire();
+      try {
+        const out = await w.signer.signRelease(scope, signReq(runId));
+        expect(out).toMatchObject({ ok: false, reason: "webauthn_not_configured" });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    test("a relying party for another origin refuses as approval_invalid with the reason", async () => {
+      const runId = await approvedRun();
+      const { w, dir } = await wire({
+        rpId: "other.example.com",
+        origins: ["https://other.example.com"],
+      });
+      try {
+        const out = await w.signer.signRelease(scope, signReq(runId));
+        expect(out).toMatchObject({ ok: false, reason: "approval_invalid" });
+        expect((out as { detail?: string }).detail?.length).toBeGreaterThan(0);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    test("laneRelyingParty: release overrides, else the main variables, else the public URL", () => {
+      expect(laneRelyingParty({})).toBeUndefined();
+      expect(laneRelyingParty({ TURNTABLE_PUBLIC_URL: "https://ci.example.com/x" })).toEqual(RP);
+      expect(
+        laneRelyingParty({
+          TURNTABLE_PUBLIC_URL: "https://ci.example.com",
+          TURNTABLE_WEBAUTHN_RP_ID: "example.com",
+          TURNTABLE_WEBAUTHN_ORIGINS: "https://ci.example.com",
+          TURNTABLE_RELEASE_WEBAUTHN_RP_ID: "lane.example.com",
+          TURNTABLE_RELEASE_WEBAUTHN_ORIGINS: "https://lane.example.com, https://b.example.com",
+        }),
+      ).toEqual({
+        rpId: "lane.example.com",
+        origins: ["https://lane.example.com", "https://b.example.com"],
+      });
+    });
   });
 
   test("an assertion over another statement's challenge is refused", async () => {
