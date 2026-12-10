@@ -487,6 +487,32 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
       "Directory of the sealed audit anchor state. Point it at a separate mount or secrets volume: state beside the database it anchors is restored with it. `turntable doctor` warns while it is inside the data directory.",
   },
   {
+    name: "TURNTABLE_OTEL_ENABLED",
+    area: "Server",
+    default: "off",
+    description:
+      "Set to `1` to export one OpenTelemetry trace per run and set `TRACEPARENT` in each job. The environment name of the `otel_enabled` setting. See Operations, trace export.",
+  },
+  {
+    name: "TURNTABLE_OTEL_ENDPOINT",
+    area: "Server",
+    description:
+      "The OTLP/HTTP collector base URL; spans go to `<endpoint>/v1/traces`. The environment name of the `otel_endpoint` setting.",
+  },
+  {
+    name: "TURNTABLE_OTEL_HEADERS_REF",
+    area: "Server",
+    description:
+      "The name of a secret in the system org's store holding the export headers as `name=value` pairs. The environment name of the `otel_headers_ref` setting.",
+  },
+  {
+    name: "TURNTABLE_OTEL_SAMPLE_RATE",
+    area: "Server",
+    default: "1",
+    description:
+      "The share of runs whose trace is exported, 0 to 1, decided per run. The environment name of the `otel_sample_rate` setting.",
+  },
+  {
     name: "TURNTABLE_AUDIT_ANCHOR_SINK_URL",
     area: "Audit",
     description:

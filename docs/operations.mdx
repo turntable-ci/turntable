@@ -81,3 +81,45 @@ The server serves a public status page at `/status` and a JSON export at `/statu
 - **Record.** Per UTC day, the share of successful probes per component and the p95 queue time (the upper bound of a histogram bucket). The page shows the current state and the last 90 days. The record is a JSON file, `status/record.json` under the data directory, so a restart keeps it. Ten-minute buckets are kept for seven days, for incident windows.
 - **GitHub incidents.** Every five minutes the server reads GitHub's public status feed. Each incident on the Actions component opens a window, and the record keeps what Turntable did inside it: jobs started, check writes that succeeded, probe results and queue p95, and whether runs kept starting and checks kept posting. A resolved incident is frozen. A window the record does not cover (before it started, older than seven days, or with probes for less than half its minutes, as when the page was off for part of it) shows no record rather than a guess. Jobs started counts attempts created in the last 24 hours, so a wait longer than a day (an approval, a long `needs` chain) is not counted. Incidents older than 90 days are dropped.
 - **Export.** `GET /status.json` returns `schema: "turntable.status.v1"` with `current`, `days` (90, oldest first) and `incidents`.
+
+## Trace export
+
+Turntable can export one OpenTelemetry trace per run, so you can see where time goes and what the caches save in the tools you already use. It is off by default.
+
+- **Spans.** `run`, `job` and `attempt`, with `phase.*` spans under the attempt (`queue_wait`, `sandbox_create`, `sandbox_boot`, `execute`, and `checkout`, `cache_restore`, `cache_save` for the well-known `actions/checkout` and `actions/cache` steps) and a `step` span per step. An attempt is exported when it finishes; its job and run spans go out with the attempt that finishes them. Span ids are derived from the row ids, so a retry or a re-export lands in the same trace.
+- **Attributes.** All start with `tt.`: project slug, workflow path, job key, attempt number, conclusion, provider, size class, trust class and the result cache facts (`tt.cache.result.hit`, `.reason`, `.eligible`, `.mode`). Steps carry their index, stage, result and retries. Log lines, environment values, secrets, commit messages and step, job and workflow display names are never exported.
+- **Export.** OTLP/HTTP JSON to `<otel_endpoint>/v1/traces`, through the same outbound client as every other call (a collector on a private address needs `TURNTABLE_NET_ALLOW_HOSTS`). It never blocks a run: spans wait in a bounded queue of 2000, a batch that fails is dropped with one warning a minute, and spans past the bound are dropped and counted.
+- **Headers.** `otel_headers_ref` names a secret in the system org's store whose value is `name=value` pairs separated by commas, as in `OTEL_EXPORTER_OTLP_HEADERS`.
+- **Sampling.** `otel_sample_rate` (0 to 1) is decided once per run from its trace id, so a run's spans are kept or dropped together.
+- **`TRACEPARENT`.** When enabled, every job's environment has a W3C `TRACEPARENT` naming the attempt span, so a build tool can attach child spans to the attempt. Its flags say whether the run is sampled.
+
+Settings (the full list is in the configuration reference): `otel_enabled` (`TURNTABLE_OTEL_ENABLED`, `otel.enabled`), `otel_endpoint`, `otel_headers_ref` and `otel_sample_rate`.
+
+A local collector to try it with, which prints spans to its log:
+
+```yaml
+# collector.yaml
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+exporters:
+  debug:
+    verbosity: detailed
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [debug]
+```
+
+```sh
+otelcol --config collector.yaml &
+TURNTABLE_OTEL_ENABLED=1 \
+TURNTABLE_OTEL_ENDPOINT=http://localhost:4318 \
+TURNTABLE_NET_ALLOW_HOSTS=localhost \
+  turntable serve
+```
+
+Not exported yet: the `actions/cache` hit, the prefix snapshot hit and the warm or cold placement, because none is recorded per attempt.

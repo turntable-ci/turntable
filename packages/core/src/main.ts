@@ -48,6 +48,8 @@ import { DIALECT } from "./db/dialect";
 import { startWalCheckpointer } from "./db/wal-checkpoint";
 import { SYSTEM_ORG_SLUG } from "./audit/failures";
 import { startCheckpointer } from "./audit/checkpoint";
+import { createTelemetry, type Telemetry } from "./telemetry/service";
+import { combineObservers } from "./scheduler/observers";
 import { createAnchorExporter } from "./audit/anchor-export";
 import { takeAuditWebhookSecret } from "./audit/webhook-secret";
 import { jsonlSink, startExporter, webhookSink, type AuditSink } from "./audit/export";
@@ -335,6 +337,8 @@ async function startBackground(
     laneChannel?: ChannelClient;
     /** The data directory: the checkout's working files go in `<data>/tmp`. */
     dataDir?: string;
+    /** Trace export (#1003): observes finished attempts and gives each job its `TRACEPARENT`. */
+    telemetry?: Telemetry;
   } = {},
 ): Promise<{
   stop(): Promise<void>;
@@ -622,6 +626,9 @@ async function startBackground(
             withEgressPolicy(
               createActRunner({
                 db,
+                ...(extras.telemetry
+                  ? { traceparent: (r, a) => extras.telemetry!.traceparent(r, a) }
+                  : {}),
                 source: (repoSource = gitRepoSource({
                   allowHosts: allowHostsFromEnv(),
                   config: checkoutConfigFromEnv(),
@@ -677,7 +684,9 @@ async function startBackground(
         },
       ),
       leaseMs,
-      ...(observer ? { observer } : {}),
+      ...(observer || extras.telemetry
+        ? { observer: combineObservers(observer, extras.telemetry?.observer) }
+        : {}),
       // The caps are the `scheduler_global_cap` and `scheduler_org_cap` settings, read at each claim.
       ...(liveLimits ? { limits: liveLimits } : {}),
       log,
@@ -1824,6 +1833,14 @@ async function serve(args: string[]): Promise<void> {
     );
   }
 
+  const telemetry = createTelemetry({
+    db,
+    settings,
+    secrets: auditStore,
+    version: VERSION,
+    log: (m) => console.warn(`[turntable] ${m}`),
+  });
+  const stopTelemetry = telemetry.start();
   const background = await startBackground(
     db,
     {
@@ -1838,6 +1855,7 @@ async function serve(args: string[]): Promise<void> {
       ...(cache ? { cache } : {}),
       ...(artifacts ? { artifacts } : {}),
       ...(jobOidc ? { jobOidc } : {}),
+      telemetry,
       ...(masterKeys ? { seeds: attemptSeeds(masterKeys.key) } : {}),
       ...((laneClients ?? preparedLane)
         ? { laneChannel: (laneClients ?? preparedLane)!.channel }
@@ -1859,11 +1877,14 @@ async function serve(args: string[]): Promise<void> {
     if (stopping) process.exit(1);
     stopping = true;
     for (const s of auditStops) s();
+    stopTelemetry();
     void background
       .stop()
       .then(() => server?.stop())
       // Queued log chunks get a few seconds to reach the store; what is left is lost.
       .then(() => logStore && Promise.race([logStore.flush(), Bun.sleep(5000)]).catch(() => {}))
+      // Spans of the attempts that just ended get a few seconds to reach the collector.
+      .then(() => Promise.race([telemetry.exporter.flush(), Bun.sleep(3000)]).catch(() => {}))
       // Last: running release jobs may still be using the lane's proxy while the scheduler drains.
       .then(() => laneSupervisor?.stop())
       .finally(() => {
