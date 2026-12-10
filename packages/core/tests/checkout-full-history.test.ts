@@ -19,6 +19,8 @@ import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import {
   checkoutScript,
+  type HistoryContext,
+  workflowSubmodulesJobs,
   workflowFetchDepthJobs,
   workflowFullHistoryJobs,
 } from "@turntable/act-runner";
@@ -667,5 +669,80 @@ describe("an exact fetch-depth N (#855)", () => {
     } finally {
       server.stop();
     }
+  });
+});
+
+describe("expressions in checkout steps (#1035)", () => {
+  const wf = (step: string, extra = ""): string =>
+    `on: push\njobs:\n  b:\n${extra}    runs-on: ubuntu-latest\n    steps:\n${step}`;
+  const co = (withLines: string, iff?: string): string =>
+    `      - uses: actions/checkout@v4\n${iff ? `        if: ${iff}\n` : ""}        with:\n${withLines}`;
+  const ctx = (ref: string): HistoryContext => ({
+    github: { ref, ref_name: ref.replace("refs/heads/", ""), event_name: "push" },
+  });
+  const depthExpr = "          fetch-depth: ${{ github.ref == 'refs/heads/main' && 2 || 0 }}\n";
+  const sha = "a".repeat(40);
+
+  test("the customer's expression: depth 2 on main, full elsewhere", () => {
+    const y = wf(co(depthExpr));
+    const main = ctx("refs/heads/main");
+    expect(workflowFullHistoryJobs(y, sha, main).b).toBe(false);
+    expect(workflowFetchDepthJobs(y, sha, main).b).toBe(2);
+    const other = ctx("refs/heads/feat");
+    expect(workflowFullHistoryJobs(y, sha, other).b).toBe(true);
+  });
+  test("no context given or an unknown one is full", () => {
+    const y = wf(co(depthExpr));
+    expect(workflowFullHistoryJobs(y, sha).b).toBe(true);
+    expect(workflowFullHistoryJobs(y, sha, { github: {} }).b).toBe(true);
+    for (const e of [
+      "needs.a.outputs.d",
+      "secrets.D",
+      "matrix.d",
+      "env.D",
+      "vars.D",
+      "github.event.x",
+    ])
+      expect(
+        workflowFullHistoryJobs(
+          wf(co(`          fetch-depth: \${{ ${e} }}\n`)),
+          sha,
+          ctx("refs/heads/main"),
+        ).b,
+      ).toBe(true);
+    expect(
+      workflowFullHistoryJobs(
+        wf(co("          fetch-depth: ${{ hashFiles('x') }}\n")),
+        sha,
+        ctx("refs/heads/main"),
+      ).b,
+    ).toBe(true);
+  });
+  test("a step whose if is false is ignored; unknown or true is not", () => {
+    const full = "          fetch-depth: 0\n";
+    const main = ctx("refs/heads/main");
+    expect(workflowFullHistoryJobs(wf(co(full, "false")), sha, main).b).toBe(false);
+    expect(
+      workflowFullHistoryJobs(wf(co(full, "github.ref != 'refs/heads/main'")), sha, main).b,
+    ).toBe(false);
+    expect(
+      workflowFullHistoryJobs(wf(co(full, "github.ref == 'refs/heads/main'")), sha, main).b,
+    ).toBe(true);
+    expect(workflowFullHistoryJobs(wf(co(full, "steps.x.outputs.y == '1'")), sha, main).b).toBe(
+      true,
+    );
+    expect(workflowFullHistoryJobs(wf(co(full, "failure()")), sha, main).b).toBe(true);
+    const tags = "          fetch-tags: true\n          submodules: recursive\n";
+    expect(workflowFullHistoryJobs(wf(co(tags, "false")), sha, main).b).toBe(false);
+    expect(workflowSubmodulesJobs(wf(co(tags, "false")), main).b).toBeUndefined();
+  });
+  test("a matrix expression is full; an expanded job keeps its own value", () => {
+    const y = wf(
+      co("          fetch-depth: ${{ matrix.d }}\n"),
+      "    strategy:\n      matrix:\n        d: [2, 3]\n",
+    );
+    expect(workflowFullHistoryJobs(y, sha, ctx("refs/heads/main")).b).toBe(true);
+    const expanded = wf(co("          fetch-depth: 3\n"));
+    expect(workflowFetchDepthJobs(expanded, sha, ctx("refs/heads/main")).b).toBe(3);
   });
 });
