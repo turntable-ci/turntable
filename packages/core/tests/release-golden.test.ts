@@ -925,7 +925,7 @@ describe("the same path, from a signed tag push webhook through the poller", () 
       expect(ing.trust.facts).toMatchObject({ tagProtection: "none" });
       expect(ing.trust.reasons.join(" ")).toContain("held for approval by a release operator");
       const build = (await listJobs(db, scope, ing.runId)).find((j) => j.jobKey === "build")!;
-      expect(build).toMatchObject({ state: "awaiting_approval", approvalKind: "untrusted_author" });
+      expect(build).toMatchObject({ state: "awaiting_approval", approvalKind: "release_hold" });
       expect((await listAudit(db, scope)).find((x) => x.op === "poll_tag_run")).toMatchObject({
         outcome: "held",
       });

@@ -224,6 +224,56 @@ test("a non-local run with no class is refused on a container provider (fails cl
   expect((await runner(ctx("gvisor", { plan: "{}", local: false }))).state).toBe("success");
 });
 
+test("a release hold keeps the isolation of the stored class; untrusted_author does not", () => {
+  const approved = JSON.stringify({ by: "u", at: 1 });
+  // An approved release hold on a release run is trusted: container off-hosted, no gvisor ask.
+  expect(trustOf({ approvalKind: "release_hold" }, run({ trust: decided("release") }))).toBe(
+    "trusted",
+  );
+  expect(
+    trustOf(
+      { approvalKind: "release_hold" },
+      run({
+        trust: decided("release"),
+        plan: JSON.stringify({ trust: "release" }),
+        approval: approved,
+      }),
+    ),
+  ).toBe("trusted");
+  // The same run labelled untrusted_author is untrusted (unchanged).
+  expect(
+    trustOf(
+      { approvalKind: "untrusted_author" },
+      run({ trust: decided("release"), approval: approved }),
+    ),
+  ).toBe("untrusted");
+  // A release hold never lifts an untrusted, missing or unknown class (fails closed).
+  expect(trustOf({ approvalKind: "release_hold" }, run({ trust: decided("untrusted_pr") }))).toBe(
+    "untrusted",
+  );
+  expect(trustOf({ approvalKind: "release_hold" }, run({ trust: decided("bogus") }))).toBe(
+    "untrusted",
+  );
+  expect(trustOf({ approvalKind: "release_hold" }, run({}))).toBe("untrusted");
+  expect(
+    trustOf(
+      { approvalKind: "release_hold" },
+      run({ trust: decided("release"), plan: JSON.stringify({ trust: "untrusted" }) }),
+    ),
+  ).toBe("untrusted");
+});
+
+test("a release hold job needs only a container provider, an untrusted_author job needs gvisor", async () => {
+  const { policy: p } = policy();
+  const runner = withIsolationPolicy(async () => ok, p);
+  const rel = { trust: decided("release"), approval: JSON.stringify({ by: "u", at: 1 }) };
+  expect((await runner(ctx("container", { approvalKind: "release_hold", ...rel }))).state).toBe(
+    "success",
+  );
+  const out = await runner(ctx("container", { approvalKind: "untrusted_author", ...rel }));
+  expect(out.state).toBe("infra_error");
+});
+
 test("a named approval gate never lowers the isolation of a held run's job", () => {
   const held = run({ trust: decided("release"), approval: JSON.stringify({ by: "u", at: 1 }) });
   expect(trustOf({ approvalKind: "untrusted_author" }, held)).toBe("untrusted");
