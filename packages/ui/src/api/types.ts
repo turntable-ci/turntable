@@ -926,3 +926,32 @@ export type OrgProviderAction =
   | { action: "provider_test"; input: { name: string } }
   | { action: "provider_disable"; input: { name: string; disabled: boolean } }
   | { action: "provider_remove"; input: { name: string } };
+
+/** One vault secret as `list_secrets` shows it: names, scope, policy and versions, never a value. */
+export type VaultSecret = {
+  id: string;
+  name: string;
+  /** Null: the whole org. */
+  projectId: string | null;
+  environment: string | null;
+  refPattern: string | null;
+  trustClasses: string[];
+  destinations: string[];
+  currentVersion: number;
+  updatedAt: number;
+  lastUsedAt: number | null;
+  deployShaped: boolean;
+  broadScope: boolean;
+};
+
+/** Which secret a write names: the scope fields of `set_secret`, `rotate_secret` and `delete_secret`. */
+export type SecretScope = {
+  name: string;
+  /** A project slug; absent for an org-wide secret. */
+  project?: string;
+  environment?: string;
+  refPattern?: string;
+};
+
+/** The vault's writes (#660): each one needs the passkey step-up for exactly its input. */
+export type SecretAction = "set_secret" | "rotate_secret" | "delete_secret";
