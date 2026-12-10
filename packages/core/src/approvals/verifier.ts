@@ -74,7 +74,13 @@ export type ApprovalVerdict =
         /** An approval of exactly this manifest exists, and a signature already spent it. */
         | "approval_spent"
         /** A release approval of these bytes exists, but under another lane configuration version. */
-        | "config_changed";
+        | "config_changed"
+        /** A release approval of a passkey exists, and this process has no WebAuthn relying party to check it. */
+        | "webauthn_not_configured"
+        /** A release approval of this version exists, but its signature did not verify (see `detail`). */
+        | "approval_invalid";
+      /** The verifier's own words for `approval_invalid` and `webauthn_not_configured`. */
+      detail?: string;
     };
 
 export interface ApprovalVerifier {
@@ -146,12 +152,14 @@ export function createApprovalVerifier(
       const denied = (
         reason: Extract<ApprovalVerdict, { approved: false }>["reason"],
         have = 0,
+        detail?: string,
       ): ApprovalVerdict => ({
         approved: false,
         environment,
         required,
         have,
         reason,
+        ...(detail ? { detail } : {}),
       });
       if (!run) return denied("run_not_found");
       const runTrust = parseTrust(run);
@@ -180,6 +188,10 @@ export function createApprovalVerifier(
       const good: VerifiedApproval[] = [];
       let selfApproved = false;
       let staleConfig = false;
+      // What kept a current-version release approval from counting, to say so instead of guessing.
+      let currentSeen = false;
+      let rpMissing = false;
+      let invalid: string | undefined;
       for (const r of live) {
         let parsed;
         let sig;
@@ -201,14 +213,23 @@ export function createApprovalVerifier(
           staleConfig = true;
           continue;
         }
+        currentSeen = true;
         const key = await keys.lookup(r.approverId);
         if (!key) continue;
         // A key that no longer satisfies the org's key policy stops counting, however it signed.
         if (keyPolicyViolation(keyPolicy, key) !== null) continue;
+        if (sig.kind === "webauthn" && !rp) {
+          rpMissing = true;
+          continue;
+        }
         try {
           const v = verifySignature(parsed, sig, key, { rp, counter: "ignore" });
-          if (v.hash !== statementHash(parsed) || v.hash !== r.statementHash) continue;
-        } catch {
+          if (v.hash !== statementHash(parsed) || v.hash !== r.statementHash) {
+            invalid ??= "the statement does not match its recorded hash";
+            continue;
+          }
+        } catch (e) {
+          invalid ??= e instanceof Error ? e.message : "the signature did not verify";
           continue;
         }
         // A key with no forge login is tied to no person and counts for nothing.
@@ -238,8 +259,18 @@ export function createApprovalVerifier(
           required,
           approvals: [...distinct.values()],
         };
-      if (staleConfig) return denied("config_changed", distinct.size);
+      // Release approvals only: say why the ones of this configuration version did not count.
+      // config_changed is for when no approval at the current version exists at all.
+      if (staleConfig && !currentSeen) return denied("config_changed", distinct.size);
       if (selfApproved && distinct.size < required) return denied("self_approval", distinct.size);
+      if (manifest !== undefined && rpMissing && !invalid)
+        return denied(
+          "webauthn_not_configured",
+          distinct.size,
+          "the release lane has no WebAuthn relying party: set TURNTABLE_PUBLIC_URL (or TURNTABLE_WEBAUTHN_RP_ID and TURNTABLE_WEBAUTHN_ORIGINS) for the lane, or the lane's own WebAuthn overrides",
+        );
+      if (manifest !== undefined && invalid)
+        return denied("approval_invalid", distinct.size, invalid);
       if (manifest !== undefined) {
         // Say WHY a release approval does not count, when it is one of these (not an expiry).
         const ofRun = liveEnvironmentRecords(all, { ...bind }, now).filter((r) => {

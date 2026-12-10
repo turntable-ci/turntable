@@ -21,6 +21,10 @@ export type SigningDenial =
   | "approval_spent"
   /** The release approval was given under another version of the lane's configuration. */
   | "config_changed"
+  /** A passkey release approval exists, but the lane has no WebAuthn relying party to check it. */
+  | "webauthn_not_configured"
+  /** A release approval of this configuration version exists, but its signature did not verify. */
+  | "approval_invalid"
   /** The wired approval verifier cannot spend approvals, so nothing is signed (fail closed). */
   | "approval_unspendable"
   | "no_backend"

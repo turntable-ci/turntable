@@ -545,6 +545,19 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
     default: "the public URL",
     description: "Comma-separated origins allowed for WebAuthn ceremonies.",
   },
+  {
+    name: "TURNTABLE_RELEASE_WEBAUTHN_RP_ID",
+    area: "Release lane",
+    default: "`TURNTABLE_WEBAUTHN_RP_ID`, else the public URL's host",
+    description:
+      "WebAuthn relying party id the release lane checks passkey approvals against. The supervised lane also gets `TURNTABLE_PUBLIC_URL`, `TURNTABLE_WEBAUTHN_RP_ID` and `TURNTABLE_WEBAUTHN_ORIGINS`. It never takes them from the database or the config channel. Without a relying party, passkey release approvals are refused.",
+  },
+  {
+    name: "TURNTABLE_RELEASE_WEBAUTHN_ORIGINS",
+    area: "Release lane",
+    default: "`TURNTABLE_WEBAUTHN_ORIGINS`, else the public URL",
+    description: "Comma-separated origins the release lane accepts for passkey approvals.",
+  },
   // ---- Channel and MCP clients ----
   {
     name: "TURNTABLE_TOKEN_FILE",

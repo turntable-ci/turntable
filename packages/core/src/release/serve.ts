@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { LocalSigner } from "@turntable/signer";
 import { type ApprovalTrust, createApprovalVerifier } from "../approvals/verifier";
+import { relyingPartyFromEnv } from "../approvals/config";
+import type { RelyingParty } from "../approvals/webauthn";
 import { type Db, ensureInstance, openDatabase } from "../db";
 import { DIALECT } from "../db/dialect";
 import { schema } from "../db";
@@ -44,7 +46,28 @@ export type WiringFactory = (deps: {
   builderId: string;
   /** The ids of a project's pinned co-signing keys, read from the lane's own store. */
   cosignKeyIds?: (scope: { orgId: string; projectId: string }) => readonly string[];
+  /** The WebAuthn relying party from the lane's own environment, never the database or the channel. */
+  rp?: RelyingParty;
 }) => ReleaseWiring | Promise<ReleaseWiring>;
+
+/**
+ * The lane's WebAuthn relying party, from its own environment only: TURNTABLE_RELEASE_WEBAUTHN_RP_ID
+ * and _ORIGINS when set, else the variables the main service uses (the WebAuthn ones, with the
+ * public URL). Never the database or the config channel. Undefined means passkey approvals can't be checked.
+ */
+export function laneRelyingParty(
+  env: Record<string, string | undefined>,
+): RelyingParty | undefined {
+  const pick = (own: string, main: string): string | undefined =>
+    env[own]?.trim() || env[main]?.trim() || undefined;
+  return relyingPartyFromEnv(env.TURNTABLE_PUBLIC_URL?.trim(), {
+    TURNTABLE_WEBAUTHN_RP_ID: pick("TURNTABLE_RELEASE_WEBAUTHN_RP_ID", "TURNTABLE_WEBAUTHN_RP_ID"),
+    TURNTABLE_WEBAUTHN_ORIGINS: pick(
+      "TURNTABLE_RELEASE_WEBAUTHN_ORIGINS",
+      "TURNTABLE_WEBAUTHN_ORIGINS",
+    ),
+  });
+}
 
 /** Where the lane's built-in signing keys are sealed, inside its own data directory. */
 export const keysDir = (dataDir: string): string => join(resolve(dataDir), "keys");
@@ -61,11 +84,12 @@ export const signingWiring: WiringFactory = ({
   dataDir,
   builderId,
   cosignKeyIds,
+  rp,
 }) => {
   const service = new SigningService({
     db,
     signers: { builtin: new LocalSigner(fileKeyVault(keysDir(dataDir), masterKey)) },
-    approvals: createApprovalVerifier(db, { trust: approvalTrust }),
+    approvals: createApprovalVerifier(db, { trust: approvalTrust, ...(rp ? { rp } : {}) }),
     builderId,
     ...(cosignKeyIds ? { cosignKeyIds } : {}),
   });
@@ -144,8 +168,12 @@ export async function serveRelease(
   const pinned = await applyEnvPins({ pins: cfg.envPins, attest, db });
   const envSecrets = await EnvSecrets.resolve(db, cfg.envSecrets);
   if (pinned.changed) log("the pins in this service's variables changed: approvals are renewed");
+  const rp = laneRelyingParty(env);
+  if (!rp)
+    log("no WebAuthn relying party: passkey release approvals are refused (release_lane_webauthn)");
   const { signer, records } = await wiring({
     db,
+    ...(rp ? { rp } : {}),
     approvalTrust: pinnedApprovalTrust(attest, cfg.envPins, pinned.orgIds),
     masterKey,
     dataDir: resolve(cfg.dataDir),

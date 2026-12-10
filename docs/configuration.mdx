@@ -436,6 +436,8 @@ Every environment variable Turntable reads, grouped by area. A variable that sta
 | `TURNTABLE_RELEASE_ARTIFACT_TOKEN_FILE` |  |  | A file holding the artifact fetch token, as an alternative to `TURNTABLE_RELEASE_ARTIFACT_TOKEN`. |
 | `TURNTABLE_RELEASE_BUILDER_ID` |  |  | The builder id recorded in provenance. |
 | `TURNTABLE_RELEASE_POLL_MS` |  | 5000 | How often the lane looks for release requests (at least 100). |
+| `TURNTABLE_RELEASE_WEBAUTHN_RP_ID` |  | `TURNTABLE_WEBAUTHN_RP_ID`, else the public URL's host | WebAuthn relying party id the release lane checks passkey approvals against. The supervised lane also gets `TURNTABLE_PUBLIC_URL`, `TURNTABLE_WEBAUTHN_RP_ID` and `TURNTABLE_WEBAUTHN_ORIGINS`. It never takes them from the database or the config channel. Without a relying party, passkey release approvals are refused. |
+| `TURNTABLE_RELEASE_WEBAUTHN_ORIGINS` |  | `TURNTABLE_WEBAUTHN_ORIGINS`, else the public URL | Comma-separated origins the release lane accepts for passkey approvals. |
 | `TURNTABLE_PUBLISH_CHANNEL_KEY_FILE` |  |  | On the worker: the request key it shares with the release lane (`TURNTABLE_RELEASE_CHANNEL_KEY_FILE`), enabling compat publishing. Set it with the socket or the URL below. See [Release lane](/release-lane#how-a-job-gets-its-credential-the-release-channel). |
 | `TURNTABLE_PUBLISH_CHANNEL_SOCKET` |  |  | On the worker: the unix socket of the release channel (same host as the lane). |
 | `TURNTABLE_PUBLISH_CHANNEL_URL` |  |  | On the worker: the release channel as `host:port` over mutual TLS (split hosts), instead of the socket. Needs `_TLS_CERT_FILE`, `_TLS_KEY_FILE` and `_TLS_CA_FILE` (same prefix). |
