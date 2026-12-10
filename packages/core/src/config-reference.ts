@@ -949,6 +949,13 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
       "Seconds a SIGTERM waits for running attempts after it stops starting new ones (0 to 3600). Attempts still running at the timeout are left for the next boot, which re-attaches to them or retries each job once as an infra error. The environment name of the `drain_timeout_seconds` setting, which `turntable.toml` and `instance_set_setting` also set. See [Hosted](/hosted#deploying-without-killing-runs).",
   },
   {
+    name: "TURNTABLE_SLOW_PHASE_ALERT_SECONDS",
+    area: "Server",
+    default: "30",
+    description:
+      "Seconds a job attempt's checkout, action resolution, provider create, upload or setup phase may take before an `attempt.slow_phase` event alerts the operator (0 to 3600; 0 turns it off). The environment name of the `slow_phase_alert_seconds` setting, which `turntable.toml` and `instance_set_setting` also set.",
+  },
+  {
     name: "TURNTABLE_SESSION_IDLE_HOURS",
     area: "Server",
     default: "12",

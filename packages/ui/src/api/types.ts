@@ -150,6 +150,10 @@ export type JobAttempt = {
   cancelReason?: string | null;
   /** Queued time in ms by reason, closed when the attempt started. */
   queuedMsByReason?: Record<string, number>;
+  /** Where the time before the first step went (#1032), in ms. A key is null when not measured. */
+  phases?: Partial<
+    Record<"checkout" | "resolve" | "provider_create" | "upload" | "setup", number | null>
+  >;
 };
 
 /** Sandbox time for one UTC day, from the `sandbox_usage` op. */

@@ -534,5 +534,16 @@ export const migrations: Migration[] = [
     "statements": [
       "CREATE INDEX \"runs_group_live_idx\" ON \"runs\" USING btree (\"org_id\",\"project_id\",\"concurrency_group\",\"status\",\"id\");"
     ]
+  },
+  {
+    "tag": "0046_job_attempt_phase_ms",
+    "when": 1796616118814,
+    "statements": [
+      "ALTER TABLE \"job_attempts\" ADD COLUMN \"checkout_ms\" bigint;",
+      "ALTER TABLE \"job_attempts\" ADD COLUMN \"resolve_ms\" bigint;",
+      "ALTER TABLE \"job_attempts\" ADD COLUMN \"provider_create_ms\" bigint;",
+      "ALTER TABLE \"job_attempts\" ADD COLUMN \"upload_ms\" bigint;",
+      "ALTER TABLE \"job_attempts\" ADD COLUMN \"setup_ms\" bigint;"
+    ]
   }
 ];

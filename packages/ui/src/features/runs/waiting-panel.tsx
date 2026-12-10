@@ -46,6 +46,41 @@ export function WaitingPanel({ attempt }: { attempt: JobAttempt | null }) {
   );
 }
 
+const PHASE_LABELS = [
+  ["checkout", "checkout"],
+  ["resolve", "action resolution"],
+  ["provider_create", "provider create"],
+  ["upload", "upload"],
+  ["setup", "setup"],
+] as const;
+
+/** Where the time before the first step went (#1032), so a slow phase is blamed on the right part. */
+export function PhasesPanel({ attempt }: { attempt: JobAttempt | null }) {
+  const p = attempt?.phases;
+  if (!p) return null;
+  const shown = PHASE_LABELS.flatMap(([k, label]) => {
+    const ms = p[k];
+    return ms === null || ms === undefined ? [] : [{ label, ms }];
+  });
+  if (shown.length === 0) return null;
+  const slowest = Math.max(...shown.map((s) => s.ms));
+  return (
+    <div className="mt-4 rounded-md border border-border px-3.5 py-2 text-[13px]">
+      <p className="text-dim">
+        Start-up phases:{" "}
+        {shown.map((s, i) => (
+          <span key={s.label}>
+            {i > 0 ? ", " : ""}
+            <span className={s.ms === slowest && slowest >= 30_000 ? "text-foreground" : ""}>
+              {s.label} {formatDuration(s.ms)}
+            </span>
+          </span>
+        ))}
+      </p>
+    </div>
+  );
+}
+
 /** Run ids are ULIDs. */
 const RUN_ID = /\b[0-9A-HJKMNP-TV-Z]{26}\b/;
 

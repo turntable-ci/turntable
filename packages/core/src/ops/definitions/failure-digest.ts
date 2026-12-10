@@ -16,6 +16,12 @@ import { defineOp, type OpContext } from "../define";
 import { OpError } from "../errors";
 import { annotationSchema } from "../annotation-schema";
 import { attemptAnnotations, type LogAnnotation } from "../annotations";
+import {
+  PHASE_NAMES,
+  phasesOf,
+  SLOW_PHASE_DIGEST_MS,
+  slowestPhase,
+} from "../../scheduler/phase-timing";
 import { slowCreate } from "../../scheduler/create-stats";
 import { capExcerpt, DIGEST_BYTES, pickExcerpt } from "../failure-digest";
 import { completeLength, leadingPartial } from "../utf8";
@@ -71,6 +77,15 @@ const digestSchema = z.object({
       "Set when this attempt's sandbox create took 3 times the recent median or more (and at " +
         "least 30 s): the provider was slow, which may explain a timeout or a slow job. Null otherwise.",
     ),
+  slow_phase: z
+    .object({
+      phase: z.enum(PHASE_NAMES).describe("The slowest phase of the attempt's setup."),
+      ms: z.int(),
+    })
+    .nullable()
+    .describe(
+      "Set when a setup phase (checkout, resolve, provider_create, upload, setup) took 30 s or more (#1032): names the slowest, so a slow sandbox create is not blamed on the provider when the checkout was the slow part. Null otherwise.",
+    ),
 });
 
 export type Digest = z.infer<typeof digestSchema>;
@@ -95,10 +110,12 @@ export async function digestJob(
     truncated: false,
     infra_error_reason: null as string | null,
     slow_create: null as Digest["slow_create"],
+    slow_phase: null as Digest["slow_phase"],
   };
   const attempt = (await listAttempts(ctx.db, ctx.scope, job.id)).at(-1);
   if (!attempt) return base;
   base.attempt = attempt.attempt;
+  base.slow_phase = slowestPhase(phasesOf(attempt), SLOW_PHASE_DIGEST_MS);
   base.infra_error_reason = job.state === "infra_error" ? (attempt.errorClass ?? null) : null;
 
   if (attempt.startedAt != null && attempt.sandboxCreatedAt != null) {

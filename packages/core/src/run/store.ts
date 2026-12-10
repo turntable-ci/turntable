@@ -100,6 +100,11 @@ export interface RunStore {
   setCapacityWait?(attemptId: string, event: "start" | "end", at: number): Promise<void>;
   /** Records act's exec id as soon as it starts, so a controller restarted mid-run can re-attach. */
   setExec?(attemptId: string, execId: string): Promise<void>;
+  /** Records the time one phase of the attempt took, in ms (#1032). Best effort. */
+  setPhases?(
+    attemptId: string,
+    ms: { providerCreateMs?: number; uploadMs?: number; setupMs?: number },
+  ): Promise<void>;
   /** Clears stored log, steps and cuts before a re-attached run replays the whole exec log. */
   resetOutput?(attemptId: string): Promise<void>;
   /**

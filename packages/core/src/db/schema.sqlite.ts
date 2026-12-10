@@ -48,6 +48,7 @@ export const EVENT_TYPES = [
   "approval.changed",
   "infra.error",
   "infra.sandbox_reaped",
+  "attempt.slow_phase",
   "quota.warning",
   "quota.reached",
   "webhook.disabled",
@@ -524,6 +525,16 @@ export const jobAttempts = sqliteTable(
     sandboxDiskGb: integer("sandbox_disk_gb", { mode: "number" }),
     /** When the job's exec started, so the sandbox was ready (#743). Null: it never got that far. */
     sandboxReadyAt: integer("sandbox_ready_at", { mode: "number" }),
+    /** Server checkout of the repo tree (#1032). Null: not measured (a shared checkout, an old row). */
+    checkoutMs: integer("checkout_ms", { mode: "number" }),
+    /** Action resolution (#1032). */
+    resolveMs: integer("resolve_ms", { mode: "number" }),
+    /** The provider create call, capacity wait included (#1032). */
+    providerCreateMs: integer("provider_create_ms", { mode: "number" }),
+    /** Pushing the act and repo tarballs into the sandbox (#1032). */
+    uploadMs: integer("upload_ms", { mode: "number" }),
+    /** Other sandbox preparation until act starts (#1032). */
+    setupMs: integer("setup_ms", { mode: "number" }),
   },
   (t) => [
     foreignKey({
