@@ -281,3 +281,39 @@ export function sweepJobResults(
     return { results: dead.length, shadows: old.length };
   });
 }
+
+/** One stored result's footprint, for the eviction pass. */
+export type JobResultSize = {
+  id: string;
+  orgId: string;
+  projectId: string;
+  bytes: number;
+  createdAt: number;
+  expiresAt: number;
+};
+
+/** Every stored result with its approximate size (the stored outputs and key inputs, in characters). */
+export function listJobResultSizes(db: Db): Promise<JobResultSize[]> {
+  return db.run(async (h) => {
+    const rows = await h.orm
+      .select({
+        id: s.jobResults.id,
+        orgId: s.jobResults.orgId,
+        projectId: s.jobResults.projectId,
+        bytes: sql<number>`length(${s.jobResults.outputs}) + length(${s.jobResults.inputs}) + length(${s.jobResults.key}) + 256`,
+        createdAt: s.jobResults.createdAt,
+        expiresAt: s.jobResults.expiresAt,
+      })
+      .from(s.jobResults);
+    return rows.map((r) => ({ ...r, bytes: Number(r.bytes) }));
+  });
+}
+
+/** Deletes results by id, in batches. Returns how many rows went. */
+export function deleteJobResults(db: Db, ids: readonly string[]): Promise<number> {
+  return db.run(async (h) => {
+    for (let i = 0; i < ids.length; i += 500)
+      await h.orm.delete(s.jobResults).where(inArray(s.jobResults.id, ids.slice(i, i + 500)));
+    return ids.length;
+  });
+}

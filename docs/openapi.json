@@ -13416,7 +13416,7 @@
       "get": {
         "operationId": "result_cache_report",
         "summary": "What the job result cache would have reused in shadow mode, and what it would have saved.",
-        "description": "Counts the project's shadow result cache records created in the window (default the last 7 days, at most 90): `jobs` seen, how many were `eligible`, `would_hits` (an earlier successful result of an allowed trust class had the same key, applying `result_cache_uplift`), `uplift_hits` (of those, the ones allowed only by the uplift), `false_hits` (a would-hit whose real conclusion was `failure`: reuse must never be turned on while this is above zero), `cancelled_hits` and `infra_error_hits` (would-hits that ended cancelled or in an infrastructure error: reported apart, they say nothing about the key), `pending_hits` (would-hits not finished yet, started under a day ago), `stale_pending` (rows of any kind with no conclusion after more than a day: a finish that was lost), `misses` by reason (opt_out, rerun, dispatch_force, environment, release, secrets, token_write, no_image_digest, no_tree, key_error, no_entry, expired, class) and `saved_minutes`, the run time of the would-hit jobs that really succeeded. `by_identity` splits would-hits and false hits by `digest` (registered image digest) and `name` (snapshot name only, a weaker identity that reuse will not accept). Nothing is reused in shadow mode: every job still runs. Read-only.\n\nRequired role: reader. Read-only.",
+        "description": "Counts the project's shadow result cache records created in the window (default the last 7 days, at most 90): `jobs` seen, how many were `eligible`, `would_hits` (an earlier successful result of an allowed trust class had the same key, applying `result_cache_uplift`), `uplift_hits` (of those, the ones allowed only by the uplift), `false_hits` (a would-hit whose real conclusion was `failure`: reuse must never be turned on while this is above zero), `cancelled_hits` and `infra_error_hits` (would-hits that ended cancelled or in an infrastructure error: reported apart, they say nothing about the key), `pending_hits` (would-hits not finished yet, started under a day ago), `stale_pending` (rows of any kind with no conclusion after more than a day: a finish that was lost), `misses` by reason (opt_out, rerun, dispatch_force, environment, release, secrets, token_write, no_image_digest, no_tree, key_error, no_entry, expired, class, scope, too_old) and `saved_minutes`, the run time of the would-hit jobs that really succeeded. `by_identity` splits would-hits and false hits by `digest` (registered image digest) and `name` (snapshot name only, a weaker identity that reuse will not accept). Nothing is reused in shadow mode: every job still runs. `policy` is the project's effective mode, keep days and size limits (a job narrows its own reuse with `TURNTABLE_RESULT_CACHE`: `off`, `run` or a duration), and `eviction` the entries and bytes the eviction pass freed since this server started, by reason (`expired`, `max_used`, `min_free`). Read-only.\n\nRequired role: reader. Read-only.",
         "parameters": [
           {
             "name": "from",
@@ -13541,6 +13541,110 @@
                     "saved_minutes": {
                       "type": "number"
                     },
+                    "policy": {
+                      "type": "object",
+                      "properties": {
+                        "mode": {
+                          "type": "string"
+                        },
+                        "ttl_days": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "max_mib": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "min_free_mib": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "job_env": {
+                          "type": "string"
+                        }
+                      },
+                      "required": ["mode", "ttl_days", "max_mib", "min_free_mib", "job_env"],
+                      "additionalProperties": false
+                    },
+                    "eviction": {
+                      "type": "object",
+                      "properties": {
+                        "since_boot": {
+                          "type": "boolean"
+                        },
+                        "passes": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "entries": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "bytes": {
+                          "type": "number"
+                        },
+                        "by_reason": {
+                          "type": "object",
+                          "propertyNames": {
+                            "type": "string"
+                          },
+                          "additionalProperties": {
+                            "type": "object",
+                            "properties": {
+                              "entries": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "bytes": {
+                                "type": "number"
+                              }
+                            },
+                            "required": ["entries", "bytes"],
+                            "additionalProperties": false
+                          }
+                        },
+                        "last_pass": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "at": {
+                                  "type": "string"
+                                },
+                                "entries": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "bytes": {
+                                  "type": "number"
+                                }
+                              },
+                              "required": ["at", "entries", "bytes"],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "since_boot",
+                        "passes",
+                        "entries",
+                        "bytes",
+                        "by_reason",
+                        "last_pass"
+                      ],
+                      "additionalProperties": false
+                    },
                     "by_identity": {
                       "type": "object",
                       "properties": {
@@ -13597,6 +13701,8 @@
                     "stale_pending",
                     "misses",
                     "saved_minutes",
+                    "policy",
+                    "eviction",
                     "by_identity"
                   ],
                   "additionalProperties": false

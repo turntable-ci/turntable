@@ -62,6 +62,7 @@ import {
 import { rewrapMasterKey } from "./secrets/rewrap";
 import { RETIRE_FILE_ENV, retireMasterKeyFile } from "./secrets/retire-key-file";
 import { autoInitMasterKey, autoInitRequested } from "./secrets/autoinit";
+import { diskFreeBytes, runResultEviction } from "./result-cache/sweep";
 import { appendAudit, onRunCreated, onRunTerminal, sweepJobResults } from "./db/repos";
 import { ProviderRegistry, upsertBootProvider } from "./scheduler/provider-registry";
 import { backfillApprovalDefaultStrict } from "./db/repos/approval-default";
@@ -720,6 +721,17 @@ async function startBackground(
       await sweepJobResults(db, Date.now()).catch((e) =>
         log(`result cache sweep failed: ${String(e)}`),
       );
+      // Disk policy (#1004): per-project max used space and the instance's minimum free space.
+      await runResultEviction(db, {
+        rt: undefined,
+        now: Date.now(),
+        freeBytes: () => diskFreeBytes(extras.dataDir ?? "."),
+      })
+        .then((r) => {
+          if (r.entries > 0)
+            log(`result cache eviction: ${r.entries} entries, ${r.bytes} bytes freed`);
+        })
+        .catch((e) => log(`result cache eviction failed: ${String(e)}`));
       return done;
     };
     // Boot reconcile before claiming: abandoned attempts are re-attached or resolved first.
