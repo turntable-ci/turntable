@@ -174,7 +174,7 @@ type Decision =
          * hold: signed, and the GitHub release stays a draft until the co-signatures come.
          * cosigned: the co-signatures of a held release, verified now; nothing is signed again.
          */
-        stage?: "hold" | "cosigned";
+        stage?: "hold" | "cosigned" | "resumed";
         /** What a hold waits for. */
         expected?: CosignExpectation[];
       };
@@ -227,7 +227,7 @@ function bindsExactly(
   files: readonly { name: string; sha256: string }[],
   cosigs: readonly VerifiedCosign[],
 ): boolean {
-  if (typeof payload !== "string" || cosigs.length === 0) return false;
+  if (typeof payload !== "string") return false;
   try {
     const stmt = JSON.parse(Buffer.from(payload, "base64").toString("utf8")) as {
       subject?: {
@@ -319,7 +319,7 @@ export class ReleaseLane {
       );
       // The second stage of a held release reuses the approval of the first: it is not renewed,
       // so a configuration change in between is not blessed by it.
-      if (decision.verified.stage !== "cosigned") {
+      if (decision.verified.stage !== "cosigned" && decision.verified.stage !== "resumed") {
         this.#o.attest.approveRelease(
           { ...scope, runId: req.runId },
           {
@@ -640,7 +640,7 @@ export class ReleaseLane {
           payload?: unknown;
           signatures?: { keyid?: string }[];
         };
-        const reuse = bindsExactly(kept.payload, subjects, cosigs);
+        const reuse = cosigs.length > 0 && bindsExactly(kept.payload, subjects, cosigs);
         const out = reuse
           ? {
               ok: true as const,
@@ -721,6 +721,60 @@ export class ReleaseLane {
       // pinned repository and the digests computed from the bytes. If a row changed since, it
       // refuses; and what comes back must be exactly these subjects.
       const subjects = Object.keys(digests).map((name) => ({ name, sha256: digests[name]! }));
+      // A retry of a release this lane already signed and approved, whose publish did not finish:
+      // the kept statement and approval are reused, so no new approval is spent. It must still
+      // stand: same tag, not finalized, inside its window, newest, same configuration, and the
+      // statement must name exactly these files and signatures. The window is not renewed.
+      const prior = this.#o.attest.approvedRelease(runId);
+      if (
+        !hold &&
+        prior?.envelope &&
+        prior.tag === req.tag &&
+        prior.sha === tag.sha &&
+        prior.finalizedAt === undefined &&
+        (this.#o.now ?? Date.now)() < prior.expiresAt &&
+        this.#o.attest.isNewestApproved(runId) &&
+        !this.#o.attest.configChangedSince(runId)
+      ) {
+        const kept = JSON.parse(prior.envelope) as {
+          payload?: unknown;
+          signatures?: { keyid?: string }[];
+        };
+        if (bindsExactly(kept.payload, subjects, cosigs)) {
+          keep = true;
+          return {
+            status: "signed",
+            result: {
+              keyid: kept.signatures?.[0]?.keyid ?? "",
+              envelope: kept,
+              subjects,
+              resumed: true,
+              ...(cosigs.length > 0
+                ? {
+                    cosignatures: cosigs.map((c) => ({
+                      key: c.key,
+                      file: c.signs,
+                      key_id: c.keyId,
+                      output_name: c.outputName,
+                      signature_sha256: c.signatureSha256,
+                    })),
+                  }
+                : {}),
+            },
+            facts: { ...facts, resumed: true },
+            verified: {
+              repo: pinned,
+              sha: tag.sha,
+              digests,
+              envelope: kept,
+              cosignatures: cosigs,
+              files,
+              configVersion: prior.configVersion,
+              stage: "resumed" as const,
+            },
+          };
+        }
+      }
       const out = await this.#o.signer.signRelease(scope, {
         runId: req.runId,
         artifacts: names,

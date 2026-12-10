@@ -92,6 +92,8 @@ turntable release publish-target list --org acme --project web
 
 Targets run in a fixed order, never the key order: GitHub releases, then npm, then images. npm is published only after the GitHub release is published; if that release failed, npm is skipped (never attempted) and recorded as `skipped` with the reason `github_release_not_published`. A failed target does not undo a signed release.
 
+**Retrying a failed target.** A draft is tracked by its id, and an earlier draft for the tag is found by listing the repository's releases (GitHub never returns a draft from the tag lookup). To retry after a target failed, call `request_release` again with the same run, tag and artifacts. While the first approval still stands (inside its window, not finalized, no newer approved release, same lane configuration) the lane reuses its signed statement and spends no new approval, resumes the existing draft, and then publishes npm in the same pass. The window is not renewed by a retry; after it lapses, a request signs and needs a new approval.
+
 ### Compat mode: the job publishes, the lane holds the credential
 
 A workflow that already runs `npm publish`, `docker push` or `gh release upload` can keep doing so. Declare the target with `--mode compat` (an image, `--kind oci-image`, is always compat). The lane signs as usual and records the target as `pending`. It also remembers, in its own file, that it signed this run's release.

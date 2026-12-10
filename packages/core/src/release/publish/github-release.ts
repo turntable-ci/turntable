@@ -25,6 +25,33 @@ export interface GithubReleaseOptions {
   fetch?: SafeFetch;
 }
 
+/** Releases listed per page and pages read at most: a repo with more drafts than this is odd. */
+const LIST_PAGE = 30;
+const LIST_PAGES = 20;
+
+type Call = (method: string, path: string) => Promise<{ status: number; body: unknown }>;
+
+/**
+ * The draft release for a tag. GitHub does not return a draft from `/releases/tags/{tag}` (a draft
+ * is not attached to the tag until it is published), so a draft is found by listing the repo's
+ * releases and matching `tag_name` and `draft`.
+ */
+async function findDraft(
+  call: Call,
+  repo: string,
+  tag: string,
+): Promise<Release | undefined | { error: number }> {
+  for (let page = 1; page <= LIST_PAGES; page++) {
+    const r = await call("GET", `/repos/${repo}/releases?per_page=${LIST_PAGE}&page=${page}`);
+    if (r.status !== 200 || !Array.isArray(r.body)) return { error: r.status };
+    const list = r.body as (Release & { tag_name?: string })[];
+    const hit = list.find((x) => x.draft === true && x.tag_name === tag);
+    if (hit) return hit;
+    if (list.length < LIST_PAGE) return undefined;
+  }
+  return undefined;
+}
+
 const sha256 = (b: Uint8Array): string => createHash("sha256").update(b).digest("hex");
 
 export type AssetPlan =
@@ -199,11 +226,20 @@ export async function publishGithubRelease(
     if (res.status !== 200) throw new Error(`reading asset ${a.name}: HTTP ${res.status}`);
     return sha256(new Uint8Array(await res.arrayBuffer()));
   };
+  const call: Call = async (method, path) => json<unknown>(method, path);
+  /** A published release by tag, else the draft for it (found by listing). */
   const lookup = async (): Promise<Release | undefined | { error: number }> => {
     const r = await json<Release>(
       "GET",
       `/repos/${repo}/releases/tags/${encodeURIComponent(ctx.tag)}`,
     );
+    if (r.status === 200 && r.body) return r.body;
+    if (r.status !== 404) return { error: r.status };
+    return findDraft(call, repo, ctx.tag);
+  };
+  /** A release by id: the only way to read a draft back once it is made. */
+  const byId = async (id: number): Promise<Release | undefined | { error: number }> => {
+    const r = await json<Release>("GET", `/repos/${repo}/releases/${id}`);
     if (r.status === 404) return undefined;
     if (r.status !== 200 || !r.body) return { error: r.status };
     return r.body;
@@ -277,7 +313,7 @@ export async function publishGithubRelease(
   }
 
   // What the draft now holds must be exactly what was sent, before anything is published.
-  const after = await lookup();
+  const after = await byId(draft.id);
   if (!after || "error" in after) return failed("lookup_failed", "re-reading the draft");
   // The set must be exactly what was asked for: an asset a job attached on top is not published
   // (the draft is left as it is, for a person to look at) and the names are audited.
@@ -368,6 +404,17 @@ export async function ensureDraft(
       : { ok: false, reason: "already_published" };
   }
   if (found.status !== 404) return { ok: false, reason: `http_${found.status}` };
+  // Not published: an earlier try may have left a draft, which the tag lookup never returns.
+  const earlier = await findDraft(
+    async (m, p) => {
+      const r = await call(m, p);
+      return { status: r.status, body: r.json };
+    },
+    repo,
+    tag,
+  );
+  if (earlier && "error" in earlier) return { ok: false, reason: `http_${earlier.error}` };
+  if (earlier) return { ok: true, id: earlier.id };
   const made = await call("POST", `/repos/${repo}/releases`, {
     tag_name: tag,
     name: tag,
