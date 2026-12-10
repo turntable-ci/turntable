@@ -41,6 +41,21 @@ export interface ReleaseSigner {
     orgId: string;
     projectId: string;
   }): Promise<{ ok: true } | { ok: false; reason: string }>;
+  /**
+   * A dry run's check that a real signature would find its approval, under the lane's own pins.
+   * Verifies and never spends.
+   */
+  checkApproval?(
+    scope: { orgId: string; projectId: string },
+    req: { runId: string; artifacts: readonly string[]; configVersion: number },
+  ): Promise<
+    | { ok: true; pinnedApprovers: number }
+    | {
+        ok: false;
+        reason: "no_approval" | "config_changed" | "manifest_mismatch";
+        pinnedApprovers: number;
+      }
+  >;
   signRelease(
     scope: { orgId: string; projectId: string },
     req: {
@@ -577,12 +592,28 @@ export class ReleaseLane {
           return refuse("no_signing_key", "this lane's signer cannot check its key");
         const key = await this.#o.signer.checkKey(scope);
         if (!key.ok) return refuse("no_signing_key", key.reason);
+        // The approval a real request would find, read the same way and never spent. The lane's
+        // pinned approver count is in the answer: zero pinned approvers is the usual cause.
+        if (!this.#o.signer.checkApproval)
+          return refuse("signer:no_approval", "this lane's signer cannot check the approval");
+        const approval = await this.#o.signer.checkApproval(scope, {
+          runId: req.runId,
+          artifacts: names,
+          configVersion: this.#o.attest.configVersion(),
+        });
+        facts.pinnedApprovers = approval.pinnedApprovers;
+        if (!approval.ok)
+          return refuse(
+            `signer:${approval.reason}`,
+            `the lane has ${approval.pinnedApprovers} pinned approver(s) for this org`,
+          );
         const planned = await this.#plan(req, scope, files, cosigOutputs);
         if (!planned.ok) return refuse(planned.reason as LaneDenial, planned.detail);
         return {
           status: "planned",
           result: {
             dry_run: true,
+            approval: { verified: true, pinned_approvers: approval.pinnedApprovers },
             plan: planned.plan,
             ...(cosigs.length > 0
               ? {

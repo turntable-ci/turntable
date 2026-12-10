@@ -45,7 +45,18 @@ export interface SigningServiceOptions {
    * database). A co-signature naming any other key is refused; with no reader, none is accepted.
    */
   cosignKeyIds?: ((scope: Required<Scope>) => readonly string[]) | undefined;
+  /** How many approver keys the lane has pinned for an org (its own store), for a dry run's report. */
+  pinnedApprovers?: ((orgId: string) => number) | undefined;
 }
+
+/** A dry run's answer on the approval: verified and never spent. */
+export type ApprovalCheck =
+  | { ok: true; pinnedApprovers: number }
+  | {
+      ok: false;
+      reason: "no_approval" | "config_changed" | "manifest_mismatch";
+      pinnedApprovers: number;
+    };
 
 export interface SignRequest {
   runId: string;
@@ -135,6 +146,31 @@ function manifestOf(
   }
 }
 
+/**
+ * What an approval must name for these bytes: the run, its commit and workflow, the digest of the
+ * recorded artifacts and the lane's configuration version. Undefined when the run has no sha, no
+ * recorded workflow hash or no artifact set that can be digested: it cannot have been approved.
+ */
+function approvalSubject(
+  scope: Required<Scope>,
+  run: Parameters<typeof parseTrust>[0] & { id: string; sha: string | null },
+  recorded: readonly { name: string; sha256: string; size: number }[],
+  configVersion: number | undefined,
+): ApprovalSubject | undefined {
+  const workflowHash = parseTrust(run)?.workflowHash;
+  const manifest = manifestOf(recorded);
+  if (run.sha === null || workflowHash === undefined || manifest === undefined) return undefined;
+  return {
+    orgId: scope.orgId,
+    projectId: scope.projectId,
+    runId: run.id,
+    headSha: run.sha,
+    workflowHash,
+    manifestSha256: manifest,
+    ...(configVersion !== undefined ? { laneConfigVersion: configVersion } : {}),
+  };
+}
+
 const BACKENDS: readonly Backend[] = ["builtin", "aws-kms", "gcp-kms"];
 
 /** `backend:ref`, or undefined when the setting is not one the service understands. */
@@ -173,6 +209,32 @@ export class SigningService {
     }
   }
 
+  /**
+   * A dry run's question: would a real signature of these bytes find its approval? Runs the same
+   * verification as signRelease and stops there: it never calls `spend`, so the approval stays for
+   * the real request. The reasons are the ones a real request would be refused with.
+   */
+  async checkApproval(
+    scope: Required<Scope>,
+    req: { runId: string; artifacts: readonly string[]; configVersion?: number },
+  ): Promise<ApprovalCheck> {
+    const pinnedApprovers = this.#o.pinnedApprovers?.(scope.orgId) ?? 0;
+    const run = await getRun(this.#o.db, scope, req.runId);
+    if (!run) return { ok: false, reason: "no_approval", pinnedApprovers };
+    const project = await getProjectSigning(this.#o.db, scope);
+    const recorded = await getRunArtifactsByName(this.#o.db, scope, run.id, req.artifacts);
+    const subject = approvalSubject(scope, run, recorded, req.configVersion);
+    if (!subject) return { ok: false, reason: "no_approval", pinnedApprovers };
+    const v = await this.#o.approvals.verify(subject, project.environment);
+    if (v.approved) return { ok: true, pinnedApprovers };
+    if (v.reason === "config_changed")
+      return { ok: false, reason: "config_changed", pinnedApprovers };
+    // A spent approval of these bytes, or one of other bytes, both mean: not this manifest.
+    if (v.reason === "manifest_mismatch" || v.reason === "approval_spent")
+      return { ok: false, reason: "manifest_mismatch", pinnedApprovers };
+    return { ok: false, reason: "no_approval", pinnedApprovers };
+  }
+
   async signRelease(scope: Required<Scope>, req: SignRequest): Promise<SignOutcome> {
     const { db } = this.#o;
     const deny = async (
@@ -201,22 +263,8 @@ export class SigningService {
     // environment AND the digest of the artifacts about to be signed (#424): an approval of other
     // bytes counts for nothing. A run with no sha, no recorded workflow hash or no artifact set
     // that can be digested cannot have been approved.
-    const workflowHash = parseTrust(run)?.workflowHash;
     const manifest = manifestOf(recorded);
-    const subject: ApprovalSubject | undefined =
-      run.sha === null || workflowHash === undefined || manifest === undefined
-        ? undefined
-        : {
-            orgId: scope.orgId,
-            projectId: scope.projectId,
-            runId: run.id,
-            headSha: run.sha,
-            workflowHash,
-            manifestSha256: manifest,
-            ...(req.verified?.configVersion !== undefined
-              ? { laneConfigVersion: req.verified.configVersion }
-              : {}),
-          };
+    const subject = approvalSubject(scope, run, recorded, req.verified?.configVersion);
     const after = req.verified?.afterCosign === true;
     // A statement after co-signing needs no approval of its own: the first signature spent it.
     // What allows it is the first statement itself, checked below against the signer's key.

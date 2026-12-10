@@ -187,8 +187,10 @@ export const requestReleaseOp = defineOp({
     "everything (the run is finished, successful and built from the tag, every digest, the " +
     "manifest, the version, the signing key, and every co-signature if `cosignatures` are given; " +
     "with none given the manifest is still checked and the signatures are reported missing, not " +
-    "refused) and returns the publish plan, and signs and publishes nothing; it needs no " +
-    "approval and spends none. Needs one project and " +
+    "refused) and returns the publish plan, and signs and publishes nothing; it also verifies " +
+    "that the release's approval is there under the lane's own pinned approvers (refused as " +
+    "signer:no_approval, signer:config_changed or signer:manifest_mismatch, with the pinned " +
+    "approver count) and never spends it. Needs one project and " +
     "release_operator or admin (operator too, for a dry run); audited. Not available over MCP.",
   input: z.object({
     run_id: z.string().min(1).max(40),

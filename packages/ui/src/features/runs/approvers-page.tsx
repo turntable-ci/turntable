@@ -14,6 +14,7 @@ import { LOGIN_PATH, useSession } from "@/lib/session";
 import { sanitize } from "@/log/parser";
 import { ApiError } from "@/api/http-adapter";
 import { ApprovalDefaultNotice } from "./approval-default-notice";
+import { PinApproverSection } from "./pin-approver-section";
 
 /** Approver keys, the approval policy, and enrolling a new passkey (which needs a quorum). */
 export function ApproversPage() {
@@ -430,6 +431,8 @@ export function ApproversPage() {
           </ul>
         </section>
       ) : null}
+
+      <PinApproverSection passkeys={passkeyPeople} />
 
       <section aria-labelledby="reg-h" className="mt-6">
         <h2 id="reg-h" className="mb-2 text-sm font-semibold">
