@@ -72,6 +72,7 @@ import {
   instanceBindInstallationOp,
   instancePruneUnconfiguredProjectsOp,
   setQuotas,
+  verifyOrgOp,
   bootstrapApprover,
 } from "./definitions/instance";
 import {
@@ -323,6 +324,7 @@ export const registry = createRegistry([
   providerRemoveOp,
   instanceAuditVerifyOp,
   setQuotas,
+  verifyOrgOp,
   bootstrapApprover,
   dbBackupOp,
   logStoreMigrateOp,

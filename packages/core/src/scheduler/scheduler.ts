@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { type InfraKind, isRetryableInfra, retryableAfterSteps } from "@turntable/act-runner";
-import { type Db, onAttemptsCancelled } from "../db";
+import { type Db, onAttemptsCancelled, type TrialCaps } from "../db";
 import { isCreateTimeout, isSandboxLostMessage } from "./create-stats";
 import {
   addCut,
@@ -64,6 +64,7 @@ import {
 } from "../settings/definitions";
 import { LiveLimits } from "./live-limits";
 import { resolveSetting, type SettingsRuntime } from "../settings/resolve";
+import { resolveTrialCaps } from "../settings/trial";
 import { type ErrorDetail, errorDetailOf } from "./error-detail";
 import { type DrainState, processDrain } from "./drain";
 import { workflowReadiness } from "./workflow-readiness";
@@ -339,6 +340,16 @@ export class Scheduler {
     return value;
   }
 
+  #trial: { at: number; value: TrialCaps } | undefined;
+
+  /** The trial caps (#746) from the `trial_*` settings, kept a few seconds. */
+  async #trialCaps(now: number): Promise<TrialCaps> {
+    if (this.#trial && Math.abs(now - this.#trial.at) < 5_000) return this.#trial.value;
+    const value = await resolveTrialCaps(this.#o.settings ?? ambientSettings(), this.#o.db);
+    this.#trial = { at: now, value };
+    return value;
+  }
+
   #reserve: { at: number; value: Map<string, number> } | undefined;
 
   /**
@@ -412,6 +423,7 @@ export class Scheduler {
         now,
         preemptLimit: await this.#preemptLimit(now),
         reserve: await this.#reserveSlots(now),
+        trial: await this.#trialCaps(now),
         globalCap: this.#o.globalCap ?? live.globalCap,
         perOrgCap: this.#o.perOrgCap ?? live.orgCap,
         quotaCacheMs: 5_000,
