@@ -107,9 +107,15 @@ The provider is built for a shared account where it must not disturb other work.
 
 These were checked by running the conformance suite and a short capability test on a real account (`packages/provider-daytona/scripts/live-check.ts`):
 
-- Egress `none` blocks outbound connections (`networkBlockAll`), and egress `open` allows them. These are the two policies the provider declares.
+- Egress `open` allows outbound connections. Egress `none` (`networkBlockAll`) is not confirmed on the hosted account: the egress canary reached `1.1.1.1:80` there (#800), and the live check is pending. Do not rely on `none` as an isolation guarantee on hosted Daytona until it passes.
 - Sandboxes are Linux x86_64 containers (`sandboxClass: container`) running as user `daytona`, with 1 vCPU, 1 GB memory and 3 GB disk by default.
 - Exit codes, signal deaths, offset logs across silent gaps, output caps, binary file round trips and the absence of controller environment variables all pass the shared conformance suite.
+
+### How egress none is requested and checked
+
+The create call sends `networkBlockAll: true` for egress `none`. It is one of three mutually exclusive network fields (`networkBlockAll`, `networkAllowList`, `domainAllowList`) and is set in the same call that creates the sandbox, so there is no moment with open egress. The reply must echo `networkBlockAll: true`; if it does not (a lower tier, an API change), the provider deletes the sandbox and refuses the job with an infrastructure error, so the account is never trusted to have applied it. Before the job runs, the egress canary then probes `1.1.1.1:80` and `169.254.169.254:80` from inside the sandbox, both directly (proxy variables ignored) and as a job step sees its environment, so it fails if isolation is missing.
+
+The root cause on the hosted account (API field, SDK version, snapshot or tier) is not yet established, and no Daytona documentation is cited here for it. If a hosted account reports `networkBlockAll: true` but the canary still reaches an address, the account tier is not enforcing it. The provider would then have to stop declaring egress `none`, and the scheduler would refuse such jobs at plan time. That needs a live check on the hosted account, which is run by the operator after deploy.
 
 ### Incomplete logs
 
