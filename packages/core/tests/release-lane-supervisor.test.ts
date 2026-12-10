@@ -180,6 +180,35 @@ describe("the child's environment is exactly the allowlist", () => {
       ])
         expect(p.childEnv[k]).toBeUndefined();
       expect(CHILD_PASSTHROUGH_ENV).toContain("PATH");
+      // The public relying party inputs pass; nothing secret is in that list.
+      for (const k of [
+        "TURNTABLE_PUBLIC_URL",
+        "TURNTABLE_WEBAUTHN_RP_ID",
+        "TURNTABLE_WEBAUTHN_ORIGINS",
+      ])
+        expect((CHILD_PASSTHROUGH_ENV as readonly string[]).includes(k)).toBe(true);
+    } finally {
+      p.cleanup();
+    }
+  });
+
+  test("the child gets the public URL and WebAuthn variables, and the release overrides (#1069)", () => {
+    const env = {
+      ...parentEnv(),
+      TURNTABLE_PUBLIC_URL: "https://ci.example.com",
+      TURNTABLE_WEBAUTHN_RP_ID: "example.com",
+      TURNTABLE_WEBAUTHN_ORIGINS: "https://ci.example.com",
+      TURNTABLE_RELEASE_WEBAUTHN_RP_ID: "lane.example.com",
+      TURNTABLE_RELEASE_WEBAUTHN_ORIGINS: "https://lane.example.com",
+    };
+    const p = prepareSupervisedLane({ env, runDir: tmp });
+    try {
+      expect(p.childEnv.TURNTABLE_PUBLIC_URL).toBe("https://ci.example.com");
+      expect(p.childEnv.TURNTABLE_WEBAUTHN_RP_ID).toBe("example.com");
+      expect(p.childEnv.TURNTABLE_WEBAUTHN_ORIGINS).toBe("https://ci.example.com");
+      expect(p.childEnv.TURNTABLE_RELEASE_WEBAUTHN_RP_ID).toBe("lane.example.com");
+      expect(p.childEnv.TURNTABLE_RELEASE_WEBAUTHN_ORIGINS).toBe("https://lane.example.com");
+      expect(p.childEnv.TURNTABLE_MASTER_KEY).toBeUndefined();
     } finally {
       p.cleanup();
     }

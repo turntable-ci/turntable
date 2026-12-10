@@ -249,6 +249,13 @@ export class SigningService {
       if (
         decision.reason === "no_approval" &&
         approval?.approved === false &&
+        (approval.reason === "webauthn_not_configured" || approval.reason === "approval_invalid")
+      ) {
+        return deny(approval.reason, approval.detail, { manifest_sha256: manifest });
+      }
+      if (
+        decision.reason === "no_approval" &&
+        approval?.approved === false &&
         (approval.reason === "manifest_mismatch" || approval.reason === "approval_spent")
       ) {
         // An artifact no release attempt wrote is the more telling refusal than a digest that
