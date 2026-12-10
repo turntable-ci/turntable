@@ -139,8 +139,17 @@ function internet(): Internet {
           draft: net.release!.draft,
           assets: [...net.release!.assets].map(([id, x]) => ({ id, name: x.name })),
         });
+        // Like GitHub: a draft is never returned by tag, only by id or in the release list.
         if (method === "GET" && tagName)
-          return net.release ? Response.json(view()) : Response.json({}, { status: 404 });
+          return net.release && !net.release.draft
+            ? Response.json(view())
+            : Response.json({}, { status: 404 });
+        if (method === "GET" && !assetId && !uploadFor && !relId)
+          return Response.json(net.release ? [{ ...view(), tag_name: "v1.0.0" }] : []);
+        if (method === "GET" && relId && !assetId && !uploadFor)
+          return net.release && net.release.id === Number(relId)
+            ? Response.json(view())
+            : Response.json({}, { status: 404 });
         if (method === "POST" && !tagName && !assetId && !uploadFor && !relId) {
           net.release = { id: ++net.nextId, draft: true, assets: new Map() };
           return Response.json(view(), { status: 201 });

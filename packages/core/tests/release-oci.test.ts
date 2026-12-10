@@ -79,8 +79,17 @@ const ghFetch = async (
     draft: gh.release!.draft,
     assets: [...gh.release!.assets].map(([id, x]) => ({ id, name: x.name })),
   });
+  // Like GitHub: a draft is never returned by tag, only by id or in the release list.
   if (method === "GET" && tag)
-    return gh.release ? Response.json(view()) : new Response("{}", { status: 404 });
+    return gh.release && !gh.release.draft
+      ? Response.json(view())
+      : new Response("{}", { status: 404 });
+  if (method === "GET" && !assetId && !uploadFor && !relId)
+    return Response.json(gh.release ? [{ ...view(), tag_name: "v1.0.0" }] : []);
+  if (method === "GET" && relId && !assetId && !uploadFor)
+    return gh.release && gh.release.id === Number(relId)
+      ? Response.json(view())
+      : new Response("{}", { status: 404 });
   if (method === "POST" && !tag && !assetId && !uploadFor && !relId) {
     if (gh.refuseCreate) return new Response("{}", { status: 403 });
     gh.release = { id: ++gh.next, draft: true, assets: new Map() };
