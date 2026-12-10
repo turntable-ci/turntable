@@ -6,7 +6,15 @@ import type { Provider, SandboxResources } from "@turntable/provider-sdk";
 import type { SandboxSize } from "./sandbox-size";
 
 export type Realised =
-  | { ok: true; sandbox?: { resources?: SandboxResources; snapshot?: string; image?: string } }
+  | {
+      ok: true;
+      sandbox?: {
+        resources?: SandboxResources;
+        snapshot?: string;
+        image?: string;
+        maxTtlSeconds?: number;
+      };
+    }
   | { ok: false; reason: string };
 
 export function realiseSize(provider: Provider, size: SandboxSize): Realised {
@@ -26,6 +34,7 @@ export function realiseSize(provider: Provider, size: SandboxSize): Realised {
     ...(r.resources && Object.keys(r.resources).length > 0 ? { resources: r.resources } : {}),
     ...(r.snapshot ? { snapshot: r.snapshot } : {}),
     ...(r.image ? { image: r.image } : {}),
+    ...(r.maxTtlSeconds ? { maxTtlSeconds: r.maxTtlSeconds } : {}),
   };
   return Object.keys(sandbox).length > 0 ? { ok: true, sandbox } : { ok: true };
 }

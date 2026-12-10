@@ -3518,11 +3518,15 @@
                                   "description": "Every secrets.* and vars.* name the job refers to."
                                 },
                                 "missing_tools": {
-                                  "description": "Commands the job's run steps call (make, jq, docker ...) that the project's snapshot lacks, from a `command -v` pass recorded on the snapshot's first use. Absent when the project has no snapshot or its tools are not recorded yet.",
+                                  "description": "Commands the job's run steps call (make, jq, docker ...) that the snapshot its size class (or the project) starts from lacks, from a `command -v` pass recorded on the snapshot's first use. Absent when that snapshot is not known or its tools are not recorded yet.",
                                   "type": "array",
                                   "items": {
                                     "type": "string"
                                   }
+                                },
+                                "missing_tools_warning": {
+                                  "description": "Set when `missing_tools` is not empty: names the snapshot and class and says how to fix it (install in a step, or add to the snapshot).",
+                                  "type": "string"
                                 }
                               },
                               "required": ["job_id", "name", "verdict", "will_run", "refs"],
@@ -15530,9 +15534,23 @@
                               "type": "string",
                               "enum": ["pending", "ready", "unavailable"],
                               "description": "pending: the provider is still building it; unavailable: it is stopped or being removed."
+                            },
+                            "tools": {
+                              "anyOf": [
+                                {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
+                                  }
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "The tools the snapshot has (git, make, jq ...), from a `command -v` pass recorded on its first use (the same list scripts/runner-toolset.ts probes). Null until a job has run on it."
                             }
                           },
-                          "required": ["name", "image", "digest", "source", "state"],
+                          "required": ["name", "image", "digest", "source", "state", "tools"],
                           "additionalProperties": false
                         },
                         {
@@ -25528,9 +25546,23 @@
                               "type": "string",
                               "enum": ["pending", "ready", "unavailable"],
                               "description": "pending: the provider is still building it; unavailable: it is stopped or being removed."
+                            },
+                            "tools": {
+                              "anyOf": [
+                                {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
+                                  }
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "The tools the snapshot has (git, make, jq ...), from a `command -v` pass recorded on its first use (the same list scripts/runner-toolset.ts probes). Null until a job has run on it."
                             }
                           },
-                          "required": ["name", "image", "digest", "source", "state"],
+                          "required": ["name", "image", "digest", "source", "state", "tools"],
                           "additionalProperties": false
                         },
                         {
@@ -25688,12 +25720,26 @@
                       "enum": ["pending", "ready", "unavailable"],
                       "description": "pending: the provider is still building it; unavailable: it is stopped or being removed."
                     },
+                    "tools": {
+                      "anyOf": [
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "The tools the snapshot has (git, make, jq ...), from a `command -v` pass recorded on its first use (the same list scripts/runner-toolset.ts probes). Null until a job has run on it."
+                    },
                     "project": {
                       "description": "The project now starting from it, if one was named.",
                       "type": ["string", "null"]
                     }
                   },
-                  "required": ["name", "image", "digest", "source", "state", "project"],
+                  "required": ["name", "image", "digest", "source", "state", "tools", "project"],
                   "additionalProperties": false
                 }
               }

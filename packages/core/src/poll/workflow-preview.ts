@@ -4,6 +4,7 @@
 import { planWorkflow, type PlannedJob, type WorkflowEvent } from "@turntable/act-runner";
 import { parse } from "yaml";
 import { refusalFor } from "../scheduler/sandbox-size";
+import { sizeFor, type SandboxSizes } from "../scheduler/sandbox-size";
 import { missingTools } from "./command-scan";
 import type { ContainerJobs } from "./onboarding-forge";
 
@@ -75,7 +76,75 @@ export type PreviewJob = {
    * snapshot's tool list is not known yet.
    */
   missing_tools?: string[];
+  /**
+   * Set with `missing_tools`: what the job would run on and how to fix it (#1061), in plain words:
+   * "make is not on snapshot X (class Y); install it in a step, or add it to the snapshot".
+   */
+  missing_tools_warning?: string;
 };
+
+/** The labels of a job's `runs-on` (a string, a list, or `{ labels }`), for picking its size class. */
+export function runsOnLabels(job: unknown): string[] {
+  const v =
+    job && typeof job === "object" ? (job as { "runs-on"?: unknown })["runs-on"] : undefined;
+  const raw =
+    typeof v === "string"
+      ? [v]
+      : Array.isArray(v)
+        ? v
+        : v && typeof v === "object"
+          ? ((v as { labels?: unknown }).labels as unknown)
+          : undefined;
+  const list = typeof raw === "string" ? [raw] : Array.isArray(raw) ? raw : [];
+  return list.filter((x): x is string => typeof x === "string").slice(0, 10);
+}
+
+/** What a job's class image has: the snapshot it starts from (named in the warning) and its tools. */
+export type JobImageTools = {
+  snapshot: string;
+  sizeClass?: string | undefined;
+  tools: readonly string[];
+};
+
+/** The snapshots the preview needs tools for: every class's, and the project's. */
+export function previewSnapshotNames(
+  sizes: SandboxSizes | undefined,
+  projectSnapshot: string | null | undefined,
+): string[] {
+  const names = new Set<string>();
+  if (projectSnapshot) names.add(projectSnapshot);
+  for (const c of Object.values(sizes?.classes ?? {})) {
+    const s = c.providers?.daytona?.snapshot;
+    if (typeof s === "string") names.add(s);
+  }
+  return [...names];
+}
+
+/**
+ * Resolves a job's labels to the snapshot it would start from, as the scheduler does: the
+ * project's snapshot beats its size class's. Tenant label maps are not read (the preview shows the
+ * operator's map), so it answers for the default path. Undefined when no snapshot is named or its
+ * tools were not recorded yet.
+ */
+export function toolsForJobs(
+  sizes: SandboxSizes | undefined,
+  projectSnapshot: string | null | undefined,
+  recorded: ReadonlyMap<string, readonly string[]>,
+): (runsOn: readonly string[]) => JobImageTools | undefined {
+  return (runsOn) => {
+    const size = sizeFor(sizes, runsOn);
+    const classSnap = size.providers?.daytona?.snapshot;
+    const snapshot = projectSnapshot || (typeof classSnap === "string" ? classSnap : undefined);
+    const tools = snapshot ? recorded.get(snapshot) : undefined;
+    return snapshot && tools ? { snapshot, sizeClass: size.class, tools } : undefined;
+  };
+}
+
+/** The warning for tools a job calls that its image lacks. */
+export function missingToolsWarning(missing: readonly string[], on: JobImageTools): string {
+  const where = `snapshot ${clip(on.snapshot, 100)}${on.sizeClass ? ` (class ${clip(on.sizeClass, 64)})` : ""}`;
+  return `${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} not on ${where}; install ${missing.length === 1 ? "it" : "them"} in a step, or add ${missing.length === 1 ? "it" : "them"} to the snapshot`;
+}
 
 const REF =
   /\b(secrets|vars)(?:\.([A-Za-z_][A-Za-z0-9_-]{0,99})|\[\s*['"]([A-Za-z_][A-Za-z0-9_-]{0,99})['"]\s*\])/g;
@@ -156,6 +225,24 @@ function triggerNames(on: unknown): string[] {
   return names.slice(0, 20).map((n) => clip(n, 64));
 }
 
+function missingToolFields(
+  job: unknown,
+  o: {
+    snapshotTools?: readonly string[] | undefined;
+    toolsFor?: ((runsOn: readonly string[]) => JobImageTools | undefined) | undefined;
+  },
+): Pick<PreviewJob, "missing_tools" | "missing_tools_warning"> {
+  const on = o.toolsFor?.(runsOnLabels(job));
+  if (on) {
+    const missing = missingTools(job, on.tools);
+    return {
+      missing_tools: missing,
+      ...(missing.length > 0 ? { missing_tools_warning: missingToolsWarning(missing, on) } : {}),
+    };
+  }
+  return o.snapshotTools ? { missing_tools: missingTools(job, o.snapshotTools) } : {};
+}
+
 export function previewWorkflow(
   yaml: string,
   o: {
@@ -164,6 +251,11 @@ export function previewWorkflow(
     containerJobs?: ContainerJobs;
     /** The tools recorded for the project's snapshot; undefined when not known. */
     snapshotTools?: readonly string[] | undefined;
+    /**
+     * The tools of the image a job's labels pick (its size class's snapshot, or the project's),
+     * or undefined when not known. Beats `snapshotTools` for a job it answers for.
+     */
+    toolsFor?: ((runsOn: readonly string[]) => JobImageTools | undefined) | undefined;
   },
 ): WorkflowPreview | undefined {
   let doc: unknown;
@@ -205,11 +297,7 @@ export function previewWorkflow(
     refs: jobRefs((root.jobs as Record<string, unknown>)[id], root.env).map((r) =>
       r.kind === "var" && definedVars.has(r.name.toUpperCase()) ? { ...r, provided: true } : r,
     ),
-    ...(o.snapshotTools
-      ? {
-          missing_tools: missingTools((root.jobs as Record<string, unknown>)[id], o.snapshotTools),
-        }
-      : {}),
+    ...missingToolFields((root.jobs as Record<string, unknown>)[id], o),
     ...rest,
   });
   if (!hasIngestedTrigger) {
