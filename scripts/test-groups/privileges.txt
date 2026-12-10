@@ -1,1 +1,2 @@
 packages/core/tests/privileges.test.ts
+packages/core/tests/privileges-data-entries.test.ts

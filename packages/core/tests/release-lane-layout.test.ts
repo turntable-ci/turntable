@@ -27,7 +27,8 @@ import {
   withLaneUmask,
 } from "../src/release/lane-layout";
 import { prepareSupervisedLane } from "../src/release/supervisor";
-import { RootRefused } from "../src/privileges";
+import { RootRefused, SERVER_DATA_ENTRIES } from "../src/privileges";
+import { backupFileName } from "../src/db/backup-names";
 import { checkLaneIsolation } from "../src/doctor/checks";
 import type { DoctorInputs } from "../src/doctor/types";
 
@@ -253,6 +254,34 @@ describe.skipIf(!isRoot)("the volume layout (needs root: real chown)", () => {
     expect(verifyLaneLayout(tmp, iso, env)).toEqual([]);
     // a second boot changes nothing
     provisionLaneLayout(tmp, iso, env);
+    expect(verifyLaneLayout(tmp, iso, env)).toEqual([]);
+  });
+
+  test("a hosted volume with every server-created entry, a populated artifacts/ and backups/ moves and boots", () => {
+    const env = keyEnv(tmp);
+    writeFileSync(join(tmp, "turntable.db"), "db");
+    writeFileSync(join(tmp, "master.key"), "key", { mode: 0o600 });
+    mkdirSync(join(tmp, "audit-state"));
+    writeFileSync(join(tmp, "audit-state", "abc.state"), "s");
+    for (const n of SERVER_DATA_ENTRIES.filter((e) => e !== "db"))
+      mkdirSync(join(tmp, n), { recursive: true });
+    writeFileSync(join(tmp, "backups", backupFileName(Date.now(), "1.0.0")), "b");
+    writeFileSync(join(tmp, "status", "record.json"), "{}");
+    writeFileSync(join(tmp, "keys", "a.pem"), "k");
+    mkdirSync(join(tmp, "cache", "deep"), { recursive: true });
+    writeFileSync(join(tmp, "cache", "deep", "x"), "x");
+    writeFileSync(join(tmp, "logs", "l.log"), "l");
+    mkdirSync(join(tmp, "artifacts", "run1"), { recursive: true });
+    writeFileSync(join(tmp, "artifacts", "run1", "out.bin"), "bytes");
+    chownSync(tmp, MAIN, MAIN);
+    const L = provisionLaneLayout(tmp, iso, env);
+    for (const n of ["tmp", "cache", "status", "log-spool", "logs", "keys", "backups"]) {
+      expect(mode(join(L.main, n))).toBe("700");
+      expect(statSync(join(L.main, n)).uid).toBe(MAIN);
+    }
+    expect(mode(join(L.main, "status", "record.json"))).toBe("600");
+    expect(mode(join(L.main, "keys", "a.pem"))).toBe("600");
+    expect(mode(join(L.artifacts, "run1", "out.bin"))).toBe("640");
     expect(verifyLaneLayout(tmp, iso, env)).toEqual([]);
   });
 

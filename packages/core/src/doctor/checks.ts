@@ -27,6 +27,7 @@ import {
   unpackedBudget,
 } from "../run/checkout-child";
 import { FULL_HISTORY_FACTOR } from "../run/git-fetch";
+import { refusedDataEntries } from "../privileges";
 import { checkReleaseSplit } from "../release/doctor";
 import { checkMainSplit } from "./split";
 import { type DoctorCheck, type DoctorInputs, report, type DoctorReport } from "./types";
@@ -186,6 +187,30 @@ export function checkPrivileges(i: DoctorInputs): DoctorCheck[] {
     );
   }
   return out;
+}
+
+/**
+ * What a root start (`TURNTABLE_DROP_PRIVILEGES`, or the lane's own uid with `TURNTABLE_LANE_UID`)
+ * would refuse in this data directory. Read-only, so an operator can check before turning the
+ * variable on, instead of finding out as an outage.
+ */
+export function checkRootBootEntries(i: DoctorInputs): DoctorCheck {
+  const names = i.fs.list?.(i.dataDir) ?? [];
+  const lane = set(i.env.TURNTABLE_LANE_UID) !== undefined;
+  const bad = refusedDataEntries(names, i.dataDir, i.env, lane);
+  if (bad.length === 0) {
+    return pass(
+      "root_boot_entries",
+      "process",
+      "every entry in the data directory is one a root start accepts",
+    );
+  }
+  return warn(
+    "root_boot_entries",
+    "process",
+    `a root start would refuse to boot with ${bad.join(", ")} in the data directory`,
+    "Move or remove them before setting TURNTABLE_DROP_PRIVILEGES or TURNTABLE_LANE_UID (a root start stops on any name it does not know, so nothing unexpected is handed to the service user).",
+  );
 }
 
 /** True when `path` is `dir` or inside it. */
@@ -1263,6 +1288,7 @@ export async function runDoctor(i: DoctorInputs): Promise<DoctorReport> {
   if (i.role === "release") return runReleaseDoctor(i, safe);
   const all = [
     ...(await safe("privileges", "process", () => checkPrivileges(i))),
+    ...(await safe("root_boot_entries", "process", () => checkRootBootEntries(i))),
     ...(await safe("master_key", "keys", () => checkMasterKey(i))),
     ...(await safe("release_key", "keys", () => checkReleaseKey(i))),
     ...(await safe("release_split", "release", () => checkMainSplit(i))),
