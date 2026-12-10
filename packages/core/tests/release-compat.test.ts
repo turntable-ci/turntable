@@ -857,7 +857,13 @@ describe("the release proxy", () => {
       const u = new URL(String(input));
       const method = init?.method ?? "GET";
       if (u.pathname.startsWith("/repos/acme/web/releases/tags/")) {
-        return release ? Response.json(release) : new Response("{}", { status: 404 });
+        // Like GitHub: a draft is never returned by tag.
+        return release && !release.draft
+          ? Response.json(release)
+          : new Response("{}", { status: 404 });
+      }
+      if (method === "GET" && u.pathname === "/repos/acme/web/releases") {
+        return Response.json(release ? [{ ...release, tag_name: "v1.0.0" }] : []);
       }
       if (method === "POST" && u.pathname === "/repos/acme/web/releases") {
         created += 1;
@@ -886,6 +892,16 @@ describe("the release proxy", () => {
     beforeEach(() => {
       release = undefined;
       created = 0;
+    });
+
+    test("a draft left by an earlier try is found by listing and reused, not duplicated", async () => {
+      release = { id: 55, draft: true };
+      await sign();
+      await ghProxy();
+      const r = await reg();
+      if (!r.ok) throw new Error(`not registered: ${r.reason}`);
+      expect(created).toBe(0);
+      expect(r.rules).toEqual(["rel:read", "rel:upload"]);
     });
 
     test("the lane creates the draft and the job may upload to that release id only", async () => {

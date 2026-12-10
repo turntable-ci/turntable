@@ -165,14 +165,21 @@ const fakeFetch: SafeFetch = async (input, init) => {
     return latestTag ? json(200, { tag_name: latestTag }) : json(404);
   if (!m) return json(404);
   const [, tagName, assetId, uploadFor, relId] = m;
+  // Like GitHub: a draft is never returned by tag, only by id or in the release list.
+  const view = (r: NonNullable<typeof gh.release>) => ({
+    id: r.id,
+    draft: r.draft,
+    tag_name: "v1.0.0",
+    assets: [...r.assets].map(([id, x]) => ({ id, name: x.name })),
+  });
   if (method === "GET" && tagName) {
-    if (!gh.release) return json(404);
-    return json(200, {
-      id: gh.release.id,
-      draft: gh.release.draft,
-      assets: [...gh.release.assets].map(([id, x]) => ({ id, name: x.name })),
-    });
+    if (!gh.release || gh.release.draft) return json(404);
+    return json(200, view(gh.release));
   }
+  if (method === "GET" && !assetId && !uploadFor && !relId)
+    return json(200, gh.release ? [view(gh.release)] : []);
+  if (method === "GET" && relId && !assetId && !uploadFor)
+    return gh.release && gh.release.id === Number(relId) ? json(200, view(gh.release)) : json(404);
   if (method === "POST" && !tagName && !assetId && !uploadFor && !relId) {
     gh.release = { id: ++gh.next, draft: true, assets: new Map() };
     return json(201, { id: gh.release.id, draft: true, assets: [] });

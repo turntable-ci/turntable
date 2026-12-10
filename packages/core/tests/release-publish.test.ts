@@ -51,6 +51,14 @@ let secretCalls: { name: string; destination: string; tag: string }[];
 let secretsAvailable = true;
 let githubAvailable = true;
 
+/** A statement naming the subjects, so a kept one can be checked against what is verified now. */
+const payloadFor = (subjects: readonly { name: string; sha256: string }[]): string =>
+  Buffer.from(
+    JSON.stringify({
+      subject: subjects.map((x) => ({ name: x.name, digest: { sha256: x.sha256 } })),
+    }),
+  ).toString("base64");
+
 const signer: ReleaseSigner = {
   async signRelease(_scope, req) {
     signed += 1;
@@ -59,7 +67,7 @@ const signer: ReleaseSigner = {
       ok: true,
       envelope: {
         payloadType: "application/vnd.in-toto+json",
-        payload: "eA==",
+        payload: payloadFor(req.verified.subjects),
         signatures: [{ keyid: "k1", sig: "eQ==" }],
       },
       keyid: "k1",
@@ -91,7 +99,13 @@ let npmPutStatus: number;
 let npmGetStatus: number;
 let gh: {
   release:
-    | { id: number; draft: boolean; assets: Map<number, { name: string; bytes: Uint8Array }> }
+    | {
+        id: number;
+        draft: boolean;
+        /** The tag the release was made for; v1.0.0 when a test sets a release directly. */
+        tag?: string;
+        assets: Map<number, { name: string; bytes: Uint8Array }>;
+      }
     | undefined;
   nextId: number;
   uploadStatus: number;
@@ -141,17 +155,30 @@ const fakeFetch: SafeFetch = async (input, init) => {
       );
     if (!m) return reply(404);
     const [, tagName, assetId, uploadFor, relId] = m;
+    // Like GitHub: a draft is never returned by tag (it is not attached to the tag until it is
+    // published), only by id or in the repo's release list.
+    const view = (r: NonNullable<typeof gh.release>) => ({
+      id: r.id,
+      draft: r.draft,
+      tag_name: r.tag ?? "v1.0.0",
+      assets: [...r.assets].map(([id, x]) => ({ id, name: x.name })),
+    });
     if (method === "GET" && tagName) {
-      if (!gh.release) return reply(404);
-      return reply(200, {
-        id: gh.release.id,
-        draft: gh.release.draft,
-        assets: [...gh.release.assets].map(([id, x]) => ({ id, name: x.name })),
-      });
+      if (!gh.release || gh.release.draft || (gh.release.tag ?? "v1.0.0") !== tagName)
+        return reply(404);
+      return reply(200, view(gh.release));
+    }
+    if (method === "GET" && !assetId && !uploadFor && !relId) {
+      return reply(200, gh.release && u.searchParams.get("page") !== "2" ? [view(gh.release)] : []);
+    }
+    if (method === "GET" && relId && !assetId && !uploadFor) {
+      return gh.release && gh.release.id === Number(relId)
+        ? reply(200, view(gh.release))
+        : reply(404);
     }
     if (method === "POST" && !tagName && !assetId && !uploadFor && !relId) {
-      const b = JSON.parse(bodyText) as { draft: boolean };
-      gh.release = { id: ++gh.nextId, draft: b.draft, assets: new Map() };
+      const b = JSON.parse(bodyText) as { draft: boolean; tag_name: string };
+      gh.release = { id: ++gh.nextId, draft: b.draft, tag: b.tag_name, assets: new Map() };
       return reply(201, { id: gh.release.id, draft: gh.release.draft, assets: [] });
     }
     if (method === "POST" && uploadFor) {
@@ -508,7 +535,9 @@ describe("GitHub Releases: draft, upload, verify, then publish", () => {
             bytes: new TextEncoder().encode(
               JSON.stringify({
                 payloadType: "application/vnd.in-toto+json",
-                payload: "eA==",
+                payload: payloadFor(
+                  [...blobs].map(([name, bytes]) => ({ name, sha256: sha256(bytes) })),
+                ),
                 signatures: [{ keyid: "k1", sig: "eQ==" }],
               }),
             ),
@@ -615,6 +644,45 @@ describe("GitHub Releases: draft, upload, verify, then publish", () => {
     expect(gh.release!.draft).toBe(true);
     gh.patchStatus = 200;
     expect((await run()).published[0]).toMatchObject({ state: "published" });
+  });
+
+  test("a strict release against a fake that hides drafts by tag goes draft, upload, verify, published, then npm", async () => {
+    declare("release", GH);
+    declare("npm", NPM);
+    const { published } = await run();
+    expect(published).toMatchObject([
+      { target: "release", state: "published" },
+      { target: "npm", state: "published" },
+    ]);
+    const calls = ghCalls().map((r) => `${r.method} ${new URL(r.url).pathname}`);
+    // the draft is read back by id, never by tag
+    expect(calls).toContain(`GET /repos/acme/web/releases/${gh.release!.id}`);
+    expect(calls.filter((c) => c.startsWith("POST /repos/acme/web/releases"))[0]).toBe(
+      "POST /repos/acme/web/releases",
+    );
+    expect(gh.release!.draft).toBe(false);
+  });
+
+  test("a draft left by an earlier failed try is found by listing and resumed, not duplicated", async () => {
+    declare("release", GH);
+    declare("npm", NPM);
+    gh.uploadStatus = 500;
+    expect((await run()).published[0]).toMatchObject({ state: "failed", reason: "http_500" });
+    const draftId = gh.release!.id;
+    expect(gh.release!.draft).toBe(true);
+    gh.uploadStatus = 201;
+    reqs = [];
+    const before = signed;
+    const { published } = await run();
+    expect(published).toMatchObject([
+      { target: "release", state: "published" },
+      { target: "npm", state: "published" },
+    ]);
+    expect(gh.release!.id).toBe(draftId);
+    // no second release was created
+    expect(ghCalls().some((r) => r.method === "POST" && r.url.endsWith("/releases"))).toBe(false);
+    // the retry reused the signed statement: the signer (and its approval) was not asked again
+    expect(signed).toBe(before);
   });
 
   test("with provenance off, no provenance asset is attached; no GitHub credential fails the target", async () => {
