@@ -82,6 +82,7 @@ describe("register_sandbox_image", () => {
       digest: D1,
       source: "turntable",
       state: "ready",
+      tools: null,
       project: null,
     });
     // The provider was handed the digest ref, never the tag.

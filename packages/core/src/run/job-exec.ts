@@ -27,6 +27,7 @@ import { type ErrorDetail, errorDetailOf } from "../scheduler/error-detail";
 import { INSTANCE_LABEL, PROVIDER_LABEL } from "../scheduler/sandbox-labels";
 import { LOG_LAG_WARN_MS, runtimeHealth } from "../health/monitor";
 import { renderEvent, stepLabel } from "./render";
+import { armTtlWarning, ttlReapOutcome } from "./sandbox-ttl";
 import type { JobIds, RunStore, StepRecord } from "./store";
 
 /** Node 22 with bash, git and tar, which act host mode needs. Multi-arch index digest. */
@@ -70,7 +71,15 @@ export interface JobEnv {
   /** `none` (default) gives the sandbox no network. `open` is an explicit opt-in. */
   egress?: "none" | "open";
   /** The sandbox's size, from the operator's size map (see scheduler/sandbox-size.ts). Absent: the provider's default. */
-  sandbox?: { resources?: SandboxResources; snapshot?: string; image?: string };
+  sandbox?: {
+    resources?: SandboxResources;
+    snapshot?: string;
+    image?: string;
+    /** The class's own TTL in seconds, within the provider's ceiling (#1060). */
+    maxTtlSeconds?: number;
+  };
+  /** The size class's name, for messages that say what the job ran on. */
+  sandboxClass?: string | undefined;
   registry: SecretRegistry;
   signal?: AbortSignal | undefined;
   idleFlushMs?: number;
@@ -340,9 +349,18 @@ export async function executeJob(
     if (!(maskCapped && e.type === "command")) log.push(renderEvent(e));
     // A failed step whose output ends in a shell "not found" says which tool the image lacks. The
     // result is act's, unchanged.
-    if (tool) log.push(missingToolNotice(tool));
+    if (tool)
+      log.push(
+        missingToolNotice(tool, {
+          image: env.snapshot ?? env.sandbox?.snapshot ?? env.sandbox?.image ?? env.image,
+          sizeClass: env.sandboxClass,
+        }),
+      );
   };
 
+  // The sandbox's TTL, known once it exists (#1060): the warning timer and the reap mapping use it.
+  let ttlInfo: { ttlSeconds: number; createdAt: number } | undefined;
+  let ttlTimer: ReturnType<typeof setTimeout> | undefined;
   const settle = async (
     state: Verdict,
     reason: string,
@@ -352,7 +370,16 @@ export async function executeJob(
     detail?: ErrorDetail,
   ): Promise<JobOutcome> => {
     clearInterval(idle);
+    clearTimeout(ttlTimer);
     watch.clear();
+    // An infrastructure failure at or past the sandbox's TTL is the reap, whatever the provider
+    // said about the sandbox it no longer has.
+    const reaped = ttlReapOutcome(state, ttlInfo, Date.now());
+    if (reaped) {
+      reason = reaped.reason;
+      infraKind = reaped.infraKind;
+      log.push(`[turntable] ${reason}\n`);
+    }
     await log.close();
     return finish(state, reason, code, outputs, infraKind, detail);
   };
@@ -517,14 +544,21 @@ export async function executeJob(
       sandboxId = sb.id;
       // A provider with its own cap (Daytona) may end the sandbox sooner than asked: that is how
       // long it can outlive the attempt, so the quota grace follows it.
-      const cap = env.provider.info.ttlSeconds;
-      await env.store.setSandbox(
-        ids.attemptId,
-        sb.id,
-        Date.now(),
-        cap === undefined ? undefined : Math.min(ttlSeconds, cap),
-        sb.imageIdentity,
-      );
+      // A class's own TTL replaces the provider's default cap, within the provider's ceiling.
+      const cap =
+        env.sandbox?.maxTtlSeconds !== undefined
+          ? Math.min(
+              env.sandbox.maxTtlSeconds,
+              env.provider.info.ttlCeilingSeconds ?? env.sandbox.maxTtlSeconds,
+            )
+          : env.provider.info.ttlSeconds;
+      const createdAt = Date.now();
+      const effectiveTtl = cap === undefined ? undefined : Math.min(ttlSeconds, cap);
+      await env.store.setSandbox(ids.attemptId, sb.id, createdAt, effectiveTtl, sb.imageIdentity);
+      if (effectiveTtl !== undefined) {
+        ttlInfo = { ttlSeconds: effectiveTtl, createdAt };
+        ttlTimer = armTtlWarning(effectiveTtl, (l) => log.push(l));
+      }
       // `provider.create` takes no signal, so a stop (a drain cut, a cancel) that landed while it
       // ran is seen only now: settle before anything is uploaded or act starts, so a cut attempt
       // provably never ran a step (#784).
@@ -718,6 +752,7 @@ export async function executeJob(
     );
   } finally {
     clearInterval(idle);
+    clearTimeout(ttlTimer);
     runtimeHealth.untrackReader(ids.attemptId);
     if (sandboxId && !detached) {
       try {

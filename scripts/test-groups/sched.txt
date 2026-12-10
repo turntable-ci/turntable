@@ -36,3 +36,4 @@ packages/core/tests/snapshot-tools.test.ts
 packages/core/tests/capacity-wait-summary.test.ts
 packages/core/tests/concurrency-queue-730.test.ts
 packages/core/tests/concurrency-queue-ambient-730.test.ts
+packages/core/tests/sandbox-ttl.test.ts

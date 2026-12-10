@@ -81,7 +81,8 @@ With `--worker`, `serve` also claims queued jobs and runs each in a sandbox from
 | `target` | account default | The Daytona region. |
 | `fleet` | `longshore-dev` | Scopes the label, the name prefix and every count, list and delete to one fleet, so two instances on one account never touch each other's sandboxes. Lower case, starts with `turntable-`, at most 30 characters (for example `longshore-shadow`). |
 | `maxLive` | `2` | Live sandboxes of ours at once. At most `10`. |
-| `ttlSeconds` | `1800` | Longest sandbox lifetime. At most `1800`; longer requests are clamped. |
+| `ttlSeconds` | `1800` | Longest sandbox lifetime by default. At most `ttlCeilingSeconds`; longer requests are clamped. |
+| `ttlCeilingSeconds` | `1800` | The ceiling for any sandbox TTL, 60 to 86400, checked at start. Raising it does not lengthen the default: it lets a size class ask for a longer `providers.daytona.ttlSeconds`. Instance configuration only: an org's provider row cannot set it. A value other than 1800 is logged at start. |
 | `capacityWaitSeconds` | `1200` | How long a job waits for capacity before it fails as an infrastructure error. |
 | `createTimeoutSeconds` | `300` | How long the create request may take (10 to 1800). A create that times out is requeued with backoff for up to 10 minutes without spending the job's infra retry. |
 | `quotaMode` | `"org-usage"` | `"org-usage"` reads the org's CPU in use (see `ownerCiPreflight`); if Daytona answers that read with 403 (a key scoped to sandbox write and delete) it falls back to `"own-fleet"` and logs it once. `"own-fleet"` never reads the org: it counts our own live sandboxes by our label and waits while that is `maxLive` or more. Only a 403 falls back. |

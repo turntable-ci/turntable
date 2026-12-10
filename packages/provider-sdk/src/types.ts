@@ -64,6 +64,11 @@ export interface ProviderInfo {
    * effective `maxTtlSeconds`). Absent when the provider has no fixed value (Docker).
    */
   ttlSeconds?: number;
+  /**
+   * The longest TTL any class may be given on this provider, in seconds (#1060). Absent when the
+   * provider has no such ceiling. A spec's `maxTtlSeconds` is clamped to it.
+   */
+  ttlCeilingSeconds?: number;
   labels: boolean;
   list: boolean;
   listByLabel: boolean;
@@ -96,6 +101,8 @@ export type ClassRealisation =
       image?: string;
       /** The named snapshot to start from (providers that create from snapshots). */
       snapshot?: string;
+      /** How long a sandbox of this class may live, in seconds, within the provider's ceiling (#1060). */
+      maxTtlSeconds?: number;
     }
   | { ok: false; reason: string };
 
@@ -144,6 +151,11 @@ export interface SandboxSpec {
   resources?: SandboxResources;
   /** Hard lifetime backstop. The provider reaps the sandbox after this many seconds. */
   ttlSeconds: number;
+  /**
+   * The longest this sandbox's class may live (the class's own TTL), when it has one. It replaces
+   * the provider's default cap for this sandbox, never past the provider's ceiling.
+   */
+  maxTtlSeconds?: number;
   network: SandboxNetworkSpec;
 }
 

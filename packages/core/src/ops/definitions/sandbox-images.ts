@@ -17,6 +17,7 @@ import {
   OWN_REGISTRY,
   type SandboxImage,
 } from "../../db/repos/sandbox-images";
+import { getSnapshotTools } from "../../db/repos/snapshot-tools";
 import { SYSTEM_ORG_SLUG } from "../../audit/failures";
 import { defineOp } from "../define";
 import { OpError } from "../errors";
@@ -38,10 +39,26 @@ export const sandboxImageShape = z.object({
     .describe(
       "pending: the provider is still building it; unavailable: it is stopped or being removed.",
     ),
+  tools: z
+    .array(z.string())
+    .nullable()
+    .describe(
+      "The tools the snapshot has (git, make, jq ...), from a `command -v` pass recorded on its first use (the same list scripts/runner-toolset.ts probes). Null until a job has run on it.",
+    ),
 });
 
-export function imageView(i: SandboxImage): z.infer<typeof sandboxImageShape> {
-  return { name: i.name, image: i.image, digest: i.digest, source: i.source, state: i.state };
+export function imageView(
+  i: SandboxImage,
+  tools: readonly string[] | undefined = undefined,
+): z.infer<typeof sandboxImageShape> {
+  return {
+    name: i.name,
+    image: i.image,
+    digest: i.digest,
+    source: i.source,
+    state: i.state,
+    tools: tools ? [...tools] : null,
+  };
 }
 
 export const registerSandboxImage = defineOp({
@@ -211,6 +228,7 @@ export const registerSandboxImage = defineOp({
         recorded: true,
       });
     }
-    return { ...imageView(record), project: target?.projectId ?? null };
+    const tools = await getSnapshotTools(ctx.db, record.name);
+    return { ...imageView(record, tools), project: target?.projectId ?? null };
   },
 });

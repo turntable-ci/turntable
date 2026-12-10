@@ -53,6 +53,17 @@ const providerSpecific = z
         ctx.addIssue({ code: "custom", path: [prov, key], message: `${prov}.${key} is not valid` });
     };
     check("daytona", "snapshot", SNAPSHOT);
+    const ttl = m.daytona?.ttlSeconds;
+    if (
+      ttl !== undefined &&
+      !(Number.isInteger(ttl) && (ttl as number) >= 60 && (ttl as number) <= 86_400)
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["daytona", "ttlSeconds"],
+        message:
+          "daytona.ttlSeconds is 60 to 86400 (the provider's ttlCeilingSeconds also applies)",
+      });
     check("docker", "image", IMAGE);
   });
 
