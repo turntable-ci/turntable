@@ -16,6 +16,7 @@ import {
 import type { Db } from "../db";
 import {
   appendAudit,
+  appendEvent,
   getProjectSigning,
   signingKeyUsedByOtherOrg,
   getRun,
@@ -344,7 +345,29 @@ export class SigningService {
 
     // Everything has checked out: spend the approvals this signature rests on, all or none, so one
     // approval authorises one signature of these bytes and a racing second request is refused.
-    if (approval?.approved && subject) {
+    // Auto-approved (#1070): the lane's own pinned policy waived the human approval for this org.
+    // The audit row comes first and is not optional: a signature that cannot be recorded is not
+    // made. There is nothing to spend. The feed event is the notification and may fail alone.
+    if (approval?.approved && approval.auto) {
+      const facts = {
+        run: run.id,
+        sha: run.sha,
+        environment,
+        approval: "auto",
+        policy_source: approval.auto.source,
+        manifest_sha256: manifest,
+      };
+      await this.#audit(scope, "auto_approved", facts);
+      try {
+        await appendEvent(db, scope, {
+          type: "release.auto_approved",
+          runId: run.id,
+          payload: facts,
+        });
+      } catch (e) {
+        console.error(`[signing] auto-approval notification failed: ${String(e)}`);
+      }
+    } else if (approval?.approved && subject) {
       // Fail closed: a verifier that cannot spend would let one approval sign again and again.
       // The type requires `spend`; this guards a wiring that got past it (a cast, untyped JS).
       if (typeof this.#o.approvals.spend !== "function") return deny("approval_unspendable");

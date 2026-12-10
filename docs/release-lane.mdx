@@ -287,3 +287,13 @@ Builtin signing keys are stored per org (the org's id is part of the stored name
 - The lane's artifact attestation is first use: it protects against changes after the lane first saw an artifact, not against a build that recorded bad bytes in the first place. An independent record of digests written by the build is future work.
 - Only the built-in key backend is wired into the lane. Create its key once, on the release service, with `turntable release init-key --org <slug> --name release` (the key is stored under the org's id, so another org's `builtin:release` is a different key; it prints the public key to pin; the private key is sealed under the release master key in the lane's own directory), and point the project at it with `turntable policy set --signing-key builtin:release`.
 - Approvals are read from the main database and re-verified from their signatures, so the lane does not trust a stored "approved" flag either.
+
+## Auto-approve for an org
+
+An operator can waive human release approval for one org, on the release service only. Set `TURNTABLE_RELEASE_APPROVAL_POLICY` to `{"<org slug>": {"required": 0}}` (or `{"<org slug>": {"level": "auto"}}`).
+
+- Only this variable can do it. The main database policy keeps a minimum of 1, and the lane's file and the config channel refuse 0. An unscoped `required: 0` stops the boot.
+- The lane opens the release-environment gate job of that org's runs, audited as `release_gate_auto` with approval `auto` and the policy source. Other environments stay with their approvers.
+- The signer then passes its approval check with zero approvals and spends nothing. Every such signing writes a `sign_release` audit row (`auto_approved`) and a `release.auto_approved` event.
+- `turntable doctor` warns `release_auto_approve` and names the orgs. Other orgs are unaffected.
+- On a split Postgres deploy the release role must be able to update the job rows and append events for the gate release and the notification. Until it is granted, the gate job stays held and the notification is logged only.

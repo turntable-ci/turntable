@@ -53,6 +53,7 @@ export const EVENT_TYPES = [
   "webhook.disabled",
   "approver.bootstrapped",
   "approvers.depleted",
+  "release.auto_approved",
   "approval.policy_loosened",
   "org.token_reminted",
   "org.token_minted",

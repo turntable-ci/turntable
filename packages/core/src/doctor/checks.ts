@@ -27,7 +27,7 @@ import {
   unpackedBudget,
 } from "../run/checkout-child";
 import { FULL_HISTORY_FACTOR } from "../run/git-fetch";
-import { checkReleaseSplit } from "../release/doctor";
+import { checkReleaseAutoApprove, checkReleaseSplit } from "../release/doctor";
 import { checkMainSplit } from "./split";
 import { type DoctorCheck, type DoctorInputs, report, type DoctorReport } from "./types";
 import { logStoreInfo } from "../logstore/registry";
@@ -1235,6 +1235,7 @@ async function runReleaseDoctor(
     ...(await safe("release_key", "keys", () => checkReleaseKey(i))),
     ...(await safe("database", "database", () => checkDatabase(i))),
     ...(await safe("release_split", "release", () => checkReleaseSplit(i))),
+    ...(await safe("release_auto_approve", "release", () => checkReleaseAutoApprove(i))),
   ]);
 }
 
@@ -1279,6 +1280,7 @@ export async function runDoctor(i: DoctorInputs): Promise<DoctorReport> {
     ...(await safe("release_config_channel", "release", () => checkConfigChannel(i))),
     ...(await safe("release_lane_process", "release", () => checkReleaseLane(i))),
     ...(await safe("release_lane_isolation", "release", () => checkLaneIsolation(i))),
+    ...(await safe("release_auto_approve", "release", () => checkReleaseAutoApprove(i))),
     ...(await safe("quotas", "limits", () => checkQuotas(i))),
     ...(await safe("checkout_budgets", "limits", () => checkCheckoutBudgets(i))),
     ...(await safe("checkout_tmp", "limits", () => checkCheckoutTmp(i))),

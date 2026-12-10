@@ -1270,7 +1270,7 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
     name: "TURNTABLE_RELEASE_APPROVAL_POLICY",
     area: "Release lane",
     description:
-      'On the release service: the lane\'s approval policy as JSON `{required, author_may_approve, key_policy}` (`key_policy` is `any` or `hardware`, which also needs `presets` or `aaguids`). A one-person project uses `{"required":1,"author_may_approve":true}`. Scope it per org with `{"<org slug>": {...}}`. Replaces the policy in the lane\'s file.',
+      'On the release service: the lane\'s approval policy as JSON `{required, author_may_approve, key_policy}` (`key_policy` is `any` or `hardware`, which also needs `presets` or `aaguids`). A one-person project uses `{"required":1,"author_may_approve":true}`. Scope it per org with `{"<org slug>": {...}}`. Replaces the policy in the lane\'s file. Only the per-org form accepts `{"required":0}` or `{"level":"auto"}`: that org\'s releases then need no human approval, each signing is audited as `auto` and notified, and `doctor` warns (`release_auto_approve`). Nothing else can set 0: the database policy and the lane\'s file keep a minimum of 1.',
   },
   {
     name: "TURNTABLE_RELEASE_REPO_PINS",
