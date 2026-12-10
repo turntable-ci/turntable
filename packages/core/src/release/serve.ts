@@ -143,6 +143,14 @@ export async function serveRelease(
   // moves the config version. A bad entry stopped the boot already, in releaseConfigFromEnv.
   const pinned = await applyEnvPins({ pins: cfg.envPins, attest, db });
   const envSecrets = await EnvSecrets.resolve(db, cfg.envSecrets);
+  // `required` 0 pins `auto` for releases (#1070): explicit, so say so at every boot.
+  const autoPins = [cfg.envPins.policy, ...Object.values(cfg.envPins.orgPolicies)].filter(
+    (p) => p?.entry.level === "auto",
+  );
+  if (autoPins.length > 0)
+    log(
+      "WARNING: this service's approval policy pins auto (required 0): releases are signed with no human approval",
+    );
   if (pinned.changed) log("the pins in this service's variables changed: approvals are renewed");
   const { signer, records } = await wiring({
     db,

@@ -315,7 +315,30 @@ A signing service signs release artifacts and writes the provenance that says ho
 
 ## Human approvals
 
-Unlike the sections around it, this one is implemented. A job in a protected environment waits for people, and only people can release it: no bearer token, session, agent or MCP call can approve. Issue [#46](https://github.com/turntable-ci/turntable/issues/46).
+Unlike the sections around it, this one is implemented. A job in a protected environment waits for people, and only people can release it: no bearer token, agent or MCP call can approve. A signed-in web session can approve only at the `confirm` level below, and never a release. Issue [#46](https://github.com/turntable-ci/turntable/issues/46).
+
+### Approval levels
+
+Each environment, and the run hold for untrusted pull requests, has one level. Set the level of an environment with `level` in its `approval_policy` entry (org settings, `turntable.toml` or `set_approval_policy`), and the run hold with the `run_hold_approval_level` org setting. The env and TOML layers lock them as for other settings.
+
+| Level | Who releases the hold | What it protects against | Default for |
+| --- | --- | --- | --- |
+| `auto` | Nobody. The hold is released at once, audited as `approval.auto_released` and notified. | Nothing. It removes the wait, and only fits work you would run anyway. An untrusted run keeps its class: no secrets. | Nothing |
+| `confirm` | One click in a signed-in web session with a GitHub sign-in from the last 10 minutes, after the review screen. `confirm_approval` is the op. The author of the run cannot confirm it unless the environment allows it. | A token, an agent or a script approving. It does not protect against someone holding a stolen session. | Run holds |
+| `passkey` | A WebAuthn assertion (passkey, Touch ID, security key) over the signed statement, from `required` distinct people. | A stolen session or token: the key never leaves the device. | Protected environments (`production`) and `release` |
+| `hardware` | A passkey restricted to attested hardware keys on the org's AAGUID allowlist (the `hardware` key policy). | A software authenticator or key file on a machine where agents run. | Nothing |
+
+Every level shows the same review screen before it acts: the commit, the workflow hash, the environment and, for a release, the artifact list and the manifest digest. `auto` skips the screen but records what it released. `confirm` is one confirmation, so `required` does not apply to it. An entry with no `level` is `passkey`, or `hardware` when its `key_policy` is `hardware`, which is what every entry meant before levels.
+
+Making a level weaker (for example `passkey` to `confirm`) is a loosening: it needs a passkey step-up and, in an org with two or more counted approvers, a signed quorum, and it is audited. An API token can only tighten the run hold level, and `approval_policy` is changed by an owner's web session only.
+
+#### The release lane rule
+
+The release lane can only verify a signature, so the level of a release environment is never taken from the main database.
+
+- `passkey` and `hardware` are verifiable on the lane, against the lane's own pinned approver keys and policy.
+- `confirm` can never satisfy the lane: it would make the lane take main's word. The settings refuse it for a release environment (`confirm_never_satisfies_release`), `confirm_approval` refuses it, and the UI says so when someone picks it. A release tag run held for a release operator is refused the same way.
+- `auto` is never set from main either, and a release environment stays held whatever main says. A release is `auto` only when the operator pins `required: 0` in the lane's own policy (`TURNTABLE_RELEASE_APPROVAL_POLICY` on the release service). That is explicit, and the release service logs a warning at every boot.
 
 ### What is signed
 

@@ -269,6 +269,7 @@ export type WireApprovalStatus = {
     required: number;
     allow_author_approval: boolean;
     waiting: boolean;
+    level: "auto" | "confirm" | "passkey" | "hardware";
     release: boolean;
     approvals: {
       person: string;

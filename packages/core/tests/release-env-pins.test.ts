@@ -126,7 +126,7 @@ describe("approver, policy and repository pins from the release service's variab
     }
     for (const [name, value] of [
       ["TURNTABLE_RELEASE_APPROVERS", "not json"],
-      ["TURNTABLE_RELEASE_APPROVAL_POLICY", JSON.stringify({ required: 0 })],
+      ["TURNTABLE_RELEASE_APPROVAL_POLICY", JSON.stringify({ required: 11 })],
       ["TURNTABLE_RELEASE_REPO_PINS", JSON.stringify({ "a/b": "not a repo" })],
     ] as const)
       expect(() => parseEnvPins({ [name]: value })).toThrow(name);

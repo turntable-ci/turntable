@@ -57,3 +57,4 @@ packages/core/tests/approval-gates.test.ts
 packages/core/tests/path-filtered-checks.test.ts
 packages/core/tests/skip-reason.test.ts
 packages/core/tests/status-page.test.ts
+packages/core/tests/approval-levels.test.ts

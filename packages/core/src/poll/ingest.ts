@@ -16,6 +16,8 @@ import type { Db } from "../db";
 import {
   appendAudit,
   cancelRunJobs,
+  getRunHoldLevel,
+  recordAutoRelease,
   listActivePrRuns,
   listActivePushRuns,
   bindRepo,
@@ -1785,7 +1787,11 @@ async function pollRepoInner(
         ? tagged
         : { ...tagged, facts: { ...tagged.facts, beforeSource: c.beforeSource } };
     const untrusted = needsApproval(decision.class);
-    const hold = untrusted || tagHeld;
+    // An org may release untrusted pull request runs with no human step (`run_hold_approval_level`
+    // auto, #1070). Never a tag held for a release operator: that is a release decision.
+    const autoReleased =
+      untrusted && !tagHeld && (await getRunHoldLevel(deps.db, scope.orgId)) === "auto";
+    const hold = (untrusted || tagHeld) && !autoReleased;
     if (!hold && capReached()) {
       result.refused.push({ what, reason: "hourly run cap reached" });
       log(`poll ${repo}: hourly cap of ${cfg.maxRunsPerHour} reached`);
@@ -1862,6 +1868,14 @@ async function pollRepoInner(
         trust: JSON.stringify(decision),
       },
     });
+    if (created && autoReleased) {
+      await recordAutoRelease(deps.db, scope, {
+        runId: created.run.id,
+        kind: "run_hold",
+        sha: c.sha,
+        prNumber: c.prNumber ?? null,
+      });
+    }
     if (created && c.tag !== undefined) {
       await appendAudit(deps.db, scope, {
         principalKind: "system",

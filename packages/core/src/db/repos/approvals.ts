@@ -9,9 +9,11 @@ import {
 import { approverIdentity } from "../../approvals/identity";
 import { and, asc, desc, eq, gt, inArray, isNull, lte, sql } from "drizzle-orm";
 import {
+  type ApprovalLevel,
   type ApprovalPolicyMap,
   approvalPolicyMap,
   defaultEnvEntry,
+  entryLevel,
   type DefaultMode,
   PROTECTED_ENVIRONMENTS,
 } from "../../approvals/policy-setting";
@@ -24,6 +26,8 @@ import { aggregateRunStatus } from "../job-state";
 import * as s from "../schema";
 import { ulid } from "../ulid";
 import { putStoredSetting } from "./settings";
+import { appendAudit } from "./audit";
+import { appendEvent } from "./events";
 import { approvalDefaultMode } from "./approval-default";
 import {
   getOrgById,
@@ -53,6 +57,8 @@ export type EnvPolicy = {
   allowAuthorApproval: boolean;
   /** The key-type policy this environment adds to the org's (#152): `hardware` is stricter. */
   keyPolicy: KeyPolicyMode;
+  /** How a hold in this environment is released (#1070). */
+  level: ApprovalLevel;
   /** `configured` is a stored, file or environment value; `default` is the built-in rule. */
   source: "configured" | "default";
   /** Whether a job in this environment waits for human approval at all. */
@@ -99,7 +105,8 @@ export const toPolicy = (
       environment,
       required: e.required,
       allowAuthorApproval: e.allow_author_approval,
-      keyPolicy: e.key_policy,
+      keyPolicy: entryLevel(e) === "hardware" ? "hardware" : e.key_policy,
+      level: entryLevel(e),
       source: "configured",
       gated: true,
       locked,
@@ -111,6 +118,7 @@ export const toPolicy = (
     required: d.entry.required,
     allowAuthorApproval: d.entry.allow_author_approval,
     keyPolicy: "any",
+    level: entryLevel(d.entry),
     source: "default",
     gated: d.gated,
     locked,
@@ -141,6 +149,7 @@ export function setEnvPolicy(
     required: number;
     allowAuthorApproval: boolean;
     keyPolicy?: KeyPolicyMode;
+    level?: ApprovalLevel;
     by: string;
     now: number;
     rt?: SettingsRuntime;
@@ -161,6 +170,9 @@ export function setEnvPolicy(
         required: o.required,
         allow_author_approval: o.allowAuthorApproval,
         key_policy: o.keyPolicy ?? cur.value[o.environment]?.key_policy ?? "any",
+        ...((o.level ?? cur.value[o.environment]?.level)
+          ? { level: o.level ?? cur.value[o.environment]?.level }
+          : {}),
       },
     });
     if (!next.success) {
@@ -839,4 +851,72 @@ export function releaseEnvironmentJobs(
     if (jobs.length > 0) await setRunStatus(tx, scope, runId, state);
     return { released: jobs.length, state };
   });
+}
+
+/**
+ * Whether `environment` is a release environment of this org (#1070): the built-in `release`, or
+ * the signing environment of any of its projects. The release lane is the authority there, so no
+ * level that rests on main's word (`auto`, `confirm`) may apply.
+ */
+export async function isReleaseEnvironment(
+  db: Db,
+  orgId: string,
+  environment: string,
+): Promise<boolean> {
+  if (environment === "release") return true;
+  const rows = await db.orm
+    .select({ id: s.projects.id })
+    .from(s.projects)
+    .where(and(eq(s.projects.orgId, orgId), eq(s.projects.signingEnvironment, environment)))
+    .limit(1);
+  return rows.length > 0;
+}
+
+/** The org's effective `run_hold_approval_level` (#1070): how a run held for an untrusted author is released. */
+export async function getRunHoldLevel(
+  db: Db,
+  orgId: string,
+  rt: SettingsRuntime = ambientSettings(),
+): Promise<ApprovalLevel> {
+  const org = await getOrgById(db, orgId);
+  const r = await resolveSetting(rt, db, "run_hold_approval_level", {
+    orgId,
+    ...(org ? { orgSlug: org.slug } : {}),
+  });
+  return r.value as ApprovalLevel;
+}
+
+/**
+ * An `auto` level released a hold with no human step (#1070): an audit row naming what was
+ * released and why, and an `approval.auto_released` event so the org's feed and notifications
+ * still tell people. Ids and names only, never run text.
+ */
+export async function recordAutoRelease(
+  db: Db,
+  scope: Scope,
+  o: {
+    runId: string;
+    kind: "run_hold" | "environment";
+    environment?: string | undefined;
+    sha?: string | null | undefined;
+    prNumber?: number | null | undefined;
+  },
+): Promise<void> {
+  const detail = {
+    run: o.runId,
+    kind: o.kind,
+    level: "auto",
+    ...(o.environment === undefined ? {} : { environment: o.environment }),
+    ...(o.sha ? { sha: o.sha } : {}),
+    ...(o.prNumber ? { pr: o.prNumber } : {}),
+  };
+  await appendAudit(db, scope, {
+    principalKind: "system",
+    principalId: "approval-level-auto",
+    op: "approval.auto_released",
+    effect: "write",
+    outcome: "ok",
+    input: detail,
+  });
+  await appendEvent(db, scope, { type: "approval.auto_released", runId: o.runId, payload: detail });
 }
