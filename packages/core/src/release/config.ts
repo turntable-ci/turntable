@@ -355,6 +355,17 @@ export class LaneConfig {
     return this.#o.attest.pinnedPolicy(orgId) ?? null;
   }
 
+  /** Whether npm waits for the co-signatures of a held release (default true). */
+  npmWaitsForCosign(orgId: string, projectId: string): boolean {
+    return this.#o.attest.npmWaitsForCosign(orgId, projectId);
+  }
+
+  /** Sets whether npm waits for them. Bumps the config version. */
+  setNpmWaitsForCosign(orgId: string, projectId: string, wait: boolean): boolean {
+    this.#o.attest.setNpmWaitsForCosign(orgId, projectId, wait, (this.#o.now ?? Date.now)());
+    return wait;
+  }
+
   /** Sets (or replaces) a co-signing key of a project. Bumps the config version. */
   setCosignKey(orgId: string, projectId: string, raw: unknown): CosignKeyView {
     try {

@@ -214,6 +214,7 @@ Every operation in the registry, as it is wired today. REST is the route under `
 | `release_secret_status` | `GET /api/v1/release-lane/secrets` | no |  | read | owner | token | Whether a lane secret was set for a project, when and by whom. Never the value. |
 | `release_cosign_key_set` | `POST /api/v1/release-lane/cosign-keys` | no |  | write | owner | token | Set a project's co-signing key (a client-pinned public key), in the release lane. |
 | `release_cosign_key_remove` | `POST /api/v1/release-lane/cosign-keys/delete` | no |  | destructive | owner | token | Remove a project's co-signing key, in the release lane. |
+| `release_npm_waits_for_cosign_set` | `POST /api/v1/release-lane/npm-waits-for-cosign` | no |  | write | owner | token | Set whether npm waits for a held release's co-signatures, in the release lane. |
 | `release_cosign_key_list` | `GET /api/v1/release-lane/cosign-keys` | no |  | read | owner | token | A project's co-signing keys, by fingerprint. |
 | `release_pin_repo` | `POST /api/v1/release-lane/pin-repo` | no |  | write | owner | token | Pin the repository a project releases from, in the release lane. |
 | `release_publish_target_set` | `POST /api/v1/release-lane/publish-targets` | no |  | write | owner | token | Declare or replace a publish target of a project, in the release lane. |

@@ -968,6 +968,16 @@ export class ReleaseLane {
     // Where signed bytes go is the lane's configuration. An approval given under an older version
     // of it (a target, the pin or a lane secret changed since) publishes nothing: approve again.
     const stale = this.#o.attest.configChangedSince({ ...scope, runId: req.runId });
+    // Whether npm holds back for a release waiting on its co-signatures (#1042). Read from the
+    // lane's own file only: the main database is outside the lane's trust boundary, and a
+    // setting there never changes what the lane publishes. A failed read keeps the safe value.
+    const npmWaits = ((): boolean => {
+      try {
+        return this.#o.attest.npmWaitsForCosign(scope.orgId, scope.projectId);
+      } catch {
+        return true;
+      }
+    })();
     for (const key of keys) {
       const t = targets[key]!;
       const record = async (r: TargetResult): Promise<void> => {
@@ -1002,14 +1012,25 @@ export class ReleaseLane {
       // that failed leaves npm untouched, never attempted.
       if (t.kind === "npm") {
         const gh = out.filter((r) => targets[r.target]?.kind === "github-release");
-        // A release held as a draft for its co-signatures does not hold npm back: the package is
-        // not the release asset the clients pin.
+        // With npm_waits_for_cosign off, a release held as a draft for its co-signatures does not
+        // hold npm back. With it on, npm is skipped below until the second stage.
         const blocked = gh.filter(
           (r) =>
             r.state !== "published" &&
             r.state !== "already" &&
-            r.reason !== "awaiting_cosignatures",
+            (npmWaits || r.reason !== "awaiting_cosignatures"),
         );
+        const hold = this.#o.attest.cosignHold({ ...scope, runId: req.runId });
+        const have = new Set(ctx.cosignatures.map((c) => c.outputName));
+        if (npmWaits && hold?.open === true && hold.expected.some((e) => !have.has(e.outputName))) {
+          await record({
+            target: key,
+            state: "skipped",
+            reason: "awaiting_cosignatures",
+            detail: "published in the second stage, after the co-signatures verify",
+          });
+          continue;
+        }
         if (blocked.length > 0) {
           await record({
             target: key,

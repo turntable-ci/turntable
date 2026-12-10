@@ -44,6 +44,7 @@ export const CONFIG_ACTIONS = [
   "cosign_set",
   "cosign_remove",
   "cosign_list",
+  "npm_waits_set",
   "approver_revoke",
   "approver_list",
   "approval_policy_get",
@@ -299,6 +300,10 @@ export async function startChannel(o: ChannelOptions): Promise<RunningChannel> {
           return done({
             removed: false,
           });
+        }
+        case "npm_waits_set": {
+          if (typeof a.wait !== "boolean") return json(400, { ok: false, reason: "malformed" });
+          return done({ wait: cfg.lane.setNpmWaitsForCosign(orgId, projectId!, a.wait) });
         }
         case "cosign_list":
           return done({ keys: cfg.lane.listCosignKeys(orgId, projectId!) });

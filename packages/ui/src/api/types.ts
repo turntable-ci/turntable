@@ -729,7 +729,8 @@ export type LaneAction =
   | "release_set_project_signing"
   | "release_secret_set"
   | "release_cosign_key_set"
-  | "release_cosign_key_remove";
+  | "release_cosign_key_remove"
+  | "release_npm_waits_for_cosign_set";
 
 /** A publish target as the lane's file holds it: never a secret value. */
 export type LaneTarget = {

@@ -126,6 +126,8 @@ const MCP_OFF: Record<string, string> = {
     "web only: the release lane's configuration decides where signed bytes go, and only a signed-in owner of the operator org, in the browser, with a passkey step-up, may change it",
   release_cosign_key_remove:
     "web only: the release lane's configuration decides where signed bytes go, and only a signed-in owner of the operator org, in the browser, with a passkey step-up, may change it",
+  release_npm_waits_for_cosign_set:
+    "web only: the release lane's configuration decides where signed bytes go, and only a signed-in owner of the operator org, in the browser, with a passkey step-up, may change it",
   release_cosign_key_list:
     "web only: the release lane's configuration is the operator org owner's view in the browser, never an agent's",
   release_secret_status:

@@ -19,6 +19,7 @@ const ALLOWED_OUTSIDE_TRANSACTION = [
   "release_cosign_key_remove", // same: a lane channel round trip
   "release_cosign_key_set", // same: a lane channel round trip; the lane's own file changes, not this database
   "release_init_key", // same: a lane channel round trip; the key is generated and sealed in the lane's own directory, not in this database
+  "release_npm_waits_for_cosign_set", // same: a lane channel round trip
   "release_pin_repo", // a message to the release lane over its channel must not hold the DB write lock; the lane's own file is what changes, not this database
   "release_publish_target_delete", // same: a lane channel round trip
   "release_publish_target_set", // same: a lane channel round trip

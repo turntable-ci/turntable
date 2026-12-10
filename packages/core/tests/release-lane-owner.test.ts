@@ -62,6 +62,7 @@ const WRITES: Case[] = [
     }),
   },
   { op: "release_cosign_key_remove", input: (t) => ({ ...P(t), name: "pinned" }) },
+  { op: "release_npm_waits_for_cosign_set", input: (t) => ({ ...P(t), wait: false }) },
 ];
 const SIGN = WRITES.find((c) => c.op === "release_set_project_signing")!;
 const READS: Case[] = [
@@ -257,5 +258,19 @@ describe("refusals, for every op", () => {
       expect(registry.get(c.op)?.mcp, c.op).toBe(false);
       expect(registry.get(c.op)?.auth.type, c.op).toBe("token");
     }
+  });
+});
+
+describe("release_npm_waits_for_cosign_set (#1042)", () => {
+  test("the lane stores the value and bumps its version; a project that was never set waits", async () => {
+    expect(attest.npmWaitsForCosign(a.orgId, a.projectId)).toBe(true);
+    const v0 = version();
+    const r = await h.signedCall("release_npm_waits_for_cosign_set", { ...P(a), wait: false });
+    expect(r.ok, !r.ok ? r.error.message : "").toBe(true);
+    expect(attest.npmWaitsForCosign(a.orgId, a.projectId)).toBe(false);
+    expect(version()).toBeGreaterThan(v0);
+    const on = await h.signedCall("release_npm_waits_for_cosign_set", { ...P(a), wait: true });
+    expect(on.ok).toBe(true);
+    expect(attest.npmWaitsForCosign(a.orgId, a.projectId)).toBe(true);
   });
 });

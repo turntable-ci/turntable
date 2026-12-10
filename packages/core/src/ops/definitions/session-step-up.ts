@@ -41,6 +41,7 @@ import {
 import { setSettingOp } from "./settings";
 import {
   releaseCosignKeyRemove,
+  releaseNpmWaitsForCosignSet,
   releaseCosignKeySet,
   releaseInitKey,
   releasePinRepo,
@@ -85,6 +86,7 @@ for (const op of [
   releaseSetProjectSigning,
   releaseCosignKeySet,
   releaseCosignKeyRemove,
+  releaseNpmWaitsForCosignSet,
 ]) {
   LANE_OPS[op.name] = op;
   SCHEMAS[op.name] = op.input as z.ZodObject;

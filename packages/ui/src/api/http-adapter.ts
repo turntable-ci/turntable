@@ -310,6 +310,7 @@ const LANE_PATHS: Record<LaneAction, string> = {
   release_secret_set: "/release-lane/secrets",
   release_cosign_key_set: "/release-lane/cosign-keys",
   release_cosign_key_remove: "/release-lane/cosign-keys/delete",
+  release_npm_waits_for_cosign_set: "/release-lane/npm-waits-for-cosign",
 };
 
 type WirePrApprovalLabel = {

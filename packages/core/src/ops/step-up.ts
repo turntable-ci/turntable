@@ -78,6 +78,7 @@ export const LANE_CONFIG_WRITE_OPS: ReadonlySet<string> = new Set([
   "release_set_project_signing",
   "release_cosign_key_set",
   "release_cosign_key_remove",
+  "release_npm_waits_for_cosign_set",
 ]);
 
 /** The lane's configuration reads: the same credential, no step-up. */
