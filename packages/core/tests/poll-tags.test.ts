@@ -14,6 +14,7 @@ import {
   listAudit,
   listJobs,
   listRuns,
+  markPollSkipped,
   openDatabase,
   setRunStatus,
   type Db,
@@ -24,7 +25,7 @@ import { createWebhookHandler } from "../src/github/webhook";
 import { SECRET_WEBHOOK } from "../src/github/app-auth";
 import { setGithubApp } from "../src/db";
 import { SecretStore } from "../src/secrets/store";
-import { GithubClient, Poller, pollConfigSchema, pollRepo } from "../src/poll";
+import { dispatchWorkflow, GithubClient, Poller, pollConfigSchema, pollRepo } from "../src/poll";
 import { ingestSettingsSchema } from "../src/poll/config";
 import { includeCovers, patternProtected, REQUIRED_RULES } from "../src/poll/tag-protection";
 import { matchesPatterns } from "@turntable/act-runner";
@@ -132,6 +133,19 @@ async function poll(w: ReturnType<typeof world>) {
     for (const [k, v] of held) w.gh.state.tags.set(k, v);
   }
   return pollOnce(w);
+}
+
+/** The baseline poll: tag runs are on, no tag exists yet; tags listed from the next poll count as new. */
+async function baselinePoll(w: ReturnType<typeof world>) {
+  const held = new Map(w.gh.state.tags);
+  const rules = w.gh.state.rulesets;
+  w.gh.state.tags.clear();
+  w.gh.state.rulesets = [];
+  await pollOnce(w);
+  w.primed = true;
+  now += 61_000; // past the ruleset cache
+  w.gh.state.rulesets = rules;
+  for (const [k, v] of held) w.gh.state.tags.set(k, v);
 }
 
 const tagRuns = async () =>
@@ -269,6 +283,8 @@ describe("a tag becomes a run", () => {
   test("tags are listed per pattern and filtered by pattern before any tag object is read", async () => {
     const w = world({ tagRefs: ["refs/tags/v*", "refs/tags/rel-*"], prime: false });
     w.gh.state.tags.clear();
+    await baselinePoll(w);
+    w.gh.state.calls.length = 0;
     w.gh.state.tags.set("beta", { sha: SHA("a"), annotatedAs: SHA("8") });
     w.gh.state.tags.set("v1.0.0", { sha: SHA("a") });
     w.gh.state.tags.set("rel-1", { sha: SHA("a") });
@@ -304,13 +320,17 @@ describe("a tag becomes a run", () => {
 describe("dedupe, the conditional list and the cap", () => {
   test("a tag at the same commit is ingested once, and asking again costs a conditional request", async () => {
     const w = world({ prime: false });
+    w.gh.state.tags.clear();
+    await baselinePoll(w);
+    w.gh.state.calls.length = 0;
+    w.gh.state.tags.set("v1.0.0", { sha: SHA("a") });
     await poll(w);
     await poll(w);
     await poll(w);
     expect(await tagRuns()).toHaveLength(1);
     const calls = tagCalls(w);
     expect(calls).toHaveLength(3);
-    expect(calls[0]!.ifNoneMatch).toBeUndefined();
+    expect(calls[2]!.ifNoneMatch).toBeDefined();
     expect(calls[1]!.ifNoneMatch).toBeDefined();
   });
 
@@ -643,7 +663,10 @@ describe("a tag that may predate the protection is held", () => {
 
   test("the tag listed in the poll that first sees the ruleset is held; one created after it is not", async () => {
     const w = world({ prime: false });
-    await poll(w); // v1.0.0 existed when protection was first seen
+    w.gh.state.tags.clear();
+    await baselinePoll(w);
+    w.gh.state.tags.set("v1.0.0", { sha: SHA("a") }); // listed in the poll that first sees protection
+    await poll(w);
     expect(await factsOf("v1.0.0")).toBe("predates");
     expect(JSON.parse((await tagRuns())[0]!.trust!).reasons.join(" ")).toContain(
       "may have been created before",
@@ -656,6 +679,9 @@ describe("a tag that may predate the protection is held", () => {
 
   test("a tag made while there was no ruleset stays held after one is added", async () => {
     const w = world({ protect: false, prime: false });
+    w.gh.state.tags.clear();
+    await baselinePoll(w);
+    w.gh.state.tags.set("v1.0.0", { sha: SHA("a") });
     await poll(w);
     expect(await factsOf("v1.0.0")).toBe("none");
     now += 60_000;
@@ -663,7 +689,7 @@ describe("a tag that may predate the protection is held", () => {
     await poll(w);
     expect(await factsOf("v1.1.0")).toBe("none");
     w.gh.state.rulesets = [ADMIN_ONLY(["refs/tags/v*"])];
-    now += 60_000;
+    now += 61_000;
     w.gh.state.tags.set("v1.2.0", { sha: SHA("a") }); // listed in the poll that first sees the ruleset
     await poll(w);
     expect(await factsOf("v1.2.0")).toBe("predates");
@@ -814,6 +840,30 @@ describe("a moved tag", () => {
   });
 });
 
+describe("a moved tag that predates the baseline", () => {
+  test("creates nothing but is still audited once as tag_moved", async () => {
+    const w = world({ prime: false });
+    await poll(w); // the tag is there when tag runs are first enabled: it predates the baseline
+    expect(await tagRuns()).toHaveLength(0);
+    // it was run by hand earlier: the seen marker is the memory of its commit
+    await markPollSkipped(db, scope, {
+      repo: "acme/web",
+      workflowPath: ".github/workflows/ci.yml",
+      event: "tag:v1.0.0",
+      sha: SHA("a"),
+      now,
+    });
+    now += 1_000;
+    w.gh.state.tags.set("v1.0.0", { sha: SHA("c") });
+    const r = await poll(w);
+    expect(await tagRuns()).toHaveLength(0);
+    expect(r.refused.find((x) => x.what === "tag v1.0.0")?.reason).toContain("tag_moved");
+    await poll(w);
+    const audits = (await listAudit(db, scope)).filter((x) => x.op === "poll_tag_moved");
+    expect(audits).toHaveLength(1);
+  });
+});
+
 describe("the project's settings, set only by the local audited CLI path", () => {
   test("policy set --ingest stores tag refs, audits the change, and the poller then ingests the tag into that project", async () => {
     const org = await createOrg(db, { slug: "acme", name: "acme" });
@@ -837,7 +887,6 @@ describe("the project's settings, set only by the local audited CLI path", () =>
 
     const gh = makeGithub();
     gh.state.files.set("*", WORKFLOW);
-    gh.state.tags.set("v1.0.0", { sha: SHA("a") });
     const p = new Poller({
       db,
       config: pollConfigSchema.parse({
@@ -850,6 +899,9 @@ describe("the project's settings, set only by the local audited CLI path", () =>
       now: () => now,
       bindings: true,
     });
+    await p.pollAll(); // the baseline poll: no tag yet
+    now += 1_000;
+    gh.state.tags.set("v1.0.0", { sha: SHA("a") });
     await p.pollAll();
     const runs = (await listRuns(db, pscope)).filter((x) => x.ref.startsWith("refs/tags/"));
     expect(runs).toHaveLength(1);
@@ -948,5 +1000,170 @@ describe("the webhook for a tag push only wakes the poller", () => {
     await poll(w);
     expect((await tagRuns()).map((r) => r.ref)).toEqual(["refs/tags/v1.0.0"]);
     expect((await tagRuns()).some((r) => r.ref.includes("9.9.9"))).toBe(false);
+  });
+});
+
+describe("old tags, newest first, and the baseline (#1047)", () => {
+  const OLD = SHA("f"); // a commit that is on no mainline
+  const names = (n: number, prefix = "v0.0.") =>
+    Array.from({ length: n }, (_, i) => `${prefix}${i}`);
+
+  test("200 old tags (deep or on the mainline) present at the baseline never create runs; one new tag does, in one poll", async () => {
+    const w = world({ prime: false });
+    w.gh.state.tags.clear();
+    for (const [i, n] of names(200).entries())
+      w.gh.state.tags.set(n, { sha: i % 2 ? OLD : SHA("b") });
+    await poll(w); // the baseline poll lists all 200
+    expect(await tagRuns()).toEqual([]);
+    now += 1_000;
+    w.gh.state.tags.set("v0.0.992", { sha: SHA("a") }); // sorts before many old names
+    const r = await poll(w);
+    expect((await tagRuns()).map((x) => x.ref)).toEqual(["refs/tags/v0.0.992"]);
+    expect(r.created).toHaveLength(1);
+    // the old ones cost nothing: no commit read, no refusal
+    expect(r.refused).toEqual([]);
+    expect(callsTo(w, `/commits/${SHA("b")}`)).toEqual([]);
+  });
+
+  test("two workflows on one repo each keep their own listed markers, so a restart does not make old tags run", async () => {
+    const w = world({ prime: false });
+    const cfgB = { ...w.cfg, workflow: ".github/workflows/other.yml" };
+    w.gh.state.extra.set(cfgB.workflow, WORKFLOW);
+    const pollB = (caches: typeof w.tagCaches) =>
+      pollRepo(
+        { db, github: w.github, provider: "docker", now: () => now, tagCaches: caches },
+        cfgB,
+      );
+    await poll(w); // workflow A: baseline with v1.0.0 present
+    now += 1_000;
+    await pollB(w.tagCaches); // workflow B: its own baseline; v1.0.0 predates it
+    now += 1_000;
+    const before = (await tagRuns()).length;
+    await pollB(newTagCaches()); // a restart: B's markers are read back, not rewritten later
+    expect((await tagRuns()).length).toBe(before);
+    expect((await tagRuns()).filter((r) => r.workflowPath === cfgB.workflow)).toEqual([]);
+  });
+
+  test("within a poll the highest name goes first; across polls the newest listing goes first", async () => {
+    const w = world({ prime: false });
+    w.gh.state.tags.clear();
+    await baselinePoll(w);
+    for (let i = 0; i < 11; i += 1)
+      w.gh.state.tags.set(`v2.0.${String(i).padStart(2, "0")}`, { sha: SHA("a") });
+    await poll(w);
+    const ran = (await tagRuns()).map((x) => x.headBranch).sort();
+    expect(ran).not.toContain("v2.0.00"); // the lowest name waits
+    expect(ran).toHaveLength(10);
+    now += 1_000;
+    for (let i = 0; i < 10; i += 1) w.gh.state.tags.set(`v1.0.${i}`, { sha: SHA("a") });
+    await poll(w);
+    // ten newer tags came first although they sort lower: the leftover still waits
+    expect((await tagRuns()).map((x) => x.headBranch)).not.toContain("v2.0.00");
+    expect(await tagRuns()).toHaveLength(20);
+    await poll(w);
+    expect((await tagRuns()).map((x) => x.headBranch)).toContain("v2.0.00");
+  });
+
+  test("new tags refused for depth do not use the unseen budget: a later-sorting new tag still runs in one poll", async () => {
+    const w = world({ prime: false });
+    w.gh.state.tags.clear();
+    await baselinePoll(w);
+    for (const n of names(200)) w.gh.state.tags.set(n, { sha: OLD });
+    now += 1_000;
+    w.gh.state.tags.set("v0.0.992", { sha: SHA("a") });
+    const r = await poll(w);
+    expect((await tagRuns()).map((x) => x.ref)).toEqual(["refs/tags/v0.0.992"]);
+    // refusals are capped per poll (100): bounded work however many off-mainline tags exist
+    expect(r.refused.filter((x) => x.what.startsWith("tag ")).length).toBe(100);
+  });
+
+  test("a refusal is remembered per (tag, commit, head): the history is not walked again until the head moves, and the audit says it once", async () => {
+    const w = world({ prime: false });
+    w.gh.state.tags.clear();
+    await baselinePoll(w);
+    w.gh.state.tags.set("v3.0.0", { sha: OLD });
+    now += 1_000;
+    const first = await poll(w);
+    expect(first.refused.map((x) => x.what)).toEqual(["tag v3.0.0"]);
+    const walks = callsTo(w, "/commits?").length;
+    now += 1_000;
+    const second = await poll(w);
+    expect(second.refused.map((x) => x.what)).toEqual(["tag v3.0.0"]); // still visible
+    expect(callsTo(w, "/commits?").length).toBe(walks);
+    const audited = (await listAudit(db, scope)).filter((a) => a.op === "poll_tag_refused");
+    expect(audited).toHaveLength(1);
+    expect(audited[0]!.outcome).toBe("not_mainline");
+    // it is not marked seen: once its commit is on the mainline it runs
+    // the head moves and the history now runs through the tag's commit
+    w.gh.state.head.sha = SHA("d");
+    w.gh.state.history = linear(SHA("d"), SHA("a"), OLD, SHA("b"));
+    w.gh.state.commits.set(OLD, { login: "octocat", message: "x" });
+    now += 1_000;
+    await poll(w);
+    expect((await tagRuns()).map((x) => x.ref)).toEqual(["refs/tags/v3.0.0"]);
+  });
+
+  test("refusals are listed in ingest status, once per tag and reason, with when they began", async () => {
+    const { ingestStatus, resetIngestStatus } = await import("../src/poll/status");
+    const { tagRefusalsFromRefused } = await import("../src/poll/status");
+    resetIngestStatus();
+    const a = tagRefusalsFromRefused([{ what: "tag v1", reason: "off mainline" }], undefined, 10);
+    const b = tagRefusalsFromRefused(
+      [
+        { what: "tag v1", reason: "off mainline" },
+        { what: "pr #3", reason: "x" },
+      ],
+      a,
+      20,
+    );
+    expect(b).toEqual([{ tag: "v1", reason: "off mainline", at: 10 }]);
+    // a moved-tag refusal is said once by the poller and is kept; a depth one is dropped when gone
+    const c = tagRefusalsFromRefused(
+      [{ what: "tag v2", reason: "tag_moved: was a, now b" }],
+      b,
+      30,
+    );
+    const d = tagRefusalsFromRefused([], c, 40);
+    expect(d.map((x) => x.tag)).toEqual(["v2"]);
+    expect(ingestStatus.repos.size).toBe(0);
+  });
+});
+
+describe("a tag dispatched by hand is not run again by the poller (#1047)", () => {
+  const BOTH = `name: CI
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo build
+`;
+
+  test("run_dispatch at a listed tag marks (tag, sha) seen, so the poller makes no second run", async () => {
+    const w = world({ prime: false });
+    w.gh.state.tags.clear();
+    w.gh.state.files.set("*", BOTH);
+    await baselinePoll(w);
+    w.gh.state.tags.set("v7.0.0", { sha: SHA("a") });
+    const github = new GithubClient({ fetch: w.gh.fetch, baseUrl: "https://api.github.com" });
+    const deps = { db, github, provider: "docker" as const, now: () => now };
+    const out = await dispatchWorkflow(deps, w.cfg, scope, {
+      workflow: ".github/workflows/ci.yml",
+      ref: "v7.0.0",
+      inputs: {},
+      actor: "token:x",
+      role: "release_operator",
+    });
+    expect(out.ref).toBe("refs/tags/v7.0.0");
+    now += 1_000;
+    await poll(w);
+    await poll(w);
+    const runs = (await listRuns(db, scope, { limit: 100 })).filter(
+      (r) => r.ref === "refs/tags/v7.0.0",
+    );
+    expect(runs.map((r) => r.event)).toEqual(["workflow_dispatch"]);
   });
 });

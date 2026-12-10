@@ -960,6 +960,7 @@ async function cancelDeletedBranchRuns(
 
 /** Most UNSEEN tags one poll turns into candidates. Seen ones cost nothing and are not counted. */
 const MAX_UNSEEN_TAGS_PER_POLL = 10;
+const MAX_TAG_REFUSALS_PER_POLL = 100;
 /** Most forge requests (tag objects, history pages, rulesets) one poll spends on tags. */
 const MAX_TAG_REQUESTS_PER_POLL = 100;
 /** How far down the default branch's first-parent history a tagged commit may be. */
@@ -973,16 +974,22 @@ export type TagCaches = {
   peeled: Map<string, { sha: string; tagger: string | null } | null>;
   /** Only a reading that protects none of the repo's patterns is kept (see `tagCandidates`). */
   rulesets: Map<string, { at: number; value: TagRuleset[] | "unknown" }>;
-  /** When each tag name was first listed, by `repo\ntag`: what the persisted marker says. */
+  /** When each tag name was first listed, by `repo\nworkflow\ntag`: what the persisted marker says. */
   listed: Map<string, number>;
   /** First-parent history by default head sha (a head's history never changes). */
   chains: Map<string, Set<string> | "unknown">;
+  /** Tags refused for depth, by `repo\ntag\nsha`: the default head the refusal was made at. */
+  refusedAt: Map<string, string>;
+  /** When tag listing was first enabled for a repo and workflow (the persisted baseline marker). */
+  baseline: Map<string, number>;
 };
 export const newTagCaches = (): TagCaches => ({
   peeled: new Map(),
   rulesets: new Map(),
   listed: new Map(),
   chains: new Map(),
+  refusedAt: new Map(),
+  baseline: new Map(),
 });
 
 /** The literal start of one pattern after `refs/tags/`, to narrow the listing to that pattern. */
@@ -997,8 +1004,11 @@ function patternPrefix(pattern: string): string {
  * access can create or move, so a run is made for one only when all of this holds, each fact
  * fetched now:
  *  - it matches a pattern (listed per pattern, filtered before any tag object is read);
- *  - it is new: (name, commit) not seen. Seen tags are skipped before anything is counted, and a
- *    poll stops after a few UNSEEN ones, so old tags never starve new ones;
+ *  - it is new: (name, commit) not seen, and first listed after the baseline poll (the first poll
+ *    with `tagRefs` on): a tag that was already there then never creates a run. Candidates are
+ *    tried newest first (first listed, then name descending). Seen tags cost nothing, and only a
+ *    tag that passes the mainline check counts toward the per-poll budget of unseen ones, so a
+ *    refused old tag never starves a new one;
  *  - its name was not seen at another commit (a moved tag creates nothing and is audited);
  *  - its commit is on the default branch's FIRST-PARENT history (or was itself ingested as a
  *    default branch push), so a commit that only came in with a merged branch, and a commit on an
@@ -1085,7 +1095,7 @@ async function tagCandidates(
   const firstListed = new Map<string, number>();
   for (const ref of found.keys()) {
     const name = ref.slice("refs/tags/".length);
-    const memo = `${repo}\n${name}`;
+    const memo = `${repo}\n${cfg.workflow}\n${name}`;
     let at = caches.listed.get(memo);
     if (at === undefined) {
       const marker = {
@@ -1101,9 +1111,29 @@ async function tagCandidates(
     firstListed.set(ref, at);
   }
 
+  // The baseline: the first poll that listed tags for this repo and workflow. Tags first listed at
+  // or before it were there when tag runs were enabled: they predate and never become candidates.
+  const baseMemo = `${repo}\n${cfg.workflow}`;
+  let baseline = caches.baseline.get(baseMemo);
+  if (baseline === undefined) {
+    const marker = { repo, workflowPath: cfg.workflow, event: "tag-baseline", sha: "first" };
+    await markPollSkipped(deps.db, scope, { ...marker, now });
+    baseline = (await pollMarkedAt(deps.db, scope, marker)) ?? now;
+    caches.baseline.set(baseMemo, baseline);
+  }
+
+  // Newest first: a new tag is tried before the old ones however its name sorts.
+  // Tags that predate the baseline are kept in the list: they never become candidates, but a
+  // moved one is still said once (the tamper signal for an existing release tag).
+  const ordered = [...found].toSorted(
+    ([a], [b]) => (firstListed.get(b) ?? 0) - (firstListed.get(a) ?? 0) || (a < b ? 1 : -1),
+  );
+
   let unseen = 0;
-  for (const [ref, raw] of [...found].toSorted(([a], [b]) => (a < b ? -1 : 1))) {
+  let depthRefused = 0;
+  for (const [ref, raw] of ordered) {
     if (unseen >= MAX_UNSEEN_TAGS_PER_POLL || requests >= MAX_TAG_REQUESTS_PER_POLL) break;
+    const predates = (firstListed.get(ref) ?? 0) <= (baseline as number);
     const name = ref.slice("refs/tags/".length);
     const what = `tag ${name}`;
     // The commit: known from the listing for a lightweight tag; an annotated tag is peeled once
@@ -1150,7 +1180,10 @@ async function tagCandidates(
       }
       continue;
     }
-    unseen += 1;
+    if (predates) continue; // moved check only: an old tag never becomes a candidate
+
+    // Bounded work per poll: a flood of off-mainline tags cannot cost unbounded lookups.
+    if (depthRefused >= MAX_TAG_REFUSALS_PER_POLL) break;
 
     // On the default branch's first-parent history: the head itself, a commit we already ingested
     // as a default-branch push, or a commit on the chain walked from the head.
@@ -1163,6 +1196,14 @@ async function tagCandidates(
         sha,
       });
     }
+    const refusedKey = `${repo}\n${name}\n${sha}`;
+    const refusedReason = `its commit is not on the first-parent history of ${cfg.defaultBranch} (within ${FIRST_PARENT_DEPTH} commits)`;
+    // Refused for depth at this very head: nothing can have changed, so no lookups again.
+    if (!onMainline && caches.refusedAt.get(refusedKey) === defaultHead) {
+      depthRefused += 1;
+      result.refused.push({ what, reason: refusedReason });
+      continue;
+    }
     if (!onMainline) {
       let chain = caches.chains.get(defaultHead);
       if (chain === undefined) {
@@ -1174,13 +1215,32 @@ async function tagCandidates(
       onMainline = chain !== "unknown" && chain.has(sha);
     }
     if (!onMainline) {
-      // Not remembered: it may be merged (or the history walked further) later.
-      result.refused.push({
-        what,
-        reason: `its commit is not on the first-parent history of ${cfg.defaultBranch} (within ${FIRST_PARENT_DEPTH} commits)`,
+      // Not marked seen: it may be merged (or the history walked further) later. Remembered per
+      // (tag, commit, head) so a later poll skips it until the head moves; said once in the audit.
+      if (caches.refusedAt.size >= 5000) caches.refusedAt.clear();
+      caches.refusedAt.set(refusedKey, defaultHead);
+      depthRefused += 1;
+      result.refused.push({ what, reason: refusedReason });
+      const fresh = await markPollSkipped(deps.db, scope, {
+        repo,
+        workflowPath: cfg.workflow,
+        event: `tag-refused:${name}:not_mainline`,
+        sha,
+        now,
       });
+      if (fresh) {
+        await appendAudit(deps.db, scope, {
+          principalKind: "system",
+          principalId: "poller",
+          op: "poll_tag_refused",
+          effect: "read",
+          outcome: "not_mainline",
+          input: { repo, tag: name, sha, reason: "not_mainline" },
+        }).catch(() => {});
+      }
       continue;
     }
+    unseen += 1;
 
     const info = await deps.github.commitInfo(repo, sha);
     // Is the creation of this tag restricted to admins by a ruleset, and did that hold when the tag
