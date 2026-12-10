@@ -254,7 +254,8 @@ export class NotificationEngine {
       const now = this.#now();
       return {
         kind: "approval_waiting",
-        dedupeKey: runId,
+        // One row per hold (job), so a second hold in the same run notifies again.
+        dedupeKey: e.jobId ? `${runId}:${e.jobId}` : runId,
         runId,
         title: "",
         coalesce: false,

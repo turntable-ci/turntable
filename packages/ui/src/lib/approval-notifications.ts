@@ -153,8 +153,8 @@ export function createNotifier(deps: NotifierDeps): Notifier {
   const remember = (key: string, ids: readonly string[]) =>
     write(storage, key, JSON.stringify(ids.slice(-REMEMBER_MAX)));
 
-  const show = (title: string, tag: string, link: string | null) => {
-    if (!N) return;
+  const show = (title: string, tag: string, link: string | null): boolean => {
+    if (!N) return false;
     try {
       const n = new N(title, { tag });
       n.onclick = () => {
@@ -163,8 +163,10 @@ export function createNotifier(deps: NotifierDeps): Notifier {
         deps.open(to ?? "/");
         n.close();
       };
+      return true;
     } catch {
       // some browsers throw for a page notification: nothing more to do
+      return false;
     }
   };
 
@@ -212,8 +214,7 @@ export function createNotifier(deps: NotifierDeps): Notifier {
     },
     sendTest() {
       if (!active()) return false;
-      show(TEST_TITLE, "tt-approval-test", "/");
-      return true;
+      return show(TEST_TITLE, "tt-approval-test", "/");
     },
     supported: () => !!N,
     permission: () => (N ? N.permission : "unsupported"),
