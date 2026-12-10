@@ -11,7 +11,6 @@ import { envPolicyEntry } from "../src/approvals/policy-setting";
 import { createApprovalVerifier } from "../src/approvals/verifier";
 import { schema, type Db, openDatabase, getReleaseRequest, setEnvPolicy } from "../src/db";
 import { checkReleaseAutoApprove } from "../src/release/doctor";
-import { releaseAutoGates } from "../src/release/auto-gate";
 import { pinnedApprovalTrust } from "../src/release/approver-trust";
 import { AttestationStore } from "../src/release/attest";
 import { dirArtifacts } from "../src/release/artifacts";
@@ -195,18 +194,5 @@ describe("the lane-side auto-approve policy", () => {
     expect(w[0]!.summary).toContain("acme, zeta");
     expect(w[0]!.summary).not.toContain("safe");
     expect(checkReleaseAutoApprove(i({}))).toEqual([]);
-  });
-
-  test("the release gate job of the auto org is released and audited; other orgs' stay held", async () => {
-    const job = (await db.orm.select().from(schema.jobs))[0]!;
-    await db.orm
-      .update(schema.jobs)
-      .set({ state: "awaiting_approval", approvalKind: "environment" })
-      .where((await import("drizzle-orm")).eq(schema.jobs.id, job.id));
-    expect(await releaseAutoGates({ db, orgs: new Map([["other", "other-id"]]) })).toBe(0);
-    expect((await db.orm.select().from(schema.jobs))[0]!.state).toBe("awaiting_approval");
-    expect(await releaseAutoGates({ db, orgs: orgIds() })).toBe(1);
-    expect((await db.orm.select().from(schema.jobs))[0]!.state).toBe("queued");
-    expect(await auditOps()).toContain("release_gate_auto:ok");
   });
 });

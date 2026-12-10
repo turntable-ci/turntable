@@ -218,9 +218,6 @@ export async function serveRelease(
     attest,
     signer,
     publish,
-    autoOrgs: new Map(
-      [...pinned.orgIds].filter(([slug]) => cfg.envPins.orgPolicies[slug]?.auto === true),
-    ),
     owner: `release-lane:${process.pid}`,
     log,
   });
