@@ -44,13 +44,22 @@ test("a provider that cannot enforce the requested policy is refused, none inclu
     ok: false,
     reason: "egress: provider p cannot enforce egress allowlist",
   });
+  // `allowlist` is enforced by the egress proxy (#704): a provider that confines a sandbox to it
+  // can carry one; a provider's own `allowlist` claim is not used.
+  expect(
+    egressDecision({
+      egress: "allowlist",
+      secretBearing: true,
+      provider: info(["none", "deny-all-except-proxy"]),
+    }),
+  ).toEqual({ ok: true });
   expect(
     egressDecision({
       egress: "allowlist",
       secretBearing: true,
       provider: info(["none", "allowlist"]),
     }),
-  ).toEqual({ ok: true });
+  ).toEqual({ ok: false, reason: "egress: provider p cannot enforce egress allowlist" });
 });
 
 test("a secret-bearing job never runs on open egress, whatever the provider can do", () => {

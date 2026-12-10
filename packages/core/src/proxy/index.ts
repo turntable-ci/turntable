@@ -36,6 +36,7 @@ import {
 import { parseTrust } from "../db/repos/approve";
 import type { SecretVault } from "../secrets/vault";
 import { credentialsFor, type TrustClass } from "../trust";
+import { egressForRun } from "../scheduler/egress";
 import type { AttemptContext, AttemptOutcome, AttemptRunner } from "../scheduler/types";
 import {
   type AdoptProxySpec,
@@ -59,6 +60,11 @@ export interface ProxyAccess {
   vaultRules: boolean;
   /** The attempt's rules include the upload-only route to the artifact service. */
   artifactUpload?: boolean;
+  /**
+   * The attempt runs under `egress: allowlist` (#704): the proxy tunnels it to the project's
+   * `egress_allow_hosts`, so it must run behind the proxy whatever else it holds.
+   */
+  egressAllowlist?: boolean;
   /**
    * How another controller re-registers this same credential (#787), stored with the attempt.
    * Absent when the proxy has no seed source (no master key): the attempt is then not adoptable.
@@ -444,6 +450,7 @@ export class SecretsProxy {
     rules: readonly Rule[],
     o: {
       passthroughHosts: readonly PassthroughEntry[];
+      egressAllowHosts?: readonly string[];
       ttlMs: number;
       vaultRules?: boolean;
       artifactUpload?: boolean;
@@ -494,6 +501,7 @@ export class SecretsProxy {
     rules: readonly Rule[],
     o: {
       passthroughHosts: readonly PassthroughEntry[];
+      egressAllowHosts?: readonly string[];
       vaultRules?: boolean;
       artifactUpload?: boolean;
       policy?: string;
@@ -503,9 +511,12 @@ export class SecretsProxy {
     if (!seed) return { ok: false, why: "this controller derives no proxy credentials" };
     if (!sameCheck(seed, spec.check)) return { ok: false, why: "the master key changed" };
     if (spec.endpoint !== this.endpoint) return { ok: false, why: "the proxy endpoint changed" };
+    // A spec from before #789 holds the hash of the built rules, which never covered an egress
+    // allowlist: it is not accepted for an attempt that has one.
     const samePolicy =
       (o.policy !== undefined && spec.rules === o.policy) ||
-      spec.rules === rulesHash(rules, o.passthroughHosts);
+      ((o.egressAllowHosts?.length ?? 0) === 0 &&
+        spec.rules === rulesHash(rules, o.passthroughHosts));
     if (!samePolicy) return { ok: false, why: "the attempt's proxy rules changed" };
     if (spec.issuedAt + spec.ttlMs <= (this.#o.now ?? Date.now)()) {
       return { ok: false, why: "the credential has expired" };
@@ -530,6 +541,7 @@ export class SecretsProxy {
     rules: readonly Rule[],
     o: {
       passthroughHosts: readonly PassthroughEntry[];
+      egressAllowHosts?: readonly string[];
       ttlMs: number;
       vaultRules?: boolean;
       artifactUpload?: boolean;
@@ -546,6 +558,9 @@ export class SecretsProxy {
         jobId: ctx.job.id,
         rules,
         passthroughHosts: o.passthroughHosts,
+        ...(o.egressAllowHosts && o.egressAllowHosts.length > 0
+          ? { egressAllowHosts: o.egressAllowHosts }
+          : {}),
         ttlMs: o.ttlMs,
       },
       o.derive,
@@ -569,6 +584,7 @@ export class SecretsProxy {
         credential,
         vaultRules: o.vaultRules ?? true,
         artifactUpload: o.artifactUpload ?? false,
+        ...(o.egressAllowHosts && o.egressAllowHosts.length > 0 ? { egressAllowlist: true } : {}),
         ...(o.adopt ? { adopt: o.adopt } : {}),
         setGithubToken: (token) => {
           if (live) live.githubToken = token;
@@ -619,6 +635,8 @@ export interface ProxyPolicyInputs {
   github: GithubTarget | undefined;
   oidc: OidcTarget | undefined;
   artifact: ArtifactTarget | undefined;
+  /** The egress allowlist (#704), when the run has one. */
+  allow?: readonly string[] | undefined;
 }
 
 /**
@@ -647,6 +665,8 @@ export function proxyPolicyHash(p: ProxyPolicyInputs): string {
     github: p.github ? [p.github.owner, p.github.repo, p.github.installationId] : null,
     oidc: p.oidc ? [p.oidc.host, p.oidc.port, p.oidc.pathPrefix] : null,
     artifact: p.artifact ? [p.artifact.host, p.artifact.port] : null,
+    // Only when present, so the hash of every attempt without one is what it was before #704.
+    ...(p.allow && p.allow.length > 0 ? { allow: [...p.allow] } : {}),
   })}`;
 }
 
@@ -670,6 +690,11 @@ export interface SecretsProxyRunnerOptions {
    * OIDC rule, so a job cannot reach the issuer through the proxy.
    */
   oidc?: (ctx: AttemptContext, klass: TrustClass) => Promise<OidcTarget | undefined>;
+  /**
+   * The project's `egress_allow_hosts` (#704), read for a run whose egress is `allowlist`. Absent
+   * or empty: such a run is not started (fail closed).
+   */
+  egressAllowHosts?: (ctx: AttemptContext) => Promise<readonly string[]>;
 }
 
 /**
@@ -679,7 +704,10 @@ export interface SecretsProxyRunnerOptions {
  *   `untrusted_pr`.
  * - GitHub rules (the job's own token, for its own repository) for every class when the run is
  *   bound to an installation. For `untrusted_pr` they are the ONLY rules.
- * - No rules at all: no proxy, egress unchanged.
+ * - A run under `egress: allowlist` (#704), of any class: the project's `egress_allow_hosts` as
+ *   plain tunnels (port 443, the TLS server name must be the host). It always runs behind the
+ *   proxy; with no hosts listed it is not started.
+ * - No rules at all and no allowlist: no proxy, egress unchanged.
  * - A re-attached attempt (#787) registers again the credential the old controller registered,
  *   from the spec stored with it, or is refused (infra_error), fail closed: it never runs behind
  *   a proxy that does not know it, nor with other rules. An older attempt with no spec keeps the
@@ -711,6 +739,15 @@ export function withSecretsProxy(
       ...(artifactTarget ? artifactRules(artifactTarget) : []),
     ];
     const passthroughHosts = mayHoldSecrets ? await o.proxy.passthroughFor(ctx.scope) : [];
+    const allowlist = egressForRun(ctx.run.plan) === "allowlist";
+    const egressAllowHosts =
+      allowlist && o.egressAllowHosts ? [...(await o.egressAllowHosts(ctx))] : [];
+    if (allowlist && egressAllowHosts.length === 0) {
+      const why =
+        "egress: this run asks for egress allowlist and the project lists no hosts (egress_allow_hosts); the job was not run";
+      if (ctx.resume) return runner({ ...ctx, refuseResume: ctx.refuseResume ?? why });
+      return { state: "infra_error", reason: why };
+    }
     // What an adoption is compared on: the inputs, so a deploy that only changes how rules are
     // built does not refuse the attempts it takes over (#789).
     const policy = proxyPolicyHash({
@@ -719,6 +756,7 @@ export function withSecretsProxy(
       github: ghRules.length > 0 ? target : undefined,
       oidc: oidcTarget,
       artifact: artifactTarget,
+      allow: egressAllowHosts,
     });
     const parsed = ctx.resume ? parseAdoptSpec(ctx.attempt.adoptSpec) : undefined;
     if (invalidSpec(parsed)) {
@@ -733,6 +771,7 @@ export function withSecretsProxy(
       if (!spec.proxy) return runner(ctx);
       const r = o.proxy.adopt(ctx, spec.proxy, rules, {
         passthroughHosts,
+        egressAllowHosts,
         vaultRules: vaultRules.length > 0,
         artifactUpload: artifactTarget !== undefined,
         policy,
@@ -747,8 +786,16 @@ export function withSecretsProxy(
       }
       return guarded(ctx, r.access, r.redact);
     }
-    if (rules.length === 0) return runner(ctx);
+    if (rules.length === 0 && !allowlist) return runner(ctx);
     if (ctx.resume) {
+      // An allowlist attempt always ran behind the proxy: with no spec to restore it from, it
+      // cannot be resumed (withEgressPolicy would refuse it without the proxy anyway).
+      if (allowlist) {
+        return runner({
+          ...ctx,
+          refuseResume: "re-attached attempt lost its egress-proxy credential; not resumed",
+        });
+      }
       // Vault rules: the credential died with the old process, so the job cannot be resumed. With
       // GitHub rules only, the job may or may not have had a token; it carries on without the
       // proxy (a token it held is unusable: its credential is gone), which can only fail closed.
@@ -762,6 +809,7 @@ export function withSecretsProxy(
       // Hosts with no rule are tunnelled only if the project listed them, and only for a class
       // that may hold secrets. No list, rule hosts only.
       passthroughHosts,
+      egressAllowHosts,
       ttlMs: o.ttlMs ?? 5 * 3600 * 1000,
       vaultRules: vaultRules.length > 0,
       artifactUpload: artifactTarget !== undefined,
