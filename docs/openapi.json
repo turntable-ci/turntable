@@ -20750,6 +20750,38 @@
                           "minimum": -9007199254740991,
                           "maximum": 9007199254740991
                         },
+                        "skipped": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991,
+                          "description": "Deliveries GitHub says cannot be redelivered."
+                        },
+                        "failures": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "delivery": {
+                                "type": "string"
+                              },
+                              "status": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "message": {
+                                "type": "string"
+                              },
+                              "outcome": {
+                                "type": "string",
+                                "enum": ["error", "skipped"]
+                              }
+                            },
+                            "required": ["delivery", "status", "message", "outcome"],
+                            "additionalProperties": false
+                          },
+                          "description": "Why attempts failed or were skipped, per delivery id (first 20)."
+                        },
                         "truncated": {
                           "type": "boolean"
                         },
@@ -20761,6 +20793,8 @@
                         "failed_found",
                         "redelivered",
                         "errors",
+                        "skipped",
+                        "failures",
                         "truncated",
                         "skipped_reason"
                       ],

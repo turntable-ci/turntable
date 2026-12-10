@@ -20,10 +20,43 @@ export type RedeliverResult = {
   failed_found: number;
   redelivered: number;
   errors: number;
+  /** Deliveries GitHub says cannot be redelivered (not an error: nothing more to try). */
+  skipped: number;
+  /** Why attempts failed or were skipped, per delivery id (first REDELIVER_MAX_FAILURES). */
+  failures: RedeliverFailure[];
   /** True when the cap or the page bound stopped the run: call `instance_ingest_resume` again. */
   truncated: boolean;
   skipped_reason: string | null;
 };
+
+export const REDELIVER_MAX_FAILURES = 20;
+export const REDELIVER_RETRY_BACKOFF_MS = 2_000;
+/** GitHub's answers meaning this delivery can never be redelivered: skip it, with the reason. */
+const UNREDELIVERABLE = new Set([404, 410, 422]);
+
+export type RedeliverFailure = {
+  /** The delivery GUID. */
+  delivery: string;
+  status: number;
+  /** GitHub's own message, trimmed. Never a payload. */
+  message: string;
+  outcome: "error" | "skipped";
+};
+
+async function githubMessage(res: Response): Promise<string> {
+  try {
+    const text = (await res.text()).slice(0, 2_000);
+    try {
+      const m = (JSON.parse(text) as { message?: unknown }).message;
+      if (typeof m === "string") return m.slice(0, 200);
+    } catch {
+      // not JSON
+    }
+    return text.replace(/\s+/g, " ").trim().slice(0, 200);
+  } catch {
+    return "";
+  }
+}
 
 type Delivery = {
   id: number;
@@ -39,11 +72,14 @@ export async function redeliverSince(
     fetch?: SafeFetch;
     sleep?: (ms: number) => Promise<void>;
     max?: number;
+    log?: (line: string) => void;
     gapMs?: number;
+    retryBackoffMs?: number;
   } = {},
 ): Promise<RedeliverResult> {
   const f: SafeFetch = o.fetch ?? safeFetch;
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const log = o.log ?? ((line: string) => console.warn(line));
   const max = o.max ?? REDELIVER_MAX;
   const headers = async (): Promise<Record<string, string>> => ({
     authorization: `Bearer ${await auth.appJwt()}`,
@@ -54,6 +90,8 @@ export async function redeliverSince(
     failed_found: 0,
     redelivered: 0,
     errors: 0,
+    skipped: 0,
+    failures: [],
     truncated: false,
     skipped_reason: null,
   };
@@ -99,14 +137,30 @@ export async function redeliverSince(
     // (a redelivered GUID then has a 2xx attempt and drops out of the next listing).
     const todo = [...failed].filter(([guid]) => !ok.has(guid)).sort((a, b) => a[1] - b[1]);
     out.failed_found = todo.length;
-    for (const [, id] of todo.slice(0, max)) {
-      const r = await f(`${auth.apiBase}/app/hook/deliveries/${id}/attempts`, {
-        method: "POST",
-        headers: await headers(),
-        signal: AbortSignal.timeout(30_000),
-      });
+    for (const [guid, id] of todo.slice(0, max)) {
+      const attempt = async (): Promise<Response> =>
+        f(`${auth.apiBase}/app/hook/deliveries/${id}/attempts`, {
+          method: "POST",
+          headers: await headers(),
+          signal: AbortSignal.timeout(30_000),
+        });
+      let r = await attempt();
+      // Rate limit or a GitHub-side failure: once more after a backoff.
+      if (r.status === 429 || r.status >= 500) {
+        await sleep(o.retryBackoffMs ?? REDELIVER_RETRY_BACKOFF_MS);
+        r = await attempt();
+      }
       if (r.ok) out.redelivered++;
-      else out.errors++;
+      else {
+        const outcome = UNREDELIVERABLE.has(r.status) ? "skipped" : "error";
+        if (outcome === "skipped") out.skipped++;
+        else out.errors++;
+        const message = await githubMessage(r);
+        log(`redelivery ${outcome}: delivery ${guid} HTTP ${r.status} ${message}`);
+        if (out.failures.length < REDELIVER_MAX_FAILURES) {
+          out.failures.push({ delivery: guid, status: r.status, message, outcome });
+        }
+      }
       await sleep(o.gapMs ?? REDELIVER_GAP_MS);
     }
     if (todo.length > max) out.truncated = true;
