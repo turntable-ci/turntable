@@ -218,6 +218,7 @@ describe("deep links and the test notification (#1063)", () => {
       "/acme/web/runs/r1/approve?environment=release",
       "Release approval waiting: acme/web release",
     ],
+    ["gate_approval", "/acme/web/runs/r1/approve?job=j1", "Gate approval waiting: acme/web j1"],
   ];
   for (const [kind, link, title] of kinds) {
     test(`${kind}: one notification, clicking opens its own approval screen`, () => {
@@ -242,5 +243,18 @@ describe("deep links and the test notification (#1063)", () => {
     h.notifier.setPref("off");
     expect(h.notifier.sendTest()).toBe(false);
     expect(harness("default").notifier.sendTest()).toBe(false);
+  });
+
+  test("sendTest reports failure when the constructor throws", () => {
+    const N = function () {
+      throw new TypeError("Illegal constructor");
+    } as unknown as NotificationLike;
+    Object.defineProperty(N, "permission", { get: () => "granted" });
+    const notifier = createNotifier({
+      notification: N,
+      storage: { getItem: () => null, setItem: () => {} },
+      open: () => {},
+    });
+    expect(notifier.sendTest()).toBe(false);
   });
 });

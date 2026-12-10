@@ -236,6 +236,7 @@ export function ApprovalNotifyToggle() {
                 if (permission === "granted") notifier.setPref("on");
                 else void notifier.requestPermission().then(changed);
               } else notifier.setPref("off");
+              setTested(null);
               force((x) => x + 1);
               changed();
             }}
