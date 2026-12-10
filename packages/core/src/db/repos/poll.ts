@@ -43,6 +43,7 @@ import { clearRecentDismissals, type DismissReason } from "./dismissals";
 import { getEnvPolicy, plannedEnvironment } from "./approvals";
 import { getGate, isGateApproved } from "./gates";
 import { finishAttempt } from "./lease";
+import { resolveDependents } from "./readiness";
 import { requireProject, type Scope, scoped } from "./scope";
 import { HELD_FOR_APPROVAL } from "./waiting";
 
@@ -124,6 +125,7 @@ async function insertPlannedRun(
   },
 ): Promise<Run> {
   const run = await createRun(tx, scope, input.run);
+  let anyHeld = false;
   const gateFailed: { jobId: string; attemptId: string; gate: string }[] = [];
   for (const job of input.jobs) {
     // A job in a protected environment waits for human approval from the moment it exists (an
@@ -163,6 +165,7 @@ async function insertPlannedRun(
     if (gateOpen && !gateHeld && attempt)
       gateFailed.push({ jobId: created.id, attemptId: attempt.id, gate: gate!.name });
     if ((input.hold || gated || gateHeld) && attempt) {
+      if (!input.hold) anyHeld = true;
       await transitionJob(tx, scope, created.id, "awaiting_approval");
       await updateAttempt(tx, scope, attempt.id, {
         state: "awaiting_approval",
@@ -187,6 +190,13 @@ async function insertPlannedRun(
       exitCode: 1,
       errorClass: reason,
     });
+  }
+  // A job held for an environment approval whose `if:` is already false (from vars, inputs or the
+  // event) never asks for it: it is skipped now, and the run settles without it. Loaded lazily:
+  // the scheduler imports this module.
+  if (anyHeld) {
+    const { workflowReadiness } = await import("../../scheduler/workflow-readiness");
+    await resolveDependents(tx, scope, run.id, workflowReadiness);
   }
   if (input.hold) return (await setRunStatus(tx, scope, run.id, "awaiting_approval")) ?? run;
   return (await getRun(tx, scope, run.id)) ?? run;
