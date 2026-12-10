@@ -197,6 +197,7 @@ import { feedbackListOp, feedbackSendOp, feedbackTriageOp } from "./definitions/
 import { jobCuts } from "./definitions/job-cuts";
 import { jobLog } from "./definitions/job-log";
 import { jobSteps } from "./definitions/job-steps";
+import { getTestTimings, shardTestFiles, uploadTestTimings } from "./definitions/test-timings";
 import { listRuns } from "./definitions/list-runs";
 import {
   createWebhookOp,
@@ -240,6 +241,9 @@ export const registry = createRegistry([
   getRun,
   jobLog,
   jobSteps,
+  uploadTestTimings,
+  getTestTimings,
+  shardTestFiles,
   jobCuts,
   failureDigest,
   events,

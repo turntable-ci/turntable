@@ -61,6 +61,7 @@
           "contributing",
           "ci",
           "optimising-ci",
+          "test-sharding",
           "internals/bun-notes",
           "internals/outbound-calls",
           "design/daytona-proxy",

@@ -84,12 +84,33 @@ function failure(err: OpError, extra: Record<string, string> = {}): Response {
   return json(errorBody(err), err.status, extra);
 }
 
-async function readBody(req: Request): Promise<Record<string, unknown>> {
+/** Reads at most `max` bytes; a body that runs past it is refused without being buffered whole. */
+async function readCapped(req: Request, max: number): Promise<string> {
+  const tooLarge = () => new OpError("payload_too_large", "request body too large");
   const declared = Number(req.headers.get("content-length") ?? "0");
-  if (declared > MAX_BODY_BYTES) throw new OpError("payload_too_large", "request body too large");
-  const text = await req.text();
-  if (text.length > MAX_BODY_BYTES)
-    throw new OpError("payload_too_large", "request body too large");
+  if (declared > max) throw tooLarge();
+  if (!req.body) return "";
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel();
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function readBody(
+  req: Request,
+  max: number = MAX_BODY_BYTES,
+): Promise<Record<string, unknown>> {
+  const text = await readCapped(req, max);
   if (text.trim() === "") return {};
   let parsed: unknown;
   try {
@@ -179,7 +200,7 @@ export function createRestApi(
         }
         input[key] = coerce(value, route.types[key]);
       }
-      if (req.method !== "GET") Object.assign(input, await readBody(req));
+      if (req.method !== "GET") Object.assign(input, await readBody(req, route.op.maxBodyBytes));
       route.params.forEach((name, i) => {
         input[name] = coerce(decodeURIComponent(values[i]!), route.types[name]);
       });
