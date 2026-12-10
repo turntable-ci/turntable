@@ -57,7 +57,14 @@ export type VerifiedApproval = {
 };
 
 export type ApprovalVerdict =
-  | { approved: true; environment: string; required: number; approvals: VerifiedApproval[] }
+  | {
+      approved: true;
+      environment: string;
+      required: number;
+      approvals: VerifiedApproval[];
+      /** No human approved: the lane's own pinned policy waived it for this org (#1070). */
+      auto?: { source: "lane_env" };
+    }
   | {
       approved: false;
       environment: string;
@@ -148,7 +155,9 @@ export function createApprovalVerifier(
       );
       const run = await getRun(db, scope, subject.runId);
       // A run made from a tag has an author nobody can name: one more approver than usual.
-      const required = run ? requiredApprovals(policy, run) : policy.required;
+      // Zero only for a lane-pinned auto policy (#1070): `trust` is the lane's, never the database.
+      const auto = trust !== undefined && policy.auto !== undefined;
+      const required = auto ? 0 : run ? requiredApprovals(policy, run) : policy.required;
       const denied = (
         reason: Extract<ApprovalVerdict, { approved: false }>["reason"],
         have = 0,
@@ -170,6 +179,10 @@ export function createApprovalVerifier(
         runTrust.workflowHash !== subject.workflowHash.toLowerCase()
       ) {
         return denied("sha_mismatch");
+      }
+      if (auto) {
+        // Nothing to count and nothing to spend. The run, sha and workflow checks above still hold.
+        return { approved: true, environment, required: 0, approvals: [], auto: policy.auto! };
       }
       const all = await listEnvironmentRecords(db, subject.orgId, run.id, environment);
       const bind = {

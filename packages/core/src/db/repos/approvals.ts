@@ -59,6 +59,11 @@ export type EnvPolicy = {
   gated: boolean;
   /** Set by the environment or `turntable.toml`: nothing here can change it. */
   locked: boolean;
+  /**
+   * No human approval is needed (#1070). Only the release lane's own pinned policy sets it
+   * (release/approver-trust.ts); the database's resolver never does, and its minimum stays 1.
+   */
+  auto?: { source: "lane_env" };
 };
 
 const POLICY_KEY = approvalPolicySetting.key;

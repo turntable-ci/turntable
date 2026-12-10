@@ -5,6 +5,7 @@
 import { join } from "node:path";
 import { keyFiles, mk, roleCheck, roleStanding, set } from "../doctor/split";
 import { envSecretNames } from "./env-secrets";
+import { parseEnvPins } from "./env-pins";
 import type { DoctorCheck, DoctorInputs } from "../doctor/types";
 
 /** The release service: its key, its own volume, its artifact source, a limited database role. */
@@ -153,4 +154,29 @@ export async function checkReleaseSplit(i: DoctorInputs): Promise<DoctorCheck[]>
           ),
     );
   return [...out, ...roleCheck("release", await roleStanding(i))];
+}
+
+/**
+ * Warns when this service's own environment waives human release approval for an org (#1070).
+ * Nothing at all when none does. An unreadable pin is the boot's failure, not this check's.
+ */
+export function checkReleaseAutoApprove(i: DoctorInputs): DoctorCheck[] {
+  let orgs: string[];
+  try {
+    orgs = Object.entries(parseEnvPins(i.env).orgPolicies)
+      .filter(([, p]) => p.auto)
+      .map(([slug]) => slug)
+      .toSorted();
+  } catch {
+    return [];
+  }
+  if (orgs.length === 0) return [];
+  return [
+    mk(
+      "warn",
+      "release_auto_approve",
+      `releases of ${orgs.join(", ")} are signed with no human approval (TURNTABLE_RELEASE_APPROVAL_POLICY)`,
+      "Remove the org from TURNTABLE_RELEASE_APPROVAL_POLICY on the release service to require approvals again. Each such signing is audited and notified.",
+    ),
+  ];
 }

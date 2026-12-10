@@ -5,6 +5,7 @@
 // recomputes their digests, and compares them with what it attested the first time it saw them,
 // in a file the main process cannot reach. Only then does it call the signing service, which
 // applies its own policy on top (release class, release ref, approvals).
+import { releaseAutoGates } from "./auto-gate";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -146,6 +147,8 @@ export interface LaneOptions {
    * Default: a directory under the system temp directory.
    */
   unpackRoot?: string;
+  /** Orgs (slug to id) whose release gate the lane's own pinned policy opens (#1070). */
+  autoOrgs?: ReadonlyMap<string, string>;
   now?: () => number;
   log?: (m: string) => void;
 }
@@ -1200,6 +1203,18 @@ export class ReleaseLane {
     });
   }
 
+  /** Opens the release gate for the auto-approved orgs. A failure is logged and never stops signing. */
+  async #releaseAutoGates(): Promise<void> {
+    const orgs = this.#o.autoOrgs;
+    if (!orgs || orgs.size === 0) return;
+    try {
+      const n = await releaseAutoGates({ db: this.#o.db, orgs });
+      if (n > 0) this.#o.log?.(`released ${n} release-gate job(s) by the auto policy`);
+    } catch (e) {
+      this.#o.log?.(`auto release gate failed: ${String(e)}`);
+    }
+  }
+
   /** Polls for requests until stopped. One at a time. */
   start(intervalMs: number): void {
     this.#timer = setInterval(() => {
@@ -1207,6 +1222,7 @@ export class ReleaseLane {
       this.#busy = true;
       void (async () => {
         try {
+          await this.#releaseAutoGates();
           while (await this.processNext()) {
             // keep going while there is work
           }
