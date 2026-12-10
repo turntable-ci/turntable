@@ -815,8 +815,10 @@ describe("a dry run", () => {
     for (const reason of ["no_approval", "config_changed", "manifest_mismatch"] as const) {
       approvalResult = { ok: false, reason, pinnedApprovers: 0 };
       const r = await release(goodSigs(), { dry: true });
-      expect(r.row).toMatchObject({ status: "refused", reason: `signer:${reason}` });
-      expect(r.row.detail).toContain("0 pinned approver");
+      expect(r.row).toMatchObject({ status: "signed", dryRun: true });
+      expect(JSON.parse(r.row.result!)).toMatchObject({
+        approval: { verified: false, reason, pinned_approvers: 0 },
+      });
     }
     nothingHappened();
   });
