@@ -12,14 +12,21 @@ import {
 } from "../../approvals/apply";
 import {
   approvalPolicyLoosening,
+  APPROVAL_LEVELS,
   approvalPolicyMap,
   effective,
+  entryLevel,
+  releaseLevelRefusal,
   type ApprovalPolicyMap,
   type DefaultMode,
 } from "../../approvals/policy-setting";
 import { APPROVAL_POLICY_STATEMENT_TYPE, approvalPolicyDigest } from "../../approvals/statement";
 import { appendAudit, activeIdentities, getKeyPolicy, getOrgById } from "../../db/repos";
-import { approvalDefaultMode, resolveApprovalPolicies } from "../../db/repos/approvals";
+import {
+  approvalDefaultMode,
+  isReleaseEnvironment,
+  resolveApprovalPolicies,
+} from "../../db/repos/approvals";
 import { getStoredSetting, lockSettingKey, putStoredSetting } from "../../db/repos/settings";
 import { approvalPolicySetting } from "../../settings/definitions";
 import { defineOp } from "../define";
@@ -31,6 +38,9 @@ const entryView = z.object({
   required: z.int(),
   allow_author_approval: z.boolean(),
   key_policy: z.enum(["any", "hardware"]),
+  level: z
+    .enum(APPROVAL_LEVELS)
+    .describe("How a hold is released: auto, confirm, passkey or hardware."),
   gated: z.boolean().describe("Whether a job in this environment waits for approval at all."),
   source: z.enum(["configured", "default"]),
 });
@@ -69,6 +79,7 @@ function viewOf(
         required: e.entry.required,
         allow_author_approval: e.entry.allow_author_approval,
         key_policy: e.entry.key_policy,
+        level: entryLevel(e.entry),
         gated: e.gated,
         source: r.value[environment] ? ("configured" as const) : ("default" as const),
       };
@@ -128,6 +139,12 @@ export const setApprovalPolicyOp = defineOp({
     required: z.int().min(1).max(10),
     allow_author_approval: z.boolean().default(false),
     key_policy: z.enum(["any", "hardware"]).optional(),
+    level: z
+      .enum(APPROVAL_LEVELS)
+      .optional()
+      .describe(
+        "auto, confirm, passkey or hardware. Omitted keeps the current level. Refused for a release environment unless passkey or hardware (confirm_never_satisfies_release).",
+      ),
   }),
   output: policyView,
   effect: "write",
@@ -160,6 +177,15 @@ export const setApprovalPolicyOp = defineOp({
         );
       }
       const entry = nextEnvEntry(cur.value, i.environment, i);
+      // The release lane only verifies a signature: main's `confirm` or `auto` would make it take
+      // main's word, so neither is stored for a release environment, whoever asks.
+      if (await isReleaseEnvironment(tx, orgId, i.environment)) {
+        const refusal = releaseLevelRefusal(entryLevel(entry));
+        if (refusal)
+          throw new OpError("invalid_input", `confirm_never_satisfies_release: ${refusal}`, {
+            reason: "confirm_never_satisfies_release",
+          });
+      }
       const next = approvalPolicyMap.safeParse({ ...cur.value, [i.environment]: entry });
       if (!next.success) {
         throw new OpError("invalid_input", next.error.issues.map((x) => x.message).join("; "));

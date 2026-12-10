@@ -973,7 +973,13 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
     name: "TURNTABLE_APPROVAL_POLICY",
     area: "Server",
     description:
-      'The approval policy for every org on the instance (JSON): a map from environment name to `required`, `allow_author_approval` and `key_policy`, for example `{"release":{"required":1,"allow_author_approval":true}}`. The environment name of the `approval_policy` setting, which `turntable.toml` sets per org and `instance_set_setting` sets for one org. A value here locks it: the CLI and the instance op refuse to change it. See [Human approvals](/security#human-approvals).',
+      'The approval policy for every org on the instance (JSON): a map from environment name to `required`, `allow_author_approval`, `key_policy` and `level` (`auto`, `confirm`, `passkey` or `hardware`), for example `{"release":{"required":1,"allow_author_approval":true}}`. The environment name of the `approval_policy` setting, which `turntable.toml` sets per org and `instance_set_setting` sets for one org. A value here locks it: the CLI and the instance op refuse to change it. See [Human approvals](/security#human-approvals).',
+  },
+  {
+    name: "TURNTABLE_RUN_HOLD_APPROVAL_LEVEL",
+    area: "Server",
+    description:
+      "How a run held for an untrusted author is released, for every org on the instance: `auto` (no human step, audited and notified), `confirm` (one click in a signed-in web session, the default), `passkey` or `hardware`. The environment name of the `run_hold_approval_level` setting. A value here locks it. See [Approval levels](/security#approval-levels).",
   },
   {
     name: "TURNTABLE_PR_APPROVAL_LABEL",
@@ -1257,7 +1263,7 @@ export const CONFIG_VARS: readonly ConfigVar[] = [
     name: "TURNTABLE_RELEASE_APPROVAL_POLICY",
     area: "Release lane",
     description:
-      'On the release service: the lane\'s approval policy as JSON `{required, author_may_approve, key_policy}` (`key_policy` is `any` or `hardware`, which also needs `presets` or `aaguids`). A one-person project uses `{"required":1,"author_may_approve":true}`. Scope it per org with `{"<org slug>": {...}}`. Replaces the policy in the lane\'s file.',
+      'On the release service: the lane\'s approval policy as JSON `{required, author_may_approve, key_policy}` (`key_policy` is `any` or `hardware`, which also needs `presets` or `aaguids`). A one-person project uses `{"required":1,"author_may_approve":true}`. `{"required":0}` pins `auto` for releases: no human approval, explicit, and the release service logs a warning at every boot. It is the only way a release is auto: `confirm` and `auto` set in the main service never apply to a release environment. Scope it per org with `{"<org slug>": {...}}`. Replaces the policy in the lane\'s file.',
   },
   {
     name: "TURNTABLE_RELEASE_REPO_PINS",

@@ -131,6 +131,7 @@ test("MCP tool list equals the registry minus signature ops", () => {
     "approval_policy_challenge",
     "approve_gate",
     "approve_run_challenge",
+    "confirm_approval",
     "create_api_token",
     "delete_project_var",
     "enrolment_challenge",

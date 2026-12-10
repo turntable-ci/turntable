@@ -240,6 +240,9 @@ export const SESSION_WRITE_OPS: ReadonlySet<string> = new Set([
   // An owner's session edits `approval_policy` (#664): tightening needs no step-up, loosening does
   // (the handler enforces it, and a quorum of approvers when the org has two or more).
   "set_approval_policy",
+  // The `confirm` approval level (#1070): one click in a signed-in session; the handler requires a
+  // recent GitHub sign-in and refuses a release environment, any other level and every token.
+  "confirm_approval",
   // An owner session sets or clears its project's `pr_approval_label` (#684); setting needs a step-up.
   "set_pr_approval_label",
   // An owner session tightens its project's egress (open, then allowlist, then none); widening

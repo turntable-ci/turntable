@@ -60,6 +60,7 @@ export const EVENT_TYPES = [
   "attempt.drain_cut_not_retried",
   "approval.required",
   "approval.changed",
+  "approval.auto_released",
   "infra.error",
   "infra.sandbox_reaped",
   "quota.warning",

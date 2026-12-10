@@ -7,6 +7,7 @@
 //   TURNTABLE_RELEASE_APPROVERS         JSON list of approver keys (see `release approver export`),
 //                                       or {org slug: list} to pin keys for one org each
 //   TURNTABLE_RELEASE_APPROVAL_POLICY   JSON {required, author_may_approve, key_policy}, or
+//                                       (required 0 pins `auto`: no human step, see #1070)
 //                                       {org slug: that} to set a policy for one org each
 //   TURNTABLE_RELEASE_REPO_PINS         JSON {org/project: owner/name}; when set it is the only
 //                                       source of repository pins (the channel refuses the first pin)
@@ -23,7 +24,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { normalizeAaguid, PRESET_NAMES } from "../approvals/key-policy";
-import { envPolicyEntry, type EnvPolicyEntry } from "../approvals/policy-setting";
+import { MAX_REQUIRED_APPROVALS, type EnvPolicyEntry } from "../approvals/policy-setting";
 import type { PinnedApprover } from "./attest";
 import { CosignConfigError, cosignKeyId, parseCosignKey, type CosignKey } from "./cosign";
 
@@ -58,7 +59,11 @@ const entrySchema = z.strictObject({
 export type ApproverEntry = z.infer<typeof entrySchema>;
 
 const policySchema = z.strictObject({
-  required: envPolicyEntry.shape.required,
+  /**
+   * 0 pins `auto` for releases (#1070): no human step, explicit here and nowhere else. The lane is
+   * the only authority on a release, so main's database can never pin it, and the doctor warns.
+   */
+  required: z.int().min(0).max(MAX_REQUIRED_APPROVALS),
   author_may_approve: z.boolean().default(false),
   key_policy: z.enum(["any", "hardware"]).default("any"),
   /** With key_policy hardware: the AAGUID allowlist (vendor presets and/or UUIDs). */
@@ -177,11 +182,20 @@ function parsePolicy(raw: unknown): EnvApprovalPolicy {
     throw new EnvPinError(
       `${RELEASE_APPROVAL_POLICY_ENV}: key_policy hardware needs presets or aaguids, or no key would count`,
     );
+  if (
+    p.data.required === 0 &&
+    (p.data.key_policy !== "any" || p.data.presets.length + p.data.aaguids.length > 0)
+  )
+    throw new EnvPinError(
+      `${RELEASE_APPROVAL_POLICY_ENV}: required 0 is auto (no approver): it takes no key_policy, presets or aaguids`,
+    );
   return {
     entry: {
       required: p.data.required,
-      allow_author_approval: p.data.author_may_approve,
+      // With no approver there is no author to exclude.
+      allow_author_approval: p.data.required === 0 ? true : p.data.author_may_approve,
       key_policy: p.data.key_policy,
+      ...(p.data.required === 0 ? { level: "auto" as const } : {}),
     },
     keyPolicy: {
       mode: p.data.key_policy,

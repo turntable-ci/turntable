@@ -39,6 +39,7 @@ import type {
   LaneCosignKey,
   LaneSecretStatus,
   ApiTokenRow,
+  ApprovalLevel,
   ApprovalPolicy,
   StepUpChallenge,
   Whoami,
@@ -1185,6 +1186,7 @@ export function createHttpApi(options: HttpApiOptions): TurntableApi {
       required,
       allowAuthorApproval,
       keyPolicy,
+      level,
       stepUp,
     }): Promise<ApprovalPolicy> {
       return mapApprovalPolicy(
@@ -1198,6 +1200,7 @@ export function createHttpApi(options: HttpApiOptions): TurntableApi {
             required,
             allow_author_approval: allowAuthorApproval,
             key_policy: keyPolicy,
+            level,
             ...(stepUp ? { step_up: stepUp } : {}),
           },
         ),
@@ -1240,6 +1243,7 @@ export function createHttpApi(options: HttpApiOptions): TurntableApi {
           required: e.required,
           allowAuthorApproval: e.allow_author_approval,
           waiting: e.waiting,
+          level: e.level,
           release: e.release,
           approvals: e.approvals.map((a) => ({
             person: a.person,
@@ -1604,6 +1608,21 @@ export function createHttpApi(options: HttpApiOptions): TurntableApi {
       };
     },
 
+    async confirmApproval({ runId, headSha, workflowHash, environment }) {
+      const w = await call<{ run_id: string; released_jobs: number; state: string }>(
+        "POST",
+        `/runs/${encodeURIComponent(runId)}/confirm`,
+        {},
+        {
+          org: org(),
+          head_sha: headSha,
+          workflow_hash: workflowHash,
+          ...(environment === undefined ? {} : { environment }),
+        },
+      );
+      return { runId: w.run_id, releasedJobs: w.released_jobs, state: w.state };
+    },
+
     async registerChallenge() {
       const w = await call<WireRegisterChallenge>(
         "POST",
@@ -1773,6 +1792,7 @@ type WireApprovalPolicy = {
     required: number;
     allow_author_approval: boolean;
     key_policy: "any" | "hardware";
+    level: ApprovalLevel;
     gated: boolean;
     source: "configured" | "default";
   }[];
@@ -1789,6 +1809,7 @@ export function mapApprovalPolicy(w: WireApprovalPolicy): ApprovalPolicy {
       required: e.required,
       allowAuthorApproval: e.allow_author_approval,
       keyPolicy: e.key_policy,
+      level: e.level,
       gated: e.gated,
       source: e.source,
     })),

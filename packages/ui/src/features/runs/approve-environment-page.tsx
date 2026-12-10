@@ -109,6 +109,32 @@ export function ApproveEnvironmentPage() {
   const selected = approvers.data.approvers.find((a) => a.id === chosen) ?? null;
   const simulated = api.capabilities.simulatedCeremony;
   const canSign = simulated || webauthnAvailable();
+  // The `confirm` level: one click in this signed-in session. Never for a release.
+  const confirmLevel = env.level === "confirm" && !isRelease;
+  const confirm = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api.confirmApproval({
+        runId,
+        headSha: s.headSha!,
+        workflowHash: s.workflowHash!,
+        environment: env.environment,
+      });
+      setDone({
+        runId: r.runId,
+        environment: env.environment,
+        approvals: 1,
+        required: 1,
+        releasedJobs: r.releasedJobs,
+        state: r.state,
+      });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "The confirmation was not accepted.");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const shownFor = (approver: string) => ({
     runId,
@@ -269,6 +295,24 @@ export function ApproveEnvironmentPage() {
             </Button>
           ) : null}
         </div>
+      ) : confirmLevel ? (
+        <section aria-labelledby="confirm-h" className="mt-6" data-level="confirm">
+          <h2 id="confirm-h" className="text-sm font-semibold">
+            Confirm
+          </h2>
+          <p className="mt-1 text-[13px] text-dim">
+            This environment needs one confirmation from a signed-in person, with no passkey. If
+            your sign-in is more than 10 minutes old you are asked to sign in again.
+          </p>
+          <Button className="mt-3" disabled={busy} onClick={() => void confirm()}>
+            {busy ? "Confirming" : "Confirm and release"}
+          </Button>
+          {error ? (
+            <p role="alert" className="mt-2 text-[13px] font-medium text-st-failure">
+              {error}
+            </p>
+          ) : null}
+        </section>
       ) : (
         <section aria-labelledby="who-h" className="mt-6">
           <h2 id="who-h" className="text-sm font-semibold">

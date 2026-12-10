@@ -2031,7 +2031,7 @@
             "required": false,
             "description": "Only these event types. Comma-separated in a query string.",
             "schema": {
-              "maxItems": 27,
+              "maxItems": 28,
               "type": "array",
               "items": {
                 "type": "string",
@@ -2046,6 +2046,7 @@
                   "attempt.drain_cut_not_retried",
                   "approval.required",
                   "approval.changed",
+                  "approval.auto_released",
                   "infra.error",
                   "infra.sandbox_reaped",
                   "quota.warning",
@@ -2169,6 +2170,7 @@
                               "attempt.drain_cut_not_retried",
                               "approval.required",
                               "approval.changed",
+                              "approval.auto_released",
                               "infra.error",
                               "infra.sandbox_reaped",
                               "quota.warning",
@@ -3966,6 +3968,123 @@
                     "statement_hash",
                     "signed_by"
                   ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-turntable-effect": "write",
+        "x-turntable-min-role": "operator",
+        "x-turntable-untrusted-output": false
+      }
+    },
+    "/runs/{run_id}/confirm": {
+      "post": {
+        "operationId": "confirm_approval",
+        "summary": "Release a held run or environment with one click, when its level is confirm.",
+        "description": "The `confirm` approval level: a person who has read the review screen (commit, workflow hash, environment) releases the hold from a signed-in web session, with no passkey. Pass the run's head_sha and workflow_hash, and `environment` for a job waiting in an environment (without it the run's untrusted-author hold is released, under the org's `run_hold_approval_level`). Refused unless the level that applies is exactly `confirm` (`level_requires_signature` for passkey and hardware), for a release environment (`confirm_never_satisfies_release`: the release lane only verifies a signature), when the sign-in is older than 10 minutes (`fresh_sign_in_required`), when the project requires a human signature (`untrusted_run_approval` human), and for the author of the run unless the environment allows it. Not for tokens, agents or MCP. Audited.\n\nRequired role: operator. Side effects: write; audited.",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "head_sha": {
+                    "type": "string",
+                    "pattern": "^[0-9a-fA-F]{40,64}$"
+                  },
+                  "workflow_hash": {
+                    "type": "string",
+                    "pattern": "^[0-9a-fA-F]{64}$"
+                  },
+                  "environment": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  },
+                  "org": {
+                    "description": "Org slug. Defaults to the caller's org; a token can only name its own.",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "project": {
+                    "description": "Project slug to narrow to. A project-scoped token is always narrowed to its project.",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  }
+                },
+                "required": ["head_sha", "workflow_hash"],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "headers": {
+              "Turntable-Version": {
+                "$ref": "#/components/headers/TurntableVersion"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "run_id": {
+                      "type": "string"
+                    },
+                    "level": {
+                      "type": "string",
+                      "const": "confirm"
+                    },
+                    "released_jobs": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "state": {
+                      "type": "string"
+                    },
+                    "confirmed_by": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["run_id", "level", "released_jobs", "state", "confirmed_by"],
                   "additionalProperties": false
                 }
               }
@@ -8670,6 +8789,11 @@
                           "waiting": {
                             "type": "boolean"
                           },
+                          "level": {
+                            "type": "string",
+                            "enum": ["auto", "confirm", "passkey", "hardware"],
+                            "description": "How this environment is released. A release environment is never confirm or auto here: the release lane verifies a signature."
+                          },
                           "release": {
                             "type": "boolean",
                             "description": "True for the project's release environment: it is approved with release_approval_challenge and approve_release, over the release manifest."
@@ -8703,6 +8827,7 @@
                           "required",
                           "allow_author_approval",
                           "waiting",
+                          "level",
                           "release",
                           "approvals"
                         ],
@@ -17139,6 +17264,10 @@
                           "key_policy": {
                             "type": "string",
                             "enum": ["any", "hardware"]
+                          },
+                          "level": {
+                            "type": "string",
+                            "enum": ["auto", "confirm", "passkey", "hardware"]
                           }
                         },
                         "required": ["gated", "required", "allow_author_approval", "key_policy"],
@@ -17161,6 +17290,10 @@
                           "key_policy": {
                             "type": "string",
                             "enum": ["any", "hardware"]
+                          },
+                          "level": {
+                            "type": "string",
+                            "enum": ["auto", "confirm", "passkey", "hardware"]
                           }
                         },
                         "required": ["gated", "required", "allow_author_approval", "key_policy"],

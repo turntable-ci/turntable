@@ -17,6 +17,7 @@ import {
   getApprover,
   getOrgById,
   getProject,
+  getRunHoldLevel,
   insertChallenge,
   purgeExpiredChallenges,
 } from "../../db/repos";
@@ -106,6 +107,17 @@ export const approveRunOp = defineOp({
     if ((input.statement === undefined) !== (input.signature === undefined))
       throw new OpError("invalid_input", "statement and signature go together");
     const signed = input.statement !== undefined;
+    // The org's run-hold level (#1070): passkey and hardware need a signed statement, whoever calls
+    // and whatever the project's policy says (the stricter of the two wins).
+    const holdLevel = held ? await getRunHoldLevel(ctx.db, held.orgId, ctx.settings) : "confirm";
+    if ((holdLevel === "passkey" || holdLevel === "hardware") && !signed) {
+      throw new OpError(
+        "forbidden",
+        `level_requires_signature: run holds are at level ${holdLevel}: an enrolled approver's signed statement is required`,
+        undefined,
+        { refused: "level_requires_signature", level: holdLevel, run_id: input.run_id },
+      );
+    }
     // The project's policy, read for the run's own project (never the caller's grant): project
     // A's setting cannot affect a run of project B. A run outside the scope is not_found below.
     if (held) {
@@ -135,6 +147,7 @@ export const approveRunOp = defineOp({
         input.statement,
         input.signature,
         held,
+        { requireHardware: holdLevel === "hardware" },
       );
     }
     try {

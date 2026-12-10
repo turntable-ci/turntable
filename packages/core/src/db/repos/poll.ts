@@ -40,7 +40,12 @@ import {
   updateAttempt,
 } from "./index";
 import { clearRecentDismissals, type DismissReason } from "./dismissals";
-import { getEnvPolicy, plannedEnvironment } from "./approvals";
+import {
+  getEnvPolicy,
+  isReleaseEnvironment,
+  plannedEnvironment,
+  recordAutoRelease,
+} from "./approvals";
 import { getGate, isGateApproved } from "./gates";
 import { finishAttempt } from "./lease";
 import { requireProject, type Scope, scoped } from "./scope";
@@ -129,11 +134,21 @@ async function insertPlannedRun(
     // A job in a protected environment waits for human approval from the moment it exists (an
     // untrusted run is already held whole). A local run is the developer's own and is not gated.
     const environment = plannedEnvironment(job.planned);
-    const gated =
-      !input.hold &&
-      !input.run.local &&
-      environment !== undefined &&
-      (await getEnvPolicy(tx, scope.orgId, environment)).gated;
+    let gated = false;
+    if (!input.hold && !input.run.local && environment !== undefined) {
+      const policy = await getEnvPolicy(tx, scope.orgId, environment);
+      gated = policy.gated;
+      // `auto` (#1070): no human step, audited and notified. Never for a release environment: the
+      // release lane is the authority there (and verifies a signature, not main's say-so).
+      if (
+        gated &&
+        policy.level === "auto" &&
+        !(await isReleaseEnvironment(tx, scope.orgId, environment))
+      ) {
+        gated = false;
+        await recordAutoRelease(tx, scope, { runId: run.id, kind: "environment", environment });
+      }
+    }
     // A named approval gate (#816): held, or failed, until a person approves this exact sha. A
     // protected environment keeps its own signed quorum, so a gate never applies to one.
     const gate =

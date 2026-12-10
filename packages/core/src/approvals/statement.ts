@@ -154,6 +154,8 @@ const approvalPolicyShape = z.strictObject({
   required: z.int().min(1).max(10),
   allow_author_approval: z.boolean(),
   key_policy: z.enum(["any", "hardware"]),
+  /** Present only when the entry sets a level, so a statement made before levels keeps its digest. */
+  level: z.enum(["auto", "confirm", "passkey", "hardware"]).optional(),
 });
 export type ApprovalPolicyShape = z.infer<typeof approvalPolicyShape>;
 

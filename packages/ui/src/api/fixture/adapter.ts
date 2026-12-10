@@ -91,6 +91,7 @@ export function createFixture(options: FixtureOptions = {}): Fixture {
       required: 2,
       allowAuthorApproval: false,
       keyPolicy: "any" as const,
+      level: "passkey" as const,
       gated: true,
       source: "default" as const,
     })),
@@ -289,6 +290,7 @@ export function createFixture(options: FixtureOptions = {}): Fixture {
           required: a.required,
           allowAuthorApproval: a.allowAuthorApproval,
           keyPolicy: a.keyPolicy,
+          level: a.level,
           gated: true,
           source: "configured" as const,
         };
@@ -347,6 +349,7 @@ export function createFixture(options: FixtureOptions = {}): Fixture {
       Promise.reject(new Error("no job of this run waits for approval in the release environment")),
     approveRelease: () =>
       Promise.reject(new Error("no job of this run waits for approval in the release environment")),
+    confirmApproval: ({ runId }) => delay(() => ({ runId, releasedJobs: 1, state: "queued" })),
     approveEnvironment: ({ statement, signature }) =>
       delay(() => world.approveEnvironment(statement, signature)),
     registerChallenge: () =>

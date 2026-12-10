@@ -18,3 +18,4 @@ packages/core/tests/changed-files-ingest.test.ts
 packages/core/tests/yaml-compat.test.ts
 packages/core/tests/run-try.test.ts
 packages/core/tests/event-repository-998.test.ts
+packages/core/tests/poll-run-hold-level.test.ts

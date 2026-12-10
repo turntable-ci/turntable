@@ -88,7 +88,11 @@ export function pinnedApprovalTrust(
 function laneEnvPolicy(environment: string, pinned: ApprovalPolicyMap): EnvPolicy {
   const entries = Object.values(pinned);
   if (entries.length === 1 && pinned[environment]) {
-    return toPolicy(environment, pinned, true, "strict");
+    const p = toPolicy(environment, pinned, true, "strict");
+    // Only the lane's own explicit pin (`required` 0 with level auto, from its environment) is
+    // auto; `confirm` and `auto` on any other pin are main's kind of level and count as passkey.
+    const explicitAuto = p.required === 0 && p.level === "auto";
+    return explicitAuto || p.level === "hardware" ? p : { ...p, level: "passkey" };
   }
   const named = pinned[environment] !== undefined;
   const strictest: EnvPolicyEntry = {

@@ -124,6 +124,8 @@ export function createApprovalVerifier(
 ): ReleaseApprovalVerifier {
   return {
     async spend(subject, approvals, o = {}) {
+      // A pinned `auto` approval rests on no record: nothing to spend.
+      if (approvals.length === 0) return true;
       const ids = approvals.flatMap((a) => (a.recordId ? [a.recordId] : []));
       if (ids.length !== approvals.length) return false;
       return spendApprovalRecords(db, subject.orgId, ids, o.now ?? Date.now());
@@ -154,6 +156,9 @@ export function createApprovalVerifier(
         reason,
       });
       if (!run) return denied("run_not_found");
+      // The lane's own pinned `auto` (required 0): no approver to wait for. The run must still be
+      // the one asked about, so the sha and workflow checks below still apply.
+      const pinnedAuto = policy.level === "auto" && policy.required === 0;
       const runTrust = parseTrust(run);
       if (
         run.sha === null ||
@@ -162,6 +167,9 @@ export function createApprovalVerifier(
         runTrust.workflowHash !== subject.workflowHash.toLowerCase()
       ) {
         return denied("sha_mismatch");
+      }
+      if (pinnedAuto) {
+        return { approved: true, environment, required: 0, approvals: [] };
       }
       const all = await listEnvironmentRecords(db, subject.orgId, run.id, environment);
       const bind = {
