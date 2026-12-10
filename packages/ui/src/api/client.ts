@@ -349,7 +349,7 @@ export interface TurntableApi {
    */
   createApiToken(args: {
     name: string;
-    role: "reader" | "operator";
+    role: "reader" | "operator" | "release_operator";
     kind: "agent" | "person";
     expiresInDays: number;
     project?: string;

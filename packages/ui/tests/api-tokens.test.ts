@@ -6,6 +6,8 @@ import {
   createToken,
   formProblem,
   isOauthToken,
+  roleOptions,
+  statement,
   sortTokens,
 } from "../src/lib/api-tokens";
 
@@ -111,5 +113,30 @@ describe("API tokens page logic", () => {
     expect(
       sortTokens([row("a", "revoked"), row("b", "active")]).map((r: { id: string }) => r.id),
     ).toEqual(["b", "a"]);
+  });
+
+  test("release_operator is offered to an owner or admin for a person token, never for an agent", () => {
+    expect(roleOptions("person", "owner")).toContain("release_operator");
+    expect(roleOptions("person", "admin")).toContain("release_operator");
+    expect(roleOptions("agent", "owner")).toEqual(["reader", "operator"]);
+    expect(roleOptions("person", "member")).toEqual(["reader", "operator"]);
+    expect(roleOptions("person", null)).toEqual(["reader", "operator"]);
+  });
+
+  test("minting a release_operator person token confirms and sends that exact role", async () => {
+    const f = { ...form, role: "release_operator" as const, kind: "person" as const };
+    expect(statement(f)).toContain("release_operator person token");
+    let confirmed: Record<string, unknown> = {};
+    await createToken(
+      {
+        async createApiToken(a) {
+          expect(a).toMatchObject({ role: "release_operator", kind: "person" });
+          return { id: "t", name: "ci", token: "x", expiresAt: "" };
+        },
+      },
+      f,
+      async (input) => ((confirmed = input), proof),
+    );
+    expect(confirmed).toMatchObject({ role: "release_operator", kind: "person" });
   });
 });
