@@ -21,3 +21,4 @@ packages/core/tests/pr-policy-step-up.test.ts
 packages/core/tests/instance-providers.test.ts
 packages/core/tests/org-providers.test.ts
 packages/core/tests/pr-approval-label-web.test.ts
+packages/core/tests/session-approve-run.test.ts

@@ -136,7 +136,14 @@ export interface TurntableApi {
     runId: string;
     headSha: string;
     workflowHash: string;
+    /** A web session sends the statement from `runApprovalChallenge` signed with the person's passkey. */
+    signed?: { statement: Record<string, unknown>; signature: WebAuthnSignature };
   }): Promise<ApproveResult>;
+  /** The turntable.approve_run.v1 statement the person signs to approve a held run (#1048). */
+  runApprovalChallenge(args: {
+    runId: string;
+    approver: string;
+  }): Promise<ApprovalChallenge<Record<string, unknown>>>;
   /** Why failing jobs failed: step, basis and an excerpt (plain text). */
   failureDigest(args: {
     runId?: string;

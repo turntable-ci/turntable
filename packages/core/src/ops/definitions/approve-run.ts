@@ -29,6 +29,30 @@ import { defineOp } from "../define";
 import { effectiveApproval } from "../setting-guard";
 import { OpError } from "../errors";
 import { type Role, roleSatisfies } from "../roles";
+import { stepUpKeys } from "../step-up";
+import type { Principal } from "../principal";
+
+/**
+ * A signed-in web session may approve a run, but ONLY by relaying a statement signed with the
+ * person's OWN enrolled passkey. The signature is the credential; the session only carries it and
+ * supplies the role. A session with no signed statement, or one whose statement names another
+ * person's key, is refused, so no browser session ever approves on its own.
+ */
+async function assertSessionOwnKey(
+  ctx: { db: Parameters<typeof stepUpKeys>[0]; scope: { orgId: string }; principal: Principal },
+  approver: string,
+): Promise<void> {
+  const p = ctx.principal;
+  if (p.kind !== "session") return;
+  const own = await stepUpKeys(ctx.db, ctx.scope.orgId, p.id);
+  if (!own.keys.some((k) => k.id === approver))
+    throw new OpError(
+      "forbidden",
+      "approver_not_yours: a web session may approve only with a passkey enrolled for the signed-in person in this org",
+      undefined,
+      { refused: "approver_not_yours" },
+    );
+}
 
 export const approveRunOp = defineOp({
   name: "approve_run",
@@ -50,7 +74,8 @@ export const approveRunOp = defineOp({
     "default, `no_agents`, refuses this tool over MCP (and any agent token over REST) with " +
     "`agents_may_not_approve`, and `human` refuses every token with `approval_requires_human`. " +
     "When refused, do not retry or look for another way: tell a person which run needs their " +
-    "approval and let them approve it in the web UI. With `statement` and `signature` (a " +
+    "approval and let them approve it in the web UI (a signed-in person signs with their passkey; " +
+    "a web session without a signed statement is refused). With `statement` and `signature` (a " +
     "turntable.approve_run.v1 statement an enrolled approver signed, from approve_run_challenge) " +
     "the call relays that person's signed approval: it is verified against the org's enrolled " +
     "approvers and key policy, is single-use and expires in 10 minutes, and under `human` it is " +
@@ -106,6 +131,16 @@ export const approveRunOp = defineOp({
     if ((input.statement === undefined) !== (input.signature === undefined))
       throw new OpError("invalid_input", "statement and signature go together");
     const signed = input.statement !== undefined;
+    if (ctx.principal.kind === "session") {
+      if (input.statement === undefined)
+        throw new OpError(
+          "forbidden",
+          "step_up_required: a web session approves a run only with a statement signed by your passkey (approve_run_challenge)",
+          undefined,
+          { refused: "signed_statement_required", reason: "step_up_required" },
+        );
+      await assertSessionOwnKey(ctx, input.statement.approver);
+    }
     // The project's policy, read for the run's own project (never the caller's grant): project
     // A's setting cannot affect a run of project B. A run outside the scope is not_found below.
     if (held) {
@@ -175,7 +210,8 @@ export const approveRunChallengeOp = defineOp({
     "(WebAuthn); an offline ed25519 key signs `canonical`. The statement binds the org, project, " +
     "run, head sha, workflow hash, trust class, the approver's key id, a nonce and an expiry of " +
     "10 minutes: change any of them and the signature is void. Then pass statement and " +
-    "signature to approve_run. Issuing a statement approves nothing. Not available over MCP: an " +
+    "signature to approve_run. Issuing a statement approves nothing. A signed-in web session may " +
+    "ask for one too, only for a passkey enrolled for that person. Not available over MCP: an " +
     "agent may relay a statement a human already signed, never create one for signing.",
   input: z.object({
     run_id: z.string().min(1).max(64),
@@ -204,6 +240,15 @@ export const approveRunChallengeOp = defineOp({
     const trust = parseTrust(run);
     if (run.sha === null || !trust)
       throw new OpError("conflict", "the run has no recorded sha or workflow hash to approve");
+    if (ctx.principal.kind === "session") {
+      // approve_run judges the role again; a session is told early, before a challenge exists.
+      let needed: Role = await getApproveRunMinRole(ctx.db, ctx.scope.orgId);
+      if (run.ref.startsWith("refs/tags/") && trust.class === "release")
+        needed = "release_operator";
+      if (!roleSatisfies(orgRole(ctx.principal), needed))
+        throw new OpError("forbidden", `approve_run requires role ${needed} in this org`);
+      await assertSessionOwnKey(ctx, input.approver);
+    }
     const approver = await getApprover(ctx.db, ctx.scope.orgId, input.approver);
     if (!approver || approver.revokedAt !== null)
       throw new OpError("not_found", "no such approver");

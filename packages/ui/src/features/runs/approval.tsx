@@ -10,10 +10,13 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { useScope } from "@/features/shell/scope";
 import { useCanApprove } from "@/lib/permissions";
 import { toast } from "@/lib/toast";
+import { useAsync } from "@/lib/use-async";
+import { CeremonyError, signWithPasskey, webauthnAvailable } from "@/lib/webauthn";
 
 /**
  * Why a run is waiting for a human. Two gates, handled differently:
- * - untrusted author: an operator approves from the UI, bound to the head sha and workflow hash
+ * - untrusted author or release ref: a person approves from the UI with their passkey, over a
+ *   statement bound to the head sha and workflow hash (#1048)
  * - release or environment: signed with a passkey on the approval page (#46); a statement bound to
  *   the commit and workflow, and a quorum of distinct people
  */
@@ -64,9 +67,32 @@ export function ApprovalNotice({ run, jobs }: { run: Run; jobs: Job[] }) {
   );
 }
 
+/** What the banner says about why this run is held, from the server's trust class and the ref. */
+export function holdBanner(run: Pick<Run, "trustClass" | "ref">): { title: string; text: string } {
+  if (run.trustClass === "release" || (run.trustClass == null && run.ref.startsWith("refs/tags/")))
+    return {
+      title: "Awaiting approval: release ref",
+      text: "This run is on a release ref that no ruleset protects, so nothing has started. A release operator reviews the commit and workflow, then approves it to run.",
+    };
+  if (run.trustClass === "untrusted_pr")
+    return {
+      title: "Awaiting approval: untrusted author",
+      text: "This run comes from an author outside the project, so nothing has started. Review the change, then approve it to run.",
+    };
+  return {
+    title: "Awaiting approval",
+    text: "This run is held until a person approves it. Review the commit and workflow, then approve it to run.",
+  };
+}
+
 function UntrustedGate({ run }: { run: Run }) {
   const can = useCanApprove();
   const [open, setOpen] = useState(false);
+  const approvers = useAsync(() => getBackend().api.approversOverview(), [run.orgId]);
+  const mine = (approvers.data?.approvers ?? []).filter(
+    (a) => a.mine && a.kind === "webauthn" && a.passkeyId !== null && a.notCounting === null,
+  );
+  const banner = holdBanner(run);
   const hash = run.trust?.workflowHash ?? null;
   const reasons = run.trust?.reasons ?? [];
   // Without a head sha and workflow hash there is nothing to bind an approval to.
@@ -75,7 +101,13 @@ function UntrustedGate({ run }: { run: Run }) {
     ? can.reason
     : !bindable
       ? "This run has no recorded sha or workflow hash to approve."
-      : "";
+      : approvers.error
+        ? "Could not check your passkeys. Reload to try again."
+        : !approvers.data
+          ? "Checking your passkeys."
+          : mine.length === 0
+            ? "You have no enrolled approver passkey in this org. Enrol one under Approvers, then approve here."
+            : "";
   return (
     <div
       role="note"
@@ -83,11 +115,8 @@ function UntrustedGate({ run }: { run: Run }) {
     >
       <ShieldAlert className="mt-0.5 size-4 shrink-0 text-st-approval" aria-hidden="true" />
       <div className="min-w-0 flex-1 basis-64">
-        <p className="font-medium text-foreground">Awaiting approval: untrusted author</p>
-        <p className="mt-0.5 text-foreground">
-          This run comes from an author outside the project, so nothing has started. Review the
-          change, then approve it to run.
-        </p>
+        <p className="font-medium text-foreground">{banner.title}</p>
+        <p className="mt-0.5 text-foreground">{banner.text}</p>
         {reasons.length > 0 ? (
           <ul className="mt-1.5 list-inside list-disc text-[13px] text-dim">
             {reasons.map((r) => (
@@ -115,6 +144,7 @@ function UntrustedGate({ run }: { run: Run }) {
           run={run}
           headSha={run.sha}
           workflowHash={hash}
+          passkeys={mine.map((a) => ({ id: a.id, passkeyId: a.passkeyId! }))}
           onClose={() => setOpen(false)}
         />
       ) : null}
@@ -126,11 +156,13 @@ function ApproveDialog({
   run,
   headSha,
   workflowHash,
+  passkeys,
   onClose,
 }: {
   run: Run;
   headSha: string;
   workflowHash: string;
+  passkeys: { id: string; passkeyId: string }[];
   onClose: () => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -140,7 +172,40 @@ function ApproveDialog({
     setBusy(true);
     setError(null);
     try {
-      const r = await getBackend().api.approveRun({ runId: run.id, headSha, workflowHash });
+      const { api } = getBackend();
+      const key = passkeys[0];
+      if (!key) throw new CeremonyError("You have no enrolled approver passkey in this org.");
+      const ch = await api.runApprovalChallenge({ runId: run.id, approver: key.id });
+      // Never sign what is not on the screen: the statement must name this run, commit and workflow.
+      const st = ch.statement;
+      if (!api.capabilities.simulatedCeremony) {
+        if (!webauthnAvailable()) throw new CeremonyError("This browser cannot use a passkey.");
+        if (
+          st.run_id !== run.id ||
+          st.head_sha !== headSha.toLowerCase() ||
+          st.workflow_hash !== workflowHash
+        )
+          throw new CeremonyError("Nothing was signed: the statement does not match this run.");
+      }
+      const signature = api.capabilities.simulatedCeremony
+        ? ({
+            kind: "webauthn",
+            credential_id: "fixture",
+            client_data_json: "fixture",
+            authenticator_data: "fixture",
+            signature: "fixture",
+          } as const)
+        : await signWithPasskey({
+            challenge: ch.challenge,
+            rpId: ch.rpId ?? "",
+            passkeyId: ch.passkeyId ?? key.passkeyId,
+          });
+      const r = await api.approveRun({
+        runId: run.id,
+        headSha,
+        workflowHash,
+        signed: { statement: st, signature },
+      });
       toast(`Approved. ${r.releasedJobs} ${r.releasedJobs === 1 ? "job" : "jobs"} released.`);
       onClose();
     } catch (e) {
@@ -165,8 +230,8 @@ function ApproveDialog({
       >
         <DialogTitle className="text-base font-semibold">Approve this run</DialogTitle>
         <DialogDescription className="mt-1 text-sm text-dim">
-          The approval covers exactly this commit and this workflow. If either changes, the run is
-          held again and needs a new approval.
+          Your passkey signs a statement that covers exactly this commit and this workflow. If
+          either changes, the run is held again and needs a new approval.
         </DialogDescription>
         <dl className="mt-4 space-y-3 text-sm">
           <div>

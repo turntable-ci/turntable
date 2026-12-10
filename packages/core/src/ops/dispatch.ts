@@ -260,6 +260,11 @@ export const SESSION_WRITE_OPS: ReadonlySet<string> = new Set([
   // `operator` role exactly as for a token. No step-up.
   "cancel",
   "rerun",
+  // Approving a held run from the run page: a session passes ONLY with a statement signed by the
+  // person's own enrolled passkey (the handlers refuse a bare session and another person's key),
+  // so the signature, not the cookie, is the approval. The challenge approves nothing.
+  "approve_run_challenge",
+  "approve_run",
 ]);
 
 /**
