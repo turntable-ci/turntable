@@ -7,7 +7,10 @@
 //   TURNTABLE_RELEASE_APPROVERS         JSON list of approver keys (see `release approver export`),
 //                                       or {org slug: list} to pin keys for one org each
 //   TURNTABLE_RELEASE_APPROVAL_POLICY   JSON {required, author_may_approve, key_policy}, or
-//                                       {org slug: that} to set a policy for one org each
+//                                       {org slug: that} to set a policy for one org each. Only
+//                                       the per-org form takes {"required": 0} or {"level":
+//                                       "auto"}: that org's releases need no human approval
+//                                       (#1070). Nothing else can set 0.
 //   TURNTABLE_RELEASE_REPO_PINS         JSON {org/project: owner/name}; when set it is the only
 //                                       source of repository pins (the channel refuses the first pin)
 //   TURNTABLE_RELEASE_COSIGN_KEYS       JSON {org slug: {project slug: [co-signing key]}}, each key
@@ -23,7 +26,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { normalizeAaguid, PRESET_NAMES } from "../approvals/key-policy";
-import { envPolicyEntry, type EnvPolicyEntry } from "../approvals/policy-setting";
+import { MAX_REQUIRED_APPROVALS, type EnvPolicyEntry } from "../approvals/policy-setting";
 import type { PinnedApprover } from "./attest";
 import { CosignConfigError, cosignKeyId, parseCosignKey, type CosignKey } from "./cosign";
 
@@ -58,7 +61,10 @@ const entrySchema = z.strictObject({
 export type ApproverEntry = z.infer<typeof entrySchema>;
 
 const policySchema = z.strictObject({
-  required: envPolicyEntry.shape.required,
+  /** 0 is accepted here only, and only for a scoped (per org) policy: see `auto` below. */
+  required: z.int().min(0).max(MAX_REQUIRED_APPROVALS).optional(),
+  /** `auto`: no human release approval is needed for this org (#1070). Same as `required: 0`. */
+  level: z.literal("auto").optional(),
   author_may_approve: z.boolean().default(false),
   key_policy: z.enum(["any", "hardware"]).default("any"),
   /** With key_policy hardware: the AAGUID allowlist (vendor presets and/or UUIDs). */
@@ -69,6 +75,11 @@ const policySchema = z.strictObject({
 /** The policy the environment sets: one rule for every environment the lane asks about. */
 export type EnvApprovalPolicy = {
   entry: EnvPolicyEntry;
+  /**
+   * True when this org's releases need no human approval (#1070). Set only by a scoped policy of
+   * this variable: the main database, the config channel and the lane's file cannot produce it.
+   */
+  auto: boolean;
   keyPolicy: { mode: "any" | "hardware"; presets: string[]; aaguids: string[] };
 };
 
@@ -162,12 +173,21 @@ function parseApproverList(raw: unknown, scope: string): PinnedApprover[] {
   return approvers;
 }
 
-function parsePolicy(raw: unknown): EnvApprovalPolicy {
+function parsePolicy(raw: unknown, scoped: boolean): EnvApprovalPolicy {
   const p = policySchema.safeParse(raw);
   if (!p.success) {
     const where = p.error.issues[0]?.path.join(".") || "value";
     throw new EnvPinError(`${RELEASE_APPROVAL_POLICY_ENV}: invalid ${where}`);
   }
+  const auto = p.data.level === "auto" || p.data.required === 0;
+  if (auto && !scoped)
+    throw new EnvPinError(
+      `${RELEASE_APPROVAL_POLICY_ENV}: no approval (required 0 or level auto) must name its org: {"<org slug>": ...}`,
+    );
+  if (p.data.level === "auto" && p.data.required !== undefined && p.data.required !== 0)
+    throw new EnvPinError(`${RELEASE_APPROVAL_POLICY_ENV}: level auto means required 0`);
+  if (p.data.required === undefined && !auto)
+    throw new EnvPinError(`${RELEASE_APPROVAL_POLICY_ENV}: invalid required`);
   for (const n of p.data.presets)
     if (!PRESET_NAMES.includes(n))
       throw new EnvPinError(`${RELEASE_APPROVAL_POLICY_ENV}: unknown preset ${n}`);
@@ -178,8 +198,9 @@ function parsePolicy(raw: unknown): EnvApprovalPolicy {
       `${RELEASE_APPROVAL_POLICY_ENV}: key_policy hardware needs presets or aaguids, or no key would count`,
     );
   return {
+    auto,
     entry: {
-      required: p.data.required,
+      required: auto ? 0 : p.data.required!,
       allow_author_approval: p.data.author_may_approve,
       key_policy: p.data.key_policy,
     },
@@ -252,9 +273,9 @@ export function parseEnvPins(env: Record<string, string | undefined>): EnvPins {
     const v = json(RELEASE_APPROVAL_POLICY_ENV, policyRaw);
     // A policy has `required`; a map of org slug to policy does not.
     if (isPlainObject(v) && !("required" in v)) {
-      for (const [org, p] of Object.entries(v)) orgPolicies[org] = parsePolicy(p);
+      for (const [org, p] of Object.entries(v)) orgPolicies[org] = parsePolicy(p, true);
     } else {
-      policy = parsePolicy(v);
+      policy = parsePolicy(v, false);
     }
   }
 

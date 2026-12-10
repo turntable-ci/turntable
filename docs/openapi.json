@@ -2031,7 +2031,7 @@
             "required": false,
             "description": "Only these event types. Comma-separated in a query string.",
             "schema": {
-              "maxItems": 27,
+              "maxItems": 28,
               "type": "array",
               "items": {
                 "type": "string",
@@ -2053,6 +2053,7 @@
                   "webhook.disabled",
                   "approver.bootstrapped",
                   "approvers.depleted",
+                  "release.auto_approved",
                   "approval.policy_loosened",
                   "org.token_reminted",
                   "org.token_minted",
@@ -2176,6 +2177,7 @@
                               "webhook.disabled",
                               "approver.bootstrapped",
                               "approvers.depleted",
+                              "release.auto_approved",
                               "approval.policy_loosened",
                               "org.token_reminted",
                               "org.token_minted",
