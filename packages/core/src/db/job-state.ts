@@ -11,7 +11,7 @@ import type { JobState } from "./schema";
  */
 export const TRANSITIONS: Record<JobState, readonly JobState[]> = {
   queued: ["running", "awaiting_approval", "cancelled", "skipped"],
-  awaiting_approval: ["queued", "cancelled"],
+  awaiting_approval: ["queued", "cancelled", "skipped"],
   running: ["success", "failure", "infra_error", "cancelled", "skipped"],
   infra_error: ["queued"],
   success: [],

@@ -19,6 +19,7 @@ import {
   updateAttempt,
 } from "./index";
 import type { Scope } from "./scope";
+import { releasedPatch } from "./waiting";
 
 /**
  * A dependency as the readiness function sees it. `missing` means the key names no job.
@@ -195,7 +196,13 @@ export async function resolveDependents(
     const reasons = await latestReasons(db, scope, runId);
     let changed = false;
     for (const job of jobs) {
-      if (job.state !== "queued" || !needsDecision(job)) continue;
+      // A job held for an environment or gate approval is decided too: a job that can never run
+      // (a false `if:`, a failed need) skips without asking anyone, as on GitHub. A job held for
+      // an untrusted author is held with its whole run and is left alone.
+      const held =
+        job.state === "awaiting_approval" &&
+        (job.approvalKind === "environment" || job.approvalKind === "gate");
+      if ((job.state !== "queued" && !held) || !needsDecision(job)) continue;
       const deps = depStates(job, jobs, reasons);
       const verdict = readiness(job, deps, run);
       if (verdict.decision !== "skip" && verdict.decision !== "cancel") continue;
@@ -211,10 +218,13 @@ export async function resolveDependents(
           (d.state === "skipped" && d.reason?.startsWith(DEPENDENCY_SKIP_PREFIX)),
       );
       await transitionJob(db, scope, job.id, to);
-      const live = (await listAttempts(db, scope, job.id)).findLast((a) => a.state === "queued");
+      const live = (await listAttempts(db, scope, job.id)).findLast(
+        (a) => a.state === "queued" || a.state === "awaiting_approval",
+      );
       if (live) {
         await updateAttempt(db, scope, live.id, {
           state: to,
+          ...(live.state === "awaiting_approval" ? releasedPatch(live, Date.now()) : {}),
           errorClass: culprit
             ? // A dependency-skipped culprit passes its own root cause down the chain.
               (culprit.state === "skipped" && culprit.reason
