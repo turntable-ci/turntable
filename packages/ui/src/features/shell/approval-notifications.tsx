@@ -257,7 +257,7 @@ export function ApprovalNotifyToggle() {
             <span role="status" className="ml-2 text-sm text-dim">
               {tested === "sent"
                 ? "Sent. If nothing appeared, check your system notification settings."
-                : "Notifications are not on in this browser."}
+                : "This browser cannot show page notifications."}
             </span>
           ) : null}
         </div>
