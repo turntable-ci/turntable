@@ -1,5 +1,8 @@
 import {
+  checkPlanLocked,
+  lockScope,
   planJob,
+  readWorkflowLock,
   resolveActions,
   type ActTarball,
   type ActionFetcher,
@@ -84,9 +87,15 @@ export async function runLocal(o: RunLocalOptions): Promise<RunLocalResult> {
         ...o.pins,
         klass: pinClassForEvent(o.event),
         ...(o.resolver ? { base: o.resolver } : {}),
+        readFile: o.readFile,
         warn: (m) => o.out(`warning: ${m}\n`),
       })
     : await resolveActions(planned, o.resolver);
+  if (!o.pins) {
+    // Without the pin store there is no nested expansion, but a workflow lockfile still holds.
+    const locked = lockScope(readWorkflowLock(o.readFile), o.workflowPath);
+    if (locked) checkPlanLocked(plan, locked);
+  }
 
   const workflowName = workflowNameOf(o.workflowYaml);
   const { runId } = await o.store.beginRun({

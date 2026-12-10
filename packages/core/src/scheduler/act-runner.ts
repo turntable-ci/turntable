@@ -77,10 +77,12 @@ import { normalizeForgeToken, type ForgeToken } from "../pins/forge-token";
 import {
   actionCredentials,
   credentialedReachability,
+  credentialedRepoIdentity,
   credentialedResolver,
   DEFAULT_PUBLIC_STALE_MS,
 } from "../pins/action-credentials";
 import { githubReachability } from "../pins/reachability";
+import { githubRepoIdentity, type RepoIdentityChecker } from "../pins/repo-identity";
 import { cachedReachability, cachedResolver, type VerdictTtl } from "../pins/verdict-cache";
 import { createBackoff, RateLimitedError, type SafeFetch } from "@turntable/net";
 import type { ReachabilityChecker } from "../pins/reachability";
@@ -821,6 +823,8 @@ export type ActRunnerOptions = {
   fetchAction?: ActionFetcher;
   /** Verifies an action sha belongs to its repo (default: the GitHub API). */
   reachable?: ReachabilityChecker;
+  /** Reads an action repo's ids for a workflow lockfile (default: the GitHub API). */
+  repoIdentity?: RepoIdentityChecker;
   pollMs?: number;
   /**
    * The GitHub credential for resolving and verifying actions (see pins/forge-token). Without it
@@ -1614,6 +1618,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
       let plan: JobPlan;
       let jobKlass: TrustClass | undefined;
       let needsOutputs: Record<string, Record<string, string>> = {};
+      const warnings: string[] = [];
       try {
         const root = o.planRoot ? { root: o.planRoot } : {};
         const planned = job.planned ? (JSON.parse(job.planned) as PlannedJob) : undefined;
@@ -1771,6 +1776,13 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
               }),
             ),
           readFile: checkout.readFile,
+          // A whole-workflow job is planned under a generated path; the lock lists the real one.
+          lockWorkflowPath: dbRun.workflowPath,
+          repoIdentity:
+            o.repoIdentity ??
+            credentialedRepoIdentity(creds, (tk) =>
+              githubRepoIdentity({ ...(tk ? { token: tk } : {}), backoff, ...fetchOpt }),
+            ),
           reachable:
             o.reachable ??
             credentialedReachability(creds, (tk) =>
@@ -1781,9 +1793,15 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
               }),
             ),
           ...(o.fetchAction ? { fetchTarball: o.fetchAction } : {}),
-          warn: (m) => console.warn(`action pins: ${m}`),
+          warn: (m) => {
+            console.warn(`action pins: ${m}`);
+            // Also where the user reads the job, so a lock that is not enforced is visible.
+            warnings.push(`warning: ${m}\n`);
+          },
         });
       } catch (err) {
+        if (warnings.length)
+          await ctx.store.appendLog(0, new TextEncoder().encode(warnings.join("")));
         if (err instanceof PlanError) {
           // A plan rejection (policy, moved tag, unpinned or unreachable action, unsupported
           // feature) is deterministic and the user can act on it: a failure, never retried.
@@ -1809,6 +1827,8 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
         }
         throw err;
       }
+      if (warnings.length)
+        await ctx.store.appendLog(0, new TextEncoder().encode(warnings.join("")));
       // Stored before anything runs: a re-attach after a restart then needs no repo.
       await ctx.store.setPlan(JSON.stringify(plan));
       if (ctx.resume) {
