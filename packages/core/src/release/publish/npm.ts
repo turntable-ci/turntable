@@ -19,6 +19,22 @@ export const integrityOf = (bytes: Uint8Array): string =>
 export interface NpmOptions {
   registry?: string;
   fetch?: SafeFetch;
+  /** How long to wait for an accepted (202) publish to appear. Default 10 minutes. */
+  pollTimeoutMs?: number;
+  /** Test hook: waits `ms` between packument reads. */
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/** First 500 bytes of a registry body, with the token and control characters removed. */
+async function bodyExcerpt(res: Response, token: string): Promise<string> {
+  try {
+    // Redact the whole body first, then cut: a token across the cut would otherwise leak a prefix.
+    const text = new TextDecoder().decode(await res.arrayBuffer());
+    const clean = token ? text.split(token).join("[redacted]") : text;
+    return clean.slice(0, 500).replace(/[\u0000-\u001f]+/g, " ");
+  } catch {
+    return "";
+  }
 }
 
 /**
@@ -218,11 +234,46 @@ export async function publishNpm(
   if (res.status === 200 || res.status === 201) {
     return { target: key, state: "published", facts };
   }
+  if (res.status === 202) {
+    // Accepted, not yet visible: npm finishes the publish asynchronously. Poll the packument,
+    // and accept only the attested integrity.
+    const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+    const limit = o.pollTimeoutMs ?? 10 * 60_000;
+    let waited = 0;
+    let delay = 2_000;
+    for (;;) {
+      // A failed read while polling is not a failed publish: keep waiting, then stay pending.
+      const now = await existing().catch(() => ({ error: 0 }));
+      if (now === integrity) return { target: key, state: "published", facts };
+      if (typeof now === "string" && now !== "none")
+        return refuse("republish_mismatch", `${t.package}@${version} appeared with other bytes`, {
+          ...facts,
+          published: now,
+        });
+      if (waited >= limit) break;
+      const step = Math.min(delay, limit - waited);
+      await sleep(step);
+      waited += step;
+      delay = Math.min(delay * 2, 30_000);
+    }
+    // Not failed: a retried request reads the packument and resolves it (already or mismatch).
+    return {
+      target: key,
+      state: "pending",
+      reason: "npm_pending",
+      detail: "the registry accepted the publish (202); the version is not visible yet",
+      facts,
+    };
+  }
   if (res.status === 409) {
     // Somebody (a retry, a concurrent lane) published it first: the same bytes are fine.
     const now = await existing();
     if (now === integrity) return { target: key, state: "already", facts };
     return refuse("republish_mismatch", `${t.package}@${version} appeared with other bytes`, facts);
   }
-  return failed(`http_${res.status}`, "the registry refused the publish");
+  const excerpt = await bodyExcerpt(res, token);
+  return failed(
+    `http_${res.status}`,
+    `the registry refused the publish${excerpt ? `: ${excerpt}` : ""}`,
+  );
 }
