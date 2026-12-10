@@ -288,6 +288,7 @@ Environment:
   TURNTABLE_ARTIFACT_MAX_GIB, TURNTABLE_ARTIFACT_RETENTION_DAYS  largest artifact (default 2) and how long blobs are kept (default 90)
   TURNTABLE_CACHE_V2   set to 1 to serve the actions/cache v2 (twirp) protocol next to v1 (see docs/cache.mdx)
   TURNTABLE_CACHE_DIR  absolute directory for cache blobs (default <data-dir>/cache); disposable, may be unbacked-up
+  TURNTABLE_VOLUMES=1                    persistent sandbox volumes on a provider that has them (docker)
   TURNTABLE_CACHE_QUOTA_GIB, TURNTABLE_CACHE_MAX_ENTRY_GIB  per-org cache quota (default 10) and largest entry (default 2)
   TURNTABLE_PUBLIC_URL  default for --public-url: the server's public base URL, linked from check runs
   TURNTABLE_TRUSTED_PROXIES  comma-separated addresses and CIDR ranges of the proxies in front of the server;
@@ -653,6 +654,7 @@ async function startBackground(
                 ...(jobTokens ? { jobTokens } : {}),
                 ...(extras.jobOidc ? { jobOidc: extras.jobOidc } : {}),
                 ...(extras.cache ? { cache: jobCacheProvider(db, extras.cache) } : {}),
+                ...(process.env.TURNTABLE_VOLUMES === "1" ? { volumes: true } : {}),
                 ...(extras.artifacts
                   ? {
                       artifacts: jobArtifactProvider(
