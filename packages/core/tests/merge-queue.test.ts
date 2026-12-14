@@ -1,4 +1,5 @@
 import { beforeEach, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { eq } from "drizzle-orm";
 import {
   createRun,
@@ -167,7 +168,10 @@ test("the PR must be open, in this repo and by a listed author; the name must ma
 const WF = ".github/workflows/ci.yml";
 
 /** A pull request run of acme/web as Turntable records it once a person approved it. */
-async function approvedPrRun(sha: string, over: { approvedSha?: string; workflow?: string } = {}) {
+async function approvedPrRun(
+  sha: string,
+  over: { approvedSha?: string; workflow?: string; hash?: string } = {},
+) {
   const run = await createRun(db, scope, {
     workflowPath: over.workflow ?? WF,
     event: "pull_request",
@@ -183,7 +187,7 @@ async function approvedPrRun(sha: string, over: { approvedSha?: string; workflow
         by: "maintainer",
         at: 1,
         head_sha: over.approvedSha ?? sha,
-        workflow_hash: "h",
+        workflow_hash: over.hash ?? createHash("sha256").update(WORKFLOW).digest("hex"),
       }),
     })
     .where(eq(runsTable.id, run.id));
@@ -204,7 +208,10 @@ const pollRefusals = async (gh: ReturnType<typeof makeGithub>, cfg = config()) =
       github: new GithubClient({ baseUrl: "https://api.github.test", fetch: gh.fetch }),
       provider: "docker",
       now: () => 1_800_000_000_000,
-      onQueueRefused: async (i) => void posted.push(i),
+      onQueueRefused: async (i) => {
+        posted.push(i);
+        return "posted";
+      },
     },
     cfg,
   );
@@ -226,6 +233,15 @@ test("an approved fork PR by an unlisted author gets an untrusted_pr merge_group
   };
   expect(decision.class).toBe("untrusted_pr");
   expect(decision.facts.sameRepo).toBe(false);
+  // The scheduler's backstop for an untrusted run reads exactly these: an approval bound to the
+  // group's sha and workflow hash (act-runner.ts, "untrusted run has no approval").
+  const approval = JSON.parse(full.approval as string) as Record<string, unknown>;
+  expect(approval).toMatchObject({
+    head_sha: QSHA,
+    workflow_hash: JSON.parse(full.trust as string).workflowHash,
+    from_pr: { number: 7, head_sha: SHA("d") },
+  });
+  expect(approval.workflow_hash).toBe(createHash("sha256").update(WORKFLOW).digest("hex"));
   // not held again: the approval at the head admitted it, or the queue would time out
   expect(full.status).not.toBe("awaiting_approval");
   expect((await listJobs(db, scope, run.id)).every((j) => j.state !== "awaiting_approval")).toBe(
@@ -253,6 +269,41 @@ test("a fork PR with no approval at its current head is refused and a failing ch
     // reported once, not on every poll
     expect((await pollRefusals(gh)).posted).toHaveLength(0);
   }
+});
+
+test("an approval of another workflow text does not admit the group", async () => {
+  await approvedPrRun(SHA("d"), { hash: "0".repeat(64) });
+  const { res, posted } = await pollRefusals(forkWorld());
+  expect((await listRuns(db, scope)).some((r) => r.event === "merge_group")).toBe(false);
+  expect(res.refused.some((r) => /workflow differs from the one approved/.test(r.reason))).toBe(
+    true,
+  );
+  expect(posted).toHaveLength(1);
+});
+
+test("a refusal nothing could post (checks off) is reported again on a later poll", async () => {
+  const gh = forkWorld();
+  let outcome: "unavailable" | "posted" = "unavailable";
+  const seen: string[] = [];
+  const go = () =>
+    pollRepo(
+      {
+        db,
+        github: new GithubClient({ baseUrl: "https://api.github.test", fetch: gh.fetch }),
+        provider: "docker",
+        now: () => 1_800_000_000_000,
+        onQueueRefused: async (i) => {
+          seen.push(i.reason);
+          return outcome;
+        },
+      },
+      config(),
+    );
+  await go();
+  outcome = "posted";
+  await go();
+  await go();
+  expect(seen).toHaveLength(2);
 });
 
 test("an unlisted author's same-repo PR needs the approval too", async () => {

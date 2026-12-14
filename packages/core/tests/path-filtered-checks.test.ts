@@ -539,8 +539,8 @@ describe("a failing check for a refused merge queue entry", () => {
     await setProjectChecksMode(db, world.scope, "live");
     const { api, runs } = fakeApi();
     const rep = new CheckReporter({ db, auth, api, sleep: async () => {} });
-    expect(await rep.postQueueRefused(info())).toBe(1);
-    expect(await rep.postQueueRefused(info())).toBe(0);
+    expect(await rep.postQueueRefused(info())).toBe("posted");
+    expect(await rep.postQueueRefused(info())).toBe("exists");
     const [check] = [...runs.values()];
     expect(check).toMatchObject({
       name: "turntable / merge queue",
@@ -555,7 +555,7 @@ describe("a failing check for a refused merge queue entry", () => {
     await setProjectChecksMode(db, world.scope, "off");
     const { api, runs } = fakeApi();
     const rep = new CheckReporter({ db, auth, api, sleep: async () => {} });
-    expect(await rep.postQueueRefused(info())).toBe(0);
+    expect(await rep.postQueueRefused(info())).toBe("unavailable");
     expect(runs.size).toBe(0);
   });
 });

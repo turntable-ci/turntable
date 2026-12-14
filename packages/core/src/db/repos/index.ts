@@ -92,6 +92,8 @@ export type RunInput = {
   repo?: string | undefined;
   /** The trust decision (JSON text); see `runs.trust`. */
   trust?: string | undefined;
+  /** A recorded approval (JSON text; see `runs.approval`), for a run admitted on one. */
+  approval?: string | undefined;
 };
 
 const cap = (value: string | undefined, max: number): string | null =>
@@ -420,6 +422,7 @@ function createRunRow(db: Db, scope: Scope, input: RunInput): Promise<Run> {
       local: input.local ?? false,
       repo: input.repo?.toLowerCase() ?? null,
       trust: input.trust ?? null,
+      approval: input.approval ?? null,
     });
     await appendEvent(h, scope, {
       type: "run.queued",

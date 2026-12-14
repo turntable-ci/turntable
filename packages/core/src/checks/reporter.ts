@@ -46,7 +46,7 @@ import {
   effectiveChecksSkipPathFiltered,
   effectivePrSummaryComment,
 } from "../ops/setting-guard";
-import type { PathFilteredWorkflow, QueueRefusal } from "../poll/ingest";
+import type { PathFilteredWorkflow, QueueRefusal, QueueRefusalOutcome } from "../poll/ingest";
 import { isTryRun } from "../run/try-run";
 import type { SettingsRuntime } from "../settings/resolve";
 import type { Claim } from "../db/repos";
@@ -629,9 +629,10 @@ export class CheckReporter {
    * reason, so the queue fails fast instead of waiting out GitHub's timeout. The name is fixed
    * (`turntable / merge queue`): job names of a refused group's workflow come from code nobody has
    * approved, so they are never published. Idempotent per (sha, reason). Nothing is posted with
-   * checks off or for a repo with no installation binding. Returns how many checks were posted.
+   * checks off or for a repo with no installation binding. Returns `posted`, `exists` (this exact check is already there)
+   * or `unavailable` (nothing could be posted).
    */
-  async postQueueRefused(info: QueueRefusal): Promise<number> {
+  async postQueueRefused(info: QueueRefusal): Promise<QueueRefusalOutcome> {
     const { db } = this.#o;
     const { scope, repo, sha } = info;
     const mode: ChecksMode = await effectiveChecksMode(
@@ -640,12 +641,12 @@ export class CheckReporter {
       scope.orgId,
       scope.projectId,
     );
-    if (mode === "off") return 0;
+    if (mode === "off") return "unavailable";
     const [owner, name] = repo.split("/") as [string, string];
     const bound = (await listRepos(db, scope)).find(
       (r) => r.forge === "github" && r.owner === owner && r.repo === name,
     );
-    if (!bound?.installationId) return 0;
+    if (!bound?.installationId) return "unavailable";
     const installationId = bound.installationId;
     const { token } = await this.#retry("mint token", () =>
       this.#o.auth.mint(installationId, {
@@ -656,7 +657,7 @@ export class CheckReporter {
     const checkName_ = `${mode === "shadow" ? "shadow" : "turntable"} / merge queue`;
     const externalId = `queuerefused-${sha}-${createHash("sha256").update(info.reason).digest("hex").slice(0, 16)}`;
     const at = new Date((this.#o.now ?? Date.now)()).toISOString();
-    let posted = 0;
+    let posted = false;
     await this.#locked(`${repo}@${sha}`, async () => {
       const found = await this.#retry("find check run", () =>
         this.#o.api.findByExternalId(token, repo, sha, checkName_, externalId),
@@ -678,9 +679,9 @@ export class CheckReporter {
           },
         }),
       );
-      posted++;
+      posted = true;
     });
-    return posted;
+    return posted ? "posted" : "exists";
   }
 
   /**

@@ -32,6 +32,7 @@ import {
   targetScope,
   type PathFilteredWorkflow,
   type QueueRefusal,
+  type QueueRefusalOutcome,
 } from "./ingest";
 import { githubNoticeWriter, type PrNoticeWriter } from "./pr-notices";
 import { processIngest } from "../ingest/pause";
@@ -92,7 +93,7 @@ export type PollerOptions = {
   /** Called for a workflow whose path filter excluded a change (#729): posts its `skipped` checks. */
   onPathFiltered?: (info: PathFilteredWorkflow) => Promise<void>;
   onPathFilterRevoke?: (info: PathFilteredWorkflow) => Promise<void>;
-  onQueueRefused?: (info: QueueRefusal) => Promise<void>;
+  onQueueRefused?: (info: QueueRefusal) => Promise<QueueRefusalOutcome>;
 };
 
 const CLASSES: readonly TrustClass[] = ["protected", "release", "trusted_pr", "untrusted_pr"];

@@ -109,6 +109,7 @@ import {
   Poller,
   type PathFilteredWorkflow,
   type QueueRefusal,
+  type QueueRefusalOutcome,
   type RunDispatcher,
 } from "./poll";
 import type {
@@ -776,8 +777,8 @@ async function startBackground(
             onPathFilterRevoke: async (info: PathFilteredWorkflow) => {
               await observer.revokePathFiltered(info);
             },
-            onQueueRefused: async (info: QueueRefusal) => {
-              await observer.postQueueRefused(info);
+            onQueueRefused: async (info: QueueRefusal): Promise<QueueRefusalOutcome> => {
+              return observer.postQueueRefused(info);
             },
           }
         : {}),

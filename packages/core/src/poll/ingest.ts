@@ -22,7 +22,7 @@ import {
   findRepoBindingByName,
   countPolledSince,
   countWaitingRuns,
-  hasApprovedPrRun,
+  approvedPrWorkflowHashes,
   getProjectEgress,
   createPolledRun,
   lastPolledSha,
@@ -95,7 +95,7 @@ export type Candidate = {
   permission?: ForgePermission | "unknown";
   allowlisted?: boolean;
   /** A merge group of an outside contribution admitted on a recorded approval (untrusted_pr, not held). */
-  outsideQueue?: { by: string; headSha: string };
+  outsideQueue?: { by: string; headSha: string; prNumber: number; workflowHashes: string[] };
   forgeProtected?: boolean;
   /** The tag name, for a run made from a tag ref. */
   tag?: string;
@@ -457,8 +457,11 @@ export type IngestDeps = {
    * A merge queue branch was refused: post a failing check on the group sha naming the reason, so
    * the queue fails fast instead of timing out. Once per (sha, reason). An error is logged only.
    */
-  onQueueRefused?: (info: QueueRefusal) => Promise<void>;
+  onQueueRefused?: (info: QueueRefusal) => Promise<QueueRefusalOutcome>;
 };
+
+/** `unavailable`: checks are off or the repo has no binding, so it can be reported later. */
+export type QueueRefusalOutcome = "posted" | "exists" | "unavailable";
 
 export type QueueRefusal = {
   scope: Required<Scope>;
@@ -792,21 +795,27 @@ async function queueCandidates(
     if (!opener.ok) {
       // An outside contribution: only with an approval at the head as it is now. A different base
       // repo is never admitted.
-      const approved =
-        lower(pr.baseRepo) === lower(repo) &&
-        (await hasApprovedPrRun(deps.db, scope, {
-          repo,
-          prNumber: number,
-          sha: pr.headSha,
-          workflowPath: cfg.workflow,
-        }));
-      if (!approved) {
+      const hashes =
+        lower(pr.baseRepo) === lower(repo)
+          ? await approvedPrWorkflowHashes(deps.db, scope, {
+              repo,
+              prNumber: number,
+              sha: pr.headSha,
+              workflowPath: cfg.workflow,
+            })
+          : [];
+      if (hashes.length === 0) {
         await refuse(
           `pr #${number}: ${opener.reason}, and no recorded approval of its current head ${pr.headSha.slice(0, 7)}`,
         );
         continue;
       }
-      outside = { by: "recorded approval", headSha: pr.headSha };
+      outside = {
+        by: "recorded approval",
+        headSha: pr.headSha,
+        prNumber: number,
+        workflowHashes: hashes,
+      };
     }
     const commit = await deps.github.queueCommit(repo, b.sha);
     if (!commit.verified || lower(commit.committerEmail) !== "noreply@github.com") {
@@ -848,7 +857,9 @@ async function reportQueueRefusal(
   };
   try {
     if (await pollSeen(deps.db, scope, key)) return;
-    await deps.onQueueRefused({ scope, repo: cfg.repo, sha, reason });
+    const outcome = await deps.onQueueRefused({ scope, repo: cfg.repo, sha, reason });
+    // Nothing was posted: leave it unmarked so a later poll reports it once checks are on.
+    if (outcome === "unavailable") return;
     await markPollSkipped(deps.db, scope, { ...key, now: (deps.now ?? Date.now)() });
   } catch (err) {
     (deps.log ?? (() => {}))(`poll ${cfg.repo}: could not report a queue refusal: ${String(err)}`);
@@ -1871,6 +1882,14 @@ async function pollRepoInner(
       continue;
     }
     // The class is decided here, once, from the facts above; the worker never raises it.
+    const workflowHash = createHash("sha256").update(yaml).digest("hex");
+    // An outside merge group runs only the workflow that was approved: the one the PR head had.
+    if (c.outsideQueue && !c.outsideQueue.workflowHashes.includes(workflowHash)) {
+      const reason = `pr #${c.outsideQueue.prNumber}: the queue commit's workflow differs from the one approved at head ${c.outsideQueue.headSha.slice(0, 7)}`;
+      result.refused.push({ what, reason });
+      await reportQueueRefusal(deps, cfg, scope, c.sha, reason);
+      continue;
+    }
     const tagHeld = c.tag !== undefined && c.tagProtection !== "ruleset";
     const base = decideRun({
       event: c.event,
@@ -1885,7 +1904,7 @@ async function pollRepoInner(
       ...(c.tag === undefined ? {} : { releaseRefs: cfg.tagRefs }),
       forgeProtected: c.forgeProtected,
       ...(c.outsideQueue ? { outsideQueue: true } : {}),
-      workflowHash: createHash("sha256").update(yaml).digest("hex"),
+      workflowHash,
       now,
     });
     // A tag run records how its creation is governed. One a ruleset does not protect is created
@@ -1992,6 +2011,19 @@ async function pollRepoInner(
         }),
         ...(group ? { concurrencyGroup: group } : {}),
         trust: JSON.stringify(decision),
+        // The approval the group derives from the PR's: bound to the group sha and workflow, so
+        // the scheduler's backstop for untrusted runs accepts exactly this run.
+        ...(c.outsideQueue
+          ? {
+              approval: JSON.stringify({
+                by: c.outsideQueue.by,
+                at: now,
+                head_sha: c.sha.toLowerCase(),
+                workflow_hash: workflowHash,
+                from_pr: { number: c.outsideQueue.prNumber, head_sha: c.outsideQueue.headSha },
+              }),
+            }
+          : {}),
       },
     });
     if (created && c.tag !== undefined) {

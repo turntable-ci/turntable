@@ -451,16 +451,17 @@ export function countWaitingRuns(
 }
 
 /**
- * Whether Turntable holds a recorded approval (label, `approve_run` or a signed statement; all
+ * The workflow hashes of the recorded approvals (label, `approve_run` or a signed statement; all
  * write `runs.approval`) for a pull request run of this repo, PR number and workflow file at
  * exactly `sha`. The approval's own `head_sha` must say the same, so a row written for another
- * sha never counts. A merge queue entry for an outside contribution is admitted on this.
+ * sha never counts. Empty when there is none. A merge queue entry for an outside contribution is
+ * admitted on this, and only when the group's own workflow hashes to one of these.
  */
-export function hasApprovedPrRun(
+export function approvedPrWorkflowHashes(
   db: Db,
   scope: Scope,
   input: { repo: string; prNumber: number; sha: string; workflowPath: string },
-): Promise<boolean> {
+): Promise<string[]> {
   return db.run(async (h) => {
     const { projectId } = requireProject(scope);
     const rows = await h.orm
@@ -479,16 +480,24 @@ export function hasApprovedPrRun(
           isNotNull(s.runs.approval),
         ),
       );
-    return rows.some((r) => {
+    const hashes: string[] = [];
+    for (const r of rows) {
       try {
-        const a = JSON.parse(r.approval ?? "null") as { head_sha?: unknown } | null;
-        return (
-          typeof a?.head_sha === "string" && a.head_sha.toLowerCase() === input.sha.toLowerCase()
-        );
+        const a = JSON.parse(r.approval ?? "null") as {
+          head_sha?: unknown;
+          workflow_hash?: unknown;
+        } | null;
+        if (
+          typeof a?.head_sha === "string" &&
+          a.head_sha.toLowerCase() === input.sha.toLowerCase() &&
+          typeof a.workflow_hash === "string"
+        )
+          hashes.push(a.workflow_hash.toLowerCase());
       } catch {
-        return false;
+        // an unreadable approval counts for nothing
       }
-    });
+    }
+    return hashes;
   });
 }
 
