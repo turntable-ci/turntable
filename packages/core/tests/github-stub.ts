@@ -45,6 +45,8 @@ export function makeGithub(repo = "acme/web", workflowPath = ".github/workflows/
       verified?: boolean;
       committerEmail?: string;
       message?: string;
+      /** First parent of the queue commit; the default is the base sha SHA("b"). */
+      parent?: string;
     }[],
     /** Names of the branches (other than main) the forge reports as protected. */
     protectedBranches: new Set<string>(),
@@ -233,7 +235,7 @@ export function makeGithub(repo = "acme/web", workflowPath = ".github/workflows/
     if (qc) {
       return json({
         sha: qc.sha,
-        parents: [{ sha: SHA("b") }],
+        parents: [{ sha: qc.parent ?? SHA("b") }],
         commit: {
           message: qc.message ?? "Merge pull request from gh-readonly-queue",
           committer: { email: qc.committerEmail ?? "noreply@github.com" },

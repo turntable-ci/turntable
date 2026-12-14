@@ -783,6 +783,12 @@ async function queueCandidates(
       result.refused.push({ what, reason });
       await reportQueueRefusal(deps, cfg, scope, b.sha, reason);
     };
+    // Verified first, so a refusal check is never posted for a commit GitHub did not make.
+    const commit = await deps.github.queueCommit(repo, b.sha);
+    if (!commit.verified || lower(commit.committerEmail) !== "noreply@github.com") {
+      result.refused.push({ what, reason: "queue commit is not a verified GitHub commit" });
+      continue;
+    }
     const number = Number(m[1]);
     pulls ??= await deps.github.openPulls(repo);
     const pr = pulls.find((p) => p.number === number);
@@ -816,11 +822,25 @@ async function queueCandidates(
         prNumber: number,
         workflowHashes: hashes,
       };
-    }
-    const commit = await deps.github.queueCommit(repo, b.sha);
-    if (!commit.verified || lower(commit.committerEmail) !== "noreply@github.com") {
-      await refuse("queue commit is not a verified GitHub commit");
-      continue;
+    } else {
+      // GitHub builds each group on the entries queued ahead of it, so this group's tree holds
+      // their code. It keeps the trusted class only when every entry ahead is itself a
+      // same-repo PR by a listed author; otherwise it fails fast instead of running outside code
+      // with trusted secrets, isolation and cache access.
+      const bad = await queueEntriesAhead(
+        deps,
+        repo,
+        m[2] as string,
+        commit.parents[0],
+        branches,
+        re,
+        pulls,
+        cfg,
+      );
+      if (bad) {
+        await refuse(bad);
+        continue;
+      }
     }
     out.push({
       event: "merge_group",
@@ -836,6 +856,52 @@ async function queueCandidates(
       ...(outside ? { outsideQueue: outside } : {}),
     });
   }
+}
+
+/**
+ * Why a group built on other queue entries cannot keep the trusted class, or undefined when it
+ * may. Walks the first-parent chain through other queue branches (at most 20 deep): each must be
+ * a same-repo PR open and opened by a listed author. A group not built on another entry must have
+ * the base sha its branch name claims.
+ */
+async function queueEntriesAhead(
+  deps: IngestDeps,
+  repo: string,
+  nameBase: string,
+  firstParent: string | undefined,
+  branches: { ref: string; sha: string }[],
+  re: RegExp,
+  pulls: Awaited<ReturnType<GithubClient["openPulls"]>>,
+  cfg: PollRepoConfig,
+): Promise<string | undefined> {
+  if (!firstParent) return "queue commit has no parent";
+  const bySha = new Map(branches.map((x) => [x.sha.toLowerCase(), x.ref]));
+  let cur = firstParent.toLowerCase();
+  let ahead = 0;
+  while (ahead < 20) {
+    const ref = bySha.get(cur);
+    if (!ref) {
+      return ahead === 0 && cur !== nameBase.toLowerCase()
+        ? "queue commit is not built on the base sha in its branch name"
+        : undefined;
+    }
+    ahead++;
+    const n = re.exec(ref);
+    const other = n ? pulls.find((p) => p.number === Number(n[1])) : undefined;
+    if (
+      !other ||
+      lower(other.baseRepo) !== lower(repo) ||
+      !gatePullRequestOpener({ ...cfg, prMode: "allowlist" }, other).ok
+    ) {
+      return "an outside or unknown entry is queued ahead of this one, so the group holds code that was not approved to run as trusted";
+    }
+    const c = await deps.github.queueCommit(repo, cur);
+    if (!c.verified || lower(c.committerEmail) !== "noreply@github.com" || !c.parents[0]) {
+      return "an entry queued ahead is not a verified GitHub commit";
+    }
+    cur = c.parents[0].toLowerCase();
+  }
+  return "too many queue entries ahead";
 }
 
 /** Marker for a refusal already reported, so a poll does not post the same check again. */

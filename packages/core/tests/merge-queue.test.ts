@@ -337,8 +337,43 @@ test("the queue commit check applies to the approved outside path as well", asyn
     expect(
       res.refused.some((r) => r.reason === "queue commit is not a verified GitHub commit"),
     ).toBe(true);
-    expect(posted.map((p) => p.reason)).toEqual(["queue commit is not a verified GitHub commit"]);
+    // No check is posted for a commit GitHub did not make.
+    expect(posted).toEqual([]);
   }
+});
+
+test("an allowlisted PR queued behind an approved outside PR is not trusted_pr", async () => {
+  await approvedPrRun(SHA("d"));
+  const gh = world();
+  gh.state.pulls.push({ number: 8, user: "stranger", headSha: SHA("e") });
+  // PR 8 (outside, approved) is first; PR 7's group is built on top of it.
+  gh.state.queue.length = 0;
+  gh.state.queue.push({ ref: queueRef(8), sha: SHA("8") });
+  gh.state.queue.push({ ref: queueRef(7, SHA("8")), sha: QSHA, parent: SHA("8") });
+  const { res } = await pollRefusals(gh);
+  expect(res.refused.some((r) => r.reason.includes("queued ahead"))).toBe(true);
+  expect(
+    (await listRuns(db, scope)).filter((r) => r.event === "merge_group" && r.sha === QSHA),
+  ).toEqual([]);
+});
+
+test("an allowlisted PR queued behind another allowlisted PR keeps trusted_pr", async () => {
+  const gh = world();
+  gh.state.pulls.push({ number: 6, user: "octocat", headSha: SHA("e") });
+  gh.state.queue.length = 0;
+  gh.state.queue.push({ ref: queueRef(6), sha: SHA("6") });
+  gh.state.queue.push({ ref: queueRef(7, SHA("6")), sha: QSHA, parent: SHA("6") });
+  await poll(gh);
+  const run = (await listRuns(db, scope)).find((r) => r.event === "merge_group" && r.sha === QSHA)!;
+  expect(JSON.parse((await getRun(db, scope, run.id))!.trust as string).class).toBe("trusted_pr");
+});
+
+test("a group not built on the base sha in its branch name is refused", async () => {
+  const gh = world();
+  gh.state.queue[0]!.parent = SHA("9");
+  const { posted } = await pollRefusals(gh);
+  expect(posted).toHaveLength(1);
+  expect((await listRuns(db, scope)).some((r) => r.event === "merge_group")).toBe(false);
 });
 
 test("a webhook for merge_group wakes the poller for the repo", async () => {
