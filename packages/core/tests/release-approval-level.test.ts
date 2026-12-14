@@ -16,6 +16,7 @@ import {
 } from "../src/db";
 import * as s from "../src/db/schema";
 import { listEvents } from "../src/db/repos/events";
+import { setProjectSigning } from "../src/db/repos/artifacts";
 import { createPolledRun } from "../src/db/repos/poll";
 import { putStoredSetting } from "../src/db/repos/settings";
 import { systemOrgId } from "../src/audit/failures";
@@ -244,7 +245,7 @@ describe("tag ingest", () => {
       tagCaches: newTagCaches(),
     };
   }
-  const poll = async (w: ReturnType<typeof world>, protect: boolean) => {
+  const poll = async (w: ReturnType<typeof world>, _protect: boolean) => {
     const deps = {
       db,
       github: w.github,
@@ -252,14 +253,13 @@ describe("tag ingest", () => {
       now: () => now,
       tagCaches: w.tagCaches,
     };
-    if (protect) {
-      // an established ruleset: one poll that sees it with no tags, then the tag
-      const held = new Map(w.gh.state.tags);
-      w.gh.state.tags.clear();
-      await pollRepo(deps, w.cfg);
-      now += 1_000;
-      for (const [k, v] of held) w.gh.state.tags.set(k, v);
-    }
+    // a baseline poll with no tags first (#1047): a tag first seen later is a new release tag.
+    // With `protect`, the poll also sees the ruleset, so the tag is an established protected one.
+    const held = new Map(w.gh.state.tags);
+    w.gh.state.tags.clear();
+    await pollRepo(deps, w.cfg);
+    now += 1_000;
+    for (const [k, v] of held) w.gh.state.tags.set(k, v);
     await pollRepo(deps, w.cfg);
   };
   const tagRun = async () =>
@@ -335,9 +335,15 @@ describe("untrusted holds are unchanged", () => {
 
   test("autoReleaseFor never applies to an untrusted or trusted PR run", async () => {
     await setLevel("auto");
-    for (const klass of ["untrusted_pr", "trusted_pr"] as const)
+    for (const klass of ["untrusted_pr", "trusted_pr", "protected"] as const)
       expect(await autoReleaseFor(db, scope, klass, true, WORKFLOW)).toBeUndefined();
     expect((await autoReleaseFor(db, scope, "release", true, WORKFLOW))?.runWaived).toBe(true);
+  });
+
+  test("a retargeted signing environment is never waived", async () => {
+    await setLevel("auto");
+    await setProjectSigning(db, scope, { environment: "production" });
+    expect(await autoReleaseFor(db, scope, "release", true, WORKFLOW)).toBeUndefined();
   });
 
   test("a held run keeps every job awaiting_approval even when auto is on", async () => {

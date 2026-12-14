@@ -310,7 +310,7 @@ A project's release can go end to end with no human stop. It needs both halves, 
 With `release_approval_level: auto` the main server:
 
 - creates a release run queued, not `awaiting_approval`, and writes a `release.auto_released` audit row (run id, sha, ref, workflow path and workflow blob sha) and event in the run's own transaction, before anything can claim it;
-- creates the job in the project's signing environment queued, not held for an environment approval, with an `environment.auto_released` audit row and event;
+- creates the job in the project's signing environment queued, not held for an environment approval, with an `environment.auto_released` audit row and event, only for a release run and only when the signing environment is the default `release` (a default-branch push or a retargeted environment stays held);
 - lets an agent token of the project dispatch a release run with `run_dispatch`, unless `run_dispatch_agents` is `none`.
 
 It never creates, counts or spends an approval statement. The lane still signs without one only while its own pin says `auto`, and main cannot make it. With only the main half, the run is released but signing still waits for approvals. With only the lane half, runs and environment jobs still hold. Untrusted pull request holds (`untrusted_run_approval`, `pr_approval_label`) are not affected.
