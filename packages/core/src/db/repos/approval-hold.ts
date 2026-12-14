@@ -5,7 +5,7 @@ import { type Job, listJobs } from "./index";
 import type { Scope } from "./scope";
 
 /**
- * The hold a job waits in, matching the approval inbox item id: an untrusted-author hold covers
+ * The hold a job waits in, matching the approval inbox item id (compared case-insensitively, the inbox keeps the environment's case): an untrusted-author hold covers
  * every job of the run, an environment or gate hold every job in that environment.
  */
 export function approvalHoldKey(job: Pick<Job, "runId" | "approvalKind" | "planned">): string {

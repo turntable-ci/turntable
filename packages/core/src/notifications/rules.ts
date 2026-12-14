@@ -280,7 +280,10 @@ export class NotificationEngine {
             now,
             settings,
           });
-          return items.some((i) => i.id === runId || i.id.startsWith(`${runId}:`));
+          // Per hold: a member who can approve a different hold of the run gets no row for this one.
+          // Inbox ids keep the environment's case, hold keys lowercase it, so compare folded.
+          const want = holdKey.toLowerCase();
+          return items.some((i) => i.id.toLowerCase() === want);
         },
       };
     }

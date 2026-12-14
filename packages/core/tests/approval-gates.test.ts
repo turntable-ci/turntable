@@ -302,12 +302,18 @@ describe("review fixes", () => {
       hold: true,
     }))!;
     const runId = made.run.id;
-    await approveRun(db, scope, runId, {
+    // An org-wide caller (approve_run) must still emit project-scoped events.
+    await approveRun(db, { orgId: scope.orgId }, runId, {
       headSha: SHA_A,
       workflowHash: "h".repeat(8),
       by: "label",
     });
     const evs = await listEvents(db, scope, { after: 0, limit: 500, types: ["approval.required"] });
+    expect(
+      evs
+        .filter((e) => e.runId === runId && e.type === "approval.required")
+        .every((e) => e.projectId === scope.projectId),
+    ).toBe(true);
     const mine = evs
       .map((e) => JSON.parse(e.payload))
       .filter((p) => String(p.hold_key).startsWith(runId));
