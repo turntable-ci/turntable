@@ -155,6 +155,8 @@ const MCP_OFF: Record<string, string> = {
     "web only: approving a commit sha is a person's act with a passkey step-up, never an agent's",
   revoke_gate:
     "web only: revoking an approval is a person's act with a passkey step-up, never an agent's",
+  checks_repost:
+    "REST only: it writes check runs to the forge under the App, a release operator's call and never an agent's",
   change_project_pr_policy:
     "web only: who a project trusts is a person's decision, and an agent never widens its own allowlist",
   set_project_pr_policy:

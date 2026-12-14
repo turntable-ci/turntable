@@ -2465,6 +2465,10 @@
                                   "maximum": 9007199254740991,
                                   "description": "Newest attempt number; 0 when none started."
                                 },
+                                "posted": {
+                                  "type": "boolean",
+                                  "description": "True when this job's check run reached GitHub (its id is stored). False means green or red here but missing on GitHub; `checks_repost` re-posts it."
+                                },
                                 "skip_reason": {
                                   "anyOf": [
                                     {
@@ -2493,6 +2497,7 @@
                                 "check_name",
                                 "conclusion",
                                 "attempt",
+                                "posted",
                                 "skip_reason"
                               ],
                               "additionalProperties": false
@@ -2850,6 +2855,108 @@
         ],
         "x-turntable-effect": "write",
         "x-turntable-min-role": "operator",
+        "x-turntable-untrusted-output": false
+      }
+    },
+    "/runs/{run_id}/checks/repost": {
+      "post": {
+        "operationId": "checks_repost",
+        "summary": "Re-post the GitHub check runs of a finished run from its stored job results.",
+        "description": "For a run whose checks are green or red here but missing on GitHub (`checks_for_sha` shows `posted: false`). Forgets the stored check ids of the run's finished jobs and queues them for the check reporter, which creates and completes each check again from the stored result, at any run age. Idempotent per commit and check name: a check that already exists on GitHub is updated, never duplicated, so calling it twice is safe. Jobs not finished yet are left to their own events. The posting happens in the reporter's next sweep, a few seconds later; poll `checks_for_sha`. Needs the release_operator role. Writes and is audited. Not available over MCP.\n\nRequired role: release_operator. Side effects: write; audited.",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "org": {
+                    "description": "Org slug. Defaults to the caller's org; a token can only name its own.",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "project": {
+                    "description": "Project slug to narrow to. A project-scoped token is always narrowed to its project.",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "headers": {
+              "Turntable-Version": {
+                "$ref": "#/components/headers/TurntableVersion"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "run_id": {
+                      "type": "string"
+                    },
+                    "queued": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Job keys whose checks will be posted again."
+                    },
+                    "unfinished": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Job keys left alone: not finished."
+                    }
+                  },
+                  "required": ["run_id", "queued", "unfinished"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-turntable-effect": "write",
+        "x-turntable-min-role": "release_operator",
         "x-turntable-untrusted-output": false
       }
     },

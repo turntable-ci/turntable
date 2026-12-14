@@ -198,6 +198,11 @@ export const checksForSha = defineOp({
             check_name: z.string().describe("The check name as the reporter posts it."),
             conclusion: z.enum(JOB_STATES).describe("The job's state."),
             attempt: z.int().describe("Newest attempt number; 0 when none started."),
+            posted: z
+              .boolean()
+              .describe(
+                "True when this job's check run reached GitHub (its id is stored). False means green or red here but missing on GitHub; `checks_repost` re-posts it.",
+              ),
             skip_reason: z
               .enum(SKIP_REASONS)
               .nullable()
@@ -272,6 +277,7 @@ export const checksForSha = defineOp({
           check_name: checkName(mode, j, checkScopeOf(r.plan)),
           conclusion: j.state,
           attempt: j.attempt,
+          posted: j.posted,
           skip_reason: skipReasonOf(j.state, j.errorClass),
         })),
         jobs_truncated: all.length > MAX_JOBS_PER_RUN,

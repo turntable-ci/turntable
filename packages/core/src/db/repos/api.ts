@@ -518,6 +518,8 @@ export type RunJobRow = {
   attempt: number;
   /** The newest attempt's error class; null when none or none recorded. */
   errorClass: string | null;
+  /** True when the newest attempt has a forge check run stored: the check reached the forge. */
+  posted: boolean;
 };
 
 /** Jobs of the given runs (oldest first), each with its newest attempt number. */
@@ -548,10 +550,15 @@ export function jobsForRuns(db: Db, scope: Scope, runIds: readonly string[]): Pr
     // Newest attempt's error class per job: a separate read, since a correlated subquery here
     // loses its table qualifiers (drizzle drops them in a single-table select).
     const latest = new Map<string, string | null>();
+    const postedBy = new Map<string, boolean>();
     const ids = rows.map((r) => r.id);
     for (let i = 0; i < ids.length; i += 500) {
       const atts = await h.orm
-        .select({ jobId: s.jobAttempts.jobId, errorClass: s.jobAttempts.errorClass })
+        .select({
+          jobId: s.jobAttempts.jobId,
+          errorClass: s.jobAttempts.errorClass,
+          checkRunId: s.jobAttempts.checkRunId,
+        })
         .from(s.jobAttempts)
         .where(
           scoped(
@@ -561,7 +568,10 @@ export function jobsForRuns(db: Db, scope: Scope, runIds: readonly string[]): Pr
           ),
         )
         .orderBy(asc(s.jobAttempts.attempt));
-      for (const a of atts) latest.set(a.jobId, a.errorClass);
+      for (const a of atts) {
+        latest.set(a.jobId, a.errorClass);
+        postedBy.set(a.jobId, a.checkRunId !== null);
+      }
     }
     return rows.map((r) => ({
       id: r.id,
@@ -572,6 +582,7 @@ export function jobsForRuns(db: Db, scope: Scope, runIds: readonly string[]): Pr
       state: r.state as JobState,
       attempt: Number(r.attempt ?? 0),
       errorClass: latest.get(r.id) ?? null,
+      posted: postedBy.get(r.id) ?? false,
     }));
   });
 }

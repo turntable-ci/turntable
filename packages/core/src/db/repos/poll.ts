@@ -529,6 +529,12 @@ export function setProjectChecksMode(db: Db, scope: Scope, mode: ChecksMode): Pr
   });
 }
 
+/** The time a job attempt settled, else when it was created (the sweep windows run on it). */
+const settledAt = sql<number>`coalesce(${s.jobAttempts.finishedAt}, ${s.jobAttempts.createdAt})`;
+
+/** The marker `checks_repost` puts on a skipped attempt, so the skip sweep posts it at any age. */
+export const REPOST_MARKER = "repost";
+
 /** The marker on an attempt whose current state is still to be posted after a mode flip. */
 export const BACKFILL_MARKER = "backfill";
 /** Runs older than this are not backfilled (the same bound as the skipped-check sweep). */
@@ -802,7 +808,10 @@ export function listUnreportedSkips(
             like(s.jobAttempts.checkDismissedReason, "queued:%"),
           ),
           eq(s.runs.local, false),
-          gte(s.jobAttempts.createdAt, opts.since),
+          // The window is on when the job settled, not when it was created: a run held for days
+          // and then approved settles now, and its checks are not moot (#1082). A repost marker
+          // (`checks_repost`) overrides it.
+          or(gte(settledAt, opts.since), eq(s.jobAttempts.checkDismissedReason, REPOST_MARKER)),
         ),
       )
       .orderBy(desc(s.jobAttempts.id))
@@ -1161,6 +1170,8 @@ export function getAttemptCheckQueued(
   db: Db,
   scope: Scope,
   attemptId: string,
+  /** Also answer for a mark whose check id is gone (#1082): the sweep creates that check. */
+  opts: { withoutId?: boolean } = {},
 ): Promise<{ at: number; mode: string | null } | null> {
   return db.run(async (h) => {
     const [row] = await h.orm
@@ -1172,7 +1183,9 @@ export function getAttemptCheckQueued(
       .from(s.jobAttempts)
       .where(scoped(scope, ATTEMPT_SCOPE, eq(s.jobAttempts.id, attemptId)))
       .limit(1);
-    return row?.at != null && row.id !== null ? { at: row.at, mode: row.mode } : null;
+    return row?.at != null && (row.id !== null || opts.withoutId === true)
+      ? { at: row.at, mode: row.mode }
+      : null;
   });
 }
 
@@ -1197,7 +1210,8 @@ export function listAttemptsNeedingQueuedCheck(
           isNull(s.jobAttempts.checkQueuedAt),
           isNull(s.jobAttempts.checkDismissedAt),
           eq(s.runs.local, false),
-          gte(s.jobAttempts.createdAt, opts.since),
+          // A run released from approval after days is live work, whatever its age (#1082).
+          or(gte(s.jobAttempts.createdAt, opts.since), isNotNull(s.runs.approval)),
           // A dynamic matrix placeholder is renamed when it expands (#797): its legs get their own
           // checks, so a queued one under the template name would never be completed.
           sql`(${s.jobs.planned} IS NULL OR ${s.jobs.planned} NOT LIKE '%"dynamicMatrix"%')`,
@@ -1226,7 +1240,6 @@ export function listSettledQueuedChecks(
       .where(
         and(
           isNotNull(s.jobAttempts.checkQueuedAt),
-          isNotNull(s.jobAttempts.checkRunId),
           inArray(s.jobAttempts.state, [
             "success",
             "failure",
@@ -1234,7 +1247,7 @@ export function listSettledQueuedChecks(
             "cancelled",
             "skipped",
           ]),
-          gte(s.jobAttempts.createdAt, opts.since),
+          gte(settledAt, opts.since),
         ),
       )
       .orderBy(desc(s.jobAttempts.id))
@@ -1710,5 +1723,71 @@ export function listInstalledRepos(db: Db): Promise<
           ]
         : [],
     );
+  });
+}
+
+/**
+ * `checks_repost` (#1082): forgets the stored forge check ids of a finished run's newest attempts
+ * and marks them, so the reporter's next sweep creates and completes each check again from the
+ * stored result, at any run age. Jobs that ran get the backfill mark; jobs skipped without an
+ * attempt get the repost mark for the skip sweep (which says why they skipped). Posting finds an
+ * existing check by name and external id first, so a check that did reach the forge is updated,
+ * never duplicated. Returns the job keys marked and those left alone (not finished yet).
+ */
+export async function markRunChecksRepost(
+  db: Db,
+  scope: Scope,
+  runId: string,
+): Promise<{ marked: string[]; unfinished: string[] } | undefined> {
+  return db.transaction(async (tx) => {
+    const run = await tx.orm
+      .select({ id: s.runs.id })
+      .from(s.runs)
+      .where(
+        scoped(scope, { orgId: s.runs.orgId, projectId: s.runs.projectId }, eq(s.runs.id, runId)),
+      )
+      .limit(1);
+    if (run.length === 0) return undefined;
+    const rows = await tx.orm
+      .select({ attempt: s.jobAttempts, jobKey: s.jobs.jobKey })
+      .from(s.jobAttempts)
+      .innerJoin(s.jobs, eq(s.jobs.id, s.jobAttempts.jobId))
+      .where(
+        scoped(
+          scope,
+          { orgId: s.jobs.orgId, projectId: s.jobs.projectId },
+          eq(s.jobs.runId, runId),
+        ),
+      );
+    const newest = new Map<string, { attempt: JobAttempt; jobKey: string }>();
+    for (const r of rows) {
+      const cur = newest.get(r.attempt.jobId);
+      if (!cur || r.attempt.attempt > cur.attempt.attempt) newest.set(r.attempt.jobId, r);
+    }
+    const terminal = ["success", "failure", "infra_error", "cancelled", "skipped"];
+    const marked: string[] = [];
+    const unfinished: string[] = [];
+    for (const { attempt, jobKey } of newest.values()) {
+      if (!terminal.includes(attempt.state)) {
+        unfinished.push(jobKey);
+        continue;
+      }
+      const skippedUnrun = attempt.state === "skipped" && attempt.startedAt === null;
+      await tx.orm
+        .update(s.jobAttempts)
+        .set({
+          checkRunId: null,
+          checkQueuedAt: null,
+          checkQueuedMode: null,
+          skipCheckClaimedAt: null,
+          checkDismissedAt: null,
+          checkDismissedReason: skippedUnrun ? REPOST_MARKER : BACKFILL_MARKER,
+        })
+        .where(
+          and(eq(s.jobAttempts.id, attempt.id), eq(s.jobAttempts.projectId, attempt.projectId)),
+        );
+      marked.push(jobKey);
+    }
+    return { marked, unfinished };
   });
 }
