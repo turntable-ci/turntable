@@ -56,6 +56,7 @@ import {
   getSessionSignedInAt,
   getProject,
   getProjectSigning,
+  isReleaseEnvironment,
   getRun,
   insertChallenge,
   insertEnrolment,
@@ -148,6 +149,11 @@ export const approvalStatus = defineOp({
         required: z.int(),
         allow_author_approval: z.boolean(),
         waiting: z.boolean(),
+        level: z
+          .enum(["auto", "confirm", "passkey", "hardware"])
+          .describe(
+            "How this environment is released. A release environment is never confirm or auto here: the release lane verifies a signature.",
+          ),
         release: z
           .boolean()
           .describe(
@@ -197,6 +203,13 @@ export const approvalStatus = defineOp({
         required: policy.required,
         allow_author_approval: policy.allowAuthorApproval,
         waiting: waiting.includes(environment),
+        level:
+          environment === releaseEnvironment ||
+          (await isReleaseEnvironment(ctx.db, ctx.scope.orgId, environment))
+            ? policy.level === "hardware"
+              ? ("hardware" as const)
+              : ("passkey" as const)
+            : policy.level,
         release: environment === releaseEnvironment,
         approvals: live.map((r) => ({
           person: r.person,

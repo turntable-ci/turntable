@@ -3,8 +3,10 @@
 import { z } from "zod";
 import { UNTRUSTED_RUN_APPROVALS } from "../db/schema";
 import {
+  APPROVAL_LEVELS,
   approvalPolicyLoosening,
   approvalPolicyMap,
+  DEFAULT_RUN_HOLD_LEVEL,
   MAX_REQUIRED_APPROVALS,
 } from "../approvals/policy-setting";
 import { readFileSync } from "node:fs";
@@ -690,6 +692,32 @@ export const approvalPolicySetting = defineSetting({
   toml: "approval_policy",
 });
 
+/**
+ * How a run held for an untrusted author is released (#1070): `auto` (no human step, audited and
+ * notified; the run keeps its untrusted class), `confirm` (one click in a signed-in web session),
+ * `passkey` (a signed statement) or `hardware` (a hardware-attested key). The project's
+ * `untrusted_run_approval` still applies on top: the stricter of the two wins.
+ */
+export const runHoldLevelSetting = defineSetting({
+  key: "run_hold_approval_level",
+  scope: "org",
+  type: z.enum(APPROVAL_LEVELS),
+  default: DEFAULT_RUN_HOLD_LEVEL,
+  role: "owner",
+  instanceAdminOnly: true,
+  strictness: [...APPROVAL_LEVELS],
+  trust: "tighten_only",
+  mcpEditable: false,
+  mcpReason:
+    "it decides whether a person must release an untrusted run, so only a person changes it",
+  description:
+    "How a run held for an untrusted author is released: `auto` (no human step, audited and notified), `confirm` (one click in a signed-in web session, the default), `passkey` (an enrolled approver's signed statement) or `hardware` (a hardware-attested key). Tokens and agents can only tighten it; weakening it needs a passkey step-up. The project's `untrusted_run_approval` applies on top.",
+  warning:
+    "Lowering this weakens who releases an untrusted pull request run. `auto` runs it with no human step (it still gets no secrets).",
+  env: ["TURNTABLE_RUN_HOLD_APPROVAL_LEVEL"],
+  toml: "run_hold_approval_level",
+});
+
 /** The scheduling classes of a project: `yield` work gives way to `normal` work (see the scheduler). */
 export const SCHEDULING_CLASSES = ["normal", "yield"] as const;
 export type SchedulingClass = (typeof SCHEDULING_CLASSES)[number];
@@ -1351,6 +1379,7 @@ export const settingsRegistry = createSettingsRegistry([
   runDispatchAgentsSetting,
   cancelProtectedSetting,
   approvalPolicySetting,
+  runHoldLevelSetting,
   schedulingClassSetting,
   reservedSlotsNewRunsSetting,
   preemptMaxPerJobSetting,

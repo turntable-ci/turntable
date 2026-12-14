@@ -909,6 +909,7 @@ export function createWorld(options: { now?: () => number; seed?: string } = {})
               required: REQUIRED,
               allowAuthorApproval: false,
               waiting: true,
+              level: "passkey" as const,
               release: false,
               approvals: recs.map((r) => ({
                 person: r.person,

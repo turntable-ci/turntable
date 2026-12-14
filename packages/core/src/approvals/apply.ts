@@ -71,6 +71,7 @@ import { getStoredSetting } from "../db/repos/settings";
 import type { SettingsRuntime } from "../settings/resolve";
 import { resolveApprovalPolicies } from "../db/repos/approvals";
 import {
+  type ApprovalLevel,
   approvalPolicyLoosening,
   approvalPolicyMap,
   effective,
@@ -211,6 +212,7 @@ export async function verifyRunApproval(
     trust: string | null;
     actor: string | null;
   },
+  o: { requireHardware?: boolean } = {},
 ): Promise<{ hash: string; approverId: string; person: string; method: "webauthn" | "ed25519" }> {
   const v = await verified(c, statement, signature);
   const org = await getOrgById(c.db, c.scope.orgId);
@@ -234,7 +236,11 @@ export async function verifyRunApproval(
     throw new OpError("conflict", "the statement is for another trust class");
   if (approverIdentity(v.key) === null)
     throw new OpError("forbidden", `this key does not count: ${NO_FORGE_LOGIN}`);
-  const violation = keyPolicyViolation(await getKeyPolicy(c.db, c.scope.orgId), v.key);
+  const orgKeyPolicy = await getKeyPolicy(c.db, c.scope.orgId);
+  const violation = keyPolicyViolation(
+    o.requireHardware === true ? { ...orgKeyPolicy, mode: "hardware" } : orgKeyPolicy,
+    v.key,
+  );
   if (violation !== null) throw new OpError("forbidden", `this key cannot approve: ${violation}`);
   // The author may not approve their own run, and no policy switch loosens that: the untrusted
   // authors this gate exists for are outsiders, and a trusted maintainer's own runs are never
@@ -1014,18 +1020,27 @@ const shapeOf = (entry: EnvPolicyEntry, gated: boolean): ApprovalPolicyShape => 
   required: entry.required,
   allow_author_approval: entry.allow_author_approval,
   key_policy: entry.key_policy,
+  ...(entry.level ? { level: entry.level } : {}),
 });
 
 /** The entry a change sets for one environment: omitted fields keep what the environment has. */
 export function nextEnvEntry(
   map: ApprovalPolicyMap,
   environment: string,
-  i: { required: number; allow_author_approval: boolean; key_policy?: KeyPolicyMode | undefined },
+  i: {
+    required: number;
+    allow_author_approval: boolean;
+    key_policy?: KeyPolicyMode | undefined;
+    level?: ApprovalLevel | undefined;
+  },
 ): EnvPolicyEntry {
+  const cur = effective(map, environment).entry;
+  const level = i.level ?? cur.level;
   return {
     required: i.required,
     allow_author_approval: i.allow_author_approval,
-    key_policy: i.key_policy ?? effective(map, environment).entry.key_policy,
+    key_policy: i.key_policy ?? cur.key_policy,
+    ...(level ? { level } : {}),
   };
 }
 
@@ -1039,6 +1054,7 @@ export async function buildApprovalPolicyStatement(
     required: number;
     allow_author_approval: boolean;
     key_policy?: KeyPolicyMode | undefined;
+    level?: ApprovalLevel | undefined;
   },
   o: { approver: string; expiresAt: number; nonce: string; rt?: SettingsRuntime | undefined },
 ): Promise<ApprovalPolicyStatement> {

@@ -694,6 +694,8 @@ const UNREACHABLE: Record<string, string> = {
     "needs a run whose jobs wait on the project's release environment with recorded release-class artifacts, which the fixture lacks; refused by the handler for A as well. B is still probed: it reaches the handler and finds no such run. The approval itself is covered in release-approval-v2.test.ts",
   key_policy_challenge:
     "a hardware policy needs a counted passkey with an allowed AAGUID, and the fixture approvers are ed25519; refused by the handler for A as well. B is still probed: it reaches the handler and finds no such approver of its own",
+  confirm_approval:
+    "a web session only (every token is refused alike); approval-levels.test.ts covers the session, the sign-in age, the author rule and the release refusal",
   get_approval_policy:
     "owner role: no token holds it, so every token principal of A and B is refused alike; an owner session works in its own org alone, and approval-policy-web.test.ts covers the gate",
   approve_gate:

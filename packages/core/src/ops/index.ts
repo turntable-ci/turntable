@@ -42,6 +42,7 @@ import {
   providerTestOp,
 } from "./definitions/org-providers";
 import { approveRunChallengeOp, approveRunOp } from "./definitions/approve-run";
+import { confirmApprovalOp } from "./definitions/confirm-approval";
 import { cancel } from "./definitions/cancel";
 import { doctor } from "./definitions/doctor";
 import { checksForSha } from "./definitions/checks-for-sha";
@@ -256,6 +257,7 @@ export const registry = createRegistry([
   getSetupPrompts,
   runDefaultBranch,
   approveRunOp,
+  confirmApprovalOp,
   approveRunChallengeOp,
   signRelease,
   whoami,

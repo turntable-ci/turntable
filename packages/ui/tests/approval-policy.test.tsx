@@ -3,7 +3,13 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ApiError, createHttpApi } from "../src/api/http-adapter";
 import type { ApprovalPolicy, ApprovalPolicyEnv, StepUpProof } from "../src/api/types";
 import { ApprovalPolicyPanel } from "../src/features/settings/approval-policy-section";
-import { loosensPolicy, saveApprovalPolicy, stepUpInput } from "../src/lib/approval-policy";
+import {
+  levelDisabledReason,
+  loosensPolicy,
+  type PolicyDraft,
+  saveApprovalPolicy,
+  stepUpInput,
+} from "../src/lib/approval-policy";
 
 const proof: StepUpProof = {
   id: "step-up-id-0123456789",
@@ -16,6 +22,7 @@ const prod: ApprovalPolicyEnv = {
   required: 2,
   allowAuthorApproval: false,
   keyPolicy: "any",
+  level: "passkey",
   gated: true,
   source: "default",
 };
@@ -32,6 +39,7 @@ const LOOSE = {
   required: 1,
   allowAuthorApproval: true,
   keyPolicy: "any" as const,
+  level: "passkey" as const,
 };
 
 describe("saving the approval policy", () => {
@@ -44,6 +52,7 @@ describe("saving the approval policy", () => {
         required: 1,
         allow_author_approval: true,
         key_policy: "any",
+        level: "passkey",
       });
       return proof;
     };
@@ -176,6 +185,7 @@ describe("http adapter", () => {
                 required: 1,
                 allow_author_approval: true,
                 key_policy: "any",
+                level: "passkey",
                 gated: true,
                 source: "configured",
               },
@@ -202,5 +212,28 @@ describe("http adapter", () => {
     expect(out.environments[0]).toMatchObject({ required: 1, allowAuthorApproval: true });
     await api.getApprovalPolicy();
     expect(calls[1]!.method).toBe("GET");
+  });
+});
+
+describe("approval levels (#1070)", () => {
+  test("a weaker level is a loosening and a stronger one is not", () => {
+    const at = (level: PolicyDraft["level"]) => ({
+      ...LOOSE,
+      required: 2,
+      allowAuthorApproval: false,
+      level,
+    });
+    expect(loosensPolicy(prod, at("confirm"))).toBe(true);
+    expect(loosensPolicy(prod, at("auto"))).toBe(true);
+    expect(loosensPolicy(prod, at("passkey"))).toBe(false);
+    expect(loosensPolicy(prod, at("hardware"))).toBe(false);
+    expect(stepUpInput(at("confirm")).level).toBe("confirm");
+  });
+
+  test("a release cannot be set to auto or confirm, and says why", () => {
+    expect(levelDisabledReason("release", "confirm")).toContain("release lane");
+    expect(levelDisabledReason("release", "auto")).not.toBeNull();
+    expect(levelDisabledReason("release", "passkey")).toBeNull();
+    expect(levelDisabledReason("production", "confirm")).toBeNull();
   });
 });

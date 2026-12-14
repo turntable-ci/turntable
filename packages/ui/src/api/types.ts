@@ -392,6 +392,8 @@ export type ApprovalStatus = {
     required: number;
     allowAuthorApproval: boolean;
     waiting: boolean;
+    /** How the hold is released. A release environment is never confirm or auto. */
+    level: ApprovalLevel;
     /** The project's release environment: approved over the release manifest (v2). */
     release: boolean;
     approvals: {
@@ -604,12 +606,19 @@ export type Setting = {
   trust?: "tighten_only";
 };
 
+/** How a hold is released, weakest first (#1070). */
+export type ApprovalLevel = "auto" | "confirm" | "passkey" | "hardware";
+
+/** The result of one click at the `confirm` level (`confirm_approval`). */
+export type ConfirmApprovalResult = { runId: string; releasedJobs: number; state: string };
+
 /** One environment's effective approval policy, defaults filled in (`get_approval_policy`). */
 export type ApprovalPolicyEnv = {
   environment: string;
   required: number;
   allowAuthorApproval: boolean;
   keyPolicy: "any" | "hardware";
+  level: ApprovalLevel;
   /** Whether a job in this environment waits for approval at all. */
   gated: boolean;
   source: "configured" | "default";

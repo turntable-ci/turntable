@@ -44,7 +44,9 @@ import type {
   LaneKey,
   LaneCosignKey,
   LaneSecretStatus,
+  ApprovalLevel,
   ApprovalPolicy,
+  ConfirmApprovalResult,
   ApiTokenRow,
   CreatedApiToken,
   OrgOwnProvider,
@@ -192,6 +194,16 @@ export interface TurntableApi {
     statement: ApprovalStatement;
     signature: WebAuthnSignature | { kind: "ed25519"; signature: string };
   }): Promise<EnvironmentApprovalResult>;
+  /**
+   * One click at the `confirm` level (`confirm_approval`): a signed-in session with a recent
+   * sign-in releases the hold, with no passkey. Never for a release (the server refuses it).
+   */
+  confirmApproval(args: {
+    runId: string;
+    headSha: string;
+    workflowHash: string;
+    environment?: string;
+  }): Promise<ConfirmApprovalResult>;
   /** The v2 statement for the project's release environment, with the manifest it binds. */
   releaseApprovalChallenge(args: {
     runId: string;
@@ -339,6 +351,7 @@ export interface TurntableApi {
     required: number;
     allowAuthorApproval: boolean;
     keyPolicy: "any" | "hardware";
+    level: ApprovalLevel;
     stepUp?: StepUpProof;
   }): Promise<ApprovalPolicy>;
   /** The org's API tokens, newest first, revoked and expired included (`list_api_tokens`). */

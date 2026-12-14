@@ -21,6 +21,8 @@ const MCP_OFF: Record<string, string> = {
   release_approval_challenge:
     "an agent may relay a signed release approval, never create the statement a human signs over the release manifest",
   approve_run_challenge: "an agent may relay a signed statement, never create one for signing",
+  confirm_approval:
+    "the confirm level is one click by a person in a signed-in web session, never an agent",
   enrolment_challenge: "approver enrolment is a human act",
   register_challenge: "approver enrolment is a human act",
   first_approver_challenge:
