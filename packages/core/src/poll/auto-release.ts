@@ -29,10 +29,14 @@ export async function autoReleaseFor(
 ): Promise<AutoRelease | undefined> {
   if (klass !== "release" && klass !== "protected") return undefined;
   if (!scope.projectId) return undefined;
+  const signingEnvironment = (await getProjectSigning(db, scope)).environment;
+  // A protected run holds nothing of this level's unless a job can name the signing environment
+  // (a substring test, so it only ever over-matches), so the setting is not read for the rest.
+  if (klass === "protected" && !yaml.includes(signingEnvironment)) return undefined;
   if ((await effectiveReleaseApprovalLevel(undefined, db, scope.orgId, scope.projectId)) !== "auto")
     return undefined;
   return {
-    signingEnvironment: (await getProjectSigning(db, scope)).environment,
+    signingEnvironment,
     runWaived: wouldHold && klass === "release",
     workflowBlobSha: gitBlobSha(yaml),
   };

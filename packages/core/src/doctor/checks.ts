@@ -948,7 +948,7 @@ export async function checkReleaseAutoApproveMain(i: DoctorInputs): Promise<Doct
       "release_auto_approve_main",
       "approvals",
       `release runs of ${names.join(", ")} have no human stop (release_approval_level is auto): no run approval and no environment approval`,
-      "Set release_approval_level back to human for the project (an org owner may tighten it, or the instance administrator with instance_set_setting). The release lane signs without a human only while its own TURNTABLE_RELEASE_APPROVAL_POLICY pin also says auto.",
+      "Set release_approval_level back to human for the project (an org owner may tighten it, or the instance administrator with instance_set_setting). The release lane signs without a human only while its own approval policy pin also says auto.",
     ),
   ];
 }

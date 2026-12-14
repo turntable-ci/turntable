@@ -246,7 +246,11 @@ async function recordAutoRelease(
     outcome: "ok",
     input: facts,
   });
-  await appendEvent(tx, scope, { type, runId: run.id, payload: facts });
+  await appendEvent(tx, scope, {
+    type: type === "release.auto_released" ? "release.auto_released" : "environment.auto_released",
+    runId: run.id,
+    payload: facts,
+  });
 }
 
 /**
