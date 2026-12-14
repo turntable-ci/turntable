@@ -13,8 +13,8 @@ export const checksRepost = defineOp({
     "For a run whose checks are green or red here but missing on GitHub (`checks_for_sha` shows " +
     "`posted: false`). Forgets the stored check ids of the run's finished jobs and queues them " +
     "for the check reporter, which creates and completes each check again from the stored " +
-    "result, at any run age. Idempotent per commit and check name: a check that already exists " +
-    "on GitHub is updated, never duplicated, so calling it twice is safe. Jobs not finished " +
+    "result, at any run age. Idempotent per commit and check name: a check of that name that " +
+    "already exists on GitHub is updated, not duplicated, so calling it twice is safe. Jobs not finished " +
     "yet are left to their own events. The posting happens in the reporter's next sweep, a few " +
     "seconds later; poll `checks_for_sha`. Needs the release_operator role. Writes and is " +
     "audited. Not available over MCP.",

@@ -37,6 +37,11 @@ function fakeApi() {
       for (const [id, b] of runs) if (b.external_id === externalId && b.name === name) return id;
       return undefined;
     },
+    async findByName(_t, _repo, _sha, name) {
+      let hit: string | undefined;
+      for (const [id, b] of runs) if (b.name === name) hit = id;
+      return hit;
+    },
   };
   return { api, runs };
 }
@@ -219,6 +224,23 @@ describe("checks_repost and posted", () => {
         )
       ).length,
     ).toBe(1);
+  });
+
+  test("a repost updates a check that exists under another external id", async () => {
+    await agedSkippedRun(3, 0);
+    const { api, runs } = fakeApi();
+    await drive(rep(api));
+    expect(runs.size).toBe(3);
+    // The checks arrived through another path (queued or an earlier attempt): other external ids.
+    for (const [id, b] of runs) runs.set(id, { ...b, external_id: `attempt-${id}` });
+    const runId = (await db.run((h) => h.orm.select().from(s.runs)))[0]!.id;
+    const res = await op("checks_repost", { run_id: runId }, "release_operator");
+    expect(res.ok).toBe(true);
+    const r = rep(api);
+    r.tick();
+    await r.idle();
+    expect(runs.size).toBe(3);
+    for (const b of runs.values()) expect(b.status).toBe("completed");
   });
 
   test("is not an MCP tool", () => {
