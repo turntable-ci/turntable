@@ -9,3 +9,5 @@ packages/core/tests/job-token.test.ts
 packages/core/tests/job-token-proxy.test.ts
 packages/core/tests/job-token-runner.test.ts
 packages/core/tests/job-token-shadow.test.ts
+packages/proxy/tests/egress-allow.test.ts
+packages/core/tests/egress-allowlist.test.ts

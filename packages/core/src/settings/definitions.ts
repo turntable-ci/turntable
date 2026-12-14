@@ -18,6 +18,7 @@ import { PLACEMENT_POLICIES } from "../scheduler/placement";
 import { refuseLabelMap } from "../scheduler/sandbox-size";
 import { FULL_HISTORY_FACTOR } from "../run/git-fetch";
 import { DEFAULT_DEPLOY_NAME_PATTERNS } from "../secrets/deploy-patterns";
+import { MAX_EGRESS_ALLOW_HOSTS, normaliseEgressHosts } from "@turntable/proxy";
 import { createSettingsRegistry, defineSetting, type SettingDef } from "./define";
 
 /** How many backups `db_backup` keeps when nothing says otherwise. */
@@ -615,6 +616,41 @@ export const stepRetrySetting = defineSetting({
   description:
     "When on, a `run:` step that fails with a known transient signature (a connection reset or timeout, a TLS handshake timeout, a registry or gateway 503 or 504) is run once more, at most once. Anything else is never retried: a test assertion, a policy refusal, a timeout or cancel, or a step with a custom `shell:`. Each retry is recorded as `retries` on the step in `job_steps` and listed in the check summary. Off by default. Host mode only: steps in a container (docker mode) are not retried. Never applied to a job with an `environment:` or to a release-class run. Set `TT_NO_RETRY=1` in a step's `env:` to opt that step out. A step with side effects (a deploy, a publish, a POST) must be safe to run twice, or opt out.",
   toml: "step_retry",
+});
+
+/**
+ * The hosts a run under `egress: allowlist` (or `untrustedEgress: allowlist`) may reach (#704).
+ * Enforced by the egress proxy: the sandbox can reach only the proxy, which opens a plain TLS
+ * tunnel to a listed host on port 443 when the TLS server name is that host.
+ */
+export const egressAllowHostsSetting = defineSetting({
+  key: "egress_allow_hosts",
+  scope: "project",
+  type: z
+    .array(z.string().max(253))
+    .max(MAX_EGRESS_ALLOW_HOSTS)
+    .superRefine((hosts, ctx) => {
+      const r = normaliseEgressHosts(hosts);
+      if (!r.ok) ctx.addIssue({ code: "custom", message: r.reason });
+    }),
+  default: [] as string[],
+  role: "admin",
+  // It widens what a sandbox running untrusted code can reach: never from an agent's context,
+  // and from a web session only with a fresh passkey step-up for the exact list.
+  stepUpToLoosen: true,
+  mcpEditable: false,
+  mcpReason:
+    "it widens what sandboxes running untrusted code can reach, so only a person changes it",
+  description:
+    "Hosts that runs of this project with `egress: allowlist` or `untrustedEgress: allowlist` may reach (at most 100): an exact host (`registry.npmjs.org`) or `*.` plus a host for exactly one label below it (`*.githubusercontent.com` matches `objects.githubusercontent.com`, not the bare name and not two labels down). IP literals, ports, schemes, paths, single-label names and internal suffixes (`.local`, `.internal`, `.localhost` and similar) are refused. The sandbox can reach only Turntable's egress proxy, which opens a plain TLS tunnel to a listed host on port 443 when the TLS server name the client sends is that same host; plain HTTP, other ports and every other host are refused, and a name that resolves to a private, loopback, link-local or metadata address is refused when it is dialled. An org admin or owner changes it; a web session that adds a host needs a fresh passkey step-up, removing hosts needs none, and every added host is audited as a loosening. A run that asks for `allowlist` while this list is empty, or on a provider or controller that cannot enforce it, is not started.",
+  warning:
+    "Each host is reachable from sandboxes that run untrusted pull request code. A shared host (a CDN, a cloud storage domain) also serves other people's content and accepts uploads.",
+  loosens: (before, after) =>
+    after
+      .map((h) => h.toLowerCase())
+      .filter((h) => !before.some((b) => b.toLowerCase() === h))
+      .map((h) => `sandboxes may now reach ${h}`),
+  toml: "egress.allow_hosts",
 });
 
 /** Queue pending runs of a concurrency group instead of replacing them (#730). Off unless a project opts in. */
@@ -1347,6 +1383,7 @@ export const settingsRegistry = createSettingsRegistry([
   prCodeScanningUploadSetting,
   prSummaryCommentSetting,
   stepRetrySetting,
+  egressAllowHostsSetting,
   concurrencyQueueMaxSetting,
   runDispatchAgentsSetting,
   cancelProtectedSetting,

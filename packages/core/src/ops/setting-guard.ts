@@ -1,6 +1,7 @@
 // The refusals every path that changes a setting shares (#321): `set_setting`, and the ops and
 // CLI commands that alias a setting (`set_project_settings`, `turntable policy set`). One place,
 // so an alias can never be looser than the registry's own op.
+import { normaliseEgressHosts } from "@turntable/proxy";
 import type { Db } from "../db";
 import { allProjectRefs, getKeyPolicy, getOrgById, getProject, listApprovers } from "../db/repos";
 import { notCountingReason } from "../approvals/identity";
@@ -23,6 +24,7 @@ import { createSettingsRuntime, type SettingsRuntime } from "../settings/resolve
 import { ambientSettings } from "../settings/ambient";
 import { providerForOrg } from "../scheduler/provider-registry";
 import { OpError } from "./errors";
+import { settingLoosening } from "./setting-audit";
 import type { Principal } from "./principal";
 import { roleSatisfies } from "./roles";
 
@@ -91,6 +93,7 @@ export async function guardSettingChange(
   }
   if (unset) {
     if (oneWay && p) refuseLoosening(def, before, def.default, caller);
+    refuseSessionLoosening(def, before, def.default, caller);
     return { before, next: undefined };
   }
   const parsed = def.type.safeParse(i.value);
@@ -113,6 +116,7 @@ export async function guardSettingChange(
       );
   }
   if (oneWay && p) refuseLoosening(def, before, parsed.data, caller);
+  refuseSessionLoosening(def, before, parsed.data, caller);
   if (
     (def.key === orgProviderSetting.key || def.key === projectProviderSetting.key) &&
     typeof parsed.data === "string" &&
@@ -200,6 +204,27 @@ function refuseLoosening(
   throw new OpError(
     "forbidden",
     `only the instance administrator can loosen ${def.key} (current: ${String(before.value)})`,
+  );
+}
+
+/**
+ * A web session's loosening of a `stepUpToLoosen` setting needs a fresh passkey step-up verified
+ * for exactly this input (#704). `loosens` is the setting's own judgement (for a host list: any
+ * host not in the effective list before). Tokens, the instance administrator and the CLI are not
+ * judged here.
+ */
+function refuseSessionLoosening(
+  def: SettingDef,
+  before: Resolved,
+  next: unknown,
+  caller: SettingCaller,
+): void {
+  if (!def.stepUpToLoosen || caller.principal?.kind !== "session" || caller.stepUpVerified) return;
+  if (settingLoosening(def, before.value, next).length === 0) return;
+  throw new OpError(
+    "forbidden",
+    `widening ${def.key} needs a fresh passkey step-up (step_up_required): call session_step_up_challenge`,
+    { reason: "step_up_required" },
   );
 }
 
@@ -374,6 +399,28 @@ export async function effectiveStepRetry(
     await projectSubject(db, orgId, projectId),
   );
   return r.value === true;
+}
+
+/**
+ * The hosts a project's `allowlist` runs may reach (`egress_allow_hosts`, #704), lower-cased. A
+ * value that does not validate reads as an empty list (fail closed: nothing is reachable), though
+ * the resolver already refuses to use one.
+ */
+export async function effectiveEgressAllowHosts(
+  rt: SettingsRuntime | undefined,
+  db: Db,
+  orgId: string,
+  projectId: string,
+): Promise<string[]> {
+  const r = await resolveSetting(
+    rt ?? createSettingsRuntime(settingsRegistry),
+    db,
+    "egress_allow_hosts",
+    await projectSubject(db, orgId, projectId),
+  );
+  if (!Array.isArray(r.value)) return [];
+  const n = normaliseEgressHosts(r.value as string[]);
+  return n.ok ? n.hosts : [];
 }
 
 /**

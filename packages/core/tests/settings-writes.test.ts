@@ -80,12 +80,13 @@ const rt = (toml?: string) =>
 
 const ROLES = ["owner", "admin", "member", "viewer"] as const;
 
-async function harness(settings = rt()) {
+async function harness(settings = rt(), opts: { adminPasskey?: boolean } = {}) {
   const db = openDatabase(":memory:");
   opened.push(db);
   const org = await createOrg(db, { slug: "tenant", name: "Tenant" });
   const project = await createProject(db, { orgId: org.id }, { slug: "web", name: "Web" });
   const dev = passkey();
+  const devAdmin = passkey();
   const live: Record<string, { userId: string; hash: string }> = {};
   let n = 0;
   for (const role of ROLES) {
@@ -98,17 +99,18 @@ async function harness(settings = rt()) {
     );
     await addMember(db, { orgId: org.id }, { userId: user.id, role });
     live[`cookie-${role}-aaaaaaaaaaaaaaaaaaaa`] = { userId: user.id, hash: `hash-${role}` };
-    if (role === "owner") {
+    if (role === "owner" || (role === "admin" && opts.adminPasskey)) {
+      const key = role === "owner" ? dev : devAdmin;
       await insertApprover(
         db,
         org.id,
         {
-          person: "owner",
-          forgeLogin: "owner",
+          person: role,
+          forgeLogin: role,
           githubUserId: `100${n}`,
           kind: "webauthn",
-          credentialId: dev.credentialId,
-          publicKey: dev.spki,
+          credentialId: key.credentialId,
+          publicKey: key.spki,
           alg: "ES256",
           createdBy: "test",
         },
@@ -131,8 +133,8 @@ async function harness(settings = rt()) {
     dispatch(env, { kind: "session", cookie: cookie(role) }, op, { org: "tenant", ...input });
   const asInstance = (op: string, input: Record<string, unknown> = {}) =>
     dispatch(env, { kind: "bearer", token: instance }, op, input);
-  async function stepUp(input: Record<string, unknown>) {
-    const r = await as("owner", "session_step_up_challenge", {
+  async function stepUp(input: Record<string, unknown>, role: "owner" | "admin" = "owner") {
+    const r = await as(role, "session_step_up_challenge", {
       action: "set_setting",
       input: { org: "tenant", ...input },
     });
@@ -145,7 +147,7 @@ async function harness(settings = rt()) {
     return {
       id: out.step_up_id,
       approver: out.passkeys[0]!.approver,
-      signature: dev.assert(out.challenge),
+      signature: (role === "owner" ? dev : devAdmin).assert(out.challenge),
     };
   }
   const subject = { orgId: org.id, projectId: project.id };
@@ -159,7 +161,7 @@ async function harness(settings = rt()) {
       Date.now(),
     );
   const effective = async (key = KEY) => (await resolveSetting(settings, db, key, subject)).value;
-  return { db, org, project, as, asInstance, stepUp, seed, effective };
+  return { db, env, org, project, as, asInstance, stepUp, seed, effective };
 }
 
 const reasonOf = (r: Awaited<ReturnType<typeof dispatch>>): unknown =>
@@ -375,5 +377,85 @@ describe("pr_code_scanning_upload (#705)", () => {
     const r = await h.as("member", "set_setting", on);
     expect(!r.ok && r.error.code).toBe("forbidden");
     expect(await h.effective(CS)).toBe(false);
+  });
+});
+
+describe("egress_allow_hosts (#704)", () => {
+  const EH = "egress_allow_hosts";
+  const hosts = (value: string[]) => ({ key: EH, value, project: "web" });
+
+  test("adding a host from a web session needs a step-up bound to the exact list", async () => {
+    const h = await harness(rt(), { adminPasskey: true });
+    const def = settingsRegistry.get(EH)!;
+    expect(def.stepUpToLoosen).toBe(true);
+    expect(def.role).toBe("admin");
+    const add = hosts(["registry.npmjs.org"]);
+    for (const role of ["owner", "admin"] as const) {
+      const without = await h.as(role, "set_setting", add);
+      expect(!without.ok && without.error.code, role).toBe("forbidden");
+      expect(reasonOf(without), role).toBe("step_up_required");
+    }
+    expect(await h.effective(EH)).toEqual([]);
+    // a step-up for a different list does not carry over
+    const other = await h.as("admin", "set_setting", {
+      ...hosts(["registry.npmjs.org", "evil.example.com"]),
+      step_up: await h.stepUp(add, "admin"),
+    });
+    expect(reasonOf(other)).toBe("step_up_wrong_action");
+    expect(await h.effective(EH)).toEqual([]);
+    const ok = await h.as("admin", "set_setting", {
+      ...add,
+      step_up: await h.stepUp(add, "admin"),
+    });
+    expect(ok.ok).toBe(true);
+    expect(await h.effective(EH)).toEqual(["registry.npmjs.org"]);
+    // each added host is audited as a loosening
+    const row = (await listAudit(h.db, { orgId: h.org.id }, { limit: 20 })).find(
+      (x) => x.op === "setting_changed",
+    );
+    expect(JSON.stringify(row)).toContain("sandboxes may now reach registry.npmjs.org");
+  });
+
+  test("replacing a host is still an addition; removing hosts and unsetting need none", async () => {
+    const h = await harness();
+    const two = hosts(["a.example.com", "b.example.com"]);
+    expect((await h.as("owner", "set_setting", { ...two, step_up: await h.stepUp(two) })).ok).toBe(
+      true,
+    );
+    const swap = await h.as("owner", "set_setting", hosts(["a.example.com", "c.example.com"]));
+    expect(reasonOf(swap)).toBe("step_up_required");
+    // a case change of a listed host adds nothing
+    const caseOnly = await h.as("owner", "set_setting", hosts(["A.example.com", "b.example.com"]));
+    expect(caseOnly.ok).toBe(true);
+    const fewer = await h.as("owner", "set_setting", hosts(["b.example.com"]));
+    expect(fewer.ok).toBe(true);
+    expect(await h.effective(EH)).toEqual(["b.example.com"]);
+    const unset = await h.as("owner", "set_setting", { key: EH, unset: true, project: "web" });
+    expect(unset.ok).toBe(true);
+    expect(await h.effective(EH)).toEqual([]);
+  });
+
+  test("a member or viewer is refused by role, and MCP is refused even with a step-up", async () => {
+    const h = await harness();
+    const add = hosts(["registry.npmjs.org"]);
+    for (const role of ["member", "viewer"] as const) {
+      const r = await h.as(role, "set_setting", add);
+      expect(!r.ok && r.error.code, role).toBe("forbidden");
+      expect(reasonOf(r), role).not.toBe("step_up_required");
+    }
+    const viaMcp = await dispatch(
+      { ...h.env, viaMcp: true },
+      { kind: "session", cookie: "cookie-owner-aaaaaaaaaaaaaaaaaaaa" },
+      "set_setting",
+      { org: "tenant", ...add, step_up: await h.stepUp(add) },
+    );
+    expect(viaMcp.ok).toBe(false);
+    expect(await h.effective(EH)).toEqual([]);
+  });
+
+  test("an invalid list is refused before any step-up is asked for", async () => {
+    const h = await harness();
+    const r = await h.as("owner", "set_setting", hosts(["169.254.169.254"]));
+    expect(!r.ok && r.error.code).toBe("invalid_input");
   });
 });

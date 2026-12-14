@@ -148,6 +148,13 @@ export interface AttemptSpec {
    * own TLS end to end). Empty or absent: rule hosts only.
    */
   passthroughHosts?: readonly { host: string; ports: readonly number[] }[] | undefined;
+  /**
+   * The egress allowlist (#704): hosts with no rule and no passthrough entry that the job may
+   * still open a plain tunnel to, on port 443 only, when the TLS server name it sends equals the
+   * host it asked for. An exact host, or `*.` for exactly one label below a host (see
+   * egress-allow). Empty or absent: none.
+   */
+  egressAllowHosts?: readonly string[] | undefined;
   /** How long the credential lives. */
   ttlMs: number;
 }
