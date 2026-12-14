@@ -141,6 +141,8 @@ export interface PublishWiring {
   fetch?: SafeFetch;
   /** Default https://registry.npmjs.org (tests point it elsewhere). */
   npmRegistry?: string;
+  /** Tests: how long and how to wait for an accepted npm publish to appear. */
+  npmPoll?: { timeoutMs: number; sleep: (ms: number) => Promise<void> };
   githubApi?: string;
   githubUploads?: string;
 }

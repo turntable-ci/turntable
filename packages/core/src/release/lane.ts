@@ -367,7 +367,14 @@ export class ReleaseLane {
     }
     if (decision.status === "signed" && decision.verified.stage === "cosigned") {
       // The wait is over once every target took what it was waiting for.
-      if (published.every((r) => ["published", "already", "pending"].includes(r.state))) {
+      // An npm publish the registry accepted but has not shown yet is not taken.
+      if (
+        published.every(
+          (r) =>
+            ["published", "already"].includes(r.state) ||
+            (r.state === "pending" && r.reason !== "npm_pending"),
+        )
+      ) {
         this.#o.attest.completeCosignHold({ ...scope, runId: req.runId }, now());
       }
     }
@@ -1119,6 +1126,7 @@ export class ReleaseLane {
             await publishNpm(key, t, ctx, token, {
               ...(w.npmRegistry ? { registry: w.npmRegistry } : {}),
               ...(w.fetch ? { fetch: w.fetch } : {}),
+              ...(w.npmPoll ? { pollTimeoutMs: w.npmPoll.timeoutMs, sleep: w.npmPoll.sleep } : {}),
             }),
           );
         } else if (t.kind === "oci-image") {
