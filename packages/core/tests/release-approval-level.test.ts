@@ -14,6 +14,7 @@ import {
   type Db,
   type Scope,
 } from "../src/db";
+import { eq } from "drizzle-orm";
 import * as s from "../src/db/schema";
 import { listEvents } from "../src/db/repos/events";
 import { setProjectSigning } from "../src/db/repos/artifacts";
@@ -245,7 +246,7 @@ describe("tag ingest", () => {
       tagCaches: newTagCaches(),
     };
   }
-  const poll = async (w: ReturnType<typeof world>, _protect: boolean) => {
+  const poll = async (w: ReturnType<typeof world>) => {
     const deps = {
       db,
       github: w.github,
@@ -262,23 +263,37 @@ describe("tag ingest", () => {
     for (const [k, v] of held) w.gh.state.tags.set(k, v);
     await pollRepo(deps, w.cfg);
   };
+  const trustOf = async (id: string): Promise<string> =>
+    (await db.orm.select({ t: s.runs.trust }).from(s.runs).where(eq(s.runs.id, id)))[0]!.t ?? "{}";
   const tagRun = async () =>
     (await listRuns(db, scope, { limit: 100 })).find((r) => r.ref === "refs/tags/v1.0.0")!;
 
   test("human: an unprotected tag run is created awaiting_approval, with no auto audit", async () => {
     const w = world(false);
-    await poll(w, false);
+    await poll(w);
     const run = await tagRun();
     expect(run.status).toBe("awaiting_approval");
     expect((await listAudit(db, scope)).map((x) => x.op)).not.toContain("release.auto_released");
+    const tagRow = (await listAudit(db, scope)).find((x) => x.op === "poll_tag_run")!;
+    expect(tagRow.outcome).toBe("held");
+    expect(JSON.parse(tagRow.input).held).toBe(true);
+    expect(JSON.parse(await trustOf(run.id)).reasons.join("\n")).toContain(
+      "held for approval by a release operator",
+    );
   });
 
   test("auto: an unprotected tag run is created queued, with the audit row and event", async () => {
     await setLevel("auto");
     const w = world(false);
-    await poll(w, false);
+    await poll(w);
     const run = await tagRun();
     expect(run.status).toBe("queued");
+    const tagRow = (await listAudit(db, scope)).find((x) => x.op === "poll_tag_run")!;
+    expect(tagRow.outcome).toBe("release");
+    expect(JSON.parse(tagRow.input).held).toBe(false);
+    const reasons = JSON.parse(await trustOf(run.id)).reasons.join("\n");
+    expect(reasons).toContain("not held, the project's release_approval_level is auto");
+    expect(reasons).not.toContain("held for approval by a release operator");
     expect(Object.values(await states(run.id))).not.toContain("awaiting_approval");
     const row = (await listAudit(db, scope)).find((x) => x.op === "release.auto_released")!;
     expect(JSON.parse(row.input)).toMatchObject({
@@ -296,7 +311,7 @@ describe("tag ingest", () => {
 
   test("human: the signing environment job is held for an environment approval", async () => {
     const w = world(true);
-    await poll(w, true);
+    await poll(w);
     const run = await tagRun();
     expect(run.status).not.toBe("awaiting_approval");
     expect((await states(run.id)).ship).toBe("awaiting_approval");
@@ -307,7 +322,7 @@ describe("tag ingest", () => {
     await setLevel("auto");
     const before = await approvalRows();
     const w = world(true);
-    await poll(w, true);
+    await poll(w);
     const run = await tagRun();
     expect(await states(run.id)).toEqual({ build: "queued", ship: "queued" });
     const row = (await listAudit(db, scope)).find((x) => x.op === "environment.auto_released")!;

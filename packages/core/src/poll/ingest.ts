@@ -1841,15 +1841,25 @@ async function pollRepoInner(
               ...(c.taggerLabel ? { taggerLabel: c.taggerLabel } : {}),
             },
           };
-    const decision =
+    const withSource =
       c.beforeSource === undefined
         ? tagged
         : { ...tagged, facts: { ...tagged.facts, beforeSource: c.beforeSource } };
-    const untrusted = needsApproval(decision.class);
+    const untrusted = needsApproval(withSource.class);
     // `release_approval_level: auto` waives the release-ref hold (a tag no ruleset protects); an
     // untrusted run's hold is never touched.
-    const autoRelease = await autoReleaseFor(deps.db, scope, decision.class, tagHeld, yaml);
+    const autoRelease = await autoReleaseFor(deps.db, scope, withSource.class, tagHeld, yaml);
     const hold = untrusted || (tagHeld && !autoRelease?.runWaived);
+    // The recorded reason follows the effective hold, as dispatch does.
+    const decision = autoRelease?.runWaived
+      ? {
+          ...withSource,
+          reasons: [
+            ...withSource.reasons.slice(0, -1),
+            "a release ref: not held, the project's release_approval_level is auto (audited as release.auto_released)",
+          ],
+        }
+      : withSource;
     if (!hold && capReached()) {
       result.refused.push({ what, reason: "hourly run cap reached" });
       log(`poll ${repo}: hourly cap of ${cfg.maxRunsPerHour} reached`);
@@ -1933,13 +1943,13 @@ async function pollRepoInner(
         principalId: "poller",
         op: "poll_tag_run",
         effect: "write",
-        outcome: tagHeld ? "held" : "release",
+        outcome: tagHeld && hold ? "held" : "release",
         input: {
           repo,
           tag: c.tag,
           sha: c.sha,
           protection: c.tagProtection ?? "none",
-          held: tagHeld,
+          held: tagHeld && hold,
           run: created.run.id,
         },
       }).catch(() => {});
