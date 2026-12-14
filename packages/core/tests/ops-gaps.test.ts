@@ -703,15 +703,19 @@ test("rerun never bypasses approval: a gated job goes back to awaiting_approval,
     attempt: 2,
     state: "queued",
   });
-  // approval.required is emitted for each gated job, none for the plain one
+  // approval.required is emitted once per hold (the first gated job), none for the plain one,
+  // and the payload lists every job in the hold
   const events = await listEvents(db, a.scope, {
     after: 0,
     limit: 500,
     types: ["approval.required"],
   });
   const rerunApprovals = events.filter((e) => e.payload.includes('"rerun":true'));
-  expect(rerunApprovals.map((e) => e.jobId).toSorted()).toEqual([started, failedGated].toSorted());
-  expect(JSON.parse(rerunApprovals[0]!.payload).approval_kind).toBeString();
+  expect(rerunApprovals).toHaveLength(1);
+  const held = JSON.parse(rerunApprovals[0]!.payload);
+  expect(held.approval_kind).toBeString();
+  expect(held.hold_key).toBeString();
+  expect(held.jobs.map((j: { id: string }) => j.id)).toContain(rerunApprovals[0]!.jobId);
   // the run is waiting on a human, not finished
   expect((await getRun(db, a.scope, r.id))?.status).toBe("running");
 });

@@ -14,6 +14,7 @@ import { ulid } from "../ulid";
 import { ratchetApprovalDefault } from "./approval-default";
 import { externalLogStore, logStoreFor } from "../../logstore/registry";
 import type { LogKey } from "../../logstore/types";
+import { announceApprovalHold } from "./approval-hold";
 import { appendEvent, notifyLogAppended } from "./events";
 import { logKey, requireProject, type Scope, scoped } from "./scope";
 
@@ -658,7 +659,7 @@ export function transitionJob(
       },
     });
     if (to === "awaiting_approval") {
-      await appendEvent(h, evScope, { type: "approval.required", runId: job.runId, jobId: id });
+      await announceApprovalHold(h, evScope, job);
     }
     if (to === "infra_error") {
       await appendEvent(h, evScope, { type: "infra.error", runId: job.runId, jobId: id });
