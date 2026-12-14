@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./realtime-protocol": "./src/realtime/protocol.ts"
+    "./realtime-protocol": "./src/realtime/protocol.ts",
+    "./assertion-key": "./src/release/assertion-key.ts"
   },
   "scripts": {
     "typecheck": "bun check",

@@ -122,6 +122,8 @@ export interface ApprovalTrust {
   keys(orgId: string): ApproverKeyStore;
   envPolicy(orgId: string, environment: string): EnvPolicy | Promise<EnvPolicy>;
   keyPolicy(orgId: string): KeyPolicy | Promise<KeyPolicy>;
+  /** How many approver keys count for the org (pinned and not revoked). For reports only. */
+  approverCount?(orgId: string): number;
 }
 
 export function createApprovalVerifier(

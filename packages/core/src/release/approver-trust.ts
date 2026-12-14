@@ -58,6 +58,13 @@ export function pinnedApprovalTrust(
         },
       };
     },
+    approverCount: (orgId) => {
+      const ids = new Set(envPinsForOrg(envPins, orgIds, orgId).approvers.map((a) => a.id));
+      for (const a of attest.listPinnedApprovers(orgId)) if (!a.revoked) ids.add(a.id);
+      // An environment key the file revoked does not count (see lookup above).
+      for (const a of attest.listPinnedApprovers(orgId)) if (a.revoked) ids.delete(a.id);
+      return ids.size;
+    },
     envPolicy: (orgId, environment) => {
       const envPolicy = envPinsForOrg(envPins, orgIds, orgId).policy;
       return laneEnvPolicy(

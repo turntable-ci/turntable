@@ -2,10 +2,83 @@
 // release`: what it must hold (its key, its own volume, its artifact source) and that it holds
 // none of the main service's. It lives with the lane because it reads the lane's variables. Nothing
 // here prints a value.
+import { Database } from "bun:sqlite";
+import { sql } from "drizzle-orm";
 import { join } from "node:path";
 import { keyFiles, mk, roleCheck, roleStanding, set } from "../doctor/split";
 import { envSecretNames } from "./env-secrets";
+import { parseEnvPins } from "./env-pins";
 import type { DoctorCheck, DoctorInputs } from "../doctor/types";
+
+/** The org ids that hold a built-in signing key: the sealed files are named `<org id>.<key>`. */
+export function orgsWithSigningKey(names: readonly string[]): string[] {
+  const ids = new Set<string>();
+  for (const n of names) {
+    const dot = n.indexOf(".");
+    if (dot > 0 && n.endsWith(".sealed")) ids.add(n.slice(0, dot));
+  }
+  return [...ids].sort();
+}
+
+/**
+ * `release_lane_approvers`: an org that has a signing key here and no pinned approver here cannot
+ * release at all (every signature fails with `signer:no_approval`, after the run, the gate and the
+ * dry run passed). Warns for each such org. Reads the lane's own pins (variables and its file);
+ * the main database's approver rows are not trusted and not read.
+ */
+export async function checkLaneApprovers(i: DoctorInputs, dataDir: string): Promise<DoctorCheck> {
+  const id = "release_lane_approvers";
+  const orgs = orgsWithSigningKey(keyFiles(i, join(dataDir, "keys")));
+  if (orgs.length === 0)
+    return mk("pass", id, "no org has a signing key on this service, so no approver is needed yet");
+  let pins;
+  try {
+    pins = parseEnvPins(i.env);
+  } catch {
+    return mk(
+      "warn",
+      id,
+      "the approver variables are invalid, so pinned approvers cannot be counted",
+    );
+  }
+  const slugs = new Map<string, string>();
+  if (i.db && Object.keys(pins.orgApprovers).length > 0) {
+    for (const r of await i.db.all(sql`SELECT id, slug FROM orgs`))
+      slugs.set(String(r.slug), String(r.id));
+  }
+  const filed = new Map<string, number>();
+  const file = join(dataDir, "attested.db");
+  if (i.fs.stat(file)) {
+    let db: Database | undefined;
+    try {
+      db = new Database(file, { readonly: true });
+      for (const r of db
+        .query(
+          "SELECT org_id AS org, COUNT(*) AS n FROM pinned_approvers WHERE revoked_at IS NULL GROUP BY org_id",
+        )
+        .all() as { org: string; n: number }[])
+        filed.set(r.org, r.n);
+    } catch {
+      // No table yet: nothing was pinned through the file.
+    } finally {
+      db?.close();
+    }
+  }
+  const none = orgs.filter((org) => {
+    const scoped = Object.entries(pins.orgApprovers).some(
+      ([slug, list]) => slugs.get(slug) === org && list.length > 0,
+    );
+    return pins.approvers.length === 0 && !scoped && (filed.get(org) ?? 0) === 0;
+  });
+  if (none.length === 0)
+    return mk("pass", id, "every org with a signing key has a pinned approver on this service");
+  return mk(
+    "warn",
+    id,
+    `${none.length} org(s) with a signing key have no pinned approver on this service (${none.join(", ")}): every release is refused with signer:no_approval`,
+    "Pin the approver's key from the device's own assertions: turntable release approver export --from-assertions a.json b.json, then put the entry in TURNTABLE_RELEASE_APPROVERS (or `release approver pin`). See docs/releasing.mdx.",
+  );
+}
 
 /** The release service: its key, its own volume, its artifact source, a limited database role. */
 export async function checkReleaseSplit(i: DoctorInputs): Promise<DoctorCheck[]> {
@@ -55,6 +128,7 @@ export async function checkReleaseSplit(i: DoctorInputs): Promise<DoctorCheck[]>
     );
   } else {
     const n = keyFiles(i, join(dataDir, "keys")).length;
+    out.push(await checkLaneApprovers(i, dataDir));
     out.push(
       n > 0
         ? mk(

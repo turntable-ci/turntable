@@ -19,6 +19,7 @@ const wiring: WiringFactory = () => ({
   signer: {
     signRelease: async () => ({ ok: false, reason: "not_in_this_test" }),
     checkKey: async () => ({ ok: true }),
+    checkApproval: async () => ({ ok: true, pinnedApprovers: 1 }),
   } as never,
   records: {
     async recorded(_scope, runId, names) {

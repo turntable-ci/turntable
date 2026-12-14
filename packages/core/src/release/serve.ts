@@ -92,11 +92,13 @@ export const signingWiring: WiringFactory = ({
     approvals: createApprovalVerifier(db, { trust: approvalTrust, ...(rp ? { rp } : {}) }),
     builderId,
     ...(cosignKeyIds ? { cosignKeyIds } : {}),
+    ...(approvalTrust.approverCount ? { pinnedApprovers: approvalTrust.approverCount } : {}),
   });
   return {
     signer: {
       signRelease: (scope, req) => service.signRelease(scope, req),
       checkKey: (scope) => service.checkKey(scope),
+      checkApproval: (scope, req) => service.checkApproval(scope, req),
     },
     records: {
       async recorded(scope, runId, names) {

@@ -356,6 +356,33 @@ describe("approve, then sign the same manifest", () => {
     expect(await sign(runId)).toMatchObject({ ok: false, reason: "approval_spent" });
   });
 
+  test("checkApproval (a dry run's question) reports the verdict, and never spends", async () => {
+    service = new SigningService({
+      db,
+      signers: { builtin: local },
+      approvals: createApprovalVerifier(db, { rp: RP }),
+      builderId: "https://ci.example.test/turntable",
+      pinnedApprovers: () => 2,
+    });
+    const { runId } = await mkRun();
+    const ask = (configVersion = 3, artifacts: string[] = NAMES) =>
+      service.checkApproval(scope, { runId, artifacts, configVersion });
+    // nothing approved yet
+    expect(await ask()).toEqual({ ok: false, reason: "no_approval", pinnedApprovers: 2 });
+    await approveAs("alice", runId);
+    await finish(runId);
+    // approved: any number of dry runs say so, and the real signature still goes through once
+    expect(await ask()).toEqual({ ok: true, pinnedApprovers: 2 });
+    expect(await ask()).toEqual({ ok: true, pinnedApprovers: 2 });
+    // another lane configuration version, or another artifact set
+    expect(await ask(4)).toMatchObject({ ok: false, reason: "config_changed" });
+    expect(await ask(3, [NAMES[0]!])).toMatchObject({ ok: false, reason: "manifest_mismatch" });
+    expect(await denials()).toEqual([]);
+    expect(await sign(runId)).toMatchObject({ ok: true });
+    // spent by the real signature: a dry run now says so, and signs nothing itself
+    expect(await ask()).toMatchObject({ ok: false, reason: "manifest_mismatch" });
+  });
+
   test("checkKey says when there is no key to sign with", async () => {
     await setProjectSigning(db, scope, { signingKey: "builtin:missing" });
     expect(await service.checkKey(scope)).toMatchObject({ ok: false });

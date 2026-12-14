@@ -1,13 +1,14 @@
 // `turntable release init-key --name <key>`: creates the release lane's built-in signing key,
 // sealed under the release master key in the lane's own data directory, and prints the public key
 // (to pin outside the server, and to verify releases with `turntable verify`).
-import { createPublicKey } from "node:crypto";
+import { createHash, createPublicKey, verify } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { getApprover, getOrgBySlug, getProjectBySlug, openDatabase } from "../db";
 import { releaseConfigFromEnv, releaseMasterKey } from "../roles";
 import { AttestationStore } from "./attest";
+import { recoverFromAssertions, type Assertion, type RecoveredKey } from "./assertion-key";
 import { assertPinFacts, LaneConfig, validateRepo, validateTargetKey } from "./config";
 import { initReleaseKey } from "./init-key";
 import { fileKeyVault } from "./key-vault";
@@ -25,7 +26,7 @@ export async function releaseCommand(args: string[]): Promise<number> {
   if (sub === "cosign") return (await import("./cosign-cli")).releaseCosign(rest);
   if (sub !== "init-key") {
     console.error(
-      "usage:\n  turntable release init-key --org <slug> --name <key> [--data-dir ./data]\n  turntable release pin-repo --org <slug> --project <slug> --repo <owner/name> [--data-dir ./data]\n  turntable release cosign <request-id> --dir <sigs> --url <https://host> [--project <slug>] [--token-file <path>] (send offline .sig files to a held release)\n  turntable release cosign-key set|remove|list --org <slug> --project <slug> [--name <key>] [...] (see docs/release-lane)\n  turntable release publish-target set|remove|list --org <slug> --project <slug> [--key <name>] [...] (see docs/release-lane)\n  turntable release approver pin|revoke|list --org <slug> [--id <approver id> --public-key-sha256 <hex> --forge-login <login> [--attested] [--aaguid <uuid>]]\n  turntable release approver export --name <name> (--key <private key file> | --public-key <base64> --kind webauthn --credential-id <id>) [--id <approver id>] [--forge-login <login>]\n  turntable release approval-policy show|set --org <slug> [--env <name> --required <n> [--allow-author] [--key-policy any|hardware]]\nRuns with the release role's environment (TURNTABLE_RELEASE_*).",
+      "usage:\n  turntable release init-key --org <slug> --name <key> [--data-dir ./data]\n  turntable release pin-repo --org <slug> --project <slug> --repo <owner/name> [--data-dir ./data]\n  turntable release cosign <request-id> --dir <sigs> --url <https://host> [--project <slug>] [--token-file <path>] (send offline .sig files to a held release)\n  turntable release cosign-key set|remove|list --org <slug> --project <slug> [--name <key>] [...] (see docs/release-lane)\n  turntable release publish-target set|remove|list --org <slug> --project <slug> [--key <name>] [...] (see docs/release-lane)\n  turntable release approver pin|revoke|list --org <slug> [--id <approver id> --public-key-sha256 <hex> --forge-login <login> [--attested] [--aaguid <uuid>]]\n  turntable release approver export --name <name> (--key <private key file> | --public-key <base64> --kind webauthn --credential-id <id>) [--id <approver id>] [--forge-login <login>]\n  turntable release approver export --name <name> --from-assertions <a.json> <b.json> [--id <approver id>] [--forge-login <login>] (a passkey: the key is recovered from two of its own assertions)\n  turntable release approval-policy show|set --org <slug> [--env <name> --required <n> [--allow-author] [--key-policy any|hardware]]\nRuns with the release role's environment (TURNTABLE_RELEASE_*).",
     );
     return 2;
   }
@@ -390,15 +391,48 @@ async function approver(args: string[]): Promise<number> {
 }
 
 /**
+ * Reads two assertion files and recovers the passkey's key from them alone. The key is then
+ * checked a second time here, with node's own verifier, against both assertions before anything
+ * is printed. Each file is one JSON object: credential_id, client_data_json, authenticator_data
+ * and signature, all base64url (the web page's output).
+ */
+async function recoverFromFiles(fa: string, fb: string): Promise<RecoveredKey> {
+  const read = (f: string): Assertion => {
+    const v = JSON.parse(readFileSync(f, "utf8")) as Record<string, unknown>;
+    for (const k of ["credential_id", "client_data_json", "authenticator_data", "signature"])
+      if (typeof v[k] !== "string") throw new Error(`${f}: ${k} is missing`);
+    return v as Assertion;
+  };
+  const [a, b] = [read(fa), read(fb)];
+  const rec = await recoverFromAssertions(a, b);
+  const pub = createPublicKey({
+    key: Buffer.from(rec.publicKey, "base64"),
+    format: "der",
+    type: "spki",
+  });
+  for (const x of [a, b]) {
+    const authData = Buffer.from(x.authenticator_data, "base64url");
+    const hash = createHash("sha256").update(Buffer.from(x.client_data_json, "base64url")).digest();
+    if (
+      !verify("sha256", Buffer.concat([authData, hash]), pub, Buffer.from(x.signature, "base64url"))
+    )
+      throw new Error("the recovered key does not verify an assertion");
+  }
+  return rec;
+}
+
+/**
  * `turntable release approver export`: run on the approver's own machine. Prints the JSON entry
  * for TURNTABLE_RELEASE_APPROVERS, with the key's fingerprint computed here from the key itself,
  * so the operator pastes into the release service's variables a fingerprint that never came from
  * the main service. Reads no database and no lane variables; prints no private key.
  */
 async function approverExport(args: string[]): Promise<number> {
-  const { values } = parseArgs({
+  const { values, positionals } = parseArgs({
     args,
+    allowPositionals: true,
     options: {
+      "from-assertions": { type: "boolean" },
       name: { type: "string" },
       key: { type: "string" },
       "public-key": { type: "string" },
@@ -414,6 +448,38 @@ async function approverExport(args: string[]): Promise<number> {
   });
   try {
     if (!values.name) throw new Error("--name is required");
+    if (values["from-assertions"]) {
+      if (
+        values.key ||
+        values["public-key"] ||
+        values["credential-id"] ||
+        values.kind ||
+        values.alg
+      )
+        throw new Error("--from-assertions takes the key and credential from the assertions alone");
+      if (positionals.length !== 2)
+        throw new Error("--from-assertions needs two files: a.json b.json");
+      const rec = await recoverFromFiles(positionals[0]!, positionals[1]!);
+      const entry: ApproverEntry = {
+        name: values.name,
+        kind: "webauthn",
+        public_key: rec.publicKey,
+        public_key_sha256: sha256Hex(rec.publicKey),
+        credential_id: rec.credentialId,
+        alg: "ES256",
+        ...(values.id ? { id: values.id } : {}),
+        ...(values["forge-login"] ? { forge_login: values["forge-login"] } : {}),
+        ...(values.aaguid ? { aaguid: values.aaguid } : {}),
+        ...(values.attested ? { attested: true } : {}),
+      };
+      approverFromEntry(entry, "entry");
+      console.log(JSON.stringify(entry));
+      console.error(
+        "The key was recovered from the two assertions and verified against both. Paste this object into the list in TURNTABLE_RELEASE_APPROVERS on the release service (a JSON list of such objects).",
+      );
+      return 0;
+    }
+    if (positionals.length > 0) throw new Error("unexpected argument (see --from-assertions)");
     if (!values.key === !values["public-key"])
       throw new Error("give exactly one of --key <private key file> and --public-key <base64>");
     const kind = values.kind ?? (values.key ? "ed25519" : "");
