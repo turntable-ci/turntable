@@ -43,6 +43,11 @@ export interface RunFacts {
   releaseRefs?: readonly string[];
   /** Permission of whoever started a manual run (`workflow_dispatch`). Unknown is no permission. */
   actorPermission?: ForgePermission;
+  /**
+   * For a `merge_group`: the queued pull request is an outside contribution (a fork, or an author
+   * off the allowlist) that was admitted on a recorded approval. The group tree holds its code.
+   */
+  outsideQueue?: boolean;
 }
 
 export const normalizeRef = (ref: string): string =>
@@ -88,7 +93,7 @@ export function classifyRun(f: RunFacts): TrustClass {
     if (isProtectedRef(f.ref, protectedRefs)) return "protected";
     return "trusted_pr";
   }
-  if (f.event === "merge_group") return "trusted_pr";
+  if (f.event === "merge_group") return f.outsideQueue === true ? "untrusted_pr" : "trusted_pr";
   if (f.event === "pull_request" || f.event === "pull_request_target") {
     return f.fork === false && f.authorTrusted === true ? "trusted_pr" : "untrusted_pr";
   }
@@ -210,6 +215,8 @@ export function decideRun(input: {
   /** The project's release ref patterns, when it declares them (the poller's tag ingest does). */
   releaseRefs?: readonly string[] | undefined;
   forgeProtected?: boolean | undefined;
+  /** A merge group of an outside contribution admitted on a recorded approval (untrusted_pr). */
+  outsideQueue?: boolean | undefined;
   workflowHash: string;
   now: number;
 }): TrustDecision {
@@ -237,12 +244,17 @@ export function decideRun(input: {
     authorTrusted,
     protectedRefs: refs,
     ...(input.releaseRefs ? { releaseRefs: input.releaseRefs } : {}),
+    ...(input.outsideQueue ? { outsideQueue: true } : {}),
     ...(input.permission && input.permission !== "unknown"
       ? { actorPermission: input.permission }
       : {}),
   };
   const klass = classifyRun(run);
   const reasons = [`${input.event} on ${input.ref} is ${klass}`];
+  if (input.event === "merge_group" && input.outsideQueue)
+    reasons.push(
+      "the queued pull request is an outside contribution admitted on a recorded approval at its head sha: no secrets, no token, untrusted isolation",
+    );
   if (input.event === "pull_request" || input.event === "pull_request_target") {
     if (input.sameRepo !== true) reasons.push("the head is not in the base repo (a fork)");
     else if (input.allowlisted) reasons.push(`${input.actor ?? "author"} is on the trusted list`);

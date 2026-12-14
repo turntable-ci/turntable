@@ -26,7 +26,13 @@ import {
   type DispatchRequest,
   type DispatchResult,
 } from "./dispatch";
-import { newTagCaches, pollRepo, targetScope, type PathFilteredWorkflow } from "./ingest";
+import {
+  newTagCaches,
+  pollRepo,
+  targetScope,
+  type PathFilteredWorkflow,
+  type QueueRefusal,
+} from "./ingest";
 import { githubNoticeWriter, type PrNoticeWriter } from "./pr-notices";
 import { processIngest } from "../ingest/pause";
 import type { DefaultBranchRunResult, RepoReader } from "./onboarding-forge";
@@ -86,6 +92,7 @@ export type PollerOptions = {
   /** Called for a workflow whose path filter excluded a change (#729): posts its `skipped` checks. */
   onPathFiltered?: (info: PathFilteredWorkflow) => Promise<void>;
   onPathFilterRevoke?: (info: PathFilteredWorkflow) => Promise<void>;
+  onQueueRefused?: (info: QueueRefusal) => Promise<void>;
 };
 
 const CLASSES: readonly TrustClass[] = ["protected", "release", "trusted_pr", "untrusted_pr"];
@@ -762,6 +769,7 @@ export class Poller {
             ...(this.#o.onPathFilterRevoke
               ? { onPathFilterRevoke: this.#o.onPathFilterRevoke }
               : {}),
+            ...(this.#o.onQueueRefused ? { onQueueRefused: this.#o.onQueueRefused } : {}),
             ...(this.#o.now ? { now: this.#o.now } : {}),
             log,
           },

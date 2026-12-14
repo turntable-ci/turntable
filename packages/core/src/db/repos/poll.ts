@@ -451,6 +451,48 @@ export function countWaitingRuns(
 }
 
 /**
+ * Whether Turntable holds a recorded approval (label, `approve_run` or a signed statement; all
+ * write `runs.approval`) for a pull request run of this repo, PR number and workflow file at
+ * exactly `sha`. The approval's own `head_sha` must say the same, so a row written for another
+ * sha never counts. A merge queue entry for an outside contribution is admitted on this.
+ */
+export function hasApprovedPrRun(
+  db: Db,
+  scope: Scope,
+  input: { repo: string; prNumber: number; sha: string; workflowPath: string },
+): Promise<boolean> {
+  return db.run(async (h) => {
+    const { projectId } = requireProject(scope);
+    const rows = await h.orm
+      .select({ approval: s.runs.approval })
+      .from(s.runs)
+      .where(
+        and(
+          eq(s.runs.orgId, scope.orgId),
+          eq(s.runs.projectId, projectId),
+          eq(s.runs.repo, input.repo.toLowerCase()),
+          eq(s.runs.event, "pull_request"),
+          eq(s.runs.prNumber, input.prNumber),
+          eq(s.runs.sha, input.sha.toLowerCase()),
+          eq(s.runs.workflowPath, input.workflowPath),
+          eq(s.runs.local, false),
+          isNotNull(s.runs.approval),
+        ),
+      );
+    return rows.some((r) => {
+      try {
+        const a = JSON.parse(r.approval ?? "null") as { head_sha?: unknown } | null;
+        return (
+          typeof a?.head_sha === "string" && a.head_sha.toLowerCase() === input.sha.toLowerCase()
+        );
+      } catch {
+        return false;
+      }
+    });
+  });
+}
+
+/**
  * The pull request runs of one repo that wait for approval, oldest first. Only runs made for a
  * pull request: a label can never release a held tag or any other run.
  */

@@ -526,3 +526,36 @@ jobs:
     ).toHaveLength(0);
   });
 });
+
+describe("a failing check for a refused merge queue entry", () => {
+  const info = () => ({
+    scope: world.scope,
+    repo: "acme/web",
+    sha: SHA("c"),
+    reason: "pr #7: head repo is a fork, and no recorded approval of its current head",
+  });
+
+  test("is posted once on the group sha with the reason and a fixed name", async () => {
+    await setProjectChecksMode(db, world.scope, "live");
+    const { api, runs } = fakeApi();
+    const rep = new CheckReporter({ db, auth, api, sleep: async () => {} });
+    expect(await rep.postQueueRefused(info())).toBe(1);
+    expect(await rep.postQueueRefused(info())).toBe(0);
+    const [check] = [...runs.values()];
+    expect(check).toMatchObject({
+      name: "turntable / merge queue",
+      head_sha: SHA("c"),
+      status: "completed",
+      conclusion: "failure",
+    });
+    expect(check?.output?.summary).toContain("no recorded approval");
+  });
+
+  test("is not posted with checks off", async () => {
+    await setProjectChecksMode(db, world.scope, "off");
+    const { api, runs } = fakeApi();
+    const rep = new CheckReporter({ db, auth, api, sleep: async () => {} });
+    expect(await rep.postQueueRefused(info())).toBe(0);
+    expect(runs.size).toBe(0);
+  });
+});

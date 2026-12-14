@@ -22,6 +22,7 @@ import {
   findRepoBindingByName,
   countPolledSince,
   countWaitingRuns,
+  hasApprovedPrRun,
   getProjectEgress,
   createPolledRun,
   lastPolledSha,
@@ -93,6 +94,8 @@ export type Candidate = {
   sameRepo?: boolean;
   permission?: ForgePermission | "unknown";
   allowlisted?: boolean;
+  /** A merge group of an outside contribution admitted on a recorded approval (untrusted_pr, not held). */
+  outsideQueue?: { by: string; headSha: string };
   forgeProtected?: boolean;
   /** The tag name, for a run made from a tag ref. */
   tag?: string;
@@ -450,6 +453,19 @@ export type IngestDeps = {
    * a required check. Failures are logged, never thrown into ingest.
    */
   onPathFilterRevoke?: (info: PathFilteredWorkflow) => Promise<void>;
+  /**
+   * A merge queue branch was refused: post a failing check on the group sha naming the reason, so
+   * the queue fails fast instead of timing out. Once per (sha, reason). An error is logged only.
+   */
+  onQueueRefused?: (info: QueueRefusal) => Promise<void>;
+};
+
+export type QueueRefusal = {
+  scope: Required<Scope>;
+  repo: string;
+  sha: string;
+  /** Poller-built text (it may carry a PR number and a short sha, never PR text). */
+  reason: string;
 };
 
 /**
@@ -723,9 +739,15 @@ const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
  * Merge queue candidates. A queue branch is only a name anyone with write access can create, so
  * a run is made for one only when all of this holds, each fact fetched now: the name is
  * `gh-readonly-queue/<default branch>/pr-<n>-<base sha>`; the branch tip's commit is signed and
- * verified by GitHub and committed by GitHub's own address; PR n is open, in this repo (base and
- * head) and opened by a listed author. The class is then decided by the trust module as for any
- * merge_group (trusted_pr: no secrets, no write token).
+ * verified by GitHub and committed by GitHub's own address; PR n is open and either (a) in this
+ * repo (base and head) and opened by a listed author, or (b) an outside contribution (a fork or
+ * an author off the list) for which Turntable holds a recorded approval of a run of that PR at its
+ * current head sha with the same workflow. Enqueuing is itself a maintainer act (it needs write
+ * access). The class for (a) is decided by the trust module as for any merge_group (trusted_pr:
+ * no secrets, no write token). For (b) it is `untrusted_pr`, because the group tree holds the
+ * outside author's code: no secrets, no token, untrusted isolation and egress. That run is not
+ * held again, since the approval already covers this head. Every refusal is reported through
+ * `onQueueRefused` so the queue fails fast instead of timing out.
  */
 async function queueCandidates(
   deps: IngestDeps,
@@ -754,21 +776,41 @@ async function queueCandidates(
     ) {
       continue;
     }
+    const refuse = async (reason: string): Promise<void> => {
+      result.refused.push({ what, reason });
+      await reportQueueRefusal(deps, cfg, scope, b.sha, reason);
+    };
     const number = Number(m[1]);
     pulls ??= await deps.github.openPulls(repo);
     const pr = pulls.find((p) => p.number === number);
     if (!pr) {
-      result.refused.push({ what, reason: `pr #${number} is not open` });
+      await refuse(`pr #${number} is not open`);
       continue;
     }
     const opener = gatePullRequestOpener({ ...cfg, prMode: "allowlist" }, pr);
+    let outside: Candidate["outsideQueue"];
     if (!opener.ok) {
-      result.refused.push({ what, reason: `pr #${number}: ${opener.reason}` });
-      continue;
+      // An outside contribution: only with an approval at the head as it is now. A different base
+      // repo is never admitted.
+      const approved =
+        lower(pr.baseRepo) === lower(repo) &&
+        (await hasApprovedPrRun(deps.db, scope, {
+          repo,
+          prNumber: number,
+          sha: pr.headSha,
+          workflowPath: cfg.workflow,
+        }));
+      if (!approved) {
+        await refuse(
+          `pr #${number}: ${opener.reason}, and no recorded approval of its current head ${pr.headSha.slice(0, 7)}`,
+        );
+        continue;
+      }
+      outside = { by: "recorded approval", headSha: pr.headSha };
     }
     const commit = await deps.github.queueCommit(repo, b.sha);
     if (!commit.verified || lower(commit.committerEmail) !== "noreply@github.com") {
-      result.refused.push({ what, reason: "queue commit is not a verified GitHub commit" });
+      await refuse("queue commit is not a verified GitHub commit");
       continue;
     }
     out.push({
@@ -780,9 +822,36 @@ async function queueCandidates(
       headBranch: b.ref.slice("refs/heads/".length),
       baseRef: cfg.defaultBranch,
       baseSha: m[2] as string,
-      sameRepo: true,
-      allowlisted: true,
+      sameRepo: outside === undefined,
+      allowlisted: outside === undefined,
+      ...(outside ? { outsideQueue: outside } : {}),
     });
+  }
+}
+
+/** Marker for a refusal already reported, so a poll does not post the same check again. */
+const QUEUE_REFUSAL = "queue-refused:";
+
+async function reportQueueRefusal(
+  deps: IngestDeps,
+  cfg: PollRepoConfig,
+  scope: Required<Scope>,
+  sha: string,
+  reason: string,
+): Promise<void> {
+  if (!deps.onQueueRefused) return;
+  const key = {
+    repo: cfg.repo,
+    workflowPath: cfg.workflow,
+    event: `${QUEUE_REFUSAL}${createHash("sha256").update(reason).digest("hex").slice(0, 16)}`,
+    sha,
+  };
+  try {
+    if (await pollSeen(deps.db, scope, key)) return;
+    await deps.onQueueRefused({ scope, repo: cfg.repo, sha, reason });
+    await markPollSkipped(deps.db, scope, { ...key, now: (deps.now ?? Date.now)() });
+  } catch (err) {
+    (deps.log ?? (() => {}))(`poll ${cfg.repo}: could not report a queue refusal: ${String(err)}`);
   }
 }
 
@@ -1815,6 +1884,7 @@ async function pollRepoInner(
       // The tag patterns the project opted in with are its release refs.
       ...(c.tag === undefined ? {} : { releaseRefs: cfg.tagRefs }),
       forgeProtected: c.forgeProtected,
+      ...(c.outsideQueue ? { outsideQueue: true } : {}),
       workflowHash: createHash("sha256").update(yaml).digest("hex"),
       now,
     });
@@ -1845,7 +1915,9 @@ async function pollRepoInner(
         ? tagged
         : { ...tagged, facts: { ...tagged.facts, beforeSource: c.beforeSource } };
     const untrusted = needsApproval(decision.class);
-    const hold = untrusted || tagHeld;
+    // An outside contribution's merge group is untrusted but not held: the recorded approval at
+    // the PR head is what admitted it, and a held group would only time the queue out.
+    const hold = (untrusted && !c.outsideQueue) || tagHeld;
     if (!hold && capReached()) {
       result.refused.push({ what, reason: "hourly run cap reached" });
       log(`poll ${repo}: hourly cap of ${cfg.maxRunsPerHour} reached`);
@@ -1864,7 +1936,7 @@ async function pollRepoInner(
     // the default branch's runs. Approval moves it into the real group (see approveRun).
     const group = wp.concurrency
       ? untrusted
-        ? `untrusted:pr-${c.prNumber ?? "x"}:${wp.concurrency.group}`
+        ? `untrusted:${c.event === "merge_group" ? `queue-${c.sha.slice(0, 12)}` : `pr-${c.prNumber ?? "x"}`}:${wp.concurrency.group}`
         : hold
           ? `held:${c.tag ?? c.sha}:${wp.concurrency.group}`
           : wp.concurrency.group
