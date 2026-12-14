@@ -16,6 +16,7 @@
 //    dispatch never skips an approval a push or tag would need.
 import {
   githubContext,
+  matchesPatterns,
   MAX_WORKFLOW_BYTES,
   planWorkflow,
   workflowHeadCheckouts,
@@ -28,6 +29,7 @@ import {
   countWaitingRuns,
   createPolledRun,
   getProjectEgress,
+  markPollSkipped,
   type PolledJob,
   type Scope,
   type Superseded,
@@ -413,6 +415,19 @@ export async function dispatchWorkflow(
     },
   });
   if (!created) throw new DispatchError("conflict", "the run could not be created");
+  // A tag dispatched by hand is the poller's tag too: mark (tag, sha) seen for the poller's own
+  // workflow so it does not make a second run for it. Only for a listed release ref and only
+  // for the workflow the poller would run; a moved tag is still caught by its `tag-moved` guard.
+  if (isTag && req.workflow === cfg.workflow && matchesPatterns(cfg.tagRefs, target.ref)) {
+    await markPollSkipped(deps.db, scopeOnly, {
+      repo,
+      workflowPath: cfg.workflow,
+      event: `tag:${target.ref.slice("refs/tags/".length)}`,
+      sha: target.sha,
+      now,
+      runId: created.run.id,
+    });
+  }
   return {
     runId: created.run.id,
     sha: target.sha,
