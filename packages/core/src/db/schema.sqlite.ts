@@ -73,7 +73,7 @@ export const STEP_RESULTS = ["success", "failure", "skipped", "cancelled"] as co
 export type StepResult = (typeof STEP_RESULTS)[number];
 
 /** Why a job waits for a human: an untrusted PR author, or a protected environment. */
-export const APPROVAL_KINDS = ["untrusted_author", "environment", "gate"] as const;
+export const APPROVAL_KINDS = ["untrusted_author", "environment", "gate", "release_hold"] as const;
 export type ApprovalKind = (typeof APPROVAL_KINDS)[number];
 
 export const MEMBER_ROLES = ["owner", "admin", "member", "viewer"] as const;

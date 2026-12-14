@@ -21,12 +21,15 @@ export function ApprovalNotice({ run, jobs }: { run: Run; jobs: Job[] }) {
   const scope = useScope();
   const waiting = jobs.filter((j) => j.state === "awaiting_approval");
   const author = waiting.filter((j) => j.approval === "untrusted_author");
+  const releaseHold = waiting.filter((j) => j.approval === "release_hold");
   const env = waiting.filter((j) => j.approval === "environment");
   const gate = waiting.filter((j) => j.approval === "gate");
-  if (author.length === 0 && env.length === 0 && gate.length === 0) return null;
+  if (author.length === 0 && releaseHold.length === 0 && env.length === 0 && gate.length === 0)
+    return null;
   return (
     <div className="mt-5 flex flex-col gap-3">
       {author.length > 0 ? <UntrustedGate run={run} /> : null}
+      {releaseHold.length > 0 ? <UntrustedGate run={run} releaseHold /> : null}
       {gate.length > 0 ? (
         <div
           role="note"
@@ -64,8 +67,24 @@ export function ApprovalNotice({ run, jobs }: { run: Run; jobs: Job[] }) {
   );
 }
 
-function UntrustedGate({ run }: { run: Run }) {
+/** The banner and dialog wording for a hold: a release hold is not an untrusted author. */
+export function holdCopy(releaseHold: boolean): { title: string; body: string; dialog: string } {
+  return releaseHold
+    ? {
+        title: "Awaiting approval: release hold",
+        body: "This is a release run held for a release operator, so nothing has started. Review the release, then approve it to run.",
+        dialog: "Approve this release hold",
+      }
+    : {
+        title: "Awaiting approval: untrusted author",
+        body: "This run comes from an author outside the project, so nothing has started. Review the change, then approve it to run.",
+        dialog: "Approve this run",
+      };
+}
+
+function UntrustedGate({ run, releaseHold = false }: { run: Run; releaseHold?: boolean }) {
   const can = useCanApprove();
+  const copy = holdCopy(releaseHold);
   const [open, setOpen] = useState(false);
   const hash = run.trust?.workflowHash ?? null;
   const reasons = run.trust?.reasons ?? [];
@@ -83,11 +102,8 @@ function UntrustedGate({ run }: { run: Run }) {
     >
       <ShieldAlert className="mt-0.5 size-4 shrink-0 text-st-approval" aria-hidden="true" />
       <div className="min-w-0 flex-1 basis-64">
-        <p className="font-medium text-foreground">Awaiting approval: untrusted author</p>
-        <p className="mt-0.5 text-foreground">
-          This run comes from an author outside the project, so nothing has started. Review the
-          change, then approve it to run.
-        </p>
+        <p className="font-medium text-foreground">{copy.title}</p>
+        <p className="mt-0.5 text-foreground">{copy.body}</p>
         {reasons.length > 0 ? (
           <ul className="mt-1.5 list-inside list-disc text-[13px] text-dim">
             {reasons.map((r) => (
@@ -115,6 +131,7 @@ function UntrustedGate({ run }: { run: Run }) {
           run={run}
           headSha={run.sha}
           workflowHash={hash}
+          releaseHold={releaseHold}
           onClose={() => setOpen(false)}
         />
       ) : null}
@@ -126,11 +143,13 @@ function ApproveDialog({
   run,
   headSha,
   workflowHash,
+  releaseHold,
   onClose,
 }: {
   run: Run;
   headSha: string;
   workflowHash: string;
+  releaseHold: boolean;
   onClose: () => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -163,7 +182,9 @@ function ApproveDialog({
           }
         }}
       >
-        <DialogTitle className="text-base font-semibold">Approve this run</DialogTitle>
+        <DialogTitle className="text-base font-semibold">
+          {holdCopy(releaseHold).dialog}
+        </DialogTitle>
         <DialogDescription className="mt-1 text-sm text-dim">
           The approval covers exactly this commit and this workflow. If either changes, the run is
           held again and needs a new approval.
@@ -178,7 +199,7 @@ function ApproveDialog({
             <dd className="mt-0.5 break-all font-mono text-[13px]">{workflowHash}</dd>
           </div>
           <div>
-            <dt className="text-dim">Author</dt>
+            <dt className="text-dim">{releaseHold ? "Released by" : "Author"}</dt>
             <dd className="mt-0.5">{run.actor ?? "unknown"}</dd>
           </div>
         </dl>

@@ -1825,6 +1825,9 @@ async function pollRepoInner(
       now,
       jobs,
       hold,
+      // A tag held only because no ruleset protects it is a release hold, not an untrusted author.
+      // A hold that an untrusted class caused stays untrusted_author.
+      ...(hold && !untrusted && tagHeld ? { holdKind: "release_hold" as const } : {}),
       seenEvent,
       cancelInProgress: wp.concurrency?.cancelInProgress ?? false,
       queueMax: group

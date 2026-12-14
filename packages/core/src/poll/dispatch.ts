@@ -379,6 +379,10 @@ export async function dispatchWorkflow(
     now,
     jobs,
     hold,
+    // A release ref held for a release operator is not an untrusted author; an untrusted class is.
+    ...(hold && release && !needsApproval(decision.class)
+      ? { holdKind: "release_hold" as const }
+      : {}),
     // Every dispatch is its own run: the dedupe marker is unique to it.
     seenEvent: `dispatch:${randomUUID()}`,
     cancelInProgress: wp.concurrency?.cancelInProgress ?? false,

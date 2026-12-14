@@ -121,6 +121,12 @@ async function insertPlannedRun(
     jobs: readonly PolledJob[];
     provider: string;
     hold?: boolean | undefined;
+    /**
+     * Why the hold exists. `release_hold` is a release-class run (a tag no ruleset protects, or a
+     * dispatch at a release ref) that waits for a release operator: it is not an untrusted author,
+     * so its jobs keep the isolation of the stored class. Default `untrusted_author`.
+     */
+    holdKind?: "untrusted_author" | "release_hold" | undefined;
   },
 ): Promise<Run> {
   const run = await createRun(tx, scope, input.run);
@@ -154,7 +160,7 @@ async function insertPlannedRun(
       ...(job.planned === undefined ? {} : { planned: job.planned }),
       // A held run's jobs wait for a human, from the moment they exist: in this same transaction,
       // so no scheduler tick can claim one in between.
-      ...(input.hold ? { approvalKind: "untrusted_author" as const } : {}),
+      ...(input.hold ? { approvalKind: input.holdKind ?? ("untrusted_author" as const) } : {}),
       ...(gated ? { approvalKind: "environment" as const } : {}),
       ...(gate ? { approvalKind: "gate" as const } : {}),
     });
@@ -245,6 +251,8 @@ export function createPolledRun(
     queueMax?: number | undefined;
     /** Hold every job for approval (an untrusted class): nothing can start until approved. */
     hold?: boolean | undefined;
+    /** Why the hold exists; see `insertPlannedRun`. Default `untrusted_author`. */
+    holdKind?: "untrusted_author" | "release_hold" | undefined;
     /**
      * What the dedupe marker is keyed on instead of the run's event: a tag run is keyed
      * `tag:<name>` so a tag at the same commit as the default branch head is still its own run.

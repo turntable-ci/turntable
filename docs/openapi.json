@@ -682,7 +682,7 @@
                             "anyOf": [
                               {
                                 "type": "string",
-                                "enum": ["untrusted_author", "environment", "gate"]
+                                "enum": ["untrusted_author", "environment", "gate", "release_hold"]
                               },
                               {
                                 "type": "null"
@@ -19058,7 +19058,7 @@
                             "anyOf": [
                               {
                                 "type": "string",
-                                "enum": ["untrusted_author", "environment", "gate"]
+                                "enum": ["untrusted_author", "environment", "gate", "release_hold"]
                               },
                               {
                                 "type": "null"
