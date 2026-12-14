@@ -106,7 +106,7 @@ test("infra_error and approval gates emit their own events", async () => {
   expect(await types(a.scope)).toContain("approval.required");
 });
 
-test("approval.required is emitted once per hold, carrying every job in it", async () => {
+test("approval.required is emitted once per hold, with the hold key", async () => {
   const mk = async (jobKey: string) =>
     (await createJob(db, a.scope, {
       runId: a.runId,
@@ -120,7 +120,8 @@ test("approval.required is emitted once per hold, carrying every job in it", asy
   expect(evs).toHaveLength(1);
   const p = JSON.parse(evs[0]!.payload);
   expect(p.hold_key).toBe(a.runId);
-  expect(p.jobs.map((j: { job_key: string }) => j.job_key).sort()).toEqual(["x", "y", "z"]);
+  expect(p.approval_kind).toBe("untrusted_author");
+  expect(p.jobs).toBeUndefined();
 });
 
 test("a rolled-back or failed change leaves no event and does not wake the feed", async () => {

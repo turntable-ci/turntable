@@ -5,7 +5,7 @@
 // person never gets a notification about another org. The read ops join memberships again.
 // Nothing from the forge is stored except one escaped, truncated title.
 import type { Db } from "../db";
-import { plannedEnvironment } from "../db/repos/approvals";
+import { approvalHoldKey } from "../db/repos/approval-hold";
 import { myPendingApprovals } from "../approvals/pending";
 import {
   addNotification,
@@ -257,14 +257,15 @@ export class NotificationEngine {
       // One row per hold, matching the inbox item id: an untrusted-author hold covers every job
       // of the run, an environment or gate hold every job in that environment. A second hold in
       // the same run still notifies.
-      const job = e.jobId ? await getJob(db, { orgId: e.orgId }, e.jobId) : undefined;
-      const env =
-        job && job.approvalKind !== "untrusted_author"
-          ? plannedEnvironment(job.planned)
-          : undefined;
+      // Events from before the payload carried the key derive it from the job.
+      let holdKey = typeof payload.hold_key === "string" ? payload.hold_key : undefined;
+      if (holdKey === undefined) {
+        const job = e.jobId ? await getJob(db, { orgId: e.orgId }, e.jobId) : undefined;
+        holdKey = job ? approvalHoldKey(job) : runId;
+      }
       return {
         kind: "approval_waiting",
-        dedupeKey: env !== undefined ? `${runId}:${env.toLowerCase()}` : runId,
+        dedupeKey: holdKey,
         runId,
         title: "",
         coalesce: false,

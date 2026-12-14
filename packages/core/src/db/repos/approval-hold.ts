@@ -15,7 +15,8 @@ export function approvalHoldKey(job: Pick<Job, "runId" | "approvalKind" | "plann
 
 /**
  * Appends `approval.required` once per hold: only when no other job of the same hold is already
- * awaiting approval. The payload carries the hold key and every job in the hold.
+ * awaiting approval. The payload carries the hold key and kind only: jobs of a polled run are created and held one at
+ * a time, so no job list is complete at this point.
  */
 export async function announceApprovalHold(
   h: Db,
@@ -39,7 +40,6 @@ export async function announceApprovalHold(
       ...extra.payload,
       hold_key: key,
       approval_kind: current.approvalKind,
-      jobs: inHold.map((j) => ({ id: j.id, job_key: j.jobKey })),
     },
   });
   return true;

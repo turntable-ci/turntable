@@ -715,7 +715,6 @@ test("rerun never bypasses approval: a gated job goes back to awaiting_approval,
   const held = JSON.parse(rerunApprovals[0]!.payload);
   expect(held.approval_kind).toBeString();
   expect(held.hold_key).toBeString();
-  expect(held.jobs.map((j: { id: string }) => j.id)).toContain(rerunApprovals[0]!.jobId);
   // the run is waiting on a human, not finished
   expect((await getRun(db, a.scope, r.id))?.status).toBe("running");
 });

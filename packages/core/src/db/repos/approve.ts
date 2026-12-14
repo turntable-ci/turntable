@@ -13,6 +13,7 @@ import {
   transitionJob,
   updateAttempt,
 } from "./index";
+import { announceApprovalHold } from "./approval-hold";
 import { getEnvPolicy, plannedEnvironment } from "./approvals";
 import { getGate, isGateApproved } from "./gates";
 import { supersedeOlderRuns } from "./poll";
@@ -124,6 +125,7 @@ export function approveRun(
               eq(s.jobs.id, job.id),
             ),
           );
+        await announceApprovalHold(tx, scope, job);
         continue;
       }
       // A named approval gate (#816) is a second, separate approval: approving the hold never
@@ -143,6 +145,7 @@ export function approveRun(
                 eq(s.jobs.id, job.id),
               ),
             );
+          await announceApprovalHold(tx, scope, job);
           continue;
         }
       }
