@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { phasesOf, phasesSchema } from "../../scheduler/phase-timing";
 import type { Db, Scope } from "../../db";
 import {
   attemptsWithCuts,
@@ -43,6 +44,7 @@ const attemptSchema = z.object({
   started_at: z.string().nullable(),
   finished_at: z.string().nullable(),
   duration_ms: z.int().nullable(),
+  phases: phasesSchema,
   sandbox_created_at: z
     .string()
     .nullable()
@@ -325,6 +327,7 @@ export async function loadRunDetail(
           duration_ms: durationMs(a.startedAt, a.finishedAt),
           log_incomplete: incomplete.has(a.id),
           ...toWaiting(a, Date.now()),
+          phases: phasesOf(a),
           sandbox_created_at: iso(a.sandboxCreatedAt),
           sandbox_destroyed_at: iso(a.sandboxDestroyedAt),
           sandbox_seconds:

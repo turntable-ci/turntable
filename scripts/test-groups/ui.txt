@@ -32,3 +32,4 @@ packages/ui/tests/setup-prompts.test.tsx
 packages/ui/tests/approval-gates-section.test.tsx
 packages/ui/tests/pr-approval-label.test.tsx
 packages/ui/tests/skip-reason.test.tsx
+packages/ui/tests/phases-panel.test.tsx

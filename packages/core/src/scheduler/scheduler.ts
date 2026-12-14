@@ -57,7 +57,10 @@ import {
 import { type NetworkHealth, processNetwork } from "../network";
 import { effectiveChecksMode } from "../ops/setting-guard";
 import { ambientSettings } from "../settings/ambient";
+import { appendEvent } from "../db/repos/events";
+import { PHASE_NAMES, phasesOf } from "./phase-timing";
 import {
+  slowPhaseAlertSecondsSetting,
   preemptMaxPerJobSetting,
   preemptWindowMinutesSetting,
   reservedSlotsNewRunsSetting,
@@ -337,6 +340,52 @@ export class Scheduler {
     const value = { max: max as number, windowMs: (minutes as number) * 60_000 };
     this.#limit = { at: now, value };
     return value;
+  }
+
+  /**
+   * Raises an `attempt.slow_phase` event for each phase just recorded that ran past the
+   * `slow_phase_alert_seconds` setting (#1032). Never fails the attempt.
+   */
+  async #alertSlowPhases(
+    scope: Claim["scope"],
+    attempt: { id: string; jobId: string },
+    where: {
+      checkoutMs?: number | undefined;
+      resolveMs?: number | undefined;
+      providerCreateMs?: number | undefined;
+      uploadMs?: number | undefined;
+      setupMs?: number | undefined;
+    },
+  ): Promise<void> {
+    try {
+      const phases = phasesOf({
+        checkoutMs: where.checkoutMs ?? null,
+        resolveMs: where.resolveMs ?? null,
+        providerCreateMs: where.providerCreateMs ?? null,
+        uploadMs: where.uploadMs ?? null,
+        setupMs: where.setupMs ?? null,
+      });
+      if (PHASE_NAMES.every((n) => phases[`${n}_ms`] === null)) return;
+      const secs = (
+        await resolveSetting(
+          this.#o.settings ?? ambientSettings(),
+          this.#o.db,
+          slowPhaseAlertSecondsSetting.key,
+        )
+      ).value as number;
+      for (const name of PHASE_NAMES) {
+        const ms = phases[`${name}_ms`];
+        if (ms === null || secs <= 0 || ms < secs * 1000) continue;
+        await appendEvent(this.#o.db, scope, {
+          type: "attempt.slow_phase",
+          jobId: attempt.jobId,
+          attemptId: attempt.id,
+          payload: { phase: name, ms, threshold_seconds: secs },
+        });
+      }
+    } catch {
+      // an alert is never a reason to fail the attempt
+    }
   }
 
   #reserve: { at: number; value: Map<string, number> } | undefined;
@@ -791,6 +840,7 @@ export class Scheduler {
         if (!(await recordExec(db, scope, attempt.id, owner, where))) {
           throw new Error("lease lost: attempt no longer owned by this worker");
         }
+        await this.#alertSlowPhases(scope, attempt, where);
       },
       // The late-create record runs after the attempt row is settled, so it is not lease-fenced.
       setLateSandbox: async (sandboxId, createdAt) => {

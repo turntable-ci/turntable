@@ -805,6 +805,85 @@
                                     }
                                   ]
                                 },
+                                "phases": {
+                                  "type": "object",
+                                  "properties": {
+                                    "checkout_ms": {
+                                      "anyOf": [
+                                        {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ],
+                                      "description": "Server checkout of the repo tree, in ms."
+                                    },
+                                    "resolve_ms": {
+                                      "anyOf": [
+                                        {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ],
+                                      "description": "Action resolution, in ms."
+                                    },
+                                    "provider_create_ms": {
+                                      "anyOf": [
+                                        {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ],
+                                      "description": "The provider's create call, capacity wait included, in ms."
+                                    },
+                                    "upload_ms": {
+                                      "anyOf": [
+                                        {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ],
+                                      "description": "Pushing the act and repo tarballs, in ms."
+                                    },
+                                    "setup_ms": {
+                                      "anyOf": [
+                                        {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ],
+                                      "description": "Other sandbox preparation until act starts, in ms."
+                                    }
+                                  },
+                                  "required": [
+                                    "checkout_ms",
+                                    "resolve_ms",
+                                    "provider_create_ms",
+                                    "upload_ms",
+                                    "setup_ms"
+                                  ],
+                                  "additionalProperties": false,
+                                  "description": "Where the time before the first step went (#1032). Each is null when not measured (a job that reused a shared checkout, a phase not reached, a row from before the split)."
+                                },
                                 "sandbox_created_at": {
                                   "description": "When the provider's create returned: the sandbox is billed from here.",
                                   "type": ["string", "null"]
@@ -850,6 +929,7 @@
                                 "started_at",
                                 "finished_at",
                                 "duration_ms",
+                                "phases",
                                 "sandbox_created_at",
                                 "sandbox_destroyed_at",
                                 "log_incomplete",
@@ -1398,6 +1478,92 @@
                       },
                       "description": "Queued time in ms by reason: closed when the attempt starts (plus any `provider_capacity` wait inside create), and still counting while it is queued. Empty for an attempt that never queued under a recording scheduler."
                     },
+                    "phases": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "checkout_ms": {
+                              "anyOf": [
+                                {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "Server checkout of the repo tree, in ms."
+                            },
+                            "resolve_ms": {
+                              "anyOf": [
+                                {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "Action resolution, in ms."
+                            },
+                            "provider_create_ms": {
+                              "anyOf": [
+                                {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "The provider's create call, capacity wait included, in ms."
+                            },
+                            "upload_ms": {
+                              "anyOf": [
+                                {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "Pushing the act and repo tarballs, in ms."
+                            },
+                            "setup_ms": {
+                              "anyOf": [
+                                {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "Other sandbox preparation until act starts, in ms."
+                            }
+                          },
+                          "required": [
+                            "checkout_ms",
+                            "resolve_ms",
+                            "provider_create_ms",
+                            "upload_ms",
+                            "setup_ms"
+                          ],
+                          "additionalProperties": false,
+                          "description": "Where the time before the first step went (#1032). Each is null when not measured (a job that reused a shared checkout, a phase not reached, a row from before the split)."
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "cancel_reason": {
                       "description": "Why this attempt was cancelled (#888): superseded by a newer run (names the run id and concurrency group), replaced as the pending run, branch deleted, pull request closed, cancelled by a named operator or token, incident freeze, `cancelled by deploy drain` (#784), or preempted. Null when it was not cancelled.",
                       "type": ["string", "null"]
@@ -1490,6 +1656,7 @@
                     "attempt",
                     "waiting_reason",
                     "queued_ms_by_reason",
+                    "phases",
                     "cancel_reason",
                     "log_incomplete",
                     "steps"
@@ -1951,6 +2118,37 @@
                               }
                             ],
                             "description": "Set when this attempt's sandbox create took 3 times the recent median or more (and at least 30 s): the provider was slow, which may explain a timeout or a slow job. Null otherwise."
+                          },
+                          "slow_phase": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "phase": {
+                                    "type": "string",
+                                    "enum": [
+                                      "checkout",
+                                      "resolve",
+                                      "provider_create",
+                                      "upload",
+                                      "setup"
+                                    ],
+                                    "description": "The slowest phase of the attempt's setup."
+                                  },
+                                  "ms": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991
+                                  }
+                                },
+                                "required": ["phase", "ms"],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "Set when a setup phase (checkout, resolve, provider_create, upload, setup) took 30 s or more (#1032): names the slowest, so a slow sandbox create is not blamed on the provider when the checkout was the slow part. Null otherwise."
                           }
                         },
                         "required": [
@@ -1964,7 +2162,8 @@
                           "excerpt",
                           "truncated",
                           "infra_error_reason",
-                          "slow_create"
+                          "slow_create",
+                          "slow_phase"
                         ],
                         "additionalProperties": false
                       }
@@ -2031,7 +2230,7 @@
             "required": false,
             "description": "Only these event types. Comma-separated in a query string.",
             "schema": {
-              "maxItems": 27,
+              "maxItems": 28,
               "type": "array",
               "items": {
                 "type": "string",
@@ -2048,6 +2247,7 @@
                   "approval.changed",
                   "infra.error",
                   "infra.sandbox_reaped",
+                  "attempt.slow_phase",
                   "quota.warning",
                   "quota.reached",
                   "webhook.disabled",
@@ -2171,6 +2371,7 @@
                               "approval.changed",
                               "infra.error",
                               "infra.sandbox_reaped",
+                              "attempt.slow_phase",
                               "quota.warning",
                               "quota.reached",
                               "webhook.disabled",
@@ -19181,6 +19382,85 @@
                                     }
                                   ]
                                 },
+                                "phases": {
+                                  "type": "object",
+                                  "properties": {
+                                    "checkout_ms": {
+                                      "anyOf": [
+                                        {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ],
+                                      "description": "Server checkout of the repo tree, in ms."
+                                    },
+                                    "resolve_ms": {
+                                      "anyOf": [
+                                        {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ],
+                                      "description": "Action resolution, in ms."
+                                    },
+                                    "provider_create_ms": {
+                                      "anyOf": [
+                                        {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ],
+                                      "description": "The provider's create call, capacity wait included, in ms."
+                                    },
+                                    "upload_ms": {
+                                      "anyOf": [
+                                        {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ],
+                                      "description": "Pushing the act and repo tarballs, in ms."
+                                    },
+                                    "setup_ms": {
+                                      "anyOf": [
+                                        {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ],
+                                      "description": "Other sandbox preparation until act starts, in ms."
+                                    }
+                                  },
+                                  "required": [
+                                    "checkout_ms",
+                                    "resolve_ms",
+                                    "provider_create_ms",
+                                    "upload_ms",
+                                    "setup_ms"
+                                  ],
+                                  "additionalProperties": false,
+                                  "description": "Where the time before the first step went (#1032). Each is null when not measured (a job that reused a shared checkout, a phase not reached, a row from before the split)."
+                                },
                                 "sandbox_created_at": {
                                   "description": "When the provider's create returned: the sandbox is billed from here.",
                                   "type": ["string", "null"]
@@ -19226,6 +19506,7 @@
                                 "started_at",
                                 "finished_at",
                                 "duration_ms",
+                                "phases",
                                 "sandbox_created_at",
                                 "sandbox_destroyed_at",
                                 "log_incomplete",

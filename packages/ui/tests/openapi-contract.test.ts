@@ -153,6 +153,7 @@ test("get_run: run, job and attempt fields", () => {
       sandbox_seconds: true,
       waiting_reason: true,
       queued_ms_by_reason: true,
+      phases: true,
     }),
   );
 });

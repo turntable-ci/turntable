@@ -924,6 +924,7 @@ export function workerStore(ctx: AttemptContext): RunStore {
       }),
     setSandboxDestroyed: (_id, at) => ctx.store.setExec({ sandboxDestroyedAt: at }),
     setExec: (_id, execId) => ctx.store.setExec({ execId }),
+    setPhases: (_id, ms) => ctx.store.setExec(ms),
     setLateSandbox: (_id, sandboxId, createdAt) =>
       ctx.store.setLateSandbox
         ? ctx.store.setLateSandbox(sandboxId, createdAt)
@@ -1496,6 +1497,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
             ctx.scope.projectId,
           )
         : undefined;
+    const checkoutStarted = Date.now();
     try {
       checkout = await o.source.checkout(
         dbRun,
@@ -1583,6 +1585,8 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
           }
         }
       }
+      // Phase timing (#1032): the server checkout, shared-checkout waits and re-fetches included.
+      await ctx.store.setExec({ checkoutMs: Date.now() - checkoutStarted }).catch(() => {});
       // The commit's tree, for `green_via` (#899). Best effort: a failed write never fails the job.
       // A try run is the base plus an unreviewed patch, so its tree proves nothing (#737).
       if (checkout.treeSha && !dbRun.local && !isTryRun(dbRun.plan))
@@ -1614,6 +1618,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
       let plan: JobPlan;
       let jobKlass: TrustClass | undefined;
       let needsOutputs: Record<string, Record<string, string>> = {};
+      const resolveStarted = Date.now();
       try {
         const root = o.planRoot ? { root: o.planRoot } : {};
         const planned = job.planned ? (JSON.parse(job.planned) as PlannedJob) : undefined;
@@ -1809,6 +1814,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
         }
         throw err;
       }
+      await ctx.store.setExec({ resolveMs: Date.now() - resolveStarted }).catch(() => {});
       // Stored before anything runs: a re-attach after a restart then needs no repo.
       await ctx.store.setPlan(JSON.stringify(plan));
       if (ctx.resume) {

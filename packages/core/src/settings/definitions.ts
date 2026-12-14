@@ -1098,6 +1098,24 @@ export const providerDaytonaCpuLimitSetting = defineSetting({
   toml: "provider.daytona.cpu_limit",
 });
 
+export const DEFAULT_SLOW_PHASE_ALERT_SECONDS = 30;
+
+export const slowPhaseAlertSecondsSetting = defineSetting({
+  key: "slow_phase_alert_seconds",
+  scope: "instance",
+  type: z.int().min(0).max(3600),
+  default: DEFAULT_SLOW_PHASE_ALERT_SECONDS,
+  role: "instance_admin",
+  instanceAdminOnly: true,
+  mcpEditable: false,
+  mcpReason: "it decides which operator alerts the instance raises, so only a person changes it",
+  description:
+    "Seconds a job attempt's checkout, action resolution, provider create, upload or setup phase may take before an `attempt.slow_phase` event alerts the operator (0 to 3600; 0 turns the alert off). Read when each phase is recorded (#1032).",
+  env: ["TURNTABLE_SLOW_PHASE_ALERT_SECONDS"],
+  envParse: (raw) => (/^\d+$/.test(raw) ? Number(raw) : raw),
+  toml: "scheduler.slow_phase_alert_seconds",
+});
+
 export const providerDaytonaCreateConcurrencySetting = defineSetting({
   key: "provider_daytona_create_concurrency",
   scope: "instance",
@@ -1356,6 +1374,7 @@ export const settingsRegistry = createSettingsRegistry([
   preemptMaxPerJobSetting,
   preemptWindowMinutesSetting,
   drainTimeoutSecondsSetting,
+  slowPhaseAlertSecondsSetting,
   schedulerGlobalCapSetting,
   schedulerOrgCapSetting,
   providerDaytonaMaxLiveSetting,

@@ -777,5 +777,16 @@ export const migrations: Migration[] = [
     "statements": [
       "CREATE INDEX `runs_group_live_idx` ON `runs` (`org_id`,`project_id`,`concurrency_group`,`status`,`id`);"
     ]
+  },
+  {
+    "tag": "0075_job_attempt_phase_ms",
+    "when": 1796616118051,
+    "statements": [
+      "ALTER TABLE `job_attempts` ADD `checkout_ms` integer;",
+      "ALTER TABLE `job_attempts` ADD `resolve_ms` integer;",
+      "ALTER TABLE `job_attempts` ADD `provider_create_ms` integer;",
+      "ALTER TABLE `job_attempts` ADD `upload_ms` integer;",
+      "ALTER TABLE `job_attempts` ADD `setup_ms` integer;"
+    ]
   }
 ];

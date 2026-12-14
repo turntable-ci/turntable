@@ -59,6 +59,13 @@ export type WireAttempt = {
   sandbox_seconds: number | null;
   waiting_reason?: string | null;
   queued_ms_by_reason?: Record<string, number>;
+  phases?: {
+    checkout_ms: number | null;
+    resolve_ms: number | null;
+    provider_create_ms: number | null;
+    upload_ms: number | null;
+    setup_ms: number | null;
+  };
 };
 
 export type WireSandboxUsage = {

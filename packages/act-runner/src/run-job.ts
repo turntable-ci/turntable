@@ -155,6 +155,12 @@ export interface RunOptions {
    */
   beforeExec?: () => void;
   /**
+   * Called once when act's exec is about to start, with the time the sandbox spent on uploading
+   * the act and repo tarballs (`uploadMs`) and on every other preparation step (`setupMs`:
+   * mkdir, the act download, stubs, install, files). For the per-phase job timing (#1032).
+   */
+  onPhases?: (ms: { uploadMs: number; setupMs: number }) => void;
+  /**
    * Called with the sandbox's `$HOME` (an absolute path) before act starts. act's workspace sits
    * under it, so the cache service resolves an archive's `../..` entries against it. Best effort.
    */
@@ -382,6 +388,8 @@ export async function* runJob(
         "a job that runs in container mode cannot use the secrets proxy yet; the job was not run",
       );
     }
+    const prepStart = Date.now();
+    let uploadMs = 0;
     let act = input.act;
     const mk = await execShort(provider, sandboxId, 'mkdir -p "$1" && uname -m', [L.root], retry);
     if (mk.exitCode !== 0) return fail(`cannot prepare sandbox: ${mk.output.trim()}`);
@@ -390,7 +398,10 @@ export async function* runJob(
       if (!arch) return fail(`unsupported sandbox architecture: ${mk.output.trim()}`);
       act = await fetchAct(arch);
     }
+    let uploadStart = Date.now();
     await withRetry(() => provider.files.put(sandboxId, L.actTarball, act.bytes), maxErr, pollMs);
+    uploadMs += Date.now() - uploadStart;
+    uploadStart = Date.now();
     let delivered: string | undefined;
     const tar = input.repoTarball;
     if (!("url" in tar)) {
@@ -427,6 +438,7 @@ export async function* runJob(
         delivered = await putChunked(provider, sandboxId, L.repoTarball, tar.fallback, retry);
       }
     }
+    uploadMs += Date.now() - uploadStart;
     if (delivered !== undefined) return fail(delivered);
     for (const dir of plan.stubDirs) {
       const bytes = enc.encode(checkoutStubAction(L.repo));
@@ -645,6 +657,14 @@ export async function* runJob(
       maxErr,
       pollMs,
     );
+    try {
+      opts.onPhases?.({
+        uploadMs,
+        setupMs: Math.max(0, Date.now() - prepStart - uploadMs),
+      });
+    } catch {
+      // timing is never a reason to fail a job
+    }
     await opts.onExec?.({ sandboxId, execId });
     const result = yield* watchExec(provider, sandboxId, execId, opts, plan);
     opts.onLogDone?.();
