@@ -52,6 +52,7 @@ import {
   type PollConfig,
   type PollRepoConfig,
 } from "./config";
+import { autoReleaseFor } from "./auto-release";
 import { decideRun, type ForgePermission, needsApproval } from "../trust";
 import {
   type GithubClient,
@@ -1845,7 +1846,10 @@ async function pollRepoInner(
         ? tagged
         : { ...tagged, facts: { ...tagged.facts, beforeSource: c.beforeSource } };
     const untrusted = needsApproval(decision.class);
-    const hold = untrusted || tagHeld;
+    // `release_approval_level: auto` waives the release-ref hold (a tag no ruleset protects); an
+    // untrusted run's hold is never touched.
+    const autoRelease = await autoReleaseFor(deps.db, scope, decision.class, tagHeld, yaml);
+    const hold = untrusted || (tagHeld && !autoRelease?.runWaived);
     if (!hold && capReached()) {
       result.refused.push({ what, reason: "hourly run cap reached" });
       log(`poll ${repo}: hourly cap of ${cfg.maxRunsPerHour} reached`);
@@ -1885,6 +1889,7 @@ async function pollRepoInner(
       now,
       jobs,
       hold,
+      ...(autoRelease ? { autoRelease } : {}),
       seenEvent,
       cancelInProgress: wp.concurrency?.cancelInProgress ?? false,
       queueMax: group

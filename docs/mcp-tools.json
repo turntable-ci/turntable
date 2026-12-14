@@ -481,7 +481,7 @@
         },
         "types": {
           "description": "Only these event types. Comma-separated in a query string.",
-          "maxItems": 28,
+          "maxItems": 30,
           "type": "array",
           "items": {
             "type": "string",
@@ -504,6 +504,8 @@
               "approver.bootstrapped",
               "approvers.depleted",
               "release.auto_approved",
+              "release.auto_released",
+              "environment.auto_released",
               "approval.policy_loosened",
               "org.token_reminted",
               "org.token_minted",

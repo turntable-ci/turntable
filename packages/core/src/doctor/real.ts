@@ -307,6 +307,8 @@ export interface RealOptions {
   laneIsolation?: DoctorInputs["laneIsolation"];
   /** See `DoctorInputs.humanApprovalGaps`; only the server, which has the settings layers, sets it. */
   humanApprovalGaps?: (() => Promise<number>) | undefined;
+  /** See `DoctorInputs.releaseAutoProjects`; only the server sets it. */
+  releaseAutoProjects?: (() => Promise<string[]>) | undefined;
   /** See `DoctorInputs.humanAnyKeyPolicy`; only the server sets it. */
   humanAnyKeyPolicy?: (() => Promise<number>) | undefined;
   /** See `DoctorInputs.walTruncateMb`; only the server sets it. */
@@ -350,6 +352,7 @@ export function realInputs(o: RealOptions): { inputs: DoctorInputs; close(): voi
       expectedMigrations: embeddedMigrationTags(),
       humanApprovalGaps: o.humanApprovalGaps,
       humanAnyKeyPolicy: o.humanAnyKeyPolicy,
+      releaseAutoProjects: o.releaseAutoProjects,
       walTruncateMb: o.walTruncateMb,
       masterKeyEnv: o.masterKeys ? o.masterKeys.source === "env" : Boolean(envKey),
       masterKey: () => {

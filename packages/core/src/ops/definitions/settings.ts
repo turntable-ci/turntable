@@ -16,7 +16,11 @@ import {
 import { getStoredSetting, lockSettingKey, putStoredSetting } from "../../db/repos/settings";
 import type { SettingScope } from "../../db/schema";
 import type { SettingDef } from "../../settings/define";
-import { approvalPolicySetting, settingsRegistry } from "../../settings/definitions";
+import {
+  approvalPolicySetting,
+  releaseApprovalLevelSetting,
+  settingsRegistry,
+} from "../../settings/definitions";
 import {
   createSettingsRuntime,
   type Resolved,
@@ -193,13 +197,16 @@ export async function setSetting(
       // The instance administrator may still loosen an org's approval policy, for recovery, but
       // never quietly: it needs a stated reason, and the org's own chain records who, from, to.
       const byInstance =
-        def.key === approvalPolicySetting.key && ctx.principal.kind === "instance"
+        (def.key === approvalPolicySetting.key || def.key === releaseApprovalLevelSetting.key) &&
+        ctx.principal.kind === "instance"
           ? settingLoosening(def, before.value, next === undefined ? def.default : next)
           : [];
       if (byInstance.length > 0 && !i.reason) {
         throw new OpError(
           "invalid_input",
-          "loosening an org's approval_policy as the instance administrator needs a `reason`",
+          def.key === approvalPolicySetting.key
+            ? "loosening an org's approval_policy as the instance administrator needs a `reason`"
+            : `loosening ${def.key} as the instance administrator needs a \`reason\``,
         );
       }
       const written = await putStoredSetting(
@@ -243,7 +250,7 @@ export async function setSetting(
           {
             principalKind: ctx.principal.kind,
             principalId: ctx.principal.id,
-            op: "approval_policy.loosened_by_instance",
+            op: `${def.key}.loosened_by_instance`,
             effect: "write",
             outcome: "ok",
             input: {
@@ -379,7 +386,7 @@ const instanceSetInput = setInput.extend({
     .max(500)
     .optional()
     .describe(
-      "Why, for a loosening of an org's `approval_policy` (required then): written into that org's audit chain.",
+      "Why, for a loosening of an org's `approval_policy` or a project's `release_approval_level` (required then): written into that org's audit chain.",
     ),
 });
 

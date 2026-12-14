@@ -54,6 +54,8 @@ export const EVENT_TYPES = [
   "approver.bootstrapped",
   "approvers.depleted",
   "release.auto_approved",
+  "release.auto_released",
+  "environment.auto_released",
   "approval.policy_loosened",
   "org.token_reminted",
   "org.token_minted",

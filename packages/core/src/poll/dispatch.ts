@@ -39,6 +39,7 @@ import { repositoryObject } from "../run/repository-facts";
 import { assertRepoRelative } from "../run/safe-read";
 import { effectiveConcurrencyQueueMax } from "../ops/setting-guard";
 import type { RunDispatchAgents } from "../settings/definitions";
+import { autoReleaseFor } from "./auto-release";
 import { classifyRun, decideRun, needsApproval, type TrustClass } from "../trust";
 import { checkScopeFor } from "../checks/mapping";
 import type { PollRepoConfig } from "./config";
@@ -75,6 +76,11 @@ export type DispatchRequest = {
    */
   agentPolicy?: RunDispatchAgents | undefined;
   /**
+   * Set with `agentPolicy` when the project's `release_approval_level` is `auto` (#1070): an
+   * agent may then dispatch a release run under `unprivileged`. `none` still refuses it.
+   */
+  releaseAuto?: boolean | undefined;
+  /**
    * Set ONLY by `run_try` (#737): not a dispatch but a patch try run. `ref` is then the base
    * commit sha, and the run is always untrusted_pr (see poll/try-patch.ts).
    */
@@ -103,6 +109,7 @@ const isPrivileged = (k: TrustClass): boolean => k === "protected" || k === "rel
 function agentRefusal(req: DispatchRequest, klass: TrustClass | undefined): string | undefined {
   if (req.agentPolicy === undefined || req.agentPolicy === "any") return undefined;
   if (req.agentPolicy === "none") return AGENT_NONE_REFUSAL;
+  if (klass === "release" && req.releaseAuto === true) return undefined;
   return klass !== undefined && isPrivileged(klass) ? AGENT_PRIVILEGED_REFUSAL : undefined;
 }
 
@@ -330,6 +337,7 @@ export async function dispatchWorkflow(
   const late = agentRefusal(req, base.class);
   if (late) throw new DispatchError("forbidden", late);
   const release = base.class === "release";
+  const autoRelease = await autoReleaseFor(deps.db, scope, base.class, release, yaml);
   const decision = {
     ...base,
     reasons: [
@@ -337,7 +345,9 @@ export async function dispatchWorkflow(
       `dispatched by ${req.actor} with project role ${req.role}`,
       ...(release
         ? [
-            "a release ref: held for approval by a release operator, as a tag push no ruleset protects is",
+            autoRelease?.runWaived
+              ? "a release ref: not held, the project's release_approval_level is auto (audited as release.auto_released)"
+              : "a release ref: held for approval by a release operator, as a tag push no ruleset protects is",
           ]
         : []),
     ],
@@ -348,7 +358,7 @@ export async function dispatchWorkflow(
       input_names: Object.keys(parsed.strings),
     },
   };
-  const hold = release || needsApproval(decision.class);
+  const hold = (release && !autoRelease?.runWaived) || needsApproval(decision.class);
 
   const scopeOnly = { orgId: scope.orgId, projectId: scope.projectId };
   if (hold) {
@@ -381,6 +391,7 @@ export async function dispatchWorkflow(
     now,
     jobs,
     hold,
+    ...(autoRelease ? { autoRelease } : {}),
     // Every dispatch is its own run: the dedupe marker is unique to it.
     seenEvent: `dispatch:${randomUUID()}`,
     cancelInProgress: wp.concurrency?.cancelInProgress ?? false,

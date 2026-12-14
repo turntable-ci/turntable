@@ -10,6 +10,7 @@ import type { UntrustedRunApproval } from "../db/schema";
 import {
   type CancelProtected,
   type ResultCacheMode,
+  type ReleaseApprovalLevel,
   type ResultCacheUplift,
   type RunDispatchAgents,
   settingsRegistry,
@@ -396,6 +397,25 @@ export async function effectiveRunDispatchAgents(
 }
 
 /**
+ * The effective `release_approval_level` of one project (environment, `turntable.toml`, stored
+ * value, default). A value that is not a known level reads as `human` (fail closed).
+ */
+export async function effectiveReleaseApprovalLevel(
+  rt: SettingsRuntime | undefined,
+  db: Db,
+  orgId: string,
+  projectId: string,
+): Promise<ReleaseApprovalLevel> {
+  const r = await resolveSetting(
+    rt ?? ambientSettings(),
+    db,
+    "release_approval_level",
+    await projectSubject(db, orgId, projectId),
+  );
+  return r.value === "auto" ? "auto" : "human";
+}
+
+/**
  * The effective `cancel_protected` of one project. A value that is not a known policy reads as
  * `humans` (fail closed).
  */
@@ -414,6 +434,23 @@ export async function effectiveCancelProtected(
   return r.value === "any" || r.value === "operators" || r.value === "agents_with_reason"
     ? r.value
     : "humans";
+}
+
+/**
+ * `org/project` slugs of every project whose effective `release_approval_level` is `auto` (the
+ * doctor names them). Reads through the given runtime, so an environment or toml value counts.
+ */
+export async function listReleaseAutoProjects(
+  rt: SettingsRuntime | undefined,
+  db: Db,
+): Promise<string[]> {
+  const out: string[] = [];
+  for (const p of await allProjectRefs(db)) {
+    if ((await effectiveReleaseApprovalLevel(rt, db, p.orgId, p.id)) !== "auto") continue;
+    const subject = await projectSubject(db, p.orgId, p.id);
+    out.push(`${subject.orgSlug ?? p.orgId}/${subject.projectSlug ?? p.id}`);
+  }
+  return out.toSorted();
 }
 
 /**

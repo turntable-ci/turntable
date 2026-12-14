@@ -41,6 +41,8 @@ import {
 } from "./index";
 import { clearRecentDismissals, type DismissReason } from "./dismissals";
 import { getEnvPolicy, plannedEnvironment } from "./approvals";
+import { appendAudit } from "./audit";
+import { appendEvent } from "./events";
 import { getGate, isGateApproved } from "./gates";
 import { finishAttempt } from "./lease";
 import { requireProject, type Scope, scoped } from "./scope";
@@ -121,6 +123,7 @@ async function insertPlannedRun(
     jobs: readonly PolledJob[];
     provider: string;
     hold?: boolean | undefined;
+    autoRelease?: AutoRelease | undefined;
   },
 ): Promise<Run> {
   const run = await createRun(tx, scope, input.run);
@@ -129,15 +132,19 @@ async function insertPlannedRun(
     // A job in a protected environment waits for human approval from the moment it exists (an
     // untrusted run is already held whole). A local run is the developer's own and is not gated.
     const environment = plannedEnvironment(job.planned);
-    const gated =
+    const envGated =
       !input.hold &&
       !input.run.local &&
       environment !== undefined &&
       (await getEnvPolicy(tx, scope.orgId, environment)).gated;
+    // `release_approval_level: auto` (#1070) releases the hold on the project's signing
+    // environment, and only that: it creates no approval, so nothing counts as one.
+    const autoEnv = envGated && environment === input.autoRelease?.signingEnvironment;
+    const gated = envGated && !autoEnv;
     // A named approval gate (#816): held, or failed, until a person approves this exact sha. A
     // protected environment keeps its own signed quorum, so a gate never applies to one.
     const gate =
-      !input.hold && !gated && !input.run.local && environment !== undefined
+      !input.hold && !envGated && !input.run.local && environment !== undefined
         ? await getGate(tx, scope, environment)
         : undefined;
     // An unknown sha cannot be approved, so a gate stays closed (fail closed).
@@ -160,6 +167,13 @@ async function insertPlannedRun(
     });
     if (!created) continue;
     const attempt = await createAttempt(tx, scope, { jobId: created.id, provider: input.provider });
+    if (autoEnv) {
+      await recordAutoRelease(tx, scope, "environment.auto_released", run, input.autoRelease!, {
+        job: job.key,
+        job_id: created.id,
+        environment,
+      });
+    }
     if (gateOpen && !gateHeld && attempt)
       gateFailed.push({ jobId: created.id, attemptId: attempt.id, gate: gate!.name });
     if ((input.hold || gated || gateHeld) && attempt) {
@@ -193,6 +207,47 @@ async function insertPlannedRun(
 }
 
 const GATE_OWNER = "approval-gate";
+
+/**
+ * What `release_approval_level: auto` released for a run (#1070): the facts the audit row
+ * carries, and the signing environment whose job is not held. Written in the run's own
+ * transaction, so no scheduler tick can claim the run before the trail exists.
+ */
+export type AutoRelease = {
+  /** The project's signing environment; its job is created queued. */
+  signingEnvironment: string;
+  /** Whether the run's own creation hold was waived (a release ref that would have been held). */
+  runWaived: boolean;
+  /** The git blob sha of the workflow file at the run's sha. */
+  workflowBlobSha: string;
+};
+
+async function recordAutoRelease(
+  tx: Db,
+  scope: Scope,
+  type: "release.auto_released" | "environment.auto_released",
+  run: Run,
+  auto: AutoRelease,
+  extra: Record<string, unknown>,
+): Promise<void> {
+  const facts = {
+    run: run.id,
+    sha: run.sha,
+    ref: run.ref,
+    workflow: run.workflowPath,
+    workflow_blob_sha: auto.workflowBlobSha,
+    ...extra,
+  };
+  await appendAudit(tx, scope, {
+    principalKind: "system",
+    principalId: "release-approval-level",
+    op: type,
+    effect: "write",
+    outcome: "ok",
+    input: facts,
+  });
+  await appendEvent(tx, scope, { type, runId: run.id, payload: facts });
+}
 
 /**
  * Creates a run started by `turntable run`: the planned jobs with queued attempts, marked
@@ -245,6 +300,8 @@ export function createPolledRun(
     queueMax?: number | undefined;
     /** Hold every job for approval (an untrusted class): nothing can start until approved. */
     hold?: boolean | undefined;
+    /** `release_approval_level: auto` released a hold of this run (#1070); see AutoRelease. */
+    autoRelease?: AutoRelease | undefined;
     /**
      * What the dedupe marker is keyed on instead of the run's event: a tag run is keyed
      * `tag:<name>` so a tag at the same commit as the default branch head is still its own run.
@@ -305,6 +362,9 @@ export function createPolledRun(
       ...input,
       run: { ...input.run, repo: input.repo },
     });
+    if (input.autoRelease?.runWaived) {
+      await recordAutoRelease(tx, scope, "release.auto_released", run, input.autoRelease, {});
+    }
     await tx.orm.insert(s.pollSeen).values({
       orgId: scope.orgId,
       ...key,
