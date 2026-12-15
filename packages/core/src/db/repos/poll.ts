@@ -343,6 +343,7 @@ export async function findIdempotentRun(
           eq(s.pollSeen.workflowPath, input.workflowPath),
           eq(s.pollSeen.event, idempotencyEvent(input.key)),
           eq(s.pollSeen.sha, IDEMPOTENCY_SHA),
+          lt(s.pollSeen.createdAt, input.now - IDEMPOTENCY_TTL_MS),
         ),
       );
   });

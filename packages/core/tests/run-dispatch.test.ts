@@ -849,4 +849,16 @@ describe("idempotency and one run per tag (#1094)", () => {
     expect(again.replayed).toBe(false);
     expect(again.run_id).not.toBe(first.run_id);
   });
+
+  test("a tag whose run ended in infra_error can be dispatched again", async () => {
+    const w = await world({ tagRefs: ["refs/tags/v*"] });
+    const tok = await w.token(w.a.scope, "release_operator");
+    const first = await ok(call(w, tok, { ref: "v1.0.0", inputs: { version: "1" } }));
+    await db.run((h) =>
+      h.orm.update(s.runs).set({ status: "infra_error" }).where(eq(s.runs.id, first.run_id)),
+    );
+    const again = await ok(call(w, tok, { ref: "v1.0.0", inputs: { version: "1" } }));
+    expect(again.replayed).toBe(false);
+    expect(again.run_id).not.toBe(first.run_id);
+  });
 });

@@ -38,7 +38,7 @@ export const runDispatch = defineOp({
     "the signing environment is not held for an environment approval. Only a repo this project ingests, and only when ingest is on. Input values are " +
     "stored with the run and never written to the audit log (the audit has the input names). " +
     "An agent token is also bound by the project's run_dispatch_agents policy (default unprivileged: an agent may not dispatch a protected or release run, refused before any forge call; none: no agent dispatches; any). With release_approval_level auto an agent may also dispatch a release run, unless the policy is none. Needs release_operator or higher (a maintainer); an operator or a reader is refused. " +
-    "Counts against the poll entry's hourly run cap. `idempotency_key` makes a retry safe: a repeat within 24 h returns the first run with replayed: true. A release tag that the project's poller also runs is one run per tag and sha: a dispatch of a tag with a live run (made by ingest or an earlier dispatch) returns that run with replayed: true. The reply names the live run (surviving_run_id) and any runs it superseded. Writes and is audited.",
+    "Counts against the poll entry's hourly run cap. `idempotency_key` makes a retry safe: a repeat within 24 h returns the first run with replayed: true. Keys are scoped to the project, repo and workflow, so a reused key with a different ref or inputs still returns the first run. A release tag that the project's poller also runs is one run per tag and sha: a dispatch of a tag with a live run (made by ingest or an earlier dispatch) returns that run with replayed: true. The reply names the live run (surviving_run_id) and any runs it superseded. Writes and is audited.",
   input: z.object({
     workflow: z
       .string()

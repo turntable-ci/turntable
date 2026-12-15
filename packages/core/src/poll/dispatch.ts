@@ -428,7 +428,11 @@ export async function dispatchWorkflow(
   const liveTagRun = async (): Promise<Run | undefined> => {
     if (!tagMarker) return undefined;
     const hit = await pollMarkerRun(deps.db, scopeOnly, tagMarker);
-    return hit && !TERMINAL_STATES.includes(hit.run.status as never) ? hit.run : undefined;
+    // infra_error is retryable but its attempt is over: it must not pin the tag forever.
+    const dead =
+      hit &&
+      (TERMINAL_STATES.includes(hit.run.status as never) || hit.run.status === "infra_error");
+    return hit && !dead ? hit.run : undefined;
   };
   const existing = await liveTagRun();
   if (existing) return replayOf(existing);
