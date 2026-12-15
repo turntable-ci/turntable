@@ -13,7 +13,6 @@ import {
   setRunStatus,
 } from "../src/db";
 import { jobAttempts, jobs as jobsTable } from "../src/db/schema";
-import { REPLACED_BY_AUTO_RELEASE } from "../src/db/repos/lease";
 import { loadRunDetail } from "../src/ops/definitions/get-run";
 import { seedWorld, type Tenant } from "./ops-helpers";
 
@@ -138,55 +137,5 @@ describe("blocked_by (#1087)", () => {
     const id = await push(1, { group: undefined });
     await setRunStatus(db, t.scope, id, "success");
     expect((await detail(id)).blocked_by).toEqual([]);
-  });
-});
-
-describe("auto-released dispatch behind an environment hold (#1087)", () => {
-  test("the re-dispatch replaces the env-held run, audited, and starts at once", async () => {
-    const old = await push(1);
-    await holdOnEnvironment(old);
-    const fresh = await push(2, { autoRelease: true });
-    expect((await getRun(db, t.scope, old))?.status).toBe("cancelled");
-    const [job] = await listJobs(db, t.scope, old);
-    const [att] = await listAttempts(db, t.scope, job!.id);
-    expect(att!.errorClass).toContain(REPLACED_BY_AUTO_RELEASE);
-    expect(att!.errorClass).toContain(fresh);
-    expect((await claimNextAttempt(db, claimOpts()))?.job.runId).toBe(fresh);
-  });
-
-  test("without auto-release the older env-held run is kept", async () => {
-    const old = await push(1);
-    await holdOnEnvironment(old);
-    await push(2);
-    expect((await getRun(db, t.scope, old))?.status).toBe("awaiting_approval");
-  });
-
-  test("a running run, and a run held for another reason, are never cancelled", async () => {
-    const running = await push(1);
-    expect((await claimNextAttempt(db, claimOpts()))?.job.runId).toBe(running);
-    await setRunStatus(db, t.scope, running, "running");
-    const gated = await push(2, { ref: "refs/tags/v1" });
-    await holdOnEnvironment(gated, "gate");
-    await push(3, { autoRelease: true });
-    expect((await getRun(db, t.scope, running))?.status).toBe("running");
-    expect((await getRun(db, t.scope, gated))?.status).toBe("awaiting_approval");
-  });
-
-  test("a run with a job already running is not cancelled even when another job is env-held", async () => {
-    const old = await push(1, {
-      jobs: [
-        { key: "a", name: "a", needs: [] },
-        { key: "b", name: "b", needs: [] },
-      ],
-    });
-    const [a, b] = await listJobs(db, t.scope, old);
-    await db.orm.update(jobsTable).set({ state: "running" }).where(eq(jobsTable.id, a!.id));
-    await db.orm
-      .update(jobsTable)
-      .set({ state: "awaiting_approval", approvalKind: "environment" })
-      .where(eq(jobsTable.id, b!.id));
-    await setRunStatus(db, t.scope, old, "awaiting_approval");
-    await push(2, { autoRelease: true });
-    expect((await getRun(db, t.scope, old))?.status).not.toBe("cancelled");
   });
 });

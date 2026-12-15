@@ -404,21 +404,37 @@ export const releaseApprovalLevelSetting = defineSetting({
 export const CANCEL_PROTECTED = ["humans", "agents_with_reason", "operators", "any"] as const;
 export type CancelProtected = (typeof CANCEL_PROTECTED)[number];
 
+const CANCEL_PROTECTED_LOOSENING: readonly CancelProtected[] = [
+  "humans",
+  "agents_with_reason",
+  "operators",
+  "any",
+];
+
 export const cancelProtectedSetting = defineSetting({
   key: "cancel_protected",
   scope: "project",
   type: z.enum(CANCEL_PROTECTED),
-  default: "humans",
+  default: "operators",
   role: "owner",
   instanceAdminOnly: true,
   strictness: ["any", "operators", "agents_with_reason", "humans"],
-  trust: "tighten_only",
-  // Loosening lets an agent stop a deploy gate: a value in an agent's context must not widen it.
+  // Loosening is the instance administrator's alone (with a reason): an org owner may only
+  // tighten it. Not `tighten_only`, which would give the loosening to the org's owner.
   mcpEditable: false,
   mcpReason:
-    "it decides whether agents may cancel protected or release runs, so only a person changes it",
+    "it decides whether agents may cancel protected or release runs, so only the instance administrator changes it",
   description:
-    "Who may cancel a `protected` or `release` run with `cancel_run`: `humans` (signed-in users and tokens of kind person; an agent token is refused), `agents_with_reason` (an agent token may cancel only with a non-empty reason of 1-500 characters, which is redacted, stored and shown as `cancel_reason`; without one it is refused), `operators` (any token of operator role or higher, agents included) or `any`. A run of any other class is cancelled by any operator, as before.",
+    "Who may cancel a `protected` or `release` run with `cancel_run`: `operators` (default: any token of operator role or higher, agents included, the same role that dispatches runs), `agents_with_reason` (an agent token may cancel only with a non-empty reason of 1-500 characters, which is redacted, stored and shown as `cancel_reason`; without one it is refused), `humans` (signed-in users and tokens of kind person; an agent token is refused) or `any`. A run of any other class is cancelled by any operator, as before. An org owner may tighten it; only the instance administrator loosens it, with a reason.",
+  loosens: (before, after) => {
+    const order: readonly unknown[] = CANCEL_PROTECTED_LOOSENING;
+    if (order.indexOf(after) <= order.indexOf(before)) return [];
+    if (after === "agents_with_reason")
+      return ["an agent token may cancel protected and release runs, with a reason"];
+    if (after === "operators")
+      return ["any operator-role token, agents included, may cancel protected and release runs"];
+    return ["anyone who can cancel a run may cancel protected and release runs"];
+  },
   toml: "cancel_protected",
 });
 
