@@ -876,33 +876,43 @@ async function queueEntriesAhead(
 ): Promise<string | undefined> {
   if (!firstParent) return "queue commit has no parent";
   const bySha = new Map(branches.map((x) => [x.sha.toLowerCase(), x.ref]));
+  // Shas that end the walk: the base in this group's name, plus the base in the name of each
+  // entry passed on the way (a stacked group is built on the entry ahead of it).
+  const bases = new Set([nameBase.toLowerCase()]);
   let cur = firstParent.toLowerCase();
   let ahead = 0;
-  while (ahead < 20) {
+  for (let steps = 0; steps < MAX_QUEUE_WALK; steps++) {
     const ref = bySha.get(cur);
-    if (!ref) {
-      return ahead === 0 && cur !== nameBase.toLowerCase()
-        ? "queue commit is not built on the base sha in its branch name"
-        : undefined;
+    if (!ref && bases.has(cur)) return undefined;
+    if (ref) {
+      if (++ahead > 20) return "too many queue entries ahead";
+      const n = re.exec(ref);
+      const other = n ? pulls.find((p) => p.number === Number(n[1])) : undefined;
+      if (
+        !n ||
+        !other ||
+        lower(other.baseRepo) !== lower(repo) ||
+        !gatePullRequestOpener({ ...cfg, prMode: "allowlist" }, other).ok
+      ) {
+        return "an outside or unknown entry is queued ahead of this one, so the group holds code that was not approved to run as trusted";
+      }
+      bases.add((n[2] as string).toLowerCase());
     }
-    ahead++;
-    const n = re.exec(ref);
-    const other = n ? pulls.find((p) => p.number === Number(n[1])) : undefined;
-    if (
-      !other ||
-      lower(other.baseRepo) !== lower(repo) ||
-      !gatePullRequestOpener({ ...cfg, prMode: "allowlist" }, other).ok
-    ) {
-      return "an outside or unknown entry is queued ahead of this one, so the group holds code that was not approved to run as trusted";
-    }
+    // A queue tip's own commits, or the rebased commits of this PR (rebase merge method), sit
+    // between tips: each must be a GitHub-made commit, and the walk must end at a known base.
     const c = await deps.github.queueCommit(repo, cur);
     if (!c.verified || lower(c.committerEmail) !== "noreply@github.com" || !c.parents[0]) {
-      return "an entry queued ahead is not a verified GitHub commit";
+      return ref
+        ? "an entry queued ahead is not a verified GitHub commit"
+        : "queue commit is not built on the base sha in its branch name";
     }
     cur = c.parents[0].toLowerCase();
   }
-  return "too many queue entries ahead";
+  return "queue commit is not built on the base sha in its branch name";
 }
+
+/** Most commits `queueEntriesAhead` walks back along first parents. */
+const MAX_QUEUE_WALK = 40;
 
 /** Marker for a refusal already reported, so a poll does not post the same check again. */
 const QUEUE_REFUSAL = "queue-refused:";

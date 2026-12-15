@@ -368,6 +368,25 @@ test("an allowlisted PR queued behind another allowlisted PR keeps trusted_pr", 
   expect(JSON.parse((await getRun(db, scope, run.id))!.trust as string).class).toBe("trusted_pr");
 });
 
+test("a rebase-method group of an allowlisted PR (intermediate commits) keeps trusted_pr", async () => {
+  const gh = world();
+  gh.state.queue[0]!.parent = SHA("1");
+  gh.state.queue.push({ ref: "hidden", sha: SHA("1"), parent: SHA("2"), hidden: true });
+  gh.state.queue.push({ ref: "hidden", sha: SHA("2"), hidden: true });
+  await poll(gh);
+  const run = (await listRuns(db, scope)).find((r) => r.event === "merge_group" && r.sha === QSHA)!;
+  expect(JSON.parse((await getRun(db, scope, run.id))!.trust as string).class).toBe("trusted_pr");
+});
+
+test("an intermediate commit that GitHub did not make refuses the group", async () => {
+  const gh = world();
+  gh.state.queue[0]!.parent = SHA("1");
+  gh.state.queue.push({ ref: "hidden", sha: SHA("1"), verified: false, hidden: true });
+  const { posted } = await pollRefusals(gh);
+  expect(posted).toHaveLength(1);
+  expect((await listRuns(db, scope)).some((r) => r.event === "merge_group")).toBe(false);
+});
+
 test("a group not built on the base sha in its branch name is refused", async () => {
   const gh = world();
   gh.state.queue[0]!.parent = SHA("9");
