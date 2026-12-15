@@ -23,6 +23,7 @@ import { effectiveApproval, guardSettingChange } from "../setting-guard";
 import { defineOp, type OpContext } from "../define";
 import { OpError } from "../errors";
 import { getSandboxImage, putSandboxImage } from "../../db/repos/sandbox-images";
+import { getSnapshotTools } from "../../db/repos/snapshot-tools";
 import { imageView, sandboxImageShape } from "./sandbox-images";
 
 const EGRESS = ["none", "allowlist", "open"] as const;
@@ -72,7 +73,7 @@ async function imageOf(ctx: OpContext, snapshot: string | null, refresh = false)
       }
     }
   }
-  return img ? imageView(img) : null;
+  return img ? imageView(img, await getSnapshotTools(ctx.db, img.name)) : null;
 }
 
 export const getProjectSettings = defineOp({

@@ -258,7 +258,13 @@ export const previewWorkflowsOutput = z.object({
             .array(z.string())
             .optional()
             .describe(
-              "Commands the job's run steps call (make, jq, docker ...) that the project's snapshot lacks, from a `command -v` pass recorded on the snapshot's first use. Absent when the project has no snapshot or its tools are not recorded yet.",
+              "Commands the job's run steps call (make, jq, docker ...) that the snapshot its size class (or the project) starts from lacks, from a `command -v` pass recorded on the snapshot's first use. Absent when that snapshot is not known or its tools are not recorded yet.",
+            ),
+          missing_tools_warning: z
+            .string()
+            .optional()
+            .describe(
+              "Set when `missing_tools` is not empty: names the snapshot and class and says how to fix it (install in a step, or add to the snapshot).",
             ),
         }),
       ),

@@ -54,6 +54,7 @@ import {
   type RegionUsageRow,
   LIVE_STATES,
   MAX_TTL_SECONDS,
+  HARD_MAX_TTL_SECONDS,
   OWN_LABEL_VALUE,
   RUN_LABEL,
   clampMaxLive,
@@ -110,8 +111,16 @@ export interface DaytonaProviderOptions {
    * deliberately.
    */
   allowImageBuild?: boolean;
-  /** Longest TTL a sandbox may have, in seconds. Default and ceiling: 1800 (30 minutes). */
+  /**
+   * Longest TTL a sandbox may have by default, in seconds. Default 1800 (30 minutes) or the
+   * ceiling when that is lower; never above the ceiling.
+   */
   maxTtlSeconds?: number;
+  /**
+   * The operator's ceiling for any TTL, in seconds (60 to 86400). Default 1800. A size class may
+   * ask for a longer TTL than `maxTtlSeconds`, up to this (#1060).
+   */
+  ttlCeilingSeconds?: number;
   /**
    * What to do with a spec asking for more than `maxTtlSeconds`: refuse it (default, the safe
    * choice for library use) or clamp it, so a scheduler that asks for job timeout plus slack
@@ -320,6 +329,7 @@ export class DaytonaProvider implements Provider {
   private readonly staticMaxLive: number;
   private readonly maxFileBytes: number;
   private readonly maxTtl: number;
+  private readonly ttlCeiling: number;
   private readonly capacityWaitMs: number;
   private readonly pollMs: number;
   private readonly startTimeoutMs: number;
@@ -419,10 +429,15 @@ export class DaytonaProvider implements Provider {
     this.fleet = makeFleet(opts.fleet);
     this.staticMaxLive = clampMaxLive(opts.maxLive);
     clampCreateConcurrency(opts.createConcurrency); // a bad option fails here, not at the first create
-    const ttl = opts.maxTtlSeconds ?? MAX_TTL_SECONDS;
-    if (!Number.isInteger(ttl) || ttl < 60 || ttl > MAX_TTL_SECONDS) {
-      throw new RangeError(`maxTtlSeconds must be 60 to ${MAX_TTL_SECONDS}`);
+    const ceiling = opts.ttlCeilingSeconds ?? MAX_TTL_SECONDS;
+    if (!Number.isInteger(ceiling) || ceiling < 60 || ceiling > HARD_MAX_TTL_SECONDS) {
+      throw new RangeError(`ttlCeilingSeconds must be 60 to ${HARD_MAX_TTL_SECONDS}`);
     }
+    const ttl = opts.maxTtlSeconds ?? Math.min(MAX_TTL_SECONDS, ceiling);
+    if (!Number.isInteger(ttl) || ttl < 60 || ttl > ceiling) {
+      throw new RangeError(`maxTtlSeconds must be 60 to ${ceiling}`);
+    }
+    this.ttlCeiling = ceiling;
     this.maxTtl = ttl;
     this.maxFileBytes = opts.maxFileBytes ?? 64 * 1024 * 1024;
     this.capacityWaitMs = opts.capacityWaitMs ?? 20 * 60_000;
@@ -456,6 +471,7 @@ export class DaytonaProvider implements Provider {
       resources: { cpus: true, memoryMb: true, diskGb: true },
       ttl: true,
       ttlSeconds: this.maxTtl,
+      ttlCeilingSeconds: this.ttlCeiling,
       labels: true,
       list: true,
       listByLabel: true,
@@ -1308,12 +1324,13 @@ export class DaytonaProvider implements Provider {
     if (!Number.isInteger(spec.ttlSeconds) || spec.ttlSeconds <= 0) {
       throw new SpecError("ttlSeconds must be a positive integer");
     }
-    if (spec.ttlSeconds > this.maxTtl && !this.opts.clampTtl) {
+    const cap = this.capFor(spec);
+    if (spec.ttlSeconds > cap && !this.opts.clampTtl) {
       throw new SpecError(
-        `ttlSeconds ${spec.ttlSeconds} exceeds the ${this.maxTtl}s limit for this account`,
+        `ttlSeconds ${spec.ttlSeconds} exceeds the ${cap}s limit for this account`,
       );
     }
-    const ttlSeconds = Math.min(spec.ttlSeconds, this.maxTtl);
+    const ttlSeconds = Math.min(spec.ttlSeconds, cap);
     const strict = spec.network.egress === "deny-all-except-proxy";
     const domain = spec.network.egress === "proxy-domain-filtered";
     const proxied = strict || domain;
@@ -1397,9 +1414,16 @@ export class DaytonaProvider implements Provider {
     return body;
   }
 
-  /** A class is its resources plus `snapshot`; any other setting is not Daytona's and is refused. */
+  /** The longest this spec's sandbox may live: its class's TTL within the ceiling, else the default cap. */
+  private capFor(spec: SandboxSpec): number {
+    return spec.maxTtlSeconds === undefined
+      ? this.maxTtl
+      : Math.min(spec.maxTtlSeconds, this.ttlCeiling);
+  }
+
+  /** A class is its resources plus `snapshot` and `ttlSeconds`; any other setting is not Daytona's and is refused. */
   realiseClass(cls: SandboxResources, specific?: ProviderClassSettings): ClassRealisation {
-    const extra = Object.keys(specific ?? {}).filter((k) => k !== "snapshot");
+    const extra = Object.keys(specific ?? {}).filter((k) => k !== "snapshot" && k !== "ttlSeconds");
     if (extra.length > 0) {
       return {
         ok: false,
@@ -1410,7 +1434,25 @@ export class DaytonaProvider implements Provider {
     if (snapshot !== undefined && typeof snapshot !== "string") {
       return { ok: false, reason: "daytona needs the class snapshot to be a name" };
     }
-    return { ok: true, resources: { ...cls }, ...(snapshot !== undefined ? { snapshot } : {}) };
+    const ttl = specific?.ttlSeconds;
+    if (ttl !== undefined && (!Number.isInteger(ttl) || (ttl as number) < 60)) {
+      return {
+        ok: false,
+        reason: "daytona needs the class ttlSeconds to be a whole number, 60 or more",
+      };
+    }
+    if (typeof ttl === "number" && ttl > this.ttlCeiling) {
+      return {
+        ok: false,
+        reason: `the class ttlSeconds ${ttl} is above this provider's ceiling of ${this.ttlCeiling} s (provider option ttlCeilingSeconds)`,
+      };
+    }
+    return {
+      ok: true,
+      resources: { ...cls },
+      ...(snapshot !== undefined ? { snapshot } : {}),
+      ...(typeof ttl === "number" ? { maxTtlSeconds: ttl } : {}),
+    };
   }
 
   async create(spec: SandboxSpec, opts?: CreateOptions): Promise<SandboxHandle> {

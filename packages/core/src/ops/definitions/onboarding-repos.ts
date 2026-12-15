@@ -22,7 +22,8 @@ import { DispatchError, WORKFLOW_PATH } from "../../poll/dispatch";
 import { ingestSettingsSchema, type IngestSettings } from "../../poll/config";
 import { GithubError, RateLimited } from "../../poll/github";
 import { getSnapshotTools } from "../../db/repos/snapshot-tools";
-import { previewWorkflow } from "../../poll/workflow-preview";
+import { previewSnapshotNames, previewWorkflow, toolsForJobs } from "../../poll/workflow-preview";
+import { operatorSizes } from "../../scheduler/sandbox-size";
 import { checksModeSetting, DEFAULT_PROJECT_MAX_CONCURRENT } from "../../settings/definitions";
 import { defineOp, type OpContext } from "../define";
 import { OpError } from "../errors";
@@ -425,6 +426,15 @@ export async function buildWorkflowPreview(
     // The project's snapshot, when it has one and its tools were recorded on a first use (#830).
     const snap = (await getProjectSandboxSettings(ctx.db, scope)).sandboxSnapshot;
     const snapshotTools = snap ? await getSnapshotTools(ctx.db, snap) : undefined;
+    // Each size class's snapshot too (#1061): a job's labels pick its class, so the warning names
+    // the image the job would run on, not only the project's.
+    const sizes = operatorSizes();
+    const recorded = new Map<string, readonly string[]>();
+    for (const name of previewSnapshotNames(sizes, snap)) {
+      const t = await getSnapshotTools(ctx.db, name);
+      if (t) recorded.set(name, t);
+    }
+    const toolsFor = toolsForJobs(sizes, snap, recorded);
     const workflows: z.infer<typeof previewWorkflowsOutput>["workflows"] = [];
     let bytes = 0;
     for (const f of files.slice(0, PREVIEW_MAX_FILES)) {
@@ -449,6 +459,7 @@ export async function buildWorkflowPreview(
               defaultBranch: branch,
               vars,
               snapshotTools,
+              toolsFor,
               ...(ctx.containerJobs ? { containerJobs: ctx.containerJobs } : {}),
             });
       if (!p) {

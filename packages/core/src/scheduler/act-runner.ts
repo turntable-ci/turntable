@@ -1230,6 +1230,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
           registry,
           ...(ctx.proxy ? { proxy: ctx.proxy } : {}),
           ...(realised.sandbox ? { sandbox: realised.sandbox } : {}),
+          ...(size.class ? { sandboxClass: size.class } : {}),
           ...(githubToken !== undefined ? { githubToken } : {}),
           ...(oidc ? { oidc } : {}),
           ...(stepRetry ? { stepRetry: true } : {}),

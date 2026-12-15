@@ -83,3 +83,78 @@ test("commandsInScript ignores `command -v` lookups and ${var} expansions", () =
   ]).toEqual([]);
   expect([...commandsInScript("command jq . x.json")]).toEqual(["jq"]);
 });
+
+// #1061: the warning names the class's snapshot, and the API shows the recorded tools.
+import { previewSnapshotNames, toolsForJobs } from "../src/poll/workflow-preview";
+import { parseSandboxSizes } from "../src/scheduler/sandbox-size";
+import { imageView } from "../src/ops/definitions/sandbox-images";
+
+const SIZES = parseSandboxSizes(
+  JSON.stringify({
+    classes: {
+      small: { cpus: 1 },
+      release: { cpus: 2, providers: { daytona: { snapshot: "release-snap", ttlSeconds: 3600 } } },
+    },
+    labels: { "release-box": "release" },
+    default: "small",
+  }),
+  "test",
+);
+
+test("the preview warns, naming the class snapshot, for a tool its image lacks", () => {
+  const wf = `
+on: push
+jobs:
+  build:
+    runs-on: release-box
+    steps:
+      - run: make all
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - run: make lint
+`;
+  const recorded = new Map([["release-snap", ["git"]]]);
+  const p = previewWorkflow(wf, {
+    defaultBranch: "main",
+    vars: {},
+    toolsFor: toolsForJobs(SIZES, null, recorded),
+  });
+  const build = p?.jobs.find((j) => j.job_id === "build");
+  expect(build?.missing_tools).toEqual(["make"]);
+  expect(build?.missing_tools_warning).toContain("snapshot release-snap (class release)");
+  expect(build?.missing_tools_warning).toContain("install it in a step, or add it to the snapshot");
+  // The default class has no snapshot, so nothing is known and nothing is claimed.
+  expect(p?.jobs.find((j) => j.job_id === "lint")?.missing_tools).toBeUndefined();
+});
+
+test("the project's snapshot beats the class's, and a present tool is not a warning", () => {
+  const wf = `on: push\njobs:\n  b:\n    runs-on: release-box\n    steps:\n      - run: make\n`;
+  const recorded = new Map([
+    ["proj", ["make"]],
+    ["release-snap", []],
+  ]);
+  const p = previewWorkflow(wf, {
+    defaultBranch: "main",
+    vars: {},
+    toolsFor: toolsForJobs(SIZES, "proj", recorded),
+  });
+  expect(p?.jobs[0]?.missing_tools).toEqual([]);
+  expect(p?.jobs[0]?.missing_tools_warning).toBeUndefined();
+  expect(previewSnapshotNames(SIZES, "proj").toSorted()).toEqual(["proj", "release-snap"]);
+});
+
+test("a registered image's view carries the probed tools, or null before a first use", () => {
+  const img = {
+    name: "snap",
+    image: "ghcr.io/turntable-ci/x@sha256:" + "a".repeat(64),
+    digest: "sha256:" + "a".repeat(64),
+    source: "turntable" as const,
+    provider: "daytona",
+    state: "ready" as const,
+    registeredBy: "u",
+    registeredAt: 1,
+  };
+  expect(imageView(img).tools).toBeNull();
+  expect(imageView(img, ["git", "make"]).tools).toEqual(["git", "make"]);
+});

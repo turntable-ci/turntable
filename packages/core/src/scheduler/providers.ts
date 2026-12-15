@@ -140,6 +140,7 @@ const DAYTONA_KEYS = new Set([
   "snapshot",
   "target",
   "ttlSeconds",
+  "ttlCeilingSeconds",
   "capacityWaitSeconds",
   "createTimeoutSeconds",
   "ownerCiPreflight",
@@ -299,7 +300,13 @@ function createDaytona(
   if (fleet !== undefined) parseFleetName(fleet);
   const maxLive = int(config, "maxLive", 1, HARD_MAX_LIVE);
   const createConcurrency = int(config, "createConcurrency", 1, MAX_CREATE_CONCURRENCY);
-  const ttl = int(config, "ttlSeconds", 60, 1800);
+  // The ceiling is the instance operator's (never an org row's: ROW_CONFIG_KEYS lacks it). The
+  // default TTL may not pass it, checked here so a bad pair stops the boot with a clear message.
+  const ttlCeiling = int(config, "ttlCeilingSeconds", 60, 86_400);
+  const ttl = int(config, "ttlSeconds", 60, ttlCeiling ?? 1800);
+  if (ttlCeiling !== undefined && ttlCeiling !== 1800) {
+    log?.(`daytona sandbox TTL ceiling is ${ttlCeiling} s (default 1800); raised by the operator`);
+  }
   const wait = int(config, "capacityWaitSeconds", 1, 3600);
   const createTimeout = int(config, "createTimeoutSeconds", 10, 1800);
   return new DaytonaProvider({
@@ -325,5 +332,6 @@ function createDaytona(
     ...(log ? { log } : {}),
     clampTtl: true,
     ...(ttl !== undefined ? { maxTtlSeconds: ttl } : {}),
+    ...(ttlCeiling !== undefined ? { ttlCeilingSeconds: ttlCeiling } : {}),
   });
 }

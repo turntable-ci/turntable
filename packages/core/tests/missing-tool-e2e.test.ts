@@ -80,6 +80,6 @@ describe.skipIf(!enabled)("a step that needs a tool the image lacks (docker)", (
     if (out.state !== "failure") console.log(out, "\n" + logText);
     expect(out.state).toBe("failure");
     expect(logText).toContain("about to call a missing tool");
-    expect(logText).toContain("turntable-missing-tool is not available on this image");
+    expect(logText).toContain("turntable-missing-tool is not available on the sandbox (image");
   }, 600_000);
 });

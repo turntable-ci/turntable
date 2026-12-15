@@ -91,6 +91,15 @@ export const INFRA_KINDS = {
     beforeSteps: true,
     label: "the checkout ran over a size limit",
   },
+  /**
+   * The sandbox was reaped at its TTL (#1060). It can happen mid-run, and the same job reaches the
+   * same limit again, so never retried; the reason says how to fix it (split the job, a longer TTL).
+   */
+  sandbox_ttl: {
+    transient: false,
+    beforeSteps: false,
+    label: "the sandbox reached its time limit",
+  },
   /** Everything else: a deterministic or unknown cause. Never retried. */
   other: {
     transient: false,

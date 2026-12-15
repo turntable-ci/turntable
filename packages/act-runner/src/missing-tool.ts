@@ -19,7 +19,18 @@ export function missingTool(output: string): string | undefined {
   return m?.[1];
 }
 
-/** The line the log shows. */
-export function missingToolNotice(tool: string): string {
-  return `${tool} is not available on this image (see the compatibility list: /compatibility)\n`;
+/**
+ * The line the log shows. `where` names what the job ran on (#1061): the snapshot or image and the
+ * size class. Without it the line says only "this image".
+ */
+export function missingToolNotice(
+  tool: string,
+  where?: { image?: string | undefined; sizeClass?: string | undefined },
+): string {
+  const on = [
+    where?.image ? `image ${where.image}` : undefined,
+    where?.sizeClass ? `class ${where.sizeClass}` : undefined,
+  ].filter((x) => x !== undefined);
+  const at = on.length > 0 ? `the sandbox (${on.join(", ")})` : "this image";
+  return `${tool} is not available on ${at}. Install it in a step, or add it to the snapshot (see the compatibility list: /compatibility)\n`;
 }

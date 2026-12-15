@@ -18,6 +18,12 @@ export const HARD_MAX_LIVE = 500;
 
 /** Auto-stop, auto-delete and the hard TTL are never longer than this. */
 export const MAX_TTL_SECONDS = 30 * 60;
+/**
+ * The default TTL ceiling is `MAX_TTL_SECONDS`. The operator may raise it with the provider option
+ * `ttlCeilingSeconds`, up to this sanity bound (24 hours). A size class can then be given a longer
+ * TTL, never past the ceiling (#1060).
+ */
+export const HARD_MAX_TTL_SECONDS = 24 * 60 * 60;
 
 /**
  * How the account owner's own CI sandboxes are recognised, set by the operator: the label `key`
