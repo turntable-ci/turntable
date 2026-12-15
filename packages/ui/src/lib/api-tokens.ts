@@ -2,9 +2,25 @@
 import type { TurntableApi } from "@/api/client";
 import type { ApiTokenRow, CreatedApiToken, StepUpChallenge, StepUpProof } from "@/api/types";
 
+export type TokenRole = "reader" | "operator" | "release_operator";
+
+/** Roles the picker offers: release_operator only for a person token minted by an owner or admin. */
+export function roleOptions(kind: NewTokenForm["kind"], callerRole: string | null): TokenRole[] {
+  const base: TokenRole[] = ["reader", "operator"];
+  return kind === "person" && (callerRole === "owner" || callerRole === "admin")
+    ? [...base, "release_operator"]
+    : base;
+}
+
+/** The sentence the passkey tap confirms, naming exactly what is minted. */
+export function statement(f: NewTokenForm): string {
+  const scope = f.project ? `project ${f.project}` : "the whole org";
+  return `Mint a ${f.role} ${f.kind} token named "${f.name.trim()}" for ${scope}, expiring in ${f.expiresInDays} days.`;
+}
+
 export type NewTokenForm = {
   name: string;
-  role: "reader" | "operator";
+  role: TokenRole;
   kind: "agent" | "person";
   expiresInDays: number;
   /** A project slug, or empty for the whole org. */
