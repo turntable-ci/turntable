@@ -3,6 +3,7 @@
 // own file (never in the workflow, which a pull request can edit), and the credentials are
 // release-class secrets only the lane can open.
 import type { SafeFetch } from "@turntable/net";
+import type { ReleaseNotes } from "../notes";
 
 export const NPM_NAME = /^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
 export const DIST_TAG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -121,6 +122,8 @@ export interface PublishContext {
    * release a draft and report it pending (`awaiting_cosignatures`).
    */
   hold?: boolean;
+  /** The release notes (#1109): the body of a new draft, or of an existing draft that has none. */
+  notes?: ReleaseNotes;
 }
 
 export interface PublishCredentials {

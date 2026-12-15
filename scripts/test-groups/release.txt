@@ -1,5 +1,6 @@
 packages/core/tests/release-lane.test.ts
 packages/core/tests/release-publish.test.ts
+packages/core/tests/release-notes.test.ts
 packages/core/tests/release-compat.test.ts
 packages/core/tests/release-oci.test.ts
 packages/core/tests/release-unpack.test.ts

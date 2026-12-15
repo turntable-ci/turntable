@@ -12,6 +12,7 @@ import {
   listEnvironmentRecords,
   type ReleaseRequest,
 } from "../../db/repos";
+import { MAX_RELEASE_NOTES } from "../../release/notes";
 import { releaseStatementSchema } from "../../approvals/statement";
 import { iso } from "../common";
 import { defineOp } from "../define";
@@ -33,6 +34,10 @@ const requestView = z.object({
   reason: z.string().nullable().describe("Why the release lane refused, as a short code."),
   created_at: z.int(),
   finished_at: z.int().nullable(),
+  notes: z
+    .string()
+    .nullable()
+    .describe("The release notes the request carries (the GitHub release body), or null."),
   key_id: z.string().nullable().describe("The id of the key that signed, when it signed."),
   cosignatures: z
     .array(
@@ -164,6 +169,7 @@ const view = (r: ReleaseRequest): z.infer<typeof requestView> => ({
   reason: r.reason,
   created_at: r.createdAt,
   finished_at: r.finishedAt,
+  notes: r.notes,
   cosignatures: cosignView(r),
   key_id: r.result ? ((JSON.parse(r.result) as { keyid?: string }).keyid ?? null) : null,
 });
@@ -207,6 +213,13 @@ export const requestReleaseOp = defineOp({
           "not with dry_run. A real request with no `cosignatures` holds the same way by default " +
           "whenever the project has a pinned key, so a tag-triggered release needs no flag.",
       ),
+    notes: z
+      .string()
+      .max(MAX_RELEASE_NOTES, `notes is at most ${MAX_RELEASE_NOTES} characters`)
+      .optional()
+      .describe(
+        `Release notes (markdown, at most ${MAX_RELEASE_NOTES} characters; refused above that, never cut) for the GitHub release body. Used when the project's release_notes_source is request (default) or changelog; ignored for none. Never written to an audit row.`,
+      ),
     cosignatures: z
       .array(
         z.object({
@@ -241,6 +254,8 @@ export const requestReleaseOp = defineOp({
   }),
   output: requestView,
   effect: "write",
+  // The notes can be 100,000 characters of free text: the audit row never carries them.
+  logOmitFields: ["notes"],
   auth: { type: "token", minRole: "operator" },
   untrustedOutput: false,
   scope: "project",
@@ -282,6 +297,7 @@ export const requestReleaseOp = defineOp({
       ...(i.cosignatures ? { cosignatures: i.cosignatures } : {}),
       ...(i.await_cosignatures ? { awaitCosignatures: true } : {}),
       ...(i.dry_run ? { dryRun: true } : {}),
+      ...(i.notes ? { notes: i.notes } : {}),
       requestedBy: `${ctx.principal.kind}:${ctx.principal.id}`,
     });
     return view(row);
@@ -533,6 +549,7 @@ export const submitReleaseCosignaturesOp = defineOp({
       tag: held.tag,
       artifacts: JSON.parse(held.artifacts) as string[],
       cosignatures: carried,
+      ...(held.notes ? { notes: held.notes } : {}),
       requestedBy: `${ctx.principal.kind}:${ctx.principal.id}`,
     });
     return view(row);

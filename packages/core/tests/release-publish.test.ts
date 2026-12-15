@@ -21,6 +21,7 @@ import { ReleaseLane, type ReleaseSigner } from "../src/release/lane";
 import { integrityOf } from "../src/release/publish/npm";
 import { tarEntry } from "../src/release/publish/tar";
 import type { PublishCredentials, PublishWiring } from "../src/release/publish/types";
+import { putStoredSetting } from "../src/db/repos/settings";
 import { seedWorld, type Tenant } from "./ops-helpers";
 import { opsHarness } from "./release-config-helpers";
 
@@ -108,6 +109,7 @@ let gh: {
         draft: boolean;
         /** The tag the release was made for; v1.0.0 when a test sets a release directly. */
         tag?: string;
+        body?: string | null;
         assets: Map<number, { name: string; bytes: Uint8Array }>;
       }
     | undefined;
@@ -115,6 +117,8 @@ let gh: {
   uploadStatus: number;
   corruptUploads: boolean;
   patchStatus: number;
+  /** CHANGELOG.md at the tagged commit; undefined = the file is absent. */
+  changelog?: string | undefined;
 };
 
 const reply = (status: number, body: unknown = {}): Response =>
@@ -154,6 +158,9 @@ const fakeFetch: SafeFetch = async (input, init) => {
       return reply(npmPutStatus, npmPutBody);
     }
   }
+  if (u.hostname === "api.gh.test" && u.pathname === "/repos/acme/web/contents/CHANGELOG.md") {
+    return gh.changelog === undefined ? reply(404) : new Response(gh.changelog, { status: 200 });
+  }
   if (u.hostname === "api.gh.test" || u.hostname === "up.gh.test") {
     const m =
       /^\/repos\/[^/]+\/[^/]+\/releases(?:\/tags\/([^/]+)|\/assets\/(\d+)|\/(\d+)\/assets|\/(\d+))?$/.exec(
@@ -167,6 +174,7 @@ const fakeFetch: SafeFetch = async (input, init) => {
       id: r.id,
       draft: r.draft,
       tag_name: r.tag ?? "v1.0.0",
+      body: r.body ?? null,
       assets: [...r.assets].map(([id, x]) => ({ id, name: x.name })),
     });
     if (method === "GET" && tagName) {
@@ -183,8 +191,14 @@ const fakeFetch: SafeFetch = async (input, init) => {
         : reply(404);
     }
     if (method === "POST" && !tagName && !assetId && !uploadFor && !relId) {
-      const b = JSON.parse(bodyText) as { draft: boolean; tag_name: string };
-      gh.release = { id: ++gh.nextId, draft: b.draft, tag: b.tag_name, assets: new Map() };
+      const b = JSON.parse(bodyText) as { draft: boolean; tag_name: string; body?: string };
+      gh.release = {
+        id: ++gh.nextId,
+        draft: b.draft,
+        tag: b.tag_name,
+        body: b.body ?? null,
+        assets: new Map(),
+      };
       return reply(201, { id: gh.release.id, draft: gh.release.draft, assets: [] });
     }
     if (method === "POST" && uploadFor) {
@@ -204,7 +218,9 @@ const fakeFetch: SafeFetch = async (input, init) => {
     }
     if (method === "PATCH" && relId) {
       if (gh.patchStatus !== 200) return reply(gh.patchStatus);
-      gh.release!.draft = (JSON.parse(bodyText) as { draft: boolean }).draft;
+      const p = JSON.parse(bodyText) as { draft?: boolean; body?: string };
+      if (p.draft !== undefined) gh.release!.draft = p.draft;
+      if (p.body !== undefined) gh.release!.body = p.body;
       return reply(200, {});
     }
   }
@@ -303,11 +319,16 @@ const GH = {
 const declare = (key: string, t: typeof NPM | typeof GH): void =>
   attest.setPublishTarget(a.orgId, a.projectId, key, t, 0);
 
-async function run(artifacts = ["web-1.0.0.tgz", "cli-linux", "cli-darwin"], tag = "v1.0.0") {
+async function run(
+  artifacts = ["web-1.0.0.tgz", "cli-linux", "cli-darwin"],
+  tag = "v1.0.0",
+  notes?: string,
+) {
   const r = await createReleaseRequest(db, a.scope, {
     runId: a.runId,
     tag,
     artifacts,
+    ...(notes !== undefined ? { notes } : {}),
     requestedBy: "test",
   });
   expect(await lane.processNext()).toBe(true);
@@ -769,6 +790,143 @@ describe("GitHub Releases: draft, upload, verify, then publish", () => {
       reason: "credential_unavailable",
     });
     expect(reqs).toEqual([]);
+  });
+});
+
+describe("release notes (#1109)", () => {
+  const setSource = (v: string) =>
+    putStoredSetting(
+      db,
+      { kind: "project", id: a.scope.projectId, orgId: a.scope.orgId },
+      "release_notes_source",
+      v,
+      "t",
+      1,
+    );
+  const release = (over: Partial<NonNullable<typeof gh.release>> = {}) => {
+    gh.release = { id: 7, draft: true, tag: "v1.0.0", body: null, assets: new Map(), ...over };
+  };
+  const NOTES = "## What changed\n\n- a fix\n";
+
+  test("a request's notes become the body of the new draft, and its facts carry the source and sha256 only", async () => {
+    declare("release", GH);
+    const { published, row } = await run(undefined, "v1.0.0", NOTES);
+    expect(published[0]).toMatchObject({ state: "published" });
+    expect(gh.release!.body).toBe(NOTES);
+    const created = ghCalls().find((r) => r.method === "POST" && r.url.endsWith("/releases"))!;
+    expect(JSON.parse(created.body).body).toBe(NOTES);
+    const res = JSON.parse(row.result!) as { published: { facts?: Record<string, unknown> }[] };
+    expect(res.published[0]!.facts).toMatchObject({
+      notes: "request",
+      notes_sha256: sha256(NOTES),
+    });
+    const text = JSON.stringify(await audits()) + row.result! + (row.facts ?? "");
+    expect(text).not.toContain("a fix");
+  });
+
+  test("no notes: no body is sent and the fact says none", async () => {
+    declare("release", GH);
+    const { row } = await run();
+    const created = ghCalls().find((r) => r.method === "POST" && r.url.endsWith("/releases"))!;
+    expect("body" in JSON.parse(created.body)).toBe(false);
+    const res = JSON.parse(row.result!) as { published: { facts?: Record<string, unknown> }[] };
+    expect(res.published[0]!.facts).toMatchObject({ notes: "none" });
+    expect(res.published[0]!.facts).not.toHaveProperty("notes_sha256");
+  });
+
+  test("source none ignores the request's notes", async () => {
+    declare("release", GH);
+    await setSource("none");
+    await run(undefined, "v1.0.0", NOTES);
+    expect(gh.release!.body).toBeNull();
+  });
+
+  test("an existing draft with an empty body gets the notes; one with a body keeps it", async () => {
+    declare("release", GH);
+    release({ body: "" });
+    await run(undefined, "v1.0.0", NOTES);
+    expect(gh.release!.body).toBe(NOTES);
+    expect(gh.release!.draft).toBe(false);
+
+    release({ id: 8, body: "edited by a person" });
+    attest.setPublishState(
+      { orgId: a.orgId, projectId: a.projectId, repo: "acme/web", tag: "v1.0.0" },
+      "release",
+      "failed",
+      null,
+      0,
+    );
+    await run(undefined, "v1.0.0", NOTES);
+    expect(gh.release!.body).toBe("edited by a person");
+    expect(gh.release!.draft).toBe(false);
+  });
+
+  test("a published release is never patched for notes", async () => {
+    declare("release", GH);
+    release({ draft: false, body: "" });
+    const out = await run(undefined, "v1.0.0", NOTES);
+    expect(out.published[0]).toMatchObject({ state: "refused" });
+    expect(ghCalls().every((r) => r.method === "GET")).toBe(true);
+    expect(gh.release!.body).toBe("");
+  });
+
+  describe("changelog source", () => {
+    const CHANGELOG =
+      "# Changelog\n\n## v1.0.0 (2026-12-15)\n\n- first\n- second\n\n### Fixed\n\n- x\n\n## v0.9.0\n\n- old\n";
+
+    test("the section of the tag is the body, without its heading and up to the next ## heading", async () => {
+      declare("release", GH);
+      await setSource("changelog");
+      gh.changelog = CHANGELOG;
+      const { row } = await run();
+      expect(gh.release!.body).toBe("- first\n- second\n\n### Fixed\n\n- x");
+      const res = JSON.parse(row.result!) as { published: { facts?: Record<string, unknown> }[] };
+      expect(res.published[0]!.facts).toMatchObject({ notes: "changelog" });
+    });
+
+    test("the request's notes win over the changelog", async () => {
+      declare("release", GH);
+      await setSource("changelog");
+      gh.changelog = CHANGELOG;
+      await run(undefined, "v1.0.0", NOTES);
+      expect(gh.release!.body).toBe(NOTES);
+    });
+
+    test("a heading without the v matches, and a section at the end of the file runs to the end", async () => {
+      declare("release", GH);
+      await setSource("changelog");
+      gh.changelog = "## 1.0.0\n\nlast one\nlines\n";
+      await run();
+      expect(gh.release!.body).toBe("last one\nlines");
+    });
+
+    test("a missing section or file still publishes, with the fact changelog_section_missing", async () => {
+      declare("release", GH);
+      await setSource("changelog");
+      gh.changelog = "## v2.0.0\n\nother\n";
+      const one = await run();
+      expect(one.published[0]).toMatchObject({ state: "published" });
+      expect(gh.release!.body).toBeNull();
+      const res = JSON.parse(one.row.result!) as {
+        published: { facts?: Record<string, unknown> }[];
+      };
+      expect(res.published[0]!.facts).toMatchObject({ notes: "changelog_section_missing" });
+
+      gh.release = undefined;
+      gh.changelog = undefined;
+      attest.setPublishState(
+        { orgId: a.orgId, projectId: a.projectId, repo: "acme/web", tag: "v1.0.0" },
+        "release",
+        "failed",
+        null,
+        0,
+      );
+      const two = await run();
+      expect(two.published[0]).toMatchObject({ state: "published" });
+      expect(JSON.parse(two.row.result!).published[0].facts).toMatchObject({
+        notes: "changelog_section_missing",
+      });
+    });
   });
 });
 

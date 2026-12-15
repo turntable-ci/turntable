@@ -13848,6 +13848,11 @@
                     "description": "Sign now and keep the GitHub release a draft until the co-signatures arrive through submit_release_cosignatures. Needs a configured co-signing key and no `cosignatures`; not with dry_run. A real request with no `cosignatures` holds the same way by default whenever the project has a pinned key, so a tag-triggered release needs no flag.",
                     "type": "boolean"
                   },
+                  "notes": {
+                    "description": "Release notes (markdown, at most 100000 characters; refused above that, never cut) for the GitHub release body. Used when the project's release_notes_source is request (default) or changelog; ignored for none. Never written to an audit row.",
+                    "type": "string",
+                    "maxLength": 100000
+                  },
                   "cosignatures": {
                     "description": "One entry per FILE: `manifest.json` and EVERY binary its manifest lists, no extra and no duplicate. Made off-instance with the key your clients pin, over the exact bytes of each file, after the release is approved. The release lane verifies each under that key's configured public key and publishes `<file>.sig` with exactly the decoded bytes. With `dry_run` they are optional (checked when given).",
                     "maxItems": 100,
@@ -13952,6 +13957,10 @@
                         }
                       ]
                     },
+                    "notes": {
+                      "description": "The release notes the request carries (the GitHub release body), or null.",
+                      "type": ["string", "null"]
+                    },
                     "key_id": {
                       "description": "The id of the key that signed, when it signed.",
                       "type": ["string", "null"]
@@ -13998,6 +14007,7 @@
                     "reason",
                     "created_at",
                     "finished_at",
+                    "notes",
                     "key_id",
                     "cosignatures"
                   ],
@@ -14126,6 +14136,10 @@
                         }
                       ]
                     },
+                    "notes": {
+                      "description": "The release notes the request carries (the GitHub release body), or null.",
+                      "type": ["string", "null"]
+                    },
                     "key_id": {
                       "description": "The id of the key that signed, when it signed.",
                       "type": ["string", "null"]
@@ -14227,6 +14241,7 @@
                     "reason",
                     "created_at",
                     "finished_at",
+                    "notes",
                     "key_id",
                     "cosignatures",
                     "awaiting_cosignatures",
@@ -14384,6 +14399,10 @@
                         }
                       ]
                     },
+                    "notes": {
+                      "description": "The release notes the request carries (the GitHub release body), or null.",
+                      "type": ["string", "null"]
+                    },
                     "key_id": {
                       "description": "The id of the key that signed, when it signed.",
                       "type": ["string", "null"]
@@ -14430,6 +14449,7 @@
                     "reason",
                     "created_at",
                     "finished_at",
+                    "notes",
                     "key_id",
                     "cosignatures"
                   ],

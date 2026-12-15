@@ -29,6 +29,7 @@ import type { ArtifactBytes } from "./artifacts";
 import type { ForgeFacts } from "./forge";
 import { inspectNpmTarball } from "./publish/npm";
 import { ensureDraft } from "./publish/github-release";
+import { resolveRunNotes } from "./notes";
 
 export interface ReleaseProxyOptions {
   db: Db;
@@ -188,8 +189,19 @@ export class ReleaseProxy {
     );
     if (wantsDraft) {
       const token = await this.#o.githubToken();
+      // The notes of the run's request (or the changelog section) go on the draft when it is made.
+      const notes = token
+        ? await resolveRunNotes(this.#o.db, scope, a.runId, {
+            repo: approved.repo,
+            sha: approved.sha,
+            tag: approved.tag,
+            token,
+            ...(this.#o.github?.api ? { api: this.#o.github.api } : {}),
+            ...(this.#o.github?.fetch ? { fetch: this.#o.github.fetch } : {}),
+          })
+        : undefined;
       const d = token
-        ? await ensureDraft(approved.repo, approved.tag, token, this.#o.github ?? {})
+        ? await ensureDraft(approved.repo, approved.tag, token, this.#o.github ?? {}, notes?.body)
         : ({ ok: false, reason: "no_github_credential" } as const);
       if (!d.ok) {
         this.#o.log?.(`release proxy: no draft for ${approved.tag}: ${d.reason}`);

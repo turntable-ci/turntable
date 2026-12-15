@@ -28,6 +28,20 @@ A complete example is in [`docs/examples/release.yml`](https://github.com/turnta
 5. **Approve the release.** The approver approves the digest of exactly the recorded artifacts.
 6. **Request the release.** When the run has succeeded, call `request_release`. The lane verifies the bytes, signs, and publishes to the project's declared targets.
 
+### Release notes
+
+The GitHub release is published with a body when there are notes. Pass them on the request as `notes`: markdown, at most 100,000 characters. A longer value is refused with a 400 and is never cut.
+
+```sh
+curl -sS -X POST https://ci.example.com/api/v1/release-requests \
+  -H "Authorization: Bearer $(cat operator.token)" -H 'content-type: application/json' \
+  -d '{"run_id":"<run id>","tag":"v1.0.0","artifacts":["app-linux-x64"],"notes":"## Highlights\n\n- A fix"}'
+```
+
+To take the notes from the repository instead, set the project setting `release_notes_source` to `changelog` (in the settings panel, with `set_setting`, or `release_notes_source = "changelog"` in `turntable.toml`). A request with no `notes` then uses the `## v1.2.3` section (or `## 1.2.3`) of `CHANGELOG.md` at the tagged commit, read with the lane's own repository token. The version must match exactly, so `## v1.2.30` and `## v1.2.3-beta.1` are not `v1.2.3`; a date after it, as in `## v1.2.3 (2026-12-15)`, is ignored. The section is the lines up to the next `## ` heading or the end of the file, without the heading. A missing file or section means a release without notes, never a failed release.
+
+The values are `request` (the default: only the request's `notes`), `changelog` (the request's `notes`, else the changelog section) and `none` (no body at all). The body goes on the draft when it is created. An existing draft with an empty body gets it before it is published, and a draft that already has a body keeps it, because a person may have edited it. A published release is never changed. The lane's audit rows record where the notes came from (`notes`: `request`, `changelog`, `none` or `changelog_section_missing`) and the body's `notes_sha256`, never the text.
+
 ### Why the run is built from the tag
 
 The lane signs only a run that meets all of these:

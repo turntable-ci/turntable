@@ -400,6 +400,22 @@ export const releaseApprovalLevelSetting = defineSetting({
   toml: "release_approval_level",
 });
 
+/** Where a GitHub release body comes from (`release_notes_source`, per project, #1109). */
+export const RELEASE_NOTES_SOURCES = ["request", "changelog", "none"] as const;
+export type ReleaseNotesSource = (typeof RELEASE_NOTES_SOURCES)[number];
+
+export const releaseNotesSourceSetting = defineSetting({
+  key: "release_notes_source",
+  scope: "project",
+  type: z.enum(RELEASE_NOTES_SOURCES),
+  default: "request",
+  role: "admin",
+  mcpEditable: true,
+  description:
+    "Where the GitHub release body comes from: `request` (default: the `notes` of the release request, none when it has none), `changelog` (the request's `notes` when given, else the `## <tag>` or `## <tag without the leading v>` section of `CHANGELOG.md` at the tagged commit, read with the release lane's own repository token; the version must match exactly, then whitespace or the end of the line, and a date after it is ignored; a missing file or section means no notes, never a failed release) or `none` (no body, even when the request has notes). A draft that already has a body is never overwritten and a published release is never changed.",
+  toml: "release_notes_source",
+});
+
 /** Who may cancel a run of class `protected` or `release` with `cancel_run` (`cancel_protected`, per project). */
 export const CANCEL_PROTECTED = ["humans", "agents_with_reason", "operators", "any"] as const;
 export type CancelProtected = (typeof CANCEL_PROTECTED)[number];
@@ -1394,6 +1410,7 @@ export const settingsRegistry = createSettingsRegistry([
   concurrencyQueueMaxSetting,
   runDispatchAgentsSetting,
   releaseApprovalLevelSetting,
+  releaseNotesSourceSetting,
   cancelProtectedSetting,
   approvalPolicySetting,
   schedulingClassSetting,

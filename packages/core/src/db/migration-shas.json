@@ -296,6 +296,10 @@
     {
       "tag": "0074_runs_group_live_idx",
       "sha256": "c892313dc9469096b9dfe6110062b1bae10bc4b3d3814e300e46c30c3c12489d"
+    },
+    {
+      "tag": "0075_release_request_notes",
+      "sha256": "cb9206a203938697b59622743d18d97a5e1998e6e9bd4e45c95ef0d829ec32c8"
     }
   ],
   "pg": [
@@ -478,6 +482,10 @@
     {
       "tag": "0045_runs_group_live_idx",
       "sha256": "44cd09443d06a7d3cfc795c001b95d08bd5147697ee78758c81890d01e3fa345"
+    },
+    {
+      "tag": "0046_release_request_notes",
+      "sha256": "a264648d252661c06cb9c5312d4a0b230d8a764633c897bc7d8da0b8d3e12fc7"
     }
   ]
 }

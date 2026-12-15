@@ -11,6 +11,7 @@ import {
   type CancelProtected,
   type ResultCacheMode,
   type ReleaseApprovalLevel,
+  type ReleaseNotesSource,
   type ResultCacheUplift,
   type RunDispatchAgents,
   settingsRegistry,
@@ -413,6 +414,22 @@ export async function effectiveReleaseApprovalLevel(
     await projectSubject(db, orgId, projectId),
   );
   return r.value === "auto" ? "auto" : "human";
+}
+
+/** The effective `release_notes_source` of one project (#1109); an unknown value reads as `request`. */
+export async function effectiveReleaseNotesSource(
+  rt: SettingsRuntime | undefined,
+  db: Db,
+  orgId: string,
+  projectId: string,
+): Promise<ReleaseNotesSource> {
+  const r = await resolveSetting(
+    rt ?? ambientSettings(),
+    db,
+    "release_notes_source",
+    await projectSubject(db, orgId, projectId),
+  );
+  return r.value === "changelog" || r.value === "none" ? r.value : "request";
 }
 
 /**
