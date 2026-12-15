@@ -866,6 +866,8 @@ export type ActRunnerOptions = {
   instanceId?: string;
   /** Seconds to wait for a docker-class sandbox's daemon before the job fails as infra. Default 30. */
   dockerWaitSeconds?: number;
+  /** The W3C `traceparent` for an attempt's job environment (#1003); undefined when trace export is off. */
+  traceparent?: (runId: string, attemptId: string) => Promise<string | undefined>;
 };
 
 /** The image act runs a docker-class job in, unless the operator sets `dockerJobImage`. */
@@ -1208,6 +1210,8 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
     const toolsKnown = probedSnapshot
       ? await getSnapshotTools(o.db, probedSnapshot).catch(() => [])
       : [];
+    // Build tools can attach child spans to the attempt (#1003). A failure here never fails a job.
+    const traceparent = await o.traceparent?.(ctx.run.id, ctx.attempt.id).catch(() => undefined);
     // Past the last early exit: from here `executeJob` owns the sandbox and destroys it.
     handedOff.add(ctx.attempt.id);
     const res = await withShadow(shadow, () =>
@@ -1232,6 +1236,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
           ...(realised.sandbox ? { sandbox: realised.sandbox } : {}),
           ...(githubToken !== undefined ? { githubToken } : {}),
           ...(oidc ? { oidc } : {}),
+          ...(traceparent ? { traceparent } : {}),
           ...(stepRetry ? { stepRetry: true } : {}),
           // A job holding a minted token, in its environment or behind the proxy, is secret-bearing:
           // an egress canary that cannot verify isolation refuses it instead of letting it run.

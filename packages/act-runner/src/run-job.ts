@@ -118,6 +118,11 @@ export interface RunInput {
    */
   oidc?: { requestUrl: string; requestToken: string };
   /**
+   * A W3C trace context for the steps (`TRACEPARENT`), so build tools can attach child spans to the
+   * attempt's trace. Not a secret: ids and a flag only.
+   */
+  traceparent?: string;
+  /**
    * Container mode (the plan has `docker`): what the sandbox's preflight needs. `egress` is the
    * sandbox's egress: with `none` an image that is not already in the sandbox cannot be pulled,
    * so the job fails naming it instead of hanging in act.
@@ -549,6 +554,12 @@ export async function* runJob(
         ["ACTIONS_ID_TOKEN_REQUEST_URL", input.oidc.requestUrl],
         ["ACTIONS_ID_TOKEN_REQUEST_TOKEN", input.oidc.requestToken],
       ]);
+    }
+    if (
+      input.traceparent !== undefined &&
+      /^00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]$/.test(input.traceparent)
+    ) {
+      envText += envFileOf([["TRACEPARENT", input.traceparent]]);
     }
     let envFile = "";
     if (envText !== "") {

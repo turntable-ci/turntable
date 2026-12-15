@@ -582,6 +582,38 @@ describe("the OIDC request variables", () => {
   });
 });
 
+describe("TRACEPARENT (issue 1003)", () => {
+  const TP = `00-${"a".repeat(32)}-${"b".repeat(16)}-01`;
+  const run = async (traceparent: string | undefined) => {
+    const { p, id, plan, repoTarball } = await setup();
+    const act = await fakeAct(await fixture("success.jsonl"), 0, `echo "tp=$TRACEPARENT"`);
+    const events: RunEvent[] = [];
+    const result = await drain(
+      runJob(
+        p,
+        id,
+        plan,
+        { repoTarball, act, ...(traceparent ? { traceparent } : {}) },
+        { pollMs: 50 },
+      ),
+      (e) => events.push(e),
+    );
+    expect(result.state).toBe("success");
+    return events
+      .filter((e) => e.kind === "log")
+      .map((e) => new TextDecoder().decode(e.bytes))
+      .join("");
+  };
+
+  test("reaches the steps through the env file when given", async () => {
+    expect(await run(TP)).toContain(`tp=${TP}`);
+  });
+
+  test("a malformed value is not set", async () => {
+    expect(await run("00-not-a-trace")).not.toContain("tp=00-");
+  });
+});
+
 describe("the run's vars (issue 613)", () => {
   const VARS = { TURNTABLE_CI: "true", X: "y", TRICKY: 'a "q" $HOME\nb\\c' };
 

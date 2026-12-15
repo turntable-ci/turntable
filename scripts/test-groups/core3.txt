@@ -15,3 +15,5 @@ packages/core/tests/egress-probe.test.ts
 packages/core/tests/loop-lag.test.ts
 packages/core/tests/slow-sql.test.ts
 packages/core/tests/sqlite-synchronous.test.ts
+packages/core/tests/otel-traces.test.ts
+packages/core/tests/otel-service.test.ts
