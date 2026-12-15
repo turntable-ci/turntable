@@ -1,5 +1,5 @@
-// `cancel_protected` (#894): an agent token may not cancel a protected or release run by default,
-// and every cancel records who did it as `cancelled by token:<id>` (the #895 format). Runs on both dialects.
+// `cancel_protected` (#894, default loosened to operators in #1090): an agent token may cancel a
+// protected or release run by default; `humans` and `agents_with_reason` tighten it. // and every cancel records who did it as `cancelled by token:<id>` (the #895 format). Runs on both dialects.
 import { beforeEach, describe, expect, test } from "bun:test";
 import { createJob, createAttempt, createRun, type Db, listAudit } from "../src/db";
 import { putStoredSetting } from "../src/db/repos/settings";
@@ -62,17 +62,26 @@ const setPolicy = (v: string) =>
   );
 
 describe("cancel_protected", () => {
-  test("the definition: project scope, default humans, not MCP-editable", () => {
+  test("the definition: project scope, default operators, not MCP-editable", () => {
     expect(settingsRegistry.get("cancel_protected")).toMatchObject({
       scope: "project",
-      default: "humans",
+      default: "operators",
       mcpEditable: false,
       toml: "cancel_protected",
     });
     expect(CANCEL_PROTECTED).toEqual(["humans", "agents_with_reason", "operators", "any"]);
   });
 
+  test("with no stored value an agent cancels a release run with no reason, audited", async () => {
+    const id = await runOf("release");
+    const r = await cancel("agent", id);
+    expect(r.ok).toBe(true);
+    const audit = await listAudit(db, { orgId: a.orgId });
+    expect(audit.some((e) => e.op === "cancel" && e.outcome === "ok")).toBe(true);
+  });
+
   test("an agent token is refused on a protected push run, and the refusal is audited", async () => {
+    await setPolicy("humans");
     const id = await runOf("protected");
     const r = await cancel("agent", id);
     expect(!r.ok && r.error.code).toBe("forbidden");
@@ -84,6 +93,7 @@ describe("cancel_protected", () => {
   });
 
   test("a release run is refused for an agent likewise", async () => {
+    await setPolicy("humans");
     const r = await cancel("agent", await runOf("release"));
     expect(!r.ok && r.error.message).toBe(REFUSED);
   });
@@ -98,6 +108,7 @@ describe("cancel_protected", () => {
   });
 
   test("operators and any let an agent token cancel a protected run", async () => {
+    await setPolicy("humans");
     for (const mode of ["operators", "any"]) {
       await setPolicy(mode);
       expect((await cancel("agent", await runOf("protected"))).ok).toBe(true);
@@ -176,11 +187,14 @@ describe("loosening cancel_protected (#1090)", () => {
     expect(d.trust).toBeUndefined();
     expect(d.instanceAdminOnly).toBe(true);
     expect(d.loosens!("humans", "agents_with_reason").length).toBe(1);
+    expect(d.loosens!("humans", "operators").length).toBe(1);
     expect(d.loosens!("humans", "any").length).toBe(1);
+    expect(d.loosens!("operators", "agents_with_reason")).toEqual([]);
     expect(d.loosens!("any", "humans")).toEqual([]);
   });
 
   test("the instance administrator needs a reason, and the audit row carries it", async () => {
+    await setPolicy("humans");
     const no = await asInstance({ value: "agents_with_reason" });
     expect(no.ok).toBe(false);
     expect(no.ok ? "" : no.error.message).toContain("reason");
@@ -196,8 +210,17 @@ describe("loosening cancel_protected (#1090)", () => {
     expect(by.input).toContain("agent token may cancel");
   });
 
+  test("the instance administrator loosens humans to operators with a reason only", async () => {
+    await setPolicy("humans");
+    expect((await asInstance({ value: "operators" })).ok).toBe(false);
+    expect(
+      (await asInstance({ value: "operators", reason: "agents cancel what they run" })).ok,
+    ).toBe(true);
+  });
+
   test("an org owner may tighten but not loosen; an agent token cannot loosen", async () => {
-    expect((await asOwner("agents_with_reason")).ok).toBe(false);
+    expect((await asOwner("agents_with_reason")).ok).toBe(true);
+    expect((await asOwner("operators")).ok).toBe(false);
     expect((await asInstance({ value: "any", reason: "r" })).ok).toBe(true);
     expect((await asOwner("humans")).ok).toBe(true);
     expect((await asOwner("operators")).ok).toBe(false);
@@ -212,6 +235,7 @@ describe("loosening cancel_protected (#1090)", () => {
   });
 
   test("after an instance loosening, an agent cancels a release run only with a reason", async () => {
+    await setPolicy("humans");
     expect((await asInstance({ value: "agents_with_reason", reason: "r" })).ok).toBe(true);
     const id = await runOf("release");
     expect((await cancel("agent", id)).ok).toBe(false);
