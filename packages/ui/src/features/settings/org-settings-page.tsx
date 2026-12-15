@@ -4,6 +4,7 @@ import { ApprovalNotifyToggle } from "@/features/shell/approval-notifications";
 import { ApprovalPolicySection } from "./approval-policy-section";
 import { ComputeProvidersSection } from "./compute-providers-section";
 import { AppSecretsSection } from "./app-secrets-section";
+import { SecretsSection } from "./secrets-section";
 import { SettingsSection } from "./settings-section";
 
 export function OrgSettingsPage() {
@@ -21,6 +22,7 @@ export function OrgSettingsPage() {
       <div className="mt-6">{scope.org ? <SettingsSection key={scope.org.id} /> : null}</div>
       {scope.org ? <ApprovalPolicySection key={`approvals-${scope.org.id}`} /> : null}
       {scope.org ? <ComputeProvidersSection key={`compute-${scope.org.id}`} /> : null}
+      {scope.org ? <SecretsSection key={`secrets-${scope.org.id}`} /> : null}
       {scope.org ? <AppSecretsSection key={`app-${scope.org.id}`} /> : null}
     </div>
   );

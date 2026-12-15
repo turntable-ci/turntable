@@ -17,6 +17,7 @@ const main = readFileSync(join(root, "packages/core/src/main.ts"), "utf8");
 const MCP_OFF: Record<string, string> = {
   set_secret: "the value would sit in an agent's context",
   rotate_secret: "the value would sit in an agent's context",
+  delete_secret: "secret writes are a human act (#660): an agent token is refused all three",
   approval_challenge: "an agent may relay a signed statement, never create one for signing",
   release_approval_challenge:
     "an agent may relay a signed release approval, never create the statement a human signs over the release manifest",

@@ -2,6 +2,7 @@ import type { ApiCapabilities, PrMode, TurntableApi } from "./client";
 import { refusalMessage } from "./refusal";
 import { stepEvents } from "./step-events";
 import { observeServerVersion } from "@/lib/build-version";
+import { secretOpInput } from "@/lib/secrets";
 import type {
   ActivityRun,
   ApprovalChallenge,
@@ -41,6 +42,7 @@ import type {
   ApiTokenRow,
   ApprovalPolicy,
   StepUpChallenge,
+  VaultSecret,
   Whoami,
   JobAttempt,
   JobState,
@@ -338,7 +340,7 @@ export function createHttpApi(options: HttpApiOptions): TurntableApi {
   };
 
   async function call<T>(
-    method: "GET" | "POST",
+    method: "GET" | "POST" | "DELETE",
     path: string,
     query: Record<string, string | number | undefined> = {},
     body?: unknown,
@@ -913,6 +915,78 @@ export function createHttpApi(options: HttpApiOptions): TurntableApi {
 
     async removeOrgProvider({ name, stepUp }) {
       await call("POST", "/providers/remove", {}, { org: org(), name, step_up: stepUp });
+    },
+
+    async listSecrets() {
+      type Wire = {
+        id: string;
+        name: string;
+        project_id: string | null;
+        environment: string | null;
+        ref_pattern: string | null;
+        trust_classes: string[];
+        destinations: string[];
+        current_version: number;
+        updated_at: number;
+        last_used_at: number | null;
+        deploy_shaped: boolean;
+        broad_scope: boolean;
+      };
+      const out: VaultSecret[] = [];
+      let cursor: string | undefined;
+      // A bounded walk: an org with more than 1,000 secrets sees the first 1,000 here.
+      for (let page = 0; page < 10; page++) {
+        const w = await call<{ entries: Wire[]; next_cursor: string | null }>("GET", "/secrets", {
+          org: org(),
+          limit: 100,
+          cursor,
+        });
+        for (const e of w.entries) {
+          out.push({
+            id: e.id,
+            name: e.name,
+            projectId: e.project_id,
+            environment: e.environment,
+            refPattern: e.ref_pattern,
+            trustClasses: e.trust_classes,
+            destinations: e.destinations,
+            currentVersion: e.current_version,
+            updatedAt: e.updated_at,
+            lastUsedAt: e.last_used_at,
+            deployShaped: e.deploy_shaped,
+            broadScope: e.broad_scope,
+          });
+        }
+        if (!w.next_cursor) break;
+        cursor = w.next_cursor;
+      }
+      return out;
+    },
+
+    async setSecret({ value, destinations, stepUp, ...scope }) {
+      const input = secretOpInput({
+        action: "set_secret",
+        scope,
+        value,
+        ...(destinations ? { destinations } : {}),
+      });
+      const w = await call<{ created: boolean; warnings: string[] }>(
+        "POST",
+        "/secrets",
+        {},
+        { org: org(), ...input, step_up: stepUp },
+      );
+      return { created: w.created, warnings: w.warnings };
+    },
+
+    async rotateSecret({ value, overlapSeconds, stepUp, ...scope }) {
+      const input = secretOpInput({ action: "rotate_secret", scope, value, overlapSeconds });
+      await call("POST", "/secrets/rotate", {}, { org: org(), ...input, step_up: stepUp });
+    },
+
+    async deleteSecret({ stepUp, ...scope }) {
+      const input = secretOpInput({ action: "delete_secret", scope });
+      await call("DELETE", "/secrets", {}, { org: org(), ...input, step_up: stepUp });
     },
 
     async laneWrite({ action, input, stepUp }) {

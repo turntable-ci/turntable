@@ -52,7 +52,9 @@ const claimOpts = () => ({
 beforeEach(async () => {
   ({ db, a, b } = await seedWorld());
   env = { registry, db };
-  release = (await mintToken(db, { orgId: a.orgId }, "release_operator")).secret;
+  // A person: secret writes refuse an agent token (#660).
+  release = (await mintToken(db, { orgId: a.orgId }, "release_operator", { kind: "person" }))
+    .secret;
   reader = (await mintToken(db, { orgId: a.orgId }, "reader")).secret;
 });
 
@@ -328,7 +330,7 @@ describe("credentials and secrets", () => {
     expect(await clearRotationFlag(db, project, "ORG_KEY", "vault", Date.now())).toBe(false);
     expect((await listOpenRotationFlags(db, { orgId: a.orgId })).length).toBe(1);
     // A project-scoped token rotating through the op cannot close it either.
-    const projTok = (await mintToken(db, project, "release_operator")).secret;
+    const projTok = (await mintToken(db, project, "release_operator", { kind: "person" })).secret;
     await run("set_secret", { name: "PROJ_KEY", value: "p1", project: a.projectSlug }, projTok);
     await run("rotate_secret", { name: "ORG_KEY", value: "v2" }, projTok).catch(() => {});
     expect((await listOpenRotationFlags(db, { orgId: a.orgId })).length).toBe(1);

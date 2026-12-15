@@ -50,7 +50,10 @@ import type {
   OrgOwnProvider,
   OrgProviderPut,
   OrgProviders,
+  SecretAction,
+  SecretScope,
   StepUpChallenge,
+  VaultSecret,
   StepUpProof,
   Whoami,
 } from "./types";
@@ -375,9 +378,25 @@ export interface TurntableApi {
       | "provider_put"
       | "provider_test"
       | "provider_disable"
-      | "provider_remove";
+      | "provider_remove"
+      | SecretAction;
     input: Record<string, unknown>;
   }): Promise<StepUpChallenge>;
+  /** The org's vault secrets (`list_secrets`): names, scopes and versions, never a value. */
+  listSecrets(): Promise<VaultSecret[]>;
+  /**
+   * Stores a secret (`set_secret`) from a web session: the passkey `stepUp` was issued for exactly
+   * these arguments, with the value bound by its digest. The value is never returned.
+   */
+  setSecret(
+    args: SecretScope & { value: string; destinations?: string[]; stepUp: StepUpProof },
+  ): Promise<{ created: boolean; warnings: string[] }>;
+  /** A new value for an existing secret (`rotate_secret`), the old one usable for `overlapSeconds`. */
+  rotateSecret(
+    args: SecretScope & { value: string; overlapSeconds: number; stepUp: StepUpProof },
+  ): Promise<void>;
+  /** Deletes a secret and every version of it (`delete_secret`). */
+  deleteSecret(args: SecretScope & { stepUp: StepUpProof }): Promise<void>;
   /** The compute providers this org can use (`providers_list`): instance ones offered to it and its own. */
   listOrgProviders(): Promise<OrgProviders>;
   /** Connects or changes the org's own provider (`provider_put`); needs the passkey step-up for exactly this input. */

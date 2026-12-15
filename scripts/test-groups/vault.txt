@@ -3,3 +3,4 @@ packages/core/tests/vault-ops.test.ts
 packages/core/tests/vault-cli.test.ts
 packages/core/tests/env-scrub.test.ts
 packages/core/tests/vault-deploy-names.test.ts
+packages/core/tests/secret-writes-human.test.ts
