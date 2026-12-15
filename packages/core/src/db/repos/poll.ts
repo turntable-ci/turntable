@@ -19,6 +19,7 @@ import {
 import { TRY_PLAN_PREFIX } from "../../run/try-run";
 import { SCHEDULE_BASELINE_EVENT } from "../../poll/schedule";
 import { DIALECT } from "../dialect";
+import { TERMINAL_STATES } from "../job-state";
 import type { Db } from "..";
 import * as s from "../schema";
 import {
@@ -520,9 +521,24 @@ function createPolledRunTx(
       await recordAutoRelease(tx, scope, "release.auto_released", run, input.autoRelease, {});
     }
     if (input.reclaimMarker) {
-      const swapped = await tx.orm
+      // The run the marker points at must still be finished, checked in this transaction: a
+      // dispatch that committed after the caller's liveness check made it live again.
+      const [prev] = await tx.orm
+        .select({ status: s.runs.status })
+        .from(s.runs)
+        .where(and(eq(s.runs.id, input.reclaimMarker.runId), eq(s.runs.orgId, scope.orgId)))
+        .limit(1);
+      if (
+        prev &&
+        !(TERMINAL_STATES.includes(prev.status as never) || prev.status === "infra_error")
+      ) {
+        throw new ReclaimLost();
+      }
+      // Compare-and-swap: move the old marker aside under a unique event instead of replacing
+      // it, so the hourly cap still counts its run. Of two racing calls only one matches.
+      const moved = await tx.orm
         .update(s.pollSeen)
-        .set({ runId: run.id, ...(input.now === undefined ? {} : { createdAt: input.now }) })
+        .set({ event: `${key.event}:reclaimed:${crypto.randomUUID()}` })
         .where(
           and(
             eq(s.pollSeen.projectId, key.projectId),
@@ -534,7 +550,13 @@ function createPolledRunTx(
           ),
         )
         .returning({ n: s.pollSeen.runId });
-      if (swapped.length === 0) throw new ReclaimLost();
+      if (moved.length === 0) throw new ReclaimLost();
+      await tx.orm.insert(s.pollSeen).values({
+        orgId: scope.orgId,
+        ...key,
+        runId: run.id,
+        ...(input.now === undefined ? {} : { createdAt: input.now }),
+      });
     } else {
       await tx.orm.insert(s.pollSeen).values({
         orgId: scope.orgId,

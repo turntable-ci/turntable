@@ -941,6 +941,11 @@ describe.each(["sqlite", "pglite"] as const)(
       const fourth = await ok(call(w, tok, { ref: "v1.0.0", inputs: { version: "1" } }));
       expect(fourth.replayed).toBe(false);
       expect(fourth.run_id).not.toBe(second.run_id);
+      // Every run still counts toward the hourly cap: the reclaimed markers are kept.
+      const rows = await db.run((h) => h.orm.select().from(s.pollSeen));
+      const marked = new Set(rows.map((r) => r.runId));
+      for (const id of [first.run_id, second.run_id, fourth.run_id])
+        expect(marked.has(id)).toBe(true);
     });
   },
 );
