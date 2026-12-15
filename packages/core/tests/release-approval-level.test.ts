@@ -626,11 +626,11 @@ describe("an auto-released run supersedes an older environment-held run of its r
     });
   });
 
-  const job = (key: string, environment?: string) => ({
+  const job = (key: string, environment?: string, needs: string[] = []) => ({
     key,
     name: key,
-    needs: [],
-    planned: { key, name: key, needs: [], ...(environment ? { environment } : {}) },
+    needs,
+    planned: { key, name: key, needs, ...(environment ? { environment } : {}) },
   });
   const make = (
     sha: string,
@@ -740,5 +740,21 @@ describe("an auto-released run supersedes an older environment-held run of its r
     expect((await status(a.run.id)).status).toBe("cancelled");
     expect((await status(b.run.id)).status).toBe("cancelled");
     expect((await claim())?.job.runId).toBe(c.run.id);
+  });
+
+  test("a held run with a queued dependent (needs on the env job) is superseded", async () => {
+    const dep = job("after", undefined, ["ship"]);
+    const old = await make(SHA("a"), { jobs: [job("ship", "installers"), dep] });
+    const neu = await make(SHA("b"), { auto: true, jobs: [job("build")] });
+    expect(neu.superseded.runIds).toEqual([old.run.id]);
+    expect((await status(old.run.id)).status).toBe("cancelled");
+  });
+
+  test("a queued run of another ref in the group is not cancelled", async () => {
+    const other = await make(SHA("x"), { ref: "refs/tags/v9.0.0", jobs: [job("build")] });
+    const old = await make(SHA("a"));
+    const neu = await make(SHA("b"), { auto: true, jobs: [job("build")] });
+    expect(neu.superseded.runIds).toEqual([old.run.id]);
+    expect((await status(other.run.id)).status).toBe("queued");
   });
 });

@@ -509,7 +509,8 @@ async function olderEnvHeldRuns(db: Db, run: Run): Promise<Run[]> {
       .from(s.jobAttempts)
       .innerJoin(s.jobs, eq(s.jobs.id, s.jobAttempts.jobId))
       .where(and(eq(s.jobs.orgId, old.orgId), eq(s.jobs.runId, old.id)));
-    if (jobs.some((j) => j.state === "running" || j.state === "queued")) continue;
+    // A queued job (a dependent of the held one) is not a start: only a lease or a running job is.
+    if (jobs.some((j) => j.state === "running")) continue;
     if (attempts.some((a) => a.state === "running" || a.leaseOwner !== null)) continue;
     const held = jobs.filter((j) => j.state === "awaiting_approval");
     if (held.length === 0 || held.some((j) => j.approvalKind !== "environment")) continue;
@@ -1433,9 +1434,13 @@ export async function supersedeOlderRuns(
     return out;
   }
   // "Started" means the aggregate is anything but queued: some job ran or is waiting on approval.
-  const anyStarted = assumeStarted || older.some((r) => r.status !== "queued");
+  const naturallyStarted = older.some((r) => r.status !== "queued");
   for (const old of older) {
-    if (mode === "pending" && (old.status !== "queued" || !anyStarted)) continue;
+    if (mode === "pending") {
+      if (old.status !== "queued") continue;
+      // A held run that was just superseded only unblocks queued runs of its own ref.
+      if (!naturallyStarted && !(assumeStarted && old.ref === run.ref)) continue;
+    }
     const res = await cancelRunJobs(db, scope, old.id, {
       errorClass: supersededReason(mode, run),
     });
