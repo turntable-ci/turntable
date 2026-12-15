@@ -279,6 +279,7 @@ export class NotificationEngine {
             memberships,
             now,
             settings,
+            announce: true,
           });
           // Per hold: a member who can approve a different hold of the run gets no row for this one.
           // Inbox ids keep the environment's case, hold keys lowercase it, so compare folded.
