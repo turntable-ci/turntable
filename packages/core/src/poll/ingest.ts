@@ -768,6 +768,9 @@ async function queueCandidates(
   const allBranches = await deps.github.queueBranches(repo, cfg.defaultBranch);
   const branches = allBranches.slice(0, 20);
   let pulls: Awaited<ReturnType<GithubClient["openPulls"]>> | undefined;
+  // One commit cache and one call budget for every walk of this poll, so look-alike branches
+  // cannot multiply the forge calls (the walks of groups on the same history share fetches).
+  const walk: QueueWalk = { cache: new Map(), calls: 0 };
   for (const b of branches) {
     const m = re.exec(b.ref);
     if (!m) continue;
@@ -839,7 +842,13 @@ async function queueCandidates(
         re,
         pulls,
         cfg,
+        walk,
       );
+      if (bad === QUEUE_WALK_DEFERRED) {
+        // Not a verdict: left unseen and unreported, so a later poll walks it with a fresh budget.
+        (deps.log ?? (() => {}))(`poll ${repo}: queue walk budget used up, ${what} waits`);
+        continue;
+      }
       if (bad) {
         await refuse(bad);
         continue;
@@ -876,8 +885,19 @@ async function queueEntriesAhead(
   re: RegExp,
   pulls: Awaited<ReturnType<GithubClient["openPulls"]>>,
   cfg: PollRepoConfig,
+  walk: QueueWalk,
 ): Promise<string | undefined> {
   if (!firstParent) return "queue commit has no parent";
+  const fetchCommit = async (sha: string): Promise<QueueCommit | undefined> => {
+    let c = walk.cache.get(sha);
+    if (!c) {
+      if (walk.calls >= MAX_QUEUE_WALK_CALLS_PER_POLL) return undefined;
+      walk.calls++;
+      c = await deps.github.queueCommit(repo, sha);
+      walk.cache.set(sha, c);
+    }
+    return c;
+  };
   const bySha = new Map(branches.map((x) => [x.sha.toLowerCase(), x.ref]));
   // Shas that end the walk: the base in this group's name, plus the base in the name of each
   // entry passed on the way (a stacked group is built on the entry ahead of it).
@@ -906,7 +926,8 @@ async function queueEntriesAhead(
     }
     // A queue tip's own commits, or the rebased commits of this PR (rebase merge method), sit
     // between tips: each must be a GitHub-made commit, and the walk must end at a known base.
-    const c = await deps.github.queueCommit(repo, cur);
+    const c = await fetchCommit(cur);
+    if (!c) return QUEUE_WALK_DEFERRED;
     if (!c.verified || lower(c.committerEmail) !== "noreply@github.com" || !c.parents[0]) {
       return ref
         ? "an entry queued ahead is not a verified GitHub commit"
@@ -922,6 +943,15 @@ async function queueEntriesAhead(
  * group holds one commit per PR commit, and GitHub caps a PR at 250).
  */
 const MAX_QUEUE_WALK = 250;
+/** Most commit fetches all queue walks of one poll make together (shared by every group). */
+const MAX_QUEUE_WALK_CALLS_PER_POLL = 500;
+/** Returned by `queueEntriesAhead` when the poll's budget ran out before a verdict. */
+const QUEUE_WALK_DEFERRED = "\u0000deferred";
+type QueueCommit = Awaited<ReturnType<GithubClient["queueCommit"]>>;
+interface QueueWalk {
+  cache: Map<string, QueueCommit>;
+  calls: number;
+}
 
 /** Marker for a refusal already reported, so a poll does not post the same check again. */
 const QUEUE_REFUSAL = "queue-refused:";

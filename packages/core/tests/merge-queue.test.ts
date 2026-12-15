@@ -395,6 +395,41 @@ test("a rebase-method group of 45 commits keeps trusted_pr (the walk is not capp
   expect(JSON.parse((await getRun(db, scope, run.id))!.trust as string).class).toBe("trusted_pr");
 });
 
+test("look-alike queue branches on a long verified history cost a bounded number of fetches per poll", async () => {
+  const gh = world();
+  const sha = (i: number): string => i.toString(16).padStart(40, "a");
+  const LEN = 1500;
+  // A long chain of GitHub-made commits that never reaches the base the branch names claim.
+  const chain: typeof gh.state.queue = [];
+  for (let i = 1; i <= LEN; i++) {
+    chain.push({
+      ref: "hidden",
+      sha: sha(i),
+      ...(i < LEN ? { parent: sha(i + 1) } : {}),
+      hidden: true,
+    });
+  }
+  gh.state.queue.length = 0;
+  // Writer-made branches: tips are chain commits spaced apart, named for the open allowlisted PR.
+  for (let k = 0; k < 6; k++) {
+    gh.state.queue.push({
+      ref: queueRef(7, sha(9000 + k)),
+      sha: sha(1 + k * 240),
+      parent: sha(2 + k * 240),
+    });
+  }
+  gh.state.queue.push(...chain.filter((c) => !gh.state.queue.some((q) => q.sha === c.sha)));
+  let commitFetches = 0;
+  const inner = gh.fetch;
+  gh.fetch = async (url: string, init?: RequestInit) => {
+    if (/\/commits\/[0-9a-f]{40}$/.test(url)) commitFetches++;
+    return inner(url, init);
+  };
+  await poll(gh);
+  expect(commitFetches).toBeLessThanOrEqual(520);
+  expect((await listRuns(db, scope)).some((r) => r.event === "merge_group")).toBe(false);
+});
+
 test("an intermediate commit that GitHub did not make refuses the group", async () => {
   const gh = world();
   gh.state.queue[0]!.parent = SHA("1");
