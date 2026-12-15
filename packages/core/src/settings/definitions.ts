@@ -390,9 +390,9 @@ export const releaseApprovalLevelSetting = defineSetting({
   mcpEditable: false,
   mcpReason: "it removes the human stop from a release, so only the instance administrator sets it",
   description:
-    "Whether a release run of this project waits for a person: `human` (default: a release run is created awaiting approval by a release operator, and the job in the signing environment waits for an environment approval) or `auto` (a release run is created queued and the signing environment job is not held, each audited as `release.auto_released` and `environment.auto_released`; an agent token may dispatch a release run unless `run_dispatch_agents` is `none`). It never creates an approval statement: the release lane signs without one only when the release lane's own approval policy pin says `auto` for the org. Untrusted pull request holds are not affected. Only the instance administrator sets `auto`, with a reason; an org owner may set it back to `human`.",
+    "Whether a release run of this project waits for a person: `human` (default: a release run is created awaiting approval by a release operator, and each job in a protected environment waits for an environment approval) or `auto` (a release run is created queued and no job in a protected environment is held, whichever environment it uses, each audited as `release.auto_released` and `environment.auto_released`; an agent token may dispatch a release run unless `run_dispatch_agents` is `none`). It never creates an approval statement: the release lane signs without one only when the release lane's own approval policy pin says `auto` for the org. Untrusted pull request holds are not affected. Only the instance administrator sets `auto`, with a reason; an org owner may set it back to `human`.",
   warning:
-    "Release runs of this project then go end to end with no human stop: no run approval and no environment approval. Whoever can push or dispatch a release ref can release.",
+    "Release runs of this project then go end to end with no human stop: no run approval and no environment approval, in the signing environment or any other protected environment. Whoever can push or dispatch a release ref can release.",
   loosens: (before, after) =>
     after === "auto" && before !== "auto"
       ? ["release runs no longer wait for a human (run approval and environment approval)"]

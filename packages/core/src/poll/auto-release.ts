@@ -27,8 +27,9 @@ export async function autoReleaseFor(
   wouldHold: boolean,
   yaml: string,
 ): Promise<AutoRelease | undefined> {
-  // Only a release run, and only the fixed default environment: `signing_environment` is
-  // owner-writable project data, so it must not choose which environment's hold is waived.
+  // Only a release run, and only with the fixed default signing environment: `signing_environment`
+  // is owner-writable project data. Once this returns a value, every protected environment hold of
+  // the release run is waived (not only the signing environment's).
   if (klass !== "release") return undefined;
   if (!scope.projectId) return undefined;
   const signingEnvironment = (await getProjectSigning(db, scope)).environment;

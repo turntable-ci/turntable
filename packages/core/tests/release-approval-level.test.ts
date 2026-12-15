@@ -18,6 +18,8 @@ import { eq } from "drizzle-orm";
 import * as s from "../src/db/schema";
 import { listEvents } from "../src/db/repos/events";
 import { setProjectSigning } from "../src/db/repos/artifacts";
+import { setEnvPolicy } from "../src/db/repos/approvals";
+import { upsertGate } from "../src/db/repos/gates";
 import { createPolledRun } from "../src/db/repos/poll";
 import { putStoredSetting } from "../src/db/repos/settings";
 import { systemOrgId } from "../src/audit/failures";
@@ -385,6 +387,112 @@ describe("untrusted holds are unchanged", () => {
     });
     expect(res!.run.status).toBe("awaiting_approval");
     expect((await states(res!.run.id)).ship).toBe("awaiting_approval");
+  });
+});
+
+describe("every protected environment of a release run (#1076)", () => {
+  beforeEach(async () => {
+    db = openDatabase(":memory:");
+    scope = await ensureLocalTenant(db);
+    await setEnvPolicy(db, scope.orgId, {
+      environment: "installers",
+      required: 1,
+      allowAuthorApproval: false,
+      by: "t",
+      now: 1,
+    });
+  });
+
+  const ENVS = ["release", "production", "installers"] as const;
+  const plan = (envs: readonly string[]) =>
+    envs.map((environment) => ({
+      key: environment,
+      name: environment,
+      needs: [],
+      planned: { key: environment, name: environment, needs: [], environment },
+    }));
+  const create = (envs: readonly string[], o: { event: string; ref: string; auto: boolean }) =>
+    createPolledRun(db, scope, {
+      repo: "acme/web",
+      provider: "docker",
+      ...(o.auto
+        ? { autoRelease: { signingEnvironment: "release", runWaived: false, workflowBlobSha: "x" } }
+        : {}),
+      jobs: plan(envs),
+      run: { workflowPath: "w.yml", event: o.event, ref: o.ref, sha: SHA("a") },
+    });
+  const release = { event: "push", ref: "refs/tags/v1.0.0" };
+
+  test("auto: no job in any protected environment is held, one audit row and event each", async () => {
+    await setLevel("auto");
+    const klass = await autoReleaseFor(db, scope, "release", false, WORKFLOW);
+    expect(klass).toBeDefined();
+    const res = await createPolledRun(db, scope, {
+      repo: "acme/web",
+      provider: "docker",
+      autoRelease: klass!,
+      jobs: plan(ENVS),
+      run: { workflowPath: "w.yml", ...release, sha: SHA("a") },
+    });
+    expect(Object.values(await states(res!.run.id))).not.toContain("awaiting_approval");
+    const rows = (await listAudit(db, scope)).filter((x) => x.op === "environment.auto_released");
+    expect(rows.map((r) => JSON.parse(r.input).environment).toSorted()).toEqual([
+      "installers",
+      "production",
+      "release",
+    ]);
+    for (const r of rows) expect(JSON.parse(r.input).job).toBe(JSON.parse(r.input).environment);
+    const events = await listEvents(db, scope, {
+      after: 0,
+      limit: 10,
+      types: ["environment.auto_released"],
+    });
+    expect(events.length).toBe(3);
+  });
+
+  test("human: the same jobs are all held", async () => {
+    await setLevel("human");
+    expect(await autoReleaseFor(db, scope, "release", false, WORKFLOW)).toBeUndefined();
+    const res = await create(ENVS, { ...release, auto: false });
+    expect(await states(res!.run.id)).toEqual({
+      release: "awaiting_approval",
+      production: "awaiting_approval",
+      installers: "awaiting_approval",
+    });
+    expect((await listAudit(db, scope)).map((x) => x.op)).not.toContain(
+      "environment.auto_released",
+    );
+  });
+
+  test("auto: a non-release run (push to main) with a production job is still held", async () => {
+    await setLevel("auto");
+    expect(await autoReleaseFor(db, scope, "protected", false, WORKFLOW)).toBeUndefined();
+    const res = await create(["production"], {
+      event: "push",
+      ref: "refs/heads/main",
+      auto: false,
+    });
+    expect((await states(res!.run.id)).production).toBe("awaiting_approval");
+    expect((await listAudit(db, scope)).map((x) => x.op)).not.toContain(
+      "environment.auto_released",
+    );
+  });
+
+  test("auto: a named approval gate in a release run is unchanged", async () => {
+    await setLevel("auto");
+    await upsertGate(db, scope, {
+      name: "docs-gate",
+      onUnapproved: "wait",
+      minRole: "owner",
+      by: "t",
+    });
+    const res = await create(["docs-gate", "production"], { ...release, auto: true });
+    expect(await states(res!.run.id)).toEqual({
+      "docs-gate": "awaiting_approval",
+      production: "queued",
+    });
+    const rows = (await listAudit(db, scope)).filter((x) => x.op === "environment.auto_released");
+    expect(rows.map((r) => JSON.parse(r.input).environment)).toEqual(["production"]);
   });
 });
 
