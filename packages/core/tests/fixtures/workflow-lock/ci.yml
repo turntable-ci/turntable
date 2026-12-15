@@ -1,0 +1,18 @@
+# Fixture: a workflow onboarded to a GitHub workflow lockfile (see actions.lock beside it).
+name: ci
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5.1.0
+      - uses: actions/setup-node@v5.0.0
+        with:
+          node-version: 22
+      # An action in a subdirectory: gh actions-lock records it under the repository's entry.
+      - uses: acme/tools/lint@v2.3.0
+      # A composite that pins a composite by sha, which pins actions/cache by sha.
+      - uses: acme/scan-action@v0.36.0
+      # A local composite: its remote action is locked for the workflow.
+      - uses: ./.github/actions/notify-local
+      - run: echo done

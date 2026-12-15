@@ -14,6 +14,7 @@ import { lintError, localActionDir, PlanError, type PlanWarning, untrustedIn } f
 import { bindServicePorts } from "./services";
 import { wantsIdTokenIn } from "./permissions";
 import { findHeadCheckouts, isPrivilegedEvent } from "./taint";
+import { rejectInlineLock } from "./workflow-lock";
 import {
   matchesPatterns,
   matchTrigger,
@@ -808,6 +809,7 @@ function planWorkflowInner(
     throw new PlanError("yaml", `workflow is not valid YAML: ${(e as Error).message}`);
   }
   if (!isObj(doc) || !isObj(doc.jobs)) throw new PlanError("jobs", "workflow has no jobs");
+  rejectInlineLock(doc);
   const on = doc.on ?? (doc as Obj)["true"];
   const trigger = matchTrigger(on, event);
   const github = githubContext(event, opts.github);

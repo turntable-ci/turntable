@@ -17,6 +17,7 @@ import {
 } from "./changed-files";
 import { classifyActionRuntime } from "./action-runtime";
 import { findHeadCheckouts, isPrivilegedEvent } from "./taint";
+import { rejectInlineLock } from "./workflow-lock";
 
 /** A workflow feature that M0 refuses, named so the user can see why. */
 export class PlanError extends Error {
@@ -270,6 +271,7 @@ export function planJob(workflowYaml: string, jobId: string, opts: PlanOptions):
   }
   const jobs = isObj(doc) ? doc.jobs : undefined;
   if (!isObj(jobs)) throw new PlanError("jobs", "workflow has no jobs");
+  rejectInlineLock(doc);
   const job = jobs[jobId];
   if (!isObj(job)) throw new PlanError("job", `no job "${jobId}" in workflow`);
 
