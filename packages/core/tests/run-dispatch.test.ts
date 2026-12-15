@@ -1,7 +1,7 @@
 // `run_dispatch` (#520, the workflow_dispatch part): who may call it, what the ref resolves to,
 // how inputs are checked, which trust class the run gets, that a release ref still waits for its
 // approval, and what the audit log holds. The forge is the fake GitHub of github-stub.ts.
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { randomBytes } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -21,6 +21,7 @@ import {
   type Db,
   type Scope,
 } from "../src/db";
+import { openPostgres } from "../src/db/pg";
 import * as s from "../src/db/schema";
 import { dispatch, registry } from "../src/ops";
 import { Poller, pollConfigSchema } from "../src/poll";
@@ -889,3 +890,57 @@ describe("idempotency and one run per tag (#1094)", () => {
     expect(retry).toMatchObject({ replayed: true, run_id: first.run_id });
   });
 });
+
+describe.each(["sqlite", "pglite"] as const)(
+  "keyless re-dispatch of a finished release tag (#1106), %s",
+  (dialect) => {
+    setDefaultTimeout(30_000);
+    beforeEach(() => {
+      if (dialect === "pglite") db = openPostgres({ pglite: true }, { fresh: true });
+    });
+    afterEach(() => {
+      if (dialect === "pglite") db.close();
+    });
+    const finish = (id: string, status: string) =>
+      db.run((h) => h.orm.update(s.runs).set({ status }).where(eq(s.runs.id, id)));
+    const live = async (w: Awaited<ReturnType<typeof world>>) =>
+      (await listRuns(db, w.a.scope, { limit: 50 })).filter(
+        (r) => r.ref === "refs/tags/v1.0.0" && r.status !== "cancelled" && r.status !== "failure",
+      );
+
+    test("two concurrent keyless dispatches make one live run, and the loser names it", async () => {
+      const w = await world({ tagRefs: ["refs/tags/v*"] });
+      const tok = await w.token(w.a.scope, "release_operator");
+      const first = await ok(call(w, tok, { ref: "v1.0.0", inputs: { version: "1" } }));
+      await finish(first.run_id, "failure");
+      const [a, b] = await Promise.all([
+        call(w, tok, { ref: "v1.0.0", inputs: { version: "1" } }),
+        call(w, tok, { ref: "v1.0.0", inputs: { version: "1" } }),
+      ]);
+      const outs = [a, b].map((r) => {
+        if (!r.ok) throw new Error(`${r.error.code}: ${r.error.message}`);
+        return r.output as { run_id: string; replayed: boolean };
+      });
+      expect(outs.filter((o) => !o.replayed)).toHaveLength(1);
+      const winner = outs.find((o) => !o.replayed)!;
+      expect(winner.run_id).not.toBe(first.run_id);
+      expect(outs.find((o) => o.replayed)!.run_id).toBe(winner.run_id);
+      expect((await live(w)).map((r) => r.id)).toEqual([winner.run_id]);
+    });
+
+    test("a later keyless dispatch names the live run, then a finished one is replaced again", async () => {
+      const w = await world({ tagRefs: ["refs/tags/v*"] });
+      const tok = await w.token(w.a.scope, "release_operator");
+      const first = await ok(call(w, tok, { ref: "v1.0.0", inputs: { version: "1" } }));
+      await finish(first.run_id, "failure");
+      const second = await ok(call(w, tok, { ref: "v1.0.0", inputs: { version: "1" } }));
+      expect(second.replayed).toBe(false);
+      const third = await ok(call(w, tok, { ref: "v1.0.0", inputs: { version: "1" } }));
+      expect(third).toMatchObject({ replayed: true, run_id: second.run_id });
+      await finish(second.run_id, "failure");
+      const fourth = await ok(call(w, tok, { ref: "v1.0.0", inputs: { version: "1" } }));
+      expect(fourth.replayed).toBe(false);
+      expect(fourth.run_id).not.toBe(second.run_id);
+    });
+  },
+);
