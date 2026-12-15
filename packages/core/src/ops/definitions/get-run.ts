@@ -11,6 +11,13 @@ import {
 } from "../../db/repos";
 import { APPROVAL_KINDS } from "../../db/schema";
 import { toWaiting, waitingFields } from "../waiting";
+import {
+  groupHolders,
+  jobBlockedBySchema,
+  jobsBlockedBy,
+  runBlockedBySchema,
+  summarizeBlockedBy,
+} from "../blocked-by";
 import { durationMs, iso, jobStateSchema, runSummarySchema, toRunSummary } from "../common";
 import { annotationSchema } from "../annotation-schema";
 import { attemptAnnotations, type LogAnnotation } from "../annotations";
@@ -108,6 +115,9 @@ const jobSchema = z.object({
     .describe(
       "While the job waits: `approval` when held for an approval, else the latest attempt's waiting_reason. Null otherwise.",
     ),
+  blocked_by: jobBlockedBySchema.describe(
+    "While the job is queued or held: what holds it (#1087). `concurrency` names the group and the older run ids, `needs` the unfinished job keys, `approval` the approval_kind, else the cap or quota reason. Null when nothing holds it.",
+  ),
   infra_error_reason: z
     .string()
     .nullable()
@@ -185,6 +195,9 @@ export const runDetailSchema = runSummarySchema.extend({
     .describe(
       "For a run started with run_try: the unified diff it runs, shown to the principal that started it and to an approver while the run waits for approval. Untrusted text. Null for any other run.",
     ),
+  blocked_by: runBlockedBySchema.describe(
+    "Why the run is not progressing (#1087): its held jobs folded by cause (concurrency group and holding run ids, unfinished needs, approvals with their kind, caps and quotas). Empty when nothing is held.",
+  ),
   jobs: z.array(jobSchema),
 });
 
@@ -272,8 +285,18 @@ export async function loadRunDetail(
     const last = attempts.filter((a) => a.jobId === job.id).at(-1);
     if (last) annotated.set(job.id, await attemptAnnotations({ db, scope }, last.id));
   }
+  const latestOf = (jobId: string) => attempts.filter((a) => a.jobId === jobId).at(-1);
+  const blocked = jobsBlockedBy(
+    jobs,
+    (id) => {
+      const l = latestOf(id);
+      return l ? toWaiting(l, Date.now()).waiting_reason : null;
+    },
+    await groupHolders(db, run),
+  );
   return {
     ...toRunSummary(run),
+    blocked_by: summarizeBlockedBy(blocked),
     trust: decision
       ? {
           class: decision.class as "protected",
@@ -308,6 +331,8 @@ export async function loadRunDetail(
             : latest
               ? toWaiting(latest, Date.now()).waiting_reason
               : null,
+        // A group-held job's stored reason can lag the live predicate by a scheduler tick.
+        blocked_by: blocked.get(job.id) ?? null,
         infra_error_reason:
           latest?.state === "infra_error" ? (latest.errorClass ?? "unknown") : null,
         preemptions: mine.filter((a) => a.errorClass === PREEMPTED).length,

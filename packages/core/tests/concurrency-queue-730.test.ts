@@ -203,7 +203,7 @@ describe("concurrency_queue_max (#730)", () => {
     const { jobAttempts } = await import("../src/db/schema");
     const rows = await db.orm.select().from(jobAttempts);
     const reasons = rows.filter((a) => a.state === "queued").map((a) => a.waitingReason);
-    expect(reasons.filter((r) => r === "needs").length).toBeGreaterThanOrEqual(1);
+    expect(reasons.filter((r) => r === "concurrency").length).toBeGreaterThanOrEqual(1);
   });
 
   test("the live-run probe of a group is served by an index on (org, project, group, status, id) (#989)", async () => {

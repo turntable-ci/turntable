@@ -531,7 +531,7 @@ async function olderEnvHeldRuns(db: Db, run: Run): Promise<Run[]> {
 }
 
 /** Unfinished runs of a run's concurrency group that are older than it. */
-async function olderUnfinished(db: Db, run: Run): Promise<Run[]> {
+export async function olderUnfinished(db: Db, run: Run): Promise<Run[]> {
   if (!run.concurrencyGroup) return [];
   return db.orm
     .select()

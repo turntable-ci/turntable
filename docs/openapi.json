@@ -572,6 +572,81 @@
                       "description": "For a run started with run_try: the unified diff it runs, shown to the principal that started it and to an approver while the run waits for approval. Untrusted text. Null for any other run.",
                       "type": ["string", "null"]
                     },
+                    "blocked_by": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "concurrency",
+                              "needs",
+                              "approval",
+                              "project_cap",
+                              "org_cap",
+                              "instance_cap",
+                              "quota",
+                              "yield",
+                              "drain"
+                            ],
+                            "description": "What holds it: `concurrency` (an older run holds the concurrency group), `needs` (jobs it needs have not finished), `approval` (a human approval or environment hold), or a cap, quota, yield or drain reason from the scheduler."
+                          },
+                          "reason": {
+                            "type": "string",
+                            "description": "The waiting_reason it maps to (`quota:<metric>` for a quota)."
+                          },
+                          "group": {
+                            "description": "The concurrency group, for `concurrency`.",
+                            "type": ["string", "null"]
+                          },
+                          "run_ids": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            },
+                            "description": "For `concurrency`: the older unfinished runs of the group that hold it."
+                          },
+                          "job_keys": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            },
+                            "description": "For `needs`: the keys of the unfinished jobs."
+                          },
+                          "approval_kind": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "enum": ["untrusted_author", "environment", "gate"]
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "For `approval`: why the job waits for a human."
+                          },
+                          "job_ids": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            },
+                            "description": "The queued or held jobs this entry covers."
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "reason",
+                          "group",
+                          "run_ids",
+                          "job_keys",
+                          "approval_kind",
+                          "job_ids"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "description": "Why the run is not progressing (#1087): its held jobs folded by cause (concurrency group and holding run ids, unfinished needs, approvals with their kind, caps and quotas). Empty when nothing is held."
+                    },
                     "jobs": {
                       "type": "array",
                       "items": {
@@ -724,6 +799,77 @@
                             "description": "While the job waits: `approval` when held for an approval, else the latest attempt's waiting_reason. Null otherwise.",
                             "type": ["string", "null"]
                           },
+                          "blocked_by": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                      "concurrency",
+                                      "needs",
+                                      "approval",
+                                      "project_cap",
+                                      "org_cap",
+                                      "instance_cap",
+                                      "quota",
+                                      "yield",
+                                      "drain"
+                                    ],
+                                    "description": "What holds it: `concurrency` (an older run holds the concurrency group), `needs` (jobs it needs have not finished), `approval` (a human approval or environment hold), or a cap, quota, yield or drain reason from the scheduler."
+                                  },
+                                  "reason": {
+                                    "type": "string",
+                                    "description": "The waiting_reason it maps to (`quota:<metric>` for a quota)."
+                                  },
+                                  "group": {
+                                    "description": "The concurrency group, for `concurrency`.",
+                                    "type": ["string", "null"]
+                                  },
+                                  "run_ids": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string"
+                                    },
+                                    "description": "For `concurrency`: the older unfinished runs of the group that hold it."
+                                  },
+                                  "job_keys": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string"
+                                    },
+                                    "description": "For `needs`: the keys of the unfinished jobs."
+                                  },
+                                  "approval_kind": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "enum": ["untrusted_author", "environment", "gate"]
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "For `approval`: why the job waits for a human."
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "reason",
+                                  "group",
+                                  "run_ids",
+                                  "job_keys",
+                                  "approval_kind"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "While the job is queued or held: what holds it (#1087). `concurrency` names the group and the older run ids, `needs` the unfinished job keys, `approval` the approval_kind, else the cap or quota reason. Null when nothing holds it."
+                          },
                           "infra_error_reason": {
                             "description": "Set when the latest attempt ended in infra_error: the result is not trustworthy.",
                             "type": ["string", "null"]
@@ -818,7 +964,7 @@
                                   "description": "True when the stored log of this attempt is missing output that could not be retrieved (see job_cuts for where). The text also carries a `[turntable] ... could not be retrieved` line at each gap."
                                 },
                                 "waiting_reason": {
-                                  "description": "While queued: why it is not running (needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, approval, claimable; provider_capacity while a running attempt waits inside the provider for room). Null once it started, or before a claim pass has looked at it.",
+                                  "description": "While queued: why it is not running (needs, concurrency, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, approval, claimable; provider_capacity while a running attempt waits inside the provider for room). Null once it started, or before a claim pass has looked at it.",
                                   "type": ["string", "null"]
                                 },
                                 "queued_ms_by_reason": {
@@ -928,6 +1074,7 @@
                           "finished_at",
                           "duration_ms",
                           "waiting_reason",
+                          "blocked_by",
                           "infra_error_reason",
                           "preemptions",
                           "attempts",
@@ -960,6 +1107,7 @@
                     "trust",
                     "approval",
                     "try_patch",
+                    "blocked_by",
                     "jobs"
                   ],
                   "additionalProperties": false
@@ -1383,7 +1531,7 @@
                       "description": "Attempt number; null when the job has no attempt yet."
                     },
                     "waiting_reason": {
-                      "description": "While queued: why it is not running (needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, approval, claimable; provider_capacity while a running attempt waits inside the provider for room). Null once it started, or before a claim pass has looked at it.",
+                      "description": "While queued: why it is not running (needs, concurrency, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, approval, claimable; provider_capacity while a running attempt waits inside the provider for room). Null once it started, or before a claim pass has looked at it.",
                       "type": ["string", "null"]
                     },
                     "queued_ms_by_reason": {
@@ -18980,6 +19128,81 @@
                       "description": "For a run started with run_try: the unified diff it runs, shown to the principal that started it and to an approver while the run waits for approval. Untrusted text. Null for any other run.",
                       "type": ["string", "null"]
                     },
+                    "blocked_by": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "concurrency",
+                              "needs",
+                              "approval",
+                              "project_cap",
+                              "org_cap",
+                              "instance_cap",
+                              "quota",
+                              "yield",
+                              "drain"
+                            ],
+                            "description": "What holds it: `concurrency` (an older run holds the concurrency group), `needs` (jobs it needs have not finished), `approval` (a human approval or environment hold), or a cap, quota, yield or drain reason from the scheduler."
+                          },
+                          "reason": {
+                            "type": "string",
+                            "description": "The waiting_reason it maps to (`quota:<metric>` for a quota)."
+                          },
+                          "group": {
+                            "description": "The concurrency group, for `concurrency`.",
+                            "type": ["string", "null"]
+                          },
+                          "run_ids": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            },
+                            "description": "For `concurrency`: the older unfinished runs of the group that hold it."
+                          },
+                          "job_keys": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            },
+                            "description": "For `needs`: the keys of the unfinished jobs."
+                          },
+                          "approval_kind": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "enum": ["untrusted_author", "environment", "gate"]
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "For `approval`: why the job waits for a human."
+                          },
+                          "job_ids": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            },
+                            "description": "The queued or held jobs this entry covers."
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "reason",
+                          "group",
+                          "run_ids",
+                          "job_keys",
+                          "approval_kind",
+                          "job_ids"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "description": "Why the run is not progressing (#1087): its held jobs folded by cause (concurrency group and holding run ids, unfinished needs, approvals with their kind, caps and quotas). Empty when nothing is held."
+                    },
                     "jobs": {
                       "type": "array",
                       "items": {
@@ -19132,6 +19355,77 @@
                             "description": "While the job waits: `approval` when held for an approval, else the latest attempt's waiting_reason. Null otherwise.",
                             "type": ["string", "null"]
                           },
+                          "blocked_by": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                      "concurrency",
+                                      "needs",
+                                      "approval",
+                                      "project_cap",
+                                      "org_cap",
+                                      "instance_cap",
+                                      "quota",
+                                      "yield",
+                                      "drain"
+                                    ],
+                                    "description": "What holds it: `concurrency` (an older run holds the concurrency group), `needs` (jobs it needs have not finished), `approval` (a human approval or environment hold), or a cap, quota, yield or drain reason from the scheduler."
+                                  },
+                                  "reason": {
+                                    "type": "string",
+                                    "description": "The waiting_reason it maps to (`quota:<metric>` for a quota)."
+                                  },
+                                  "group": {
+                                    "description": "The concurrency group, for `concurrency`.",
+                                    "type": ["string", "null"]
+                                  },
+                                  "run_ids": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string"
+                                    },
+                                    "description": "For `concurrency`: the older unfinished runs of the group that hold it."
+                                  },
+                                  "job_keys": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string"
+                                    },
+                                    "description": "For `needs`: the keys of the unfinished jobs."
+                                  },
+                                  "approval_kind": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "enum": ["untrusted_author", "environment", "gate"]
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "For `approval`: why the job waits for a human."
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "reason",
+                                  "group",
+                                  "run_ids",
+                                  "job_keys",
+                                  "approval_kind"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "While the job is queued or held: what holds it (#1087). `concurrency` names the group and the older run ids, `needs` the unfinished job keys, `approval` the approval_kind, else the cap or quota reason. Null when nothing holds it."
+                          },
                           "infra_error_reason": {
                             "description": "Set when the latest attempt ended in infra_error: the result is not trustworthy.",
                             "type": ["string", "null"]
@@ -19226,7 +19520,7 @@
                                   "description": "True when the stored log of this attempt is missing output that could not be retrieved (see job_cuts for where). The text also carries a `[turntable] ... could not be retrieved` line at each gap."
                                 },
                                 "waiting_reason": {
-                                  "description": "While queued: why it is not running (needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, approval, claimable; provider_capacity while a running attempt waits inside the provider for room). Null once it started, or before a claim pass has looked at it.",
+                                  "description": "While queued: why it is not running (needs, concurrency, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, approval, claimable; provider_capacity while a running attempt waits inside the provider for room). Null once it started, or before a claim pass has looked at it.",
                                   "type": ["string", "null"]
                                 },
                                 "queued_ms_by_reason": {
@@ -19336,6 +19630,7 @@
                           "finished_at",
                           "duration_ms",
                           "waiting_reason",
+                          "blocked_by",
                           "infra_error_reason",
                           "preemptions",
                           "attempts",
@@ -19368,6 +19663,7 @@
                     "trust",
                     "approval",
                     "try_patch",
+                    "blocked_by",
                     "jobs"
                   ],
                   "additionalProperties": false
