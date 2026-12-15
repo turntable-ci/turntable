@@ -49,6 +49,38 @@ Publish credentials are vault secrets for `release`-class jobs. The main lane's 
 
 A compromised main process can write any row it likes, including a finished, signed-looking request. The lane never reads results back as truth; whoever consumes a release verifies the envelope under the release public key (`turntable verify`), which a forged row cannot satisfy.
 
+## Calling the release endpoints with an org token
+
+The artifact endpoints (`GET /api/v1/runs/{run_id}/artifacts` and the other artifact reads) and the release-request endpoints (`POST /api/v1/release-requests`, `GET /api/v1/release-requests/{id}`, `POST /api/v1/release-requests/{id}/cosignatures`) are project-scoped. A token bound to one project already carries it. An **org-wide token** does not, so add `?project=<slug>` to every call; without it the call fails with a 400 `invalid_input` that reads `project is required for this operation`. A project that is not in the token's org looks the same as one that does not exist (404).
+
+Who may call what:
+
+- **An agent token with `release_operator`** can read artifacts, call `request_release`, read the outcome with `get_release_request` and submit co-signatures with `submit_release_cosignatures`. Being an agent does not block any of these.
+- **A person is required only for approvals.** Approving a run under the `human` policy refuses every token with `approval_requires_human`, and under the default `no_agents` policy an agent token is refused with `agents_may_not_approve`. A release approval (`approve_release`) takes no bearer token: it needs a person's own signed statement, and a credential that is not signed gets `signature_required`. See [Human approvals](/security#human-approvals).
+
+Example: an agent with an org-wide `release_operator` token requests a release and co-signs it. The key and file names are placeholders.
+
+```sh
+export TT=https://turntable.example.com/api/v1 PROJECT=my-project
+AUTH="Authorization: Bearer $TURNTABLE_AGENT_TOKEN"
+
+# 1. Request the release. The response carries the request id.
+REQ_ID=$(curl -fsS -X POST "$TT/release-requests?project=$PROJECT" -H "$AUTH" \
+  -H 'content-type: application/json' \
+  -d '{"run_id":"run_123","tag":"v1.0.0","artifacts":["dist"]}' | jq -r .id)
+
+# 2. Poll until awaiting_cosignatures lists the .sig assets it waits for.
+curl -fsS "$TT/release-requests/$REQ_ID?project=$PROJECT" -H "$AUTH"
+
+# 3. Sign each listed asset offline, then submit the base64 of the raw DER.
+openssl dgst -sha256 -sign key.pem -out manifest.json.sig manifest.json
+curl -fsS -X POST "$TT/release-requests/$REQ_ID/cosignatures?project=$PROJECT" -H "$AUTH" \
+  -H 'content-type: application/json' \
+  -d "{\"signatures\":[{\"asset\":\"manifest.json.sig\",\"signature_b64\":\"$(base64 -w0 manifest.json.sig)\"}]}"
+```
+
+The lane alone verifies the signatures under the pinned public key before it publishes; a wrong key or bytes is refused with a reason and the draft stays.
+
 ## Releasing from a tag
 
 A tag push becomes a release run through the poller. Nothing about it is automatic: a project opts in with `turntable policy set --ingest on --tag-refs 'refs/tags/v*' ...`, a local, audited, CLI-only setting whose patterns are an exact tag or `refs/tags/<literal prefix>*` (never `refs/tags/*`). The webhook for a tag push only wakes the poller; the poller reads every fact from GitHub itself. The full rules are in [the poll config](/quickstart#poll-a-github-repo); what matters for a release is this.
