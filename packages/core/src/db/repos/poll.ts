@@ -379,17 +379,11 @@ export function createPolledRun(
     });
     // The new run exists (rows and marker) before anything is cancelled: if this transaction
     // fails, nothing was superseded, and no moment has neither run (reliability rule R3).
-    const superseded = run.concurrencyGroup
-      ? await supersedeOlderRuns(
-          tx,
-          scope,
-          run,
-          input.cancelInProgress ? "all" : "pending",
-          input.queueMax ?? 0,
-        )
-      : { runIds: [], running: [] };
     // An auto-released release run frees its group from an older run of the same ref that waits
-    // only on environment holds (#1088): nothing of it started, and no human stop remains to wait for.
+    // only on environment holds (#1088): nothing of it started, and no human stop remains. This
+    // runs first, and the pending-mode rule then counts such a run as started, so a newer queued
+    // run that was blocked behind it is replaced as well and cannot block this one.
+    const superseded: Superseded = { runIds: [], running: [] };
     if (input.autoRelease?.runWaived) {
       for (const held of await olderEnvHeldRuns(tx, run)) {
         const res = await cancelRunJobs(tx, scope, held.id, {
@@ -403,6 +397,18 @@ export function createPolledRun(
           new_run: run.id,
         });
       }
+    }
+    if (run.concurrencyGroup) {
+      const rest = await supersedeOlderRuns(
+        tx,
+        scope,
+        run,
+        input.cancelInProgress ? "all" : "pending",
+        input.queueMax ?? 0,
+        superseded.runIds.length > 0,
+      );
+      superseded.runIds.push(...rest.runIds);
+      superseded.running.push(...rest.running);
     }
     // A new head sha of a pull request makes older runs of it that still wait for approval
     // stale: an approval is for one sha, so they could never be used.
@@ -1406,6 +1412,8 @@ export async function supersedeOlderRuns(
   run: Run,
   mode: "all" | "pending" = "all",
   queueMax = 0,
+  /** An older run of the group was just cancelled for being held: the group counts as started. */
+  assumeStarted = false,
 ): Promise<Superseded> {
   const out: Superseded = { runIds: [], running: [] };
   const older = (await olderUnfinished(db, run)).sort((a, b) => (a.id < b.id ? -1 : 1));
@@ -1425,7 +1433,7 @@ export async function supersedeOlderRuns(
     return out;
   }
   // "Started" means the aggregate is anything but queued: some job ran or is waiting on approval.
-  const anyStarted = older.some((r) => r.status !== "queued");
+  const anyStarted = assumeStarted || older.some((r) => r.status !== "queued");
   for (const old of older) {
     if (mode === "pending" && (old.status !== "queued" || !anyStarted)) continue;
     const res = await cancelRunJobs(db, scope, old.id, {

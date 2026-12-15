@@ -729,4 +729,16 @@ describe("an auto-released run supersedes an older environment-held run of its r
     expect(q2.superseded.runIds).toEqual([]);
     expect((await status(q.run.id)).status).toBe("queued");
   });
+
+  test("A held on an environment, B a newer queued auto run: C cancels both and is claimable", async () => {
+    const a = await make(SHA("a"));
+    // B predates the rule: no supersede ran when it was created.
+    const b = await make(SHA("b"), { jobs: [job("build")] });
+    expect((await status(b.run.id)).status).toBe("queued");
+    const c = await make(SHA("c"), { auto: true, jobs: [job("build"), job("ship", "installers")] });
+    expect(c.superseded.runIds.sort()).toEqual([a.run.id, b.run.id].sort());
+    expect((await status(a.run.id)).status).toBe("cancelled");
+    expect((await status(b.run.id)).status).toBe("cancelled");
+    expect((await claim())?.job.runId).toBe(c.run.id);
+  });
 });
