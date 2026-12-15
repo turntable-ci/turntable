@@ -14,6 +14,7 @@
 //    the project's release patterns is a release. A release run is always HELD for approval (the
 //    sha and workflow bound approval a tag push needs when no ruleset protects the tag): a
 //    dispatch never skips an approval a push or tag would need.
+import { workflowReadiness } from "../scheduler/workflow-readiness";
 import {
   githubContext,
   matchesPatterns,
@@ -494,6 +495,7 @@ export async function dispatchWorkflow(
     jobs,
     hold,
     ...(autoRelease ? { autoRelease } : {}),
+    readiness: workflowReadiness,
     // A dispatch is its own run (a unique marker), except a release tag shared with ingest.
     seenEvent: sharesTagMarker && tagMarker ? tagMarker.event : `dispatch:${randomUUID()}`,
     ...(idemKey ? { idempotencyKey: idemKey } : {}),

@@ -70,6 +70,7 @@ export const EVENT_TYPES = [
   "release.auto_approved",
   "release.auto_released",
   "environment.auto_released",
+  "release.superseded_held",
   "approval.policy_loosened",
   "org.token_reminted",
   "org.token_minted",

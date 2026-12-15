@@ -306,9 +306,10 @@ export function claimNextAttempt(db: Db, o: ClaimOptions): Promise<Claim | undef
     }
     if (reserveHeld.length > 0) marks.push({ reason: "project_cap", where: [or(...reserveHeld)] });
     // A group-held attempt in a project already marked `project_cap` keeps that reason: marking it
-    // `needs` too would rewrite it on every idle tick.
+    // `concurrency` too would rewrite it on every idle tick. (It was `needs` before #1087, which
+    // read as a dependency fault.)
     marks.push({
-      reason: "needs",
+      reason: "concurrency",
       where: [
         groupHeld,
         ...(projectFull.length > 0 ? [notInArray(s.jobAttempts.projectId, projectFull)] : []),

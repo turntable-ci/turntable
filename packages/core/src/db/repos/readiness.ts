@@ -195,7 +195,11 @@ export async function resolveDependents(
     const reasons = await latestReasons(db, scope, runId);
     let changed = false;
     for (const job of jobs) {
-      if (job.state !== "queued" || !needsDecision(job)) continue;
+      // A job held for its protected environment (#1092) is decided like a queued one: if it can
+      // never run (a false `if:`, a skipped or failed need) it is resolved and never asks for
+      // approval. A job that would run stays held; nothing here releases a hold.
+      const heldForEnv = job.state === "awaiting_approval" && job.approvalKind === "environment";
+      if ((job.state !== "queued" && !heldForEnv) || !needsDecision(job)) continue;
       const deps = depStates(job, jobs, reasons);
       const verdict = readiness(job, deps, run);
       if (verdict.decision !== "skip" && verdict.decision !== "cancel") continue;
@@ -211,7 +215,7 @@ export async function resolveDependents(
           (d.state === "skipped" && d.reason?.startsWith(DEPENDENCY_SKIP_PREFIX)),
       );
       await transitionJob(db, scope, job.id, to);
-      const live = (await listAttempts(db, scope, job.id)).findLast((a) => a.state === "queued");
+      const live = (await listAttempts(db, scope, job.id)).findLast((a) => a.state === job.state);
       if (live) {
         await updateAttempt(db, scope, live.id, {
           state: to,

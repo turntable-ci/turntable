@@ -10,6 +10,7 @@ import { notFrozen } from "./incident";
 /** The reasons without a parameter. `quota:<metric>` is the other form. */
 export const WAIT_REASONS = [
   "needs",
+  "concurrency",
   "project_cap",
   "org_cap",
   "instance_cap",

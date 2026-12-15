@@ -32,6 +32,7 @@ import {
   createRun,
   getRun,
   type Job,
+  listJobs,
   type JobAttempt,
   type Run,
   type RunInput,
@@ -45,6 +46,7 @@ import { appendAudit } from "./audit";
 import { appendEvent } from "./events";
 import { getGate, isGateApproved } from "./gates";
 import { finishAttempt } from "./lease";
+import { type Readiness, resolveDependents } from "./readiness";
 import { requireProject, type Scope, scoped } from "./scope";
 import { HELD_FOR_APPROVAL } from "./waiting";
 
@@ -124,9 +126,18 @@ async function insertPlannedRun(
     provider: string;
     hold?: boolean | undefined;
     autoRelease?: AutoRelease | undefined;
+    /**
+     * Decides which jobs can never run (#1092). A job held for its environment whose verdict is
+     * skip (a false `if:`, no need that can run) is skipped now and never waits for approval.
+     */
+    readiness?: Readiness | undefined;
   },
 ): Promise<Run> {
   const run = await createRun(tx, scope, input.run);
+  // Jobs of protected environments, held after readiness has run (#1092): a job that can never run
+  // is skipped while still queued, so it never enters awaiting_approval and never emits
+  // approval.required.
+  const envPending: { jobId: string; attemptId: string }[] = [];
   const gateFailed: { jobId: string; attemptId: string; gate: string }[] = [];
   for (const job of input.jobs) {
     // A job in a protected environment waits for human approval from the moment it exists (an
@@ -178,7 +189,9 @@ async function insertPlannedRun(
     }
     if (gateOpen && !gateHeld && attempt)
       gateFailed.push({ jobId: created.id, attemptId: attempt.id, gate: gate!.name });
-    if ((input.hold || gated || gateHeld) && attempt) {
+    if (gated && attempt && input.readiness) {
+      envPending.push({ jobId: created.id, attemptId: attempt.id });
+    } else if ((input.hold || gated || gateHeld) && attempt) {
       await transitionJob(tx, scope, created.id, "awaiting_approval");
       await updateAttempt(tx, scope, attempt.id, {
         state: "awaiting_approval",
@@ -205,6 +218,19 @@ async function insertPlannedRun(
     });
   }
   if (input.hold) return (await setRunStatus(tx, scope, run.id, "awaiting_approval")) ?? run;
+  if (input.readiness && envPending.length > 0) {
+    await resolveDependents(tx, scope, run.id, input.readiness);
+    // Same transaction: no scheduler tick can claim a queued job before it is held.
+    for (const p of envPending) {
+      const now = (await listJobs(tx, scope, run.id)).find((j) => j.id === p.jobId);
+      if (now?.state !== "queued") continue;
+      await transitionJob(tx, scope, p.jobId, "awaiting_approval");
+      await updateAttempt(tx, scope, p.attemptId, {
+        state: "awaiting_approval",
+        ...HELD_FOR_APPROVAL,
+      });
+    }
+  }
   return (await getRun(tx, scope, run.id)) ?? run;
 }
 
@@ -212,11 +238,12 @@ const GATE_OWNER = "approval-gate";
 
 /**
  * What `release_approval_level: auto` released for a run (#1070): the facts the audit row
- * carries, and the signing environment whose job is not held. Written in the run's own
+ * carries. Since #1086 every protected environment job of the run is created queued, not only
+ * the signing environment's, each with its own audit row. Written in the run's own
  * transaction, so no scheduler tick can claim the run before the trail exists.
  */
 export type AutoRelease = {
-  /** The project's signing environment; its job is created queued. */
+  /** The project's signing environment; auto applies only while it is the default `release`. */
   signingEnvironment: string;
   /** Whether the run's own creation hold was waived (a release ref that would have been held). */
   runWaived: boolean;
@@ -227,7 +254,7 @@ export type AutoRelease = {
 async function recordAutoRelease(
   tx: Db,
   scope: Scope,
-  type: "release.auto_released" | "environment.auto_released",
+  type: "release.auto_released" | "environment.auto_released" | "release.superseded_held",
   run: Run,
   auto: AutoRelease,
   extra: Record<string, unknown>,
@@ -249,7 +276,13 @@ async function recordAutoRelease(
     input: facts,
   });
   await appendEvent(tx, scope, {
-    type: type === "release.auto_released" ? "release.auto_released" : "environment.auto_released",
+    // Literals, so the event-types test can see every type emitted here.
+    type:
+      type === "release.auto_released"
+        ? "release.auto_released"
+        : type === "release.superseded_held"
+          ? "release.superseded_held"
+          : "environment.auto_released",
     runId: run.id,
     payload: facts,
   });
@@ -374,6 +407,8 @@ export function createPolledRun(
     hold?: boolean | undefined;
     /** `release_approval_level: auto` released a hold of this run (#1070); see AutoRelease. */
     autoRelease?: AutoRelease | undefined;
+    /** See insertPlannedRun: lets a protected-environment job that can never run skip (#1092). */
+    readiness?: Readiness | undefined;
     /**
      * What the dedupe marker is keyed on instead of the run's event: a tag run is keyed
      * `tag:<name>` so a tag at the same commit as the default branch head is still its own run.
@@ -477,15 +512,37 @@ export function createPolledRun(
     }
     // The new run exists (rows and marker) before anything is cancelled: if this transaction
     // fails, nothing was superseded, and no moment has neither run (reliability rule R3).
-    const superseded = run.concurrencyGroup
-      ? await supersedeOlderRuns(
-          tx,
-          scope,
-          run,
-          input.cancelInProgress ? "all" : "pending",
-          input.queueMax ?? 0,
-        )
-      : { runIds: [], running: [] };
+    // An auto-released release run frees its group from an older run of the same ref that waits
+    // only on environment holds (#1088): nothing of it started, and no human stop remains. This
+    // runs first, and the pending-mode rule then counts such a run as started, so a newer queued
+    // run that was blocked behind it is replaced as well and cannot block this one.
+    const superseded: Superseded = { runIds: [], running: [] };
+    if (input.autoRelease?.runWaived) {
+      for (const held of await olderEnvHeldRuns(tx, run)) {
+        const res = await cancelRunJobs(tx, scope, held.id, {
+          errorClass: `superseded: auto-released release run ${run.id} for the same ref`,
+        });
+        if (!res) continue;
+        superseded.runIds.push(held.id);
+        superseded.running.push(...res.running);
+        await recordAutoRelease(tx, scope, "release.superseded_held", run, input.autoRelease, {
+          old_run: held.id,
+          new_run: run.id,
+        });
+      }
+    }
+    if (run.concurrencyGroup) {
+      const rest = await supersedeOlderRuns(
+        tx,
+        scope,
+        run,
+        input.cancelInProgress ? "all" : "pending",
+        input.queueMax ?? 0,
+        superseded.runIds.length > 0,
+      );
+      superseded.runIds.push(...rest.runIds);
+      superseded.running.push(...rest.running);
+    }
     // A new head sha of a pull request makes older runs of it that still wait for approval
     // stale: an approval is for one sha, so they could never be used.
     if (run.prNumber !== null) {
@@ -551,8 +608,58 @@ const notTryRun = (): SQL =>
 const sameRepoAs = (run: Run) =>
   run.repo === null ? isNull(s.runs.repo) : eq(s.runs.repo, run.repo);
 
+/**
+ * Older runs of the same org, project, repo, group, ref and workflow that sit in
+ * `awaiting_approval` on environment holds alone (#1088): no job is running and no attempt is
+ * leased or running, at least one job is held, and every held job is an environment hold (none is
+ * a gate or untrusted-author hold). Queued jobs are allowed: they are dependents of a held job
+ * and have not started. Only an auto-released release run supersedes these.
+ */
+async function olderEnvHeldRuns(db: Db, run: Run): Promise<Run[]> {
+  if (!run.concurrencyGroup) return [];
+  const candidates = await db.orm
+    .select()
+    .from(s.runs)
+    .where(
+      and(
+        eq(s.runs.orgId, run.orgId),
+        eq(s.runs.projectId, run.projectId),
+        eq(s.runs.concurrencyGroup, run.concurrencyGroup),
+        sameRepoAs(run),
+        eq(s.runs.ref, run.ref),
+        eq(s.runs.workflowPath, run.workflowPath),
+        lt(s.runs.id, run.id),
+        // A run whose only unfinished jobs are held keeps the status it was created with
+        // (`queued`) until a job finishes, so it is told apart by its jobs below.
+        // `running` too: a finished job beside a held one and its queued dependent aggregates
+        // to `running`. The job checks below still skip any run that really started.
+        inArray(s.runs.status, ["queued", "awaiting_approval", "running"]),
+        notTryRun(),
+      ),
+    );
+  const out: Run[] = [];
+  for (const old of candidates) {
+    const jobs = await db.orm
+      .select()
+      .from(s.jobs)
+      .where(and(eq(s.jobs.orgId, old.orgId), eq(s.jobs.runId, old.id)));
+    const attempts = await db.orm
+      .select({ state: s.jobAttempts.state, leaseOwner: s.jobAttempts.leaseOwner })
+      .from(s.jobAttempts)
+      .innerJoin(s.jobs, eq(s.jobs.id, s.jobAttempts.jobId))
+      .where(and(eq(s.jobs.orgId, old.orgId), eq(s.jobs.runId, old.id)));
+    // A queued job (a dependent of the held one) is not a start: only a lease or a running job is.
+    if (jobs.some((j) => j.state === "running")) continue;
+    if (attempts.some((a) => a.state === "running" || a.leaseOwner !== null)) continue;
+    const held = jobs.filter((j) => j.state === "awaiting_approval");
+    if (held.length === 0 || held.some((j) => j.approvalKind !== "environment")) continue;
+    out.push(old);
+  }
+  return out;
+}
+
 /** Unfinished runs of a run's concurrency group that are older than it. */
-async function olderUnfinished(db: Db, run: Run): Promise<Run[]> {
+export async function olderUnfinished(db: Db, run: Run): Promise<Run[]> {
   if (!run.concurrencyGroup) return [];
   return db.orm
     .select()
@@ -1445,6 +1552,8 @@ export async function supersedeOlderRuns(
   run: Run,
   mode: "all" | "pending" = "all",
   queueMax = 0,
+  /** An older run of the group was just cancelled for being held: the group counts as started. */
+  assumeStarted = false,
 ): Promise<Superseded> {
   const out: Superseded = { runIds: [], running: [] };
   const older = (await olderUnfinished(db, run)).sort((a, b) => (a.id < b.id ? -1 : 1));
@@ -1464,9 +1573,17 @@ export async function supersedeOlderRuns(
     return out;
   }
   // "Started" means the aggregate is anything but queued: some job ran or is waiting on approval.
-  const anyStarted = older.some((r) => r.status !== "queued");
+  const naturallyStarted = older.some((r) => r.status !== "queued");
   for (const old of older) {
-    if (mode === "pending" && (old.status !== "queued" || !anyStarted)) continue;
+    if (mode === "pending") {
+      if (old.status !== "queued") continue;
+      // A held run that was just superseded only unblocks queued runs of its own ref and workflow.
+      if (
+        !naturallyStarted &&
+        !(assumeStarted && old.ref === run.ref && old.workflowPath === run.workflowPath)
+      )
+        continue;
+    }
     const res = await cancelRunJobs(db, scope, old.id, {
       errorClass: supersededReason(mode, run),
     });

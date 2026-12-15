@@ -17,7 +17,8 @@ import { getEnvPolicy, plannedEnvironment } from "./approvals";
 import { getGate, isGateApproved } from "./gates";
 import { supersedeOlderRuns } from "./poll";
 import { effectiveConcurrencyQueueMax } from "../../ops/setting-guard";
-import { effectiveStates } from "./readiness";
+import { workflowReadiness } from "../../scheduler/workflow-readiness";
+import { effectiveStates, resolveDependents } from "./readiness";
 import { type Scope, scoped } from "./scope";
 import { releasedPatch } from "./waiting";
 
@@ -196,6 +197,9 @@ export function approveRun(
           );
       }
     }
+    // A job re-tagged for its environment above that can never run (a false `if:`) is skipped now
+    // rather than left waiting for an approval nobody can give (#1092).
+    await resolveDependents(tx, scope, runId, workflowReadiness);
     const all = await listJobs(tx, scope, runId);
     const status = aggregateRunStatus(effectiveStates(all));
     await setRunStatus(tx, scope, runId, status);
