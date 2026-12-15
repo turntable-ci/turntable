@@ -1,7 +1,7 @@
 // A real release-lane config channel for tests (#541): the lane's file, its vault view and a
 // listener on a unix socket under its own request key, a client for the main side, and a software
 // passkey enrolled as an approver, so the lane ops run end to end. The caller is a web session of
-// an owner of the operator org (the harness's `orgId`) with that passkey. Only the clock and the
+// an owner of the harness's `orgId` (the operator org; `person` adds others) with that passkey. Only the clock and the
 // authenticator are software; the rows, the channel, the MACs and the dispatcher are real.
 import {
   createHash,
@@ -180,12 +180,13 @@ export async function opsHarness(o: {
     input: Record<string, unknown>,
     stepUp?: StepUp,
     cookie: string = owner.cookie,
+    org: string = operator.slug,
   ) =>
     dispatch(
       env,
       { kind: "session", cookie },
       name,
-      stepUp ? { org: operator.slug, ...input, step_up: stepUp } : { org: operator.slug, ...input },
+      stepUp ? { org, ...input, step_up: stepUp } : { org, ...input },
     );
 
   /**
@@ -195,7 +196,7 @@ export async function opsHarness(o: {
   async function stepUpFor(
     action: string,
     input: Record<string, unknown>,
-    over: { device?: ReturnType<typeof passkey>; cookie?: string } = {},
+    over: { device?: ReturnType<typeof passkey>; cookie?: string; org?: string } = {},
   ): Promise<StepUp> {
     const asked: Record<string, unknown> = { ...input };
     for (const f of registry.get(action)!.secretInputFields) {
@@ -203,11 +204,13 @@ export async function opsHarness(o: {
       delete asked[f];
     }
     const cookie = over.cookie ?? owner.cookie;
+    const org = over.org ?? operator.slug;
     const r = await call(
       "session_step_up_challenge",
-      { action, input: { org: operator.slug, ...asked } },
+      { action, input: { org, ...asked } },
       undefined,
       cookie,
+      org,
     );
     if (!r.ok) throw new Error(`challenge refused: ${r.error.message}`);
     const out = r.output as {

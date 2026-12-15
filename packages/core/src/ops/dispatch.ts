@@ -1,7 +1,7 @@
 // The single enforcement point for operations. Authentication, scope, role, validation and audit
 // all happen here; adapters (REST, MCP, CLI) only translate transport and never decide access.
 import type { ProviderFacts } from "../scheduler/provider-inventory";
-import { auditFailure, systemOrgId } from "../audit/failures";
+import { SYSTEM_ORG_SLUG, auditFailure, systemOrgId } from "../audit/failures";
 import type { BackupConfig } from "../db/backup";
 import type { SettingsRuntime } from "../settings/resolve";
 import type { Db } from "../db";
@@ -263,17 +263,22 @@ export const SESSION_WRITE_OPS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Refuses every caller of a lane configuration op but an OWNER of the operator org on a web
- * session. A refusal is audited in the caller's own org's chain (a write) and reads the same
- * whatever the reason.
+ * The release lane's configuration gate (#541, #1044). Every caller but an OWNER of the org the
+ * session acts in, on a web session, is refused. The org a call names (`target_org`) must be that
+ * same org for a write and for an org's own read, so an owner configures only their own org's
+ * lane, and the step-up is verified against that org's approvers. The one exception is a READ by
+ * an owner of the operator org, which may name any org (the instance view). A refusal is audited
+ * in the caller's own org's chain and reads the same whatever the reason.
  */
 async function laneGate(
   env: DispatchEnv,
   credential: Credential,
   principal: Principal,
   name: string,
+  raw: Record<string, unknown>,
 ): Promise<void> {
-  const refuse = async (): Promise<never> => {
+  const write = LANE_CONFIG_WRITE_OPS.has(name);
+  const refuse = async (reason: string): Promise<never> => {
     // Every org-bound principal's refusal is audited in its org's chain (a member principal too).
     if (principal.kind === "session" || principal.kind === "token" || principal.kind === "member") {
       await appendAudit(
@@ -283,17 +288,15 @@ async function laneGate(
           principalKind: principal.kind,
           principalId: principalId(principal),
           op: name,
-          effect: LANE_CONFIG_WRITE_OPS.has(name) ? "write" : "read",
+          effect: write ? "write" : "read",
           outcome: "error:forbidden",
-          input: { reason: "not_operator_org_owner" },
+          input: { reason },
         },
       ).catch(() => {});
     }
-    throw new OpError(
-      "forbidden",
-      `${name} is for a signed-in owner of the operator org, in the web app`,
-      { reason: "lane_operator_owner_only" },
-    );
+    throw new OpError("forbidden", `${name} is for a signed-in owner of the org, in the web app`, {
+      reason: "lane_owner_only",
+    });
   };
   if (
     credential.kind !== "session" ||
@@ -302,10 +305,18 @@ async function laneGate(
     principal.kind !== "session" ||
     principal.role !== "owner"
   ) {
-    return refuse();
+    return refuse("not_org_owner_session");
   }
-  const operator = await getOrgBySlug(env.db, env.operatorOrgSlug ?? "local");
-  if (!operator || operator.id !== principal.orgId) return refuse();
+  const own = await getOrgById(env.db, principal.orgId);
+  if (!own || own.slug === SYSTEM_ORG_SLUG) return refuse("no_such_org");
+  const named = raw.target_org;
+  if (named === own.slug) return;
+  // An owner of the operator org may READ another org's lane state, never change it.
+  if (!write && typeof named === "string") {
+    const operator = await getOrgBySlug(env.db, env.operatorOrgSlug ?? "local");
+    if (operator && operator.id === own.id) return;
+  }
+  return refuse("not_target_org_owner");
 }
 
 /** Step 1: turns a credential into a principal, or throws `unauthenticated`. */
@@ -623,7 +634,7 @@ export async function dispatch(
     // owner of the operator org. An org token, an in-process principal, MCP and a `tti_` token
     // (refused above) are not it. This runs before the step-up is looked at and before the scope.
     if (LANE_CONFIG_WRITE_OPS.has(op.name) || LANE_CONFIG_READ_OPS.has(op.name)) {
-      await laneGate(env, credential, principal, op.name);
+      await laneGate(env, credential, principal, op.name, raw);
     }
     // A web session is default-deny for writes: only the named ones, whatever the member's role.
     // It is judged before the scope (a project-scoped op with no project would fail there first);
