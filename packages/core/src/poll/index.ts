@@ -20,6 +20,8 @@ export {
   pollRepo,
   type IngestResult,
   type PathFilteredWorkflow,
+  type QueueRefusal,
+  type QueueRefusalOutcome,
 } from "./ingest";
 export { backoffMs } from "./backoff";
 export { ingestStatus, resetIngestStatus, type RepoStatus } from "./status";

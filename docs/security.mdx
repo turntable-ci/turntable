@@ -104,7 +104,7 @@ Two questions decide whether a run can be hijacked: whose workflow file does it 
 | `pull_request_target`, `workflow_run`, `issue_comment`, `issues`, review and discussion events | the BASE branch (the default branch), never the head that triggered it | untrusted unless proven otherwise, and demoted when handed a non-protected ref |
 | `schedule` | the default branch | protected |
 | `workflow_dispatch` | the dispatched ref | by who started it: maintainer protected or release, writer trusted, else untrusted |
-| `merge_group` | the merge queue commit | trusted |
+| `merge_group` | the merge queue commit | trusted; untrusted for an approved outside contribution (see [Quickstart](/quickstart)) |
 
 Protected branches are the default branch plus the project's `protectedRefs`; release tags default to `v*`. Anything not positively trusted is untrusted: an unknown event, an unknown author, an unknown fork status.
 

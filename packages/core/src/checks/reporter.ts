@@ -2,6 +2,7 @@
 // A GitHub outage never blocks a run: reporting is queued per attempt, retried with backoff, and
 // its failures are logged, never thrown into the scheduler.
 import { type NetworkHealth, processNetwork } from "../network";
+import { createHash } from "node:crypto";
 import { redactString } from "@turntable/redact";
 import { foldShardStates } from "@turntable/act-runner";
 import type { Db } from "../db";
@@ -45,7 +46,7 @@ import {
   effectiveChecksSkipPathFiltered,
   effectivePrSummaryComment,
 } from "../ops/setting-guard";
-import type { PathFilteredWorkflow } from "../poll/ingest";
+import type { PathFilteredWorkflow, QueueRefusal, QueueRefusalOutcome } from "../poll/ingest";
 import { isTryRun } from "../run/try-run";
 import type { SettingsRuntime } from "../settings/resolve";
 import type { Claim } from "../db/repos";
@@ -621,6 +622,66 @@ export class CheckReporter {
       });
     }
     return posted;
+  }
+
+  /**
+   * Posts one failing check on a merge queue group commit Turntable refused to run, naming the
+   * reason, so the queue fails fast instead of waiting out GitHub's timeout. The name is fixed
+   * (`turntable / merge queue`): job names of a refused group's workflow come from code nobody has
+   * approved, so they are never published. Idempotent per (sha, reason). Nothing is posted with
+   * checks off or for a repo with no installation binding. Returns `posted`, `exists` (this exact check is already there)
+   * or `unavailable` (nothing could be posted).
+   */
+  async postQueueRefused(info: QueueRefusal): Promise<QueueRefusalOutcome> {
+    const { db } = this.#o;
+    const { scope, repo, sha } = info;
+    const mode: ChecksMode = await effectiveChecksMode(
+      this.#o.settings,
+      db,
+      scope.orgId,
+      scope.projectId,
+    );
+    if (mode === "off") return "unavailable";
+    const [owner, name] = repo.split("/") as [string, string];
+    const bound = (await listRepos(db, scope)).find(
+      (r) => r.forge === "github" && r.owner === owner && r.repo === name,
+    );
+    if (!bound?.installationId) return "unavailable";
+    const installationId = bound.installationId;
+    const { token } = await this.#retry("mint token", () =>
+      this.#o.auth.mint(installationId, {
+        repositories: [name],
+        permissions: { checks: "write" },
+      }),
+    );
+    const checkName_ = `${mode === "shadow" ? "shadow" : "turntable"} / merge queue`;
+    const externalId = `queuerefused-${sha}-${createHash("sha256").update(info.reason).digest("hex").slice(0, 16)}`;
+    const at = new Date((this.#o.now ?? Date.now)()).toISOString();
+    let posted = false;
+    await this.#locked(`${repo}@${sha}`, async () => {
+      const found = await this.#retry("find check run", () =>
+        this.#o.api.findByExternalId(token, repo, sha, checkName_, externalId),
+      );
+      if (found !== undefined) return;
+      await this.#retry("create check run", () =>
+        this.#o.api.create(token, repo, {
+          name: checkName_,
+          head_sha: sha,
+          external_id: externalId,
+          status: "completed",
+          // Shadow mode never fails a commit; every other mode does.
+          conclusion: mode === "shadow" ? "neutral" : "failure",
+          started_at: at,
+          completed_at: at,
+          output: {
+            title: "Not run: merge queue entry refused",
+            summary: `Turntable did not run this merge queue commit: ${plain(info.reason, 300)}.`,
+          },
+        }),
+      );
+      posted = true;
+    });
+    return posted ? "posted" : "exists";
   }
 
   /**

@@ -23,6 +23,7 @@ import {
   findRepoBindingByName,
   countPolledSince,
   countWaitingRuns,
+  approvedPrWorkflowHashes,
   getProjectEgress,
   createPolledRun,
   lastPolledSha,
@@ -95,6 +96,8 @@ export type Candidate = {
   sameRepo?: boolean;
   permission?: ForgePermission | "unknown";
   allowlisted?: boolean;
+  /** A merge group of an outside contribution admitted on a recorded approval (untrusted_pr, not held). */
+  outsideQueue?: { by: string; headSha: string; prNumber: number; workflowHashes: string[] };
   forgeProtected?: boolean;
   /** The tag name, for a run made from a tag ref. */
   tag?: string;
@@ -452,6 +455,22 @@ export type IngestDeps = {
    * a required check. Failures are logged, never thrown into ingest.
    */
   onPathFilterRevoke?: (info: PathFilteredWorkflow) => Promise<void>;
+  /**
+   * A merge queue branch was refused: post a failing check on the group sha naming the reason, so
+   * the queue fails fast instead of timing out. Once per (sha, reason). An error is logged only.
+   */
+  onQueueRefused?: (info: QueueRefusal) => Promise<QueueRefusalOutcome>;
+};
+
+/** `unavailable`: checks are off or the repo has no binding, so it can be reported later. */
+export type QueueRefusalOutcome = "posted" | "exists" | "unavailable";
+
+export type QueueRefusal = {
+  scope: Required<Scope>;
+  repo: string;
+  sha: string;
+  /** Poller-built text (it may carry a PR number and a short sha, never PR text). */
+  reason: string;
 };
 
 /**
@@ -725,9 +744,15 @@ const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
  * Merge queue candidates. A queue branch is only a name anyone with write access can create, so
  * a run is made for one only when all of this holds, each fact fetched now: the name is
  * `gh-readonly-queue/<default branch>/pr-<n>-<base sha>`; the branch tip's commit is signed and
- * verified by GitHub and committed by GitHub's own address; PR n is open, in this repo (base and
- * head) and opened by a listed author. The class is then decided by the trust module as for any
- * merge_group (trusted_pr: no secrets, no write token).
+ * verified by GitHub and committed by GitHub's own address; PR n is open and either (a) in this
+ * repo (base and head) and opened by a listed author, or (b) an outside contribution (a fork or
+ * an author off the list) for which Turntable holds a recorded approval of a run of that PR at its
+ * current head sha with the same workflow. Enqueuing is itself a maintainer act (it needs write
+ * access). The class for (a) is decided by the trust module as for any merge_group (trusted_pr:
+ * no secrets, no write token). For (b) it is `untrusted_pr`, because the group tree holds the
+ * outside author's code: no secrets, no token, untrusted isolation and egress. That run is not
+ * held again, since the approval already covers this head. Every refusal is reported through
+ * `onQueueRefused` so the queue fails fast instead of timing out.
  */
 async function queueCandidates(
   deps: IngestDeps,
@@ -740,8 +765,13 @@ async function queueCandidates(
   const re = new RegExp(
     `^refs/heads/gh-readonly-queue/${escapeRe(cfg.defaultBranch)}/pr-(\\d{1,9})-([0-9a-f]{40,64})$`,
   );
-  const branches = (await deps.github.queueBranches(repo, cfg.defaultBranch)).slice(0, 20);
+  // All branches feed the ahead-of-me lookup; only the first 20 are made into runs.
+  const allBranches = await deps.github.queueBranches(repo, cfg.defaultBranch);
+  const branches = allBranches.slice(0, 20);
   let pulls: Awaited<ReturnType<GithubClient["openPulls"]>> | undefined;
+  // One commit cache and one call budget for every walk of this poll, so look-alike branches
+  // cannot multiply the forge calls (the walks of groups on the same history share fetches).
+  const walk: QueueWalk = { cache: new Map(), calls: 0 };
   for (const b of branches) {
     const m = re.exec(b.ref);
     if (!m) continue;
@@ -756,22 +786,74 @@ async function queueCandidates(
     ) {
       continue;
     }
-    const number = Number(m[1]);
-    pulls ??= await deps.github.openPulls(repo);
-    const pr = pulls.find((p) => p.number === number);
-    if (!pr) {
-      result.refused.push({ what, reason: `pr #${number} is not open` });
-      continue;
-    }
-    const opener = gatePullRequestOpener({ ...cfg, prMode: "allowlist" }, pr);
-    if (!opener.ok) {
-      result.refused.push({ what, reason: `pr #${number}: ${opener.reason}` });
-      continue;
-    }
+    const refuse = async (reason: string): Promise<void> => {
+      result.refused.push({ what, reason });
+      await reportQueueRefusal(deps, cfg, scope, b.sha, reason);
+    };
+    // Verified first, so a refusal check is never posted for a commit GitHub did not make.
     const commit = await deps.github.queueCommit(repo, b.sha);
     if (!commit.verified || lower(commit.committerEmail) !== "noreply@github.com") {
       result.refused.push({ what, reason: "queue commit is not a verified GitHub commit" });
       continue;
+    }
+    const number = Number(m[1]);
+    pulls ??= await deps.github.openPulls(repo);
+    const pr = pulls.find((p) => p.number === number);
+    if (!pr) {
+      await refuse(`pr #${number} is not open`);
+      continue;
+    }
+    const opener = gatePullRequestOpener({ ...cfg, prMode: "allowlist" }, pr);
+    let outside: Candidate["outsideQueue"];
+    if (!opener.ok) {
+      // An outside contribution: only with an approval at the head as it is now. A different base
+      // repo is never admitted.
+      const hashes =
+        lower(pr.baseRepo) === lower(repo)
+          ? await approvedPrWorkflowHashes(deps.db, scope, {
+              repo,
+              prNumber: number,
+              sha: pr.headSha,
+              workflowPath: cfg.workflow,
+            })
+          : [];
+      if (hashes.length === 0) {
+        await refuse(
+          `pr #${number}: ${opener.reason}, and no recorded approval of its current head ${pr.headSha.slice(0, 7)}`,
+        );
+        continue;
+      }
+      outside = {
+        by: "recorded approval",
+        headSha: pr.headSha,
+        prNumber: number,
+        workflowHashes: hashes,
+      };
+    } else {
+      // GitHub builds each group on the entries queued ahead of it, so this group's tree holds
+      // their code. It keeps the trusted class only when every entry ahead is itself a
+      // same-repo PR by a listed author; otherwise it fails fast instead of running outside code
+      // with trusted secrets, isolation and cache access.
+      const bad = await queueEntriesAhead(
+        deps,
+        repo,
+        m[2] as string,
+        commit.parents[0],
+        allBranches,
+        re,
+        pulls,
+        cfg,
+        walk,
+      );
+      if (bad === QUEUE_WALK_DEFERRED) {
+        // Not a verdict: left unseen and unreported, so a later poll walks it with a fresh budget.
+        (deps.log ?? (() => {}))(`poll ${repo}: queue walk budget used up, ${what} waits`);
+        continue;
+      }
+      if (bad) {
+        await refuse(bad);
+        continue;
+      }
     }
     out.push({
       event: "merge_group",
@@ -782,9 +864,121 @@ async function queueCandidates(
       headBranch: b.ref.slice("refs/heads/".length),
       baseRef: cfg.defaultBranch,
       baseSha: m[2] as string,
-      sameRepo: true,
-      allowlisted: true,
+      sameRepo: outside === undefined,
+      allowlisted: outside === undefined,
+      ...(outside ? { outsideQueue: outside } : {}),
     });
+  }
+}
+
+/**
+ * Why a group built on other queue entries cannot keep the trusted class, or undefined when it
+ * may. Walks the first-parent chain through other queue branches (at most 20 deep): each must be
+ * a same-repo PR open and opened by a listed author. A group not built on another entry must have
+ * the base sha its branch name claims.
+ */
+async function queueEntriesAhead(
+  deps: IngestDeps,
+  repo: string,
+  nameBase: string,
+  firstParent: string | undefined,
+  branches: { ref: string; sha: string }[],
+  re: RegExp,
+  pulls: Awaited<ReturnType<GithubClient["openPulls"]>>,
+  cfg: PollRepoConfig,
+  walk: QueueWalk,
+): Promise<string | undefined> {
+  if (!firstParent) return "queue commit has no parent";
+  const fetchCommit = async (sha: string): Promise<QueueCommit | undefined> => {
+    let c = walk.cache.get(sha);
+    if (!c) {
+      if (walk.calls >= MAX_QUEUE_WALK_CALLS_PER_POLL) return undefined;
+      walk.calls++;
+      c = await deps.github.queueCommit(repo, sha);
+      walk.cache.set(sha, c);
+    }
+    return c;
+  };
+  const bySha = new Map(branches.map((x) => [x.sha.toLowerCase(), x.ref]));
+  // Shas that end the walk: the base in this group's name, plus the base in the name of each
+  // entry passed on the way (a stacked group is built on the entry ahead of it).
+  const bases = new Set([nameBase.toLowerCase()]);
+  let cur = firstParent.toLowerCase();
+  let ahead = 0;
+  // The budget is per run of commits between entries (reset at each entry; at most 20 entries).
+  let steps = 0;
+  while (steps++ < MAX_QUEUE_WALK) {
+    const ref = bySha.get(cur);
+    if (!ref && bases.has(cur)) return undefined;
+    if (ref) {
+      if (++ahead > 20) return "too many queue entries ahead";
+      const n = re.exec(ref);
+      const other = n ? pulls.find((p) => p.number === Number(n[1])) : undefined;
+      if (
+        !n ||
+        !other ||
+        lower(other.baseRepo) !== lower(repo) ||
+        !gatePullRequestOpener({ ...cfg, prMode: "allowlist" }, other).ok
+      ) {
+        return "an outside or unknown entry is queued ahead of this one, so the group holds code that was not approved to run as trusted";
+      }
+      bases.add((n[2] as string).toLowerCase());
+      steps = 1;
+    }
+    // A queue tip's own commits, or the rebased commits of this PR (rebase merge method), sit
+    // between tips: each must be a GitHub-made commit, and the walk must end at a known base.
+    const c = await fetchCommit(cur);
+    if (!c) return QUEUE_WALK_DEFERRED;
+    if (!c.verified || lower(c.committerEmail) !== "noreply@github.com" || !c.parents[0]) {
+      return ref
+        ? "an entry queued ahead is not a verified GitHub commit"
+        : "queue commit is not built on the base sha in its branch name";
+    }
+    cur = c.parents[0].toLowerCase();
+  }
+  return "queue commit is not built on the base sha in its branch name";
+}
+
+/**
+ * Most commits `queueEntriesAhead` walks along first parents between two entries (a rebase-method
+ * group holds one commit per PR commit, and GitHub caps a PR at 250).
+ */
+const MAX_QUEUE_WALK = 250;
+/** Most commit fetches all queue walks of one poll make together (shared by every group). */
+const MAX_QUEUE_WALK_CALLS_PER_POLL = 500;
+/** Returned by `queueEntriesAhead` when the poll's budget ran out before a verdict. */
+const QUEUE_WALK_DEFERRED = "\u0000deferred";
+type QueueCommit = Awaited<ReturnType<GithubClient["queueCommit"]>>;
+interface QueueWalk {
+  cache: Map<string, QueueCommit>;
+  calls: number;
+}
+
+/** Marker for a refusal already reported, so a poll does not post the same check again. */
+const QUEUE_REFUSAL = "queue-refused:";
+
+async function reportQueueRefusal(
+  deps: IngestDeps,
+  cfg: PollRepoConfig,
+  scope: Required<Scope>,
+  sha: string,
+  reason: string,
+): Promise<void> {
+  if (!deps.onQueueRefused) return;
+  const key = {
+    repo: cfg.repo,
+    workflowPath: cfg.workflow,
+    event: `${QUEUE_REFUSAL}${createHash("sha256").update(reason).digest("hex").slice(0, 16)}`,
+    sha,
+  };
+  try {
+    if (await pollSeen(deps.db, scope, key)) return;
+    const outcome = await deps.onQueueRefused({ scope, repo: cfg.repo, sha, reason });
+    // Nothing was posted: leave it unmarked so a later poll reports it once checks are on.
+    if (outcome === "unavailable") return;
+    await markPollSkipped(deps.db, scope, { ...key, now: (deps.now ?? Date.now)() });
+  } catch (err) {
+    (deps.log ?? (() => {}))(`poll ${cfg.repo}: could not report a queue refusal: ${String(err)}`);
   }
 }
 
@@ -1804,6 +1998,14 @@ async function pollRepoInner(
       continue;
     }
     // The class is decided here, once, from the facts above; the worker never raises it.
+    const workflowHash = createHash("sha256").update(yaml).digest("hex");
+    // An outside merge group runs only the workflow that was approved: the one the PR head had.
+    if (c.outsideQueue && !c.outsideQueue.workflowHashes.includes(workflowHash)) {
+      const reason = `pr #${c.outsideQueue.prNumber}: the queue commit's workflow differs from the one approved at head ${c.outsideQueue.headSha.slice(0, 7)}`;
+      result.refused.push({ what, reason });
+      await reportQueueRefusal(deps, cfg, scope, c.sha, reason);
+      continue;
+    }
     const tagHeld = c.tag !== undefined && c.tagProtection !== "ruleset";
     const base = decideRun({
       event: c.event,
@@ -1817,7 +2019,8 @@ async function pollRepoInner(
       // The tag patterns the project opted in with are its release refs.
       ...(c.tag === undefined ? {} : { releaseRefs: cfg.tagRefs }),
       forgeProtected: c.forgeProtected,
-      workflowHash: createHash("sha256").update(yaml).digest("hex"),
+      ...(c.outsideQueue ? { outsideQueue: true } : {}),
+      workflowHash,
       now,
     });
     // A tag run records how its creation is governed. One a ruleset does not protect is created
@@ -1850,7 +2053,9 @@ async function pollRepoInner(
     // `release_approval_level: auto` waives the release-ref hold (a tag no ruleset protects); an
     // untrusted run's hold is never touched.
     const autoRelease = await autoReleaseFor(deps.db, scope, withSource.class, tagHeld, yaml);
-    const hold = untrusted || (tagHeld && !autoRelease?.runWaived);
+    // An outside contribution's merge group is untrusted but not held: the recorded approval at
+    // the PR head is what admitted it, and a held group would only time the queue out.
+    const hold = (untrusted && !c.outsideQueue) || (tagHeld && !autoRelease?.runWaived);
     // The recorded reason follows the effective hold, as dispatch does.
     const decision = autoRelease?.runWaived
       ? {
@@ -1879,7 +2084,7 @@ async function pollRepoInner(
     // the default branch's runs. Approval moves it into the real group (see approveRun).
     const group = wp.concurrency
       ? untrusted
-        ? `untrusted:pr-${c.prNumber ?? "x"}:${wp.concurrency.group}`
+        ? `untrusted:${c.event === "merge_group" ? `queue-${c.sha.slice(0, 12)}` : `pr-${c.prNumber ?? "x"}`}:${wp.concurrency.group}`
         : hold
           ? `held:${c.tag ?? c.sha}:${wp.concurrency.group}`
           : wp.concurrency.group
@@ -1937,6 +2142,19 @@ async function pollRepoInner(
         }),
         ...(group ? { concurrencyGroup: group } : {}),
         trust: JSON.stringify(decision),
+        // The approval the group derives from the PR's: bound to the group sha and workflow, so
+        // the scheduler's backstop for untrusted runs accepts exactly this run.
+        ...(c.outsideQueue
+          ? {
+              approval: JSON.stringify({
+                by: c.outsideQueue.by,
+                at: now,
+                head_sha: c.sha.toLowerCase(),
+                workflow_hash: workflowHash,
+                from_pr: { number: c.outsideQueue.prNumber, head_sha: c.outsideQueue.headSha },
+              }),
+            }
+          : {}),
       },
     });
     if (created && c.tag !== undefined) {

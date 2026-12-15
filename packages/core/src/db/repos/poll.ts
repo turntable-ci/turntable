@@ -624,6 +624,57 @@ export function countWaitingRuns(
 }
 
 /**
+ * The workflow hashes of the recorded approvals (label, `approve_run` or a signed statement; all
+ * write `runs.approval`) for a pull request run of this repo, PR number and workflow file at
+ * exactly `sha`. The approval's own `head_sha` must say the same, so a row written for another
+ * sha never counts. Empty when there is none. A merge queue entry for an outside contribution is
+ * admitted on this, and only when the group's own workflow hashes to one of these.
+ */
+export function approvedPrWorkflowHashes(
+  db: Db,
+  scope: Scope,
+  input: { repo: string; prNumber: number; sha: string; workflowPath: string },
+): Promise<string[]> {
+  return db.run(async (h) => {
+    const { projectId } = requireProject(scope);
+    const rows = await h.orm
+      .select({ approval: s.runs.approval })
+      .from(s.runs)
+      .where(
+        and(
+          eq(s.runs.orgId, scope.orgId),
+          eq(s.runs.projectId, projectId),
+          eq(s.runs.repo, input.repo.toLowerCase()),
+          eq(s.runs.event, "pull_request"),
+          eq(s.runs.prNumber, input.prNumber),
+          eq(s.runs.sha, input.sha.toLowerCase()),
+          eq(s.runs.workflowPath, input.workflowPath),
+          eq(s.runs.local, false),
+          isNotNull(s.runs.approval),
+        ),
+      );
+    const hashes: string[] = [];
+    for (const r of rows) {
+      try {
+        const a = JSON.parse(r.approval ?? "null") as {
+          head_sha?: unknown;
+          workflow_hash?: unknown;
+        } | null;
+        if (
+          typeof a?.head_sha === "string" &&
+          a.head_sha.toLowerCase() === input.sha.toLowerCase() &&
+          typeof a.workflow_hash === "string"
+        )
+          hashes.push(a.workflow_hash.toLowerCase());
+      } catch {
+        // an unreadable approval counts for nothing
+      }
+    }
+    return hashes;
+  });
+}
+
+/**
  * The pull request runs of one repo that wait for approval, oldest first. Only runs made for a
  * pull request: a label can never release a held tag or any other run.
  */

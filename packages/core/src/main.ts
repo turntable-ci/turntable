@@ -104,7 +104,14 @@ import { createDropReporter } from "./logstore/outage";
 import { setLogStore, setLogStoreFactory, setLogStoreInfo } from "./logstore/registry";
 import { bootstrapExpiryDays, bootstrapInstanceToken } from "./ops/instance-bootstrap";
 import { generateInstanceToken, generateToken, hashToken } from "./ops/tokens";
-import { DispatchError, Poller, type PathFilteredWorkflow, type RunDispatcher } from "./poll";
+import {
+  DispatchError,
+  Poller,
+  type PathFilteredWorkflow,
+  type QueueRefusal,
+  type QueueRefusalOutcome,
+  type RunDispatcher,
+} from "./poll";
 import type {
   ContainerJobs,
   DefaultBranchRunner,
@@ -773,6 +780,9 @@ async function startBackground(
             },
             onPathFilterRevoke: async (info: PathFilteredWorkflow) => {
               await observer.revokePathFiltered(info);
+            },
+            onQueueRefused: async (info: QueueRefusal): Promise<QueueRefusalOutcome> => {
+              return observer.postQueueRefused(info);
             },
           }
         : {}),

@@ -29,6 +29,8 @@ export type RunApproval = {
   workflow_hash: string;
   /** Set when a pull request label approved the run: the label and its `labeled` event id. */
   via?: { kind: "label"; label: string; event_id: string };
+  /** Set on a merge group of an outside pull request: the PR approval it derives from. */
+  from_pr?: { number: number; head_sha: string };
 };
 
 export class ApproveError extends Error {

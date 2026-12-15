@@ -45,6 +45,10 @@ export function makeGithub(repo = "acme/web", workflowPath = ".github/workflows/
       verified?: boolean;
       committerEmail?: string;
       message?: string;
+      /** First parent of the queue commit; the default is the base sha SHA("b"). */
+      parent?: string;
+      /** A commit GitHub can describe that is not a listed branch (a rebased PR commit). */
+      hidden?: boolean;
     }[],
     /** Names of the branches (other than main) the forge reports as protected. */
     protectedBranches: new Set<string>(),
@@ -213,7 +217,9 @@ export function makeGithub(repo = "acme/web", workflowPath = ".github/workflows/
         : new Response("not found", { status: 404 });
     }
     if (path === `/repos/${repo}/git/matching-refs/heads/gh-readonly-queue/main/`) {
-      return json(state.queue.map((q) => ({ ref: q.ref, object: { sha: q.sha } })));
+      return json(
+        state.queue.filter((q) => !q.hidden).map((q) => ({ ref: q.ref, object: { sha: q.sha } })),
+      );
     }
     const br = new RegExp(`^/repos/${repo}/branches/(.+)$`).exec(path);
     if (br && decodeURIComponent(br[1] as string) !== "main") {
@@ -233,7 +239,7 @@ export function makeGithub(repo = "acme/web", workflowPath = ".github/workflows/
     if (qc) {
       return json({
         sha: qc.sha,
-        parents: [{ sha: SHA("b") }],
+        parents: [{ sha: qc.parent ?? SHA("b") }],
         commit: {
           message: qc.message ?? "Merge pull request from gh-readonly-queue",
           committer: { email: qc.committerEmail ?? "noreply@github.com" },
