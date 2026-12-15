@@ -212,11 +212,12 @@ const GATE_OWNER = "approval-gate";
 
 /**
  * What `release_approval_level: auto` released for a run (#1070): the facts the audit row
- * carries, and the signing environment whose job is not held. Written in the run's own
+ * carries. Since #1086 every protected environment job of the run is created queued, not only
+ * the signing environment's, each with its own audit row. Written in the run's own
  * transaction, so no scheduler tick can claim the run before the trail exists.
  */
 export type AutoRelease = {
-  /** The project's signing environment; its job is created queued. */
+  /** The project's signing environment; auto applies only while it is the default `release`. */
   signingEnvironment: string;
   /** Whether the run's own creation hold was waived (a release ref that would have been held). */
   runWaived: boolean;
@@ -481,8 +482,10 @@ const sameRepoAs = (run: Run) =>
 
 /**
  * Older runs of the same org, project, repo, group, ref and workflow that sit in
- * `awaiting_approval` on environment holds alone (#1088): every unfinished job is held, none is
- * running, queued or leased, and none is a gate or untrusted-author hold. Only an auto-released release run supersedes these.
+ * `awaiting_approval` on environment holds alone (#1088): no job is running and no attempt is
+ * leased or running, at least one job is held, and every held job is an environment hold (none is
+ * a gate or untrusted-author hold). Queued jobs are allowed: they are dependents of a held job
+ * and have not started. Only an auto-released release run supersedes these.
  */
 async function olderEnvHeldRuns(db: Db, run: Run): Promise<Run[]> {
   if (!run.concurrencyGroup) return [];

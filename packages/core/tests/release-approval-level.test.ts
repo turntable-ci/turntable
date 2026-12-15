@@ -435,7 +435,11 @@ describe("every protected environment of a release run (#1076)", () => {
       jobs: plan(ENVS),
       run: { workflowPath: "w.yml", ...release, sha: SHA("a") },
     });
-    expect(Object.values(await states(res!.run.id))).not.toContain("awaiting_approval");
+    expect(await states(res!.run.id)).toEqual({
+      release: "queued",
+      production: "queued",
+      installers: "queued",
+    });
     const rows = (await listAudit(db, scope)).filter((x) => x.op === "environment.auto_released");
     expect(rows.map((r) => JSON.parse(r.input).environment).toSorted()).toEqual([
       "installers",
