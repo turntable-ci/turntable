@@ -98,6 +98,8 @@ export async function myPendingApprovals(
     memberships: readonly { orgId: string; role: MemberRole }[];
     now: number;
     settings?: SettingsRuntime | undefined;
+    /** Notification eligibility: a release hold counts before its artifacts exist, as it is announced on entry. */
+    announce?: boolean;
   },
 ): Promise<PendingItem[]> {
   const identity = await getIdentityByUserId(db, o.userId);
@@ -106,7 +108,7 @@ export async function myPendingApprovals(
     // Without a GitHub identity there are no keys to sign with, but a gate may still be theirs.
     out.push(
       ...(identity
-        ? await orgItems(db, m, identity.githubUserId, o.now, o.settings)
+        ? await orgItems(db, m, identity.githubUserId, o.now, o.settings, o.announce === true)
         : await gateWaits(db, m, (await getOrgById(db, m.orgId))?.slug ?? "")),
     );
   }
@@ -159,6 +161,7 @@ async function orgItems(
   githubUserId: string,
   now: number,
   settings: SettingsRuntime | undefined,
+  announce: boolean,
 ): Promise<PendingItem[]> {
   const org = await getOrgById(db, m.orgId);
   if (!org) return [];
@@ -204,11 +207,14 @@ async function orgItems(
         const files = (await listRunArtifacts(db, projectScope, run.id))
           .filter((a) => a.klass === "release")
           .map((a) => ({ name: a.name, sha256: a.sha256, size: a.size }));
-        if (files.length === 0) continue;
-        try {
-          manifest = manifestSha256(files);
-        } catch {
-          continue;
+        if (files.length === 0) {
+          if (!announce) continue;
+        } else {
+          try {
+            manifest = manifestSha256(files);
+          } catch {
+            if (!announce) continue;
+          }
         }
       }
       const live = liveEnvironmentRecords(

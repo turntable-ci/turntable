@@ -14,6 +14,7 @@ import {
   openDatabase,
   schema,
   type Scope,
+  listEvents,
 } from "../src/db";
 import { approveRun } from "../src/db/repos/approve";
 import { rerunJobs } from "../src/db/repos/rerun";
@@ -278,6 +279,48 @@ describe("review fixes", () => {
     // The hold's approval comes first, then the gate (already approved at this sha).
     await approveRun(db, scope, runId, hold);
     expect((await jobOf(runId)).state).toBe("queued");
+  });
+
+  test("approving a held run announces the gate hold once for its jobs", async () => {
+    t += 1000;
+    const made = (await createPolledRun(db, scope, {
+      repo: "acme/app",
+      provider: "test",
+      now: t,
+      run: {
+        workflowPath: `.github/workflows/held-${t}.yml`,
+        event: "pull_request",
+        ref: "refs/pull/2/merge",
+        sha: SHA_A,
+        actor: "octo",
+        trust: JSON.stringify({ class: "untrusted_pr", workflowHash: "h".repeat(8) }),
+      },
+      jobs: [
+        { key: "m1", name: "m1", needs: [], planned: planned("migration-approval") },
+        { key: "m2", name: "m2", needs: [], planned: planned("migration-approval") },
+      ],
+      hold: true,
+    }))!;
+    const runId = made.run.id;
+    // An org-wide caller (approve_run) must still emit project-scoped events.
+    await approveRun(db, { orgId: scope.orgId }, runId, {
+      headSha: SHA_A,
+      workflowHash: "h".repeat(8),
+      by: "label",
+    });
+    const evs = await listEvents(db, scope, { after: 0, limit: 500, types: ["approval.required"] });
+    expect(
+      evs
+        .filter((e) => e.runId === runId && e.type === "approval.required")
+        .every((e) => e.projectId === scope.projectId),
+    ).toBe(true);
+    const mine = evs
+      .map((e) => JSON.parse(e.payload))
+      .filter((p) => String(p.hold_key).startsWith(runId));
+    expect(mine.map((p) => [p.hold_key, p.approval_kind]).sort()).toEqual([
+      [runId, "untrusted_author"],
+      [`${runId}:migration-approval`, "gate"],
+    ]);
   });
 
   test("a web session needs a step-up to define or delete a gate", async () => {
