@@ -21,6 +21,7 @@ import {
   rebuildArgv,
   splitJob,
   workflowFetchDepthJobs,
+  type HistoryContext,
   workflowFullHistoryJobs,
   workflowSubmodulesJobs,
   workflowHeadCheckouts,
@@ -1538,11 +1539,15 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
         try {
           const pj = job.planned ? (JSON.parse(job.planned) as PlannedJob) : undefined;
           const id = pj?.id ?? job.jobKey;
-          wantsFull = workflowFullHistoryJobs(workflowYaml, dbRun.sha ?? undefined)[id] === true;
-          wantsDepth = workflowFetchDepthJobs(workflowYaml, dbRun.sha ?? undefined)[id];
+          // What the run knows now, so a checkout input or `if:` that reads only that is decided
+          // here; anything else keeps the full history.
+          const hc = historyContextFor(dbRun, repo);
+          wantsFull =
+            workflowFullHistoryJobs(workflowYaml, dbRun.sha ?? undefined, hc)[id] === true;
+          wantsDepth = workflowFetchDepthJobs(workflowYaml, dbRun.sha ?? undefined, hc)[id];
           // `submodules: true|recursive` (the default is false): the modules at their pinned
           // commits are delivered too, under the checkout's own limits and rules.
-          wantsSubmodules = workflowSubmodulesJobs(workflowYaml)[id];
+          wantsSubmodules = workflowSubmodulesJobs(workflowYaml, hc)[id];
         } catch {
           // a workflow that does not parse fails in the planner below, with its own reason
         }
@@ -2171,4 +2176,26 @@ function rateLimitOf(err: unknown): RateLimitedError | undefined {
     e = (e as { cause?: unknown }).cause;
   }
   return undefined;
+}
+
+/**
+ * The contexts known when a job's checkout is chosen. Only what is certain is given: a pull
+ * request run has no `github.ref` here (GitHub's is the merge ref), so a workflow that reads it
+ * keeps the full history.
+ */
+function historyContextFor(
+  run: { event: string; ref: string | null; sha: string | null },
+  repo: { owner: string; repo: string },
+): HistoryContext {
+  const github: Record<string, string> = {
+    event_name: run.event,
+    repository: `${repo.owner}/${repo.repo}`,
+  };
+  if (run.sha) github.sha = run.sha;
+  if ((run.event === "push" || run.event === "workflow_dispatch") && run.ref?.startsWith("refs/")) {
+    github.ref = run.ref;
+    github.ref_name = run.ref.replace(/^refs\/(heads|tags)\//, "");
+    github.ref_type = run.ref.startsWith("refs/tags/") ? "tag" : "branch";
+  }
+  return { github };
 }

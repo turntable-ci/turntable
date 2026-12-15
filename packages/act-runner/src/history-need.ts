@@ -3,9 +3,111 @@
 // full history, the tags and the default branch; one that asks for an exact `fetch-depth: N`
 // (N above 1) gets the last N commits and no tags.
 import { parse } from "yaml";
+import {
+  evaluate,
+  evaluateCondition,
+  hasStatusFunction,
+  referencedContexts,
+  toStr,
+  wholeExpression,
+  type Value,
+} from "./expr";
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/**
+ * What is known about the run when its checkout is chosen: whole contexts by name (`github`,
+ * `vars`). Only the keys present are known. Anything else a checkout input or `if:` reads (needs,
+ * steps, matrix, secrets, env, an absent key) is unknown and keeps the full history.
+ */
+export type HistoryContext = Readonly<Record<string, Record<string, Value>>>;
+
+const KNOWN_CONTEXTS = new Set(["github", "vars"]);
+
+/** Whether every context and key the expression reads is known. Over-cautious by design. */
+function readsOnlyKnown(expr: string, hc: HistoryContext): boolean {
+  for (const name of referencedContexts(expr)) {
+    if (!KNOWN_CONTEXTS.has(name) || hc[name] === undefined) return false;
+  }
+  for (const name of KNOWN_CONTEXTS) {
+    const total = [...expr.matchAll(new RegExp(`\\b${name}\\b`, "gi"))].length;
+    if (total === 0) continue;
+    // Every mention must be `name.key` with a key the run knows: no bare object, no `[...]`.
+    const known = hc[name] ?? {};
+    const keys = [...expr.matchAll(new RegExp(`\\b${name}\\s*\\.\\s*([A-Za-z_][\\w-]*)`, "gi"))];
+    if (keys.length !== total) return false;
+    if (keys.some((m) => !Object.hasOwn(known, (m[1] as string).toLowerCase()))) return false;
+  }
+  return true;
+}
+
+/** A value's text with its expressions evaluated, or undefined when it cannot be known. */
+function resolveText(text: string, hc: HistoryContext): string | undefined {
+  if (!text.includes("${{")) return text;
+  const ectx = { contexts: hc, status: { needs: [], cancelled: false } };
+  try {
+    const whole = wholeExpression(text);
+    if (whole !== undefined) {
+      if (!readsOnlyKnown(whole, hc) || hasStatusFunction(whole)) return undefined;
+      return toStr(evaluate(whole, ectx));
+    }
+    let out = "";
+    let last = 0;
+    for (const m of text.matchAll(/\$\{\{([\s\S]*?)\}\}/g)) {
+      const e = (m[1] ?? "").trim();
+      if (!readsOnlyKnown(e, hc) || hasStatusFunction(e)) return undefined;
+      out += text.slice(last, m.index) + toStr(evaluate(e, ectx));
+      last = m.index + m[0].length;
+    }
+    return out + text.slice(last);
+  } catch {
+    return undefined;
+  }
+}
+
+/** The `with` of a checkout step, its known expressions replaced by their values. */
+function resolveWith(w: unknown, hc: HistoryContext | undefined): unknown {
+  if (!hc || !isObj(w)) return w;
+  const out: Obj = { ...w };
+  for (const k of ["fetch-depth", "fetch-tags", "ref", "submodules"]) {
+    const v = w[k];
+    if (typeof v !== "string") continue;
+    const r = resolveText(v, hc);
+    if (r !== undefined) out[k] = r;
+  }
+  return out;
+}
+
+/**
+ * Whether the step can run on this event. Only an `if:` that is known to be false skips it: one
+ * that reads anything unknown, calls a status function or fails to evaluate counts as running.
+ */
+function stepMayRun(s: Obj, hc: HistoryContext | undefined): boolean {
+  if (!hc) return true;
+  const cond = s["if"];
+  if (typeof cond === "boolean") return cond;
+  if (typeof cond !== "string") return true;
+  try {
+    const expr = wholeExpression(cond) ?? cond;
+    if (cond.includes("${{") && wholeExpression(cond) === undefined) return true;
+    if (!readsOnlyKnown(expr, hc) || hasStatusFunction(expr)) return true;
+    return evaluateCondition(cond, { contexts: hc, status: { needs: [], cancelled: false } });
+  } catch {
+    return true;
+  }
+}
+
+/** The job's checkout steps that may run, with their `with` resolved against what is known. */
+function liveCheckouts(job: Obj, hc: HistoryContext | undefined): unknown[] {
+  const out: unknown[] = [];
+  if (!Array.isArray(job.steps)) return out;
+  for (const s of job.steps) {
+    if (!isObj(s) || !isCheckout(s.uses) || !stepMayRun(s, hc)) continue;
+    out.push(resolveWith(s.with, hc));
+  }
+  return out;
+}
 
 const isCheckout = (uses: unknown): boolean =>
   typeof uses === "string" && /^actions\/checkout(@|$)/i.test(uses.trim());
@@ -72,6 +174,7 @@ export function stepFetchDepth(w: unknown, sha?: string): number | undefined {
 export function workflowFetchDepthJobs(
   yaml: string,
   sha?: string,
+  hc?: HistoryContext,
 ): Record<string, number | undefined> {
   const doc: unknown = parse(yaml, { merge: true });
   const jobs = isObj(doc) && isObj(doc.jobs) ? doc.jobs : {};
@@ -80,10 +183,9 @@ export function workflowFetchDepthJobs(
     if (!isObj(job) || !Array.isArray(job.steps)) continue;
     let deepest: number | undefined;
     let full = false;
-    for (const s of job.steps) {
-      if (!isObj(s) || !isCheckout(s.uses)) continue;
-      if (stepNeedsFullHistory(s.with, sha)) full = true;
-      const d = stepFetchDepth(s.with, sha);
+    for (const w of liveCheckouts(job, hc)) {
+      if (stepNeedsFullHistory(w, sha)) full = true;
+      const d = stepFetchDepth(w, sha);
       if (d !== undefined && (deepest === undefined || d > deepest)) deepest = d;
     }
     out[id] = full ? undefined : deepest;
@@ -92,15 +194,17 @@ export function workflowFetchDepthJobs(
 }
 
 /** Per job id: true when a checkout step of the job needs the full history. */
-export function workflowFullHistoryJobs(yaml: string, sha?: string): Record<string, boolean> {
+export function workflowFullHistoryJobs(
+  yaml: string,
+  sha?: string,
+  hc?: HistoryContext,
+): Record<string, boolean> {
   const doc: unknown = parse(yaml, { merge: true });
   const jobs = isObj(doc) && isObj(doc.jobs) ? doc.jobs : {};
   const out: Record<string, boolean> = {};
   for (const [id, job] of Object.entries(jobs)) {
     if (!isObj(job) || !Array.isArray(job.steps)) continue;
-    out[id] = job.steps.some(
-      (s) => isObj(s) && isCheckout(s.uses) && stepNeedsFullHistory(s.with, sha),
-    );
+    out[id] = liveCheckouts(job, hc).some((w) => stepNeedsFullHistory(w, sha));
   }
   return out;
 }
@@ -124,16 +228,18 @@ export function stepSubmodules(w: unknown): SubmoduleMode | undefined {
 }
 
 /** Per job id: the submodule delivery its checkout steps ask for (the widest), if any. */
-export function workflowSubmodulesJobs(yaml: string): Record<string, SubmoduleMode | undefined> {
+export function workflowSubmodulesJobs(
+  yaml: string,
+  hc?: HistoryContext,
+): Record<string, SubmoduleMode | undefined> {
   const doc: unknown = parse(yaml, { merge: true });
   const jobs = isObj(doc) && isObj(doc.jobs) ? doc.jobs : {};
   const out: Record<string, SubmoduleMode | undefined> = {};
   for (const [id, job] of Object.entries(jobs)) {
     if (!isObj(job) || !Array.isArray(job.steps)) continue;
     let mode: SubmoduleMode | undefined;
-    for (const s of job.steps) {
-      if (!isObj(s) || !isCheckout(s.uses)) continue;
-      const m = stepSubmodules(s.with);
+    for (const w of liveCheckouts(job, hc)) {
+      const m = stepSubmodules(w);
       if (m === "recursive" || (m === "true" && mode === undefined)) mode = m;
     }
     out[id] = mode;
