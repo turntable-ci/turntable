@@ -19,6 +19,7 @@ import type { SettingDef } from "../../settings/define";
 import {
   approvalPolicySetting,
   releaseApprovalLevelSetting,
+  cancelProtectedSetting,
   settingsRegistry,
 } from "../../settings/definitions";
 import {
@@ -197,7 +198,9 @@ export async function setSetting(
       // The instance administrator may still loosen an org's approval policy, for recovery, but
       // never quietly: it needs a stated reason, and the org's own chain records who, from, to.
       const byInstance =
-        (def.key === approvalPolicySetting.key || def.key === releaseApprovalLevelSetting.key) &&
+        (def.key === approvalPolicySetting.key ||
+          def.key === releaseApprovalLevelSetting.key ||
+          def.key === cancelProtectedSetting.key) &&
         ctx.principal.kind === "instance"
           ? settingLoosening(def, before.value, next === undefined ? def.default : next)
           : [];
@@ -386,7 +389,7 @@ const instanceSetInput = setInput.extend({
     .max(500)
     .optional()
     .describe(
-      "Why, for a loosening of an org's `approval_policy` or a project's `release_approval_level` (required then): written into that org's audit chain.",
+      "Why, for a loosening of an org's `approval_policy` a project's `release_approval_level` or a project's `cancel_protected` (required then): written into that org's audit chain.",
     ),
 });
 

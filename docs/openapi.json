@@ -26447,7 +26447,7 @@
                     "maxLength": 64
                   },
                   "reason": {
-                    "description": "Why, for a loosening of an org's `approval_policy` or a project's `release_approval_level` (required then): written into that org's audit chain.",
+                    "description": "Why, for a loosening of an org's `approval_policy` a project's `release_approval_level` or a project's `cancel_protected` (required then): written into that org's audit chain.",
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 500

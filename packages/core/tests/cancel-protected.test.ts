@@ -3,7 +3,9 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { createJob, createAttempt, createRun, type Db, listAudit } from "../src/db";
 import { putStoredSetting } from "../src/db/repos/settings";
-import { dispatch, registry } from "../src/ops";
+import { type DispatchEnv, dispatch, registry } from "../src/ops";
+import { createInstanceTokenFromCli } from "../src/ops/instance-token-cli";
+import { loadSettingsRuntime } from "../src/settings/boot";
 import { CANCEL_PROTECTED, settingsRegistry } from "../src/settings/definitions";
 import { mintToken, seedWorld, type Tenant } from "./ops-helpers";
 
@@ -147,5 +149,72 @@ describe("the recorded cause", () => {
     expect((await cancel("person", id, "alice-laptop")).ok).toBe(true);
     const run = await reader(id);
     expect(JSON.stringify(run.ok && run.output)).toContain(`cancelled by token:${lastTokenId}`);
+  });
+});
+
+describe("loosening cancel_protected (#1090)", () => {
+  const rt = () => loadSettingsRuntime({ registry: settingsRegistry, env: {} });
+  const asInstance = async (input: Record<string, unknown>) => {
+    const { secret } = await createInstanceTokenFromCli(db, { name: "ops" });
+    return dispatch(
+      { registry, db, settings: rt(), allowInstance: true } as DispatchEnv,
+      { kind: "bearer", token: secret },
+      "instance_set_setting",
+      { key: "cancel_protected", target_org: "org-a", target_project: a.projectSlug, ...input },
+    );
+  };
+  const asOwner = (value: string) =>
+    dispatch(
+      { registry, db, settings: rt() },
+      { kind: "principal", principal: { kind: "member", id: "o", orgId: a.orgId, role: "owner" } },
+      "set_setting",
+      { key: "cancel_protected", project: a.projectSlug, value },
+    );
+
+  test("the definition is instance-admin only, not tighten_only, and names each loosening", () => {
+    const d = settingsRegistry.get("cancel_protected")!;
+    expect(d.trust).toBeUndefined();
+    expect(d.instanceAdminOnly).toBe(true);
+    expect(d.loosens!("humans", "agents_with_reason").length).toBe(1);
+    expect(d.loosens!("humans", "any").length).toBe(1);
+    expect(d.loosens!("any", "humans")).toEqual([]);
+  });
+
+  test("the instance administrator needs a reason, and the audit row carries it", async () => {
+    const no = await asInstance({ value: "agents_with_reason" });
+    expect(no.ok).toBe(false);
+    expect(no.ok ? "" : no.error.message).toContain("reason");
+    const r = await asInstance({ value: "agents_with_reason", reason: "unattended agents" });
+    expect(r.ok).toBe(true);
+    const audit = await listAudit(db, { orgId: a.orgId });
+    const by = audit.find((x) => x.op === "cancel_protected.loosened_by_instance")!;
+    expect(JSON.parse(by.input)).toMatchObject({
+      from: "humans",
+      to: "agents_with_reason",
+      reason: "unattended agents",
+    });
+    expect(by.input).toContain("agent token may cancel");
+  });
+
+  test("an org owner may tighten but not loosen; an agent token cannot loosen", async () => {
+    expect((await asOwner("agents_with_reason")).ok).toBe(false);
+    expect((await asInstance({ value: "any", reason: "r" })).ok).toBe(true);
+    expect((await asOwner("humans")).ok).toBe(true);
+    expect((await asOwner("operators")).ok).toBe(false);
+    const t = await mintToken(db, a.scope, "release_operator", { kind: "agent", name: "bot" });
+    const r = await dispatch(
+      { registry, db, settings: rt() },
+      { kind: "bearer", token: t.secret },
+      "set_setting",
+      { key: "cancel_protected", project: a.projectSlug, value: "any" },
+    );
+    expect(r.ok).toBe(false);
+  });
+
+  test("after an instance loosening, an agent cancels a release run only with a reason", async () => {
+    expect((await asInstance({ value: "agents_with_reason", reason: "r" })).ok).toBe(true);
+    const id = await runOf("release");
+    expect((await cancel("agent", id)).ok).toBe(false);
+    expect((await cancel("agent", id, "bot", "superseded")).ok).toBe(true);
   });
 });
