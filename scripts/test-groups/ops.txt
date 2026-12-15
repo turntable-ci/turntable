@@ -15,3 +15,4 @@ packages/core/tests/green-via.test.ts
 packages/core/tests/feedback.test.ts
 packages/core/tests/db-stats.test.ts
 packages/core/tests/db-vacuum.test.ts
+packages/core/tests/test-sharding.test.ts

@@ -31,6 +31,8 @@ export const CLI_COMMANDS: Readonly<Record<string, string>> = {
   feedback_send: "feedback send",
   feedback_list: "feedback list",
   feedback_triage: "feedback triage",
+  upload_test_timings: "shard upload",
+  shard_test_files: "shard",
 };
 
 const cell = (s: string): string => s.replaceAll("|", "\\|").replaceAll("\n", " ");

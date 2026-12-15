@@ -468,6 +468,10 @@ const FIELD: Record<string, (w: World) => unknown> = {
   enrolment_id: (w) => w.aOnly.runId,
   installation_id: () => "424242",
   claim_id: () => "a-only-claim", // get_installation_claim
+  junit_xml: () => '<testsuite file="a-only/tests/a-only.test.ts"><testcase time="1"/></testsuite>', // upload_test_timings
+  index: () => 0, // shard_test_files
+  total: () => 2,
+  files: () => ["a-only/tests/a-only.test.ts"], // shard_test_files
 };
 /** Fields handled by the variant, not here. */
 const VARIANT_FIELDS = new Set(["org", "project"]);

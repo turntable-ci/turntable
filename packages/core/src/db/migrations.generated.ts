@@ -777,5 +777,17 @@ export const migrations: Migration[] = [
     "statements": [
       "CREATE INDEX `runs_group_live_idx` ON `runs` (`org_id`,`project_id`,`concurrency_group`,`status`,`id`);"
     ]
+  },
+  {
+    "tag": "0075_test_timings_shard_plans",
+    "when": 1796617366094,
+    "statements": [
+      "CREATE TABLE `test_shard_plans` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`org_id` text NOT NULL,\n\t`project_id` text NOT NULL,\n\t`workflow` text NOT NULL,\n\t`job` text NOT NULL,\n\t`sha` text NOT NULL,\n\t`total` integer NOT NULL,\n\t`files_hash` text NOT NULL,\n\t`assignment` text NOT NULL,\n\t`created_at` integer DEFAULT (unixepoch() * 1000) NOT NULL,\n\tFOREIGN KEY (`project_id`,`org_id`) REFERENCES `projects`(`id`,`org_id`) ON UPDATE no action ON DELETE no action\n);",
+      "CREATE INDEX `test_shard_plans_age_idx` ON `test_shard_plans` (`org_id`,`project_id`,`created_at`);",
+      "CREATE UNIQUE INDEX `test_shard_plans_key_unique` ON `test_shard_plans` (`org_id`,`project_id`,`workflow`,`job`,`sha`,`total`);",
+      "CREATE TABLE `test_timings` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`org_id` text NOT NULL,\n\t`project_id` text NOT NULL,\n\t`workflow` text NOT NULL,\n\t`job` text NOT NULL,\n\t`file` text NOT NULL,\n\t`batch_id` text NOT NULL,\n\t`duration_ms` integer NOT NULL,\n\t`created_at` integer DEFAULT (unixepoch() * 1000) NOT NULL,\n\tFOREIGN KEY (`project_id`,`org_id`) REFERENCES `projects`(`id`,`org_id`) ON UPDATE no action ON DELETE no action\n);",
+      "CREATE INDEX `test_timings_lookup_idx` ON `test_timings` (`org_id`,`project_id`,`workflow`,`job`,`created_at`);",
+      "CREATE UNIQUE INDEX `test_timings_batch_file_unique` ON `test_timings` (`org_id`,`project_id`,`batch_id`,`file`);"
+    ]
   }
 ];

@@ -534,5 +534,17 @@ export const migrations: Migration[] = [
     "statements": [
       "CREATE INDEX \"runs_group_live_idx\" ON \"runs\" USING btree (\"org_id\",\"project_id\",\"concurrency_group\",\"status\",\"id\");"
     ]
+  },
+  {
+    "tag": "0046_test_timings_shard_plans",
+    "when": 1796617366852,
+    "statements": [
+      "CREATE TABLE \"test_shard_plans\" (\n\t\"id\" text PRIMARY KEY NOT NULL,\n\t\"org_id\" text NOT NULL,\n\t\"project_id\" text NOT NULL,\n\t\"workflow\" text NOT NULL,\n\t\"job\" text NOT NULL,\n\t\"sha\" text NOT NULL,\n\t\"total\" bigint NOT NULL,\n\t\"files_hash\" text NOT NULL,\n\t\"assignment\" text NOT NULL,\n\t\"created_at\" bigint DEFAULT ((extract(epoch from now()) * 1000)::bigint) NOT NULL,\n\tCONSTRAINT \"test_shard_plans_key_unique\" UNIQUE(\"org_id\",\"project_id\",\"workflow\",\"job\",\"sha\",\"total\")\n);",
+      "CREATE TABLE \"test_timings\" (\n\t\"id\" text PRIMARY KEY NOT NULL,\n\t\"org_id\" text NOT NULL,\n\t\"project_id\" text NOT NULL,\n\t\"workflow\" text NOT NULL,\n\t\"job\" text NOT NULL,\n\t\"file\" text NOT NULL,\n\t\"batch_id\" text NOT NULL,\n\t\"duration_ms\" bigint NOT NULL,\n\t\"created_at\" bigint DEFAULT ((extract(epoch from now()) * 1000)::bigint) NOT NULL,\n\tCONSTRAINT \"test_timings_batch_file_unique\" UNIQUE(\"org_id\",\"project_id\",\"batch_id\",\"file\")\n);",
+      "ALTER TABLE \"test_shard_plans\" ADD CONSTRAINT \"test_shard_plans_project_id_org_id_projects_id_org_id_fk\" FOREIGN KEY (\"project_id\",\"org_id\") REFERENCES \"projects\"(\"id\",\"org_id\") ON DELETE no action ON UPDATE no action;",
+      "ALTER TABLE \"test_timings\" ADD CONSTRAINT \"test_timings_project_id_org_id_projects_id_org_id_fk\" FOREIGN KEY (\"project_id\",\"org_id\") REFERENCES \"projects\"(\"id\",\"org_id\") ON DELETE no action ON UPDATE no action;",
+      "CREATE INDEX \"test_shard_plans_age_idx\" ON \"test_shard_plans\" USING btree (\"org_id\",\"project_id\",\"created_at\");",
+      "CREATE INDEX \"test_timings_lookup_idx\" ON \"test_timings\" USING btree (\"org_id\",\"project_id\",\"workflow\",\"job\",\"created_at\");"
+    ]
   }
 ];
