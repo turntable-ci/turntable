@@ -9,6 +9,8 @@ import {
   type Db,
   type Scope,
 } from "../src/db";
+import { approveRun } from "../src/db/repos/approve";
+import { listEvents } from "../src/db/repos/events";
 import { setEnvPolicy } from "../src/db/repos/approvals";
 import { createPolledRun } from "../src/db/repos/poll";
 import { resolveDependents } from "../src/db/repos/readiness";
@@ -64,6 +66,9 @@ describe("environment hold at readiness", () => {
     const st = await states(res!.run.id);
     expect(st.ship).toBe("skipped");
     expect(res!.run.status).not.toBe("awaiting_approval");
+    // Never held, so no approval prompt is ever emitted for it.
+    const ev = await listEvents(db, scope, { after: 0, limit: 100, types: ["approval.required"] });
+    expect(ev).toHaveLength(0);
   });
 
   test("a protected job whose only need is skipped is skipped with no approval", async () => {
@@ -93,6 +98,30 @@ describe("environment hold at readiness", () => {
     await transitionJob(db, scope, build.id, "running");
     await transitionJob(db, scope, build.id, "failure", { exitCode: 1 });
     await resolveDependents(db, scope, res!.run.id, workflowReadiness);
+    expect((await states(res!.run.id)).ship).toBe("skipped");
+  });
+
+  test("approving a held release run skips a protected job with a false if:", async () => {
+    const res = await createPolledRun(db, scope, {
+      repo: "acme/web",
+      provider: "docker",
+      readiness: workflowReadiness,
+      hold: true,
+      jobs: [job("ship", { ifExpr: "false", environment: "production" })],
+      run: {
+        workflowPath: "w.yml",
+        event: "push",
+        ref: "refs/tags/v1",
+        sha: SHA("a"),
+        trust: JSON.stringify({ class: "release", workflowHash: "h".repeat(8) }),
+      },
+    });
+    expect((await states(res!.run.id)).ship).toBe("awaiting_approval");
+    await approveRun(db, scope, res!.run.id, {
+      headSha: SHA("a"),
+      workflowHash: "h".repeat(8),
+      by: "someone",
+    });
     expect((await states(res!.run.id)).ship).toBe("skipped");
   });
 });

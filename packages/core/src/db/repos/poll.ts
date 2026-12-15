@@ -32,6 +32,7 @@ import {
   createRun,
   getRun,
   type Job,
+  listJobs,
   type JobAttempt,
   type Run,
   type RunInput,
@@ -133,7 +134,10 @@ async function insertPlannedRun(
   },
 ): Promise<Run> {
   const run = await createRun(tx, scope, input.run);
-  let envHeld = false;
+  // Jobs of protected environments, held after readiness has run (#1092): a job that can never run
+  // is skipped while still queued, so it never enters awaiting_approval and never emits
+  // approval.required.
+  const envPending: { jobId: string; attemptId: string }[] = [];
   const gateFailed: { jobId: string; attemptId: string; gate: string }[] = [];
   for (const job of input.jobs) {
     // A job in a protected environment waits for human approval from the moment it exists (an
@@ -185,8 +189,9 @@ async function insertPlannedRun(
     }
     if (gateOpen && !gateHeld && attempt)
       gateFailed.push({ jobId: created.id, attemptId: attempt.id, gate: gate!.name });
-    if (gated && attempt) envHeld = true;
-    if ((input.hold || gated || gateHeld) && attempt) {
+    if (gated && attempt && input.readiness) {
+      envPending.push({ jobId: created.id, attemptId: attempt.id });
+    } else if ((input.hold || gated || gateHeld) && attempt) {
       await transitionJob(tx, scope, created.id, "awaiting_approval");
       await updateAttempt(tx, scope, attempt.id, {
         state: "awaiting_approval",
@@ -213,8 +218,18 @@ async function insertPlannedRun(
     });
   }
   if (input.hold) return (await setRunStatus(tx, scope, run.id, "awaiting_approval")) ?? run;
-  if (input.readiness && envHeld) {
+  if (input.readiness && envPending.length > 0) {
     await resolveDependents(tx, scope, run.id, input.readiness);
+    // Same transaction: no scheduler tick can claim a queued job before it is held.
+    for (const p of envPending) {
+      const now = (await listJobs(tx, scope, run.id)).find((j) => j.id === p.jobId);
+      if (now?.state !== "queued") continue;
+      await transitionJob(tx, scope, p.jobId, "awaiting_approval");
+      await updateAttempt(tx, scope, p.attemptId, {
+        state: "awaiting_approval",
+        ...HELD_FOR_APPROVAL,
+      });
+    }
   }
   return (await getRun(tx, scope, run.id)) ?? run;
 }
