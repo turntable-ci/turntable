@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DockerProvider } from "@turntable/provider-docker";
@@ -10,6 +10,7 @@ import {
   listRuns,
   listSteps,
   openDatabase,
+  putVerdict,
   readLog,
 } from "../src/db";
 
@@ -58,6 +59,25 @@ async function exampleRepo(
   await git(repo, "add", "-A");
   await git(repo, "commit", "-q", "-m", "initial example commit");
   return { repo, data: join(tmp, `${name}-data`) };
+}
+
+/**
+ * Records "public" for the actions the example pipeline uses, in the data dir the binary will
+ * open. The visibility check then makes no request to github.com (the answer is younger than its
+ * TTL), so one network blip cannot turn the run into an infra_error (#1111). The check's own
+ * retry and failure behavior is covered in packages/core/tests/forge-token.test.ts.
+ */
+async function seedPublicActions(data: string, repos: string[]): Promise<void> {
+  mkdirSync(data, { recursive: true });
+  const db = openDatabase(join(data, "turntable.db"));
+  try {
+    const scope = await ensureLocalTenant(db);
+    for (const repo of repos) {
+      await putVerdict(db, scope, { kind: "public", repo, sha: "", verdict: true });
+    }
+  } finally {
+    db.close();
+  }
 }
 
 const args = (repo: string, data: string, wf: string, job: string): string[] => [
@@ -171,6 +191,7 @@ describe.skipIf(!enabled)("turntable run (compiled binary, docker)", () => {
       file: "pipeline.yml",
       map: (y) => y.replace("  images:\n", "  images:\n    if: ${{ false }}\n"),
     });
+    await seedPublicActions(data, ["actions/checkout", "actions/cache"]);
     const p = Bun.spawn(
       [
         bin,
