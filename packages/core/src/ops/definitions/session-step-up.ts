@@ -31,6 +31,7 @@ import { removeProject } from "./projects";
 import { setApprovalPolicyOp } from "./approval-policy";
 import { setPrApprovalLabelOp } from "./pr-approval-label";
 import { changeProjectPrPolicy } from "./pr-policy";
+import { approveRunOp } from "./approve-run";
 import { approveGate, deleteApprovalGate, revokeGate, setApprovalGate } from "./approval-gates";
 import {
   providerDisableOp,
@@ -65,6 +66,7 @@ const SCHEMAS: Record<string, z.ZodObject> = {
   change_project_pr_policy: changeProjectPrPolicy.input,
   set_approval_gate: setApprovalGate.input,
   delete_approval_gate: deleteApprovalGate.input,
+  approve_run: approveRunOp.input,
   approve_gate: approveGate.input,
   revoke_gate: revokeGate.input,
   instance_rotate_webhook_secret: instanceRotateWebhookSecretOp.input,

@@ -634,12 +634,17 @@ export function createHttpApi(options: HttpApiOptions): TurntableApi {
       };
     },
 
-    async approveRun({ runId, headSha, workflowHash }): Promise<ApproveResult> {
+    async approveRun({ runId, headSha, workflowHash, stepUp }): Promise<ApproveResult> {
       const w = await call<WireApprove>(
         "POST",
         `/runs/${encodeURIComponent(runId)}/approve`,
         {},
-        { head_sha: headSha, workflow_hash: workflowHash, org: org() },
+        {
+          head_sha: headSha,
+          workflow_hash: workflowHash,
+          org: org(),
+          ...(stepUp ? { step_up: stepUp } : {}),
+        },
       );
       return {
         runId: w.run_id,
