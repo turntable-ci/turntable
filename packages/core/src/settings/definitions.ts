@@ -368,8 +368,36 @@ export const runDispatchAgentsSetting = defineSetting({
   mcpReason:
     "it decides whether agents may dispatch protected or release runs, so only a person changes it",
   description:
-    "Which agent tokens may start a `workflow_dispatch` run with `run_dispatch`: `none` (never), `unprivileged` (only a run below the protected class: not the default branch, a protected ref or a release tag) or `any` (a release run still waits for its human approval). A person's token is not affected.",
+    "Which agent tokens may start a `workflow_dispatch` run with `run_dispatch`: `none` (never), `unprivileged` (only a run below the protected class: not the default branch, a protected ref or a release tag) or `any` (a release run still waits for its human approval, unless the project's `release_approval_level` is `auto`, which lets an agent dispatch a release run whenever this is not `none`). A person's token is not affected.",
   toml: "run_dispatch_agents",
+});
+
+/** Whether a project's release runs wait for a human (`release_approval_level`, per project). */
+export const RELEASE_APPROVAL_LEVELS = ["human", "auto"] as const;
+export type ReleaseApprovalLevel = (typeof RELEASE_APPROVAL_LEVELS)[number];
+
+export const releaseApprovalLevelSetting = defineSetting({
+  key: "release_approval_level",
+  scope: "project",
+  type: z.enum(RELEASE_APPROVAL_LEVELS),
+  default: "human",
+  // Loosening is the instance administrator's alone (with a reason): an org owner may only
+  // tighten it (auto, then human), and no token or MCP call loosens it. Not `tighten_only`: that
+  // trust class gives the loosening to the org's owner, which is the opposite of this setting.
+  role: "owner",
+  instanceAdminOnly: true,
+  strictness: ["auto", "human"],
+  mcpEditable: false,
+  mcpReason: "it removes the human stop from a release, so only the instance administrator sets it",
+  description:
+    "Whether a release run of this project waits for a person: `human` (default: a release run is created awaiting approval by a release operator, and the job in the signing environment waits for an environment approval) or `auto` (a release run is created queued and the signing environment job is not held, each audited as `release.auto_released` and `environment.auto_released`; an agent token may dispatch a release run unless `run_dispatch_agents` is `none`). It never creates an approval statement: the release lane signs without one only when the release lane's own approval policy pin says `auto` for the org. Untrusted pull request holds are not affected. Only the instance administrator sets `auto`, with a reason; an org owner may set it back to `human`.",
+  warning:
+    "Release runs of this project then go end to end with no human stop: no run approval and no environment approval. Whoever can push or dispatch a release ref can release.",
+  loosens: (before, after) =>
+    after === "auto" && before !== "auto"
+      ? ["release runs no longer wait for a human (run approval and environment approval)"]
+      : [],
+  toml: "release_approval_level",
 });
 
 /** Who may cancel a run of class `protected` or `release` with `cancel_run` (`cancel_protected`, per project). */
@@ -1349,6 +1377,7 @@ export const settingsRegistry = createSettingsRegistry([
   stepRetrySetting,
   concurrencyQueueMaxSetting,
   runDispatchAgentsSetting,
+  releaseApprovalLevelSetting,
   cancelProtectedSetting,
   approvalPolicySetting,
   schedulingClassSetting,

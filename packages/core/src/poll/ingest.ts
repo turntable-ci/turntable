@@ -53,6 +53,7 @@ import {
   type PollConfig,
   type PollRepoConfig,
 } from "./config";
+import { autoReleaseFor } from "./auto-release";
 import { decideRun, type ForgePermission, needsApproval } from "../trust";
 import {
   type GithubClient,
@@ -883,7 +884,9 @@ async function queueEntriesAhead(
   const bases = new Set([nameBase.toLowerCase()]);
   let cur = firstParent.toLowerCase();
   let ahead = 0;
-  for (let steps = 0; steps < MAX_QUEUE_WALK; steps++) {
+  // The budget is per run of commits between entries (reset at each entry; at most 20 entries).
+  let steps = 0;
+  while (steps++ < MAX_QUEUE_WALK) {
     const ref = bySha.get(cur);
     if (!ref && bases.has(cur)) return undefined;
     if (ref) {
@@ -899,6 +902,7 @@ async function queueEntriesAhead(
         return "an outside or unknown entry is queued ahead of this one, so the group holds code that was not approved to run as trusted";
       }
       bases.add((n[2] as string).toLowerCase());
+      steps = 1;
     }
     // A queue tip's own commits, or the rebased commits of this PR (rebase merge method), sit
     // between tips: each must be a GitHub-made commit, and the walk must end at a known base.
@@ -913,8 +917,11 @@ async function queueEntriesAhead(
   return "queue commit is not built on the base sha in its branch name";
 }
 
-/** Most commits `queueEntriesAhead` walks back along first parents. */
-const MAX_QUEUE_WALK = 40;
+/**
+ * Most commits `queueEntriesAhead` walks along first parents between two entries (a rebase-method
+ * group holds one commit per PR commit, and GitHub caps a PR at 250).
+ */
+const MAX_QUEUE_WALK = 250;
 
 /** Marker for a refusal already reported, so a poll does not post the same check again. */
 const QUEUE_REFUSAL = "queue-refused:";
@@ -2007,14 +2014,27 @@ async function pollRepoInner(
               ...(c.taggerLabel ? { taggerLabel: c.taggerLabel } : {}),
             },
           };
-    const decision =
+    const withSource =
       c.beforeSource === undefined
         ? tagged
         : { ...tagged, facts: { ...tagged.facts, beforeSource: c.beforeSource } };
-    const untrusted = needsApproval(decision.class);
+    const untrusted = needsApproval(withSource.class);
+    // `release_approval_level: auto` waives the release-ref hold (a tag no ruleset protects); an
+    // untrusted run's hold is never touched.
+    const autoRelease = await autoReleaseFor(deps.db, scope, withSource.class, tagHeld, yaml);
     // An outside contribution's merge group is untrusted but not held: the recorded approval at
     // the PR head is what admitted it, and a held group would only time the queue out.
-    const hold = (untrusted && !c.outsideQueue) || tagHeld;
+    const hold = (untrusted && !c.outsideQueue) || (tagHeld && !autoRelease?.runWaived);
+    // The recorded reason follows the effective hold, as dispatch does.
+    const decision = autoRelease?.runWaived
+      ? {
+          ...withSource,
+          reasons: [
+            ...withSource.reasons.slice(0, -1),
+            "a release ref: not held, the project's release_approval_level is auto (audited as release.auto_released)",
+          ],
+        }
+      : withSource;
     if (!hold && capReached()) {
       result.refused.push({ what, reason: "hourly run cap reached" });
       log(`poll ${repo}: hourly cap of ${cfg.maxRunsPerHour} reached`);
@@ -2054,6 +2074,7 @@ async function pollRepoInner(
       now,
       jobs,
       hold,
+      ...(autoRelease ? { autoRelease } : {}),
       seenEvent,
       cancelInProgress: wp.concurrency?.cancelInProgress ?? false,
       queueMax: group
@@ -2110,13 +2131,13 @@ async function pollRepoInner(
         principalId: "poller",
         op: "poll_tag_run",
         effect: "write",
-        outcome: tagHeld ? "held" : "release",
+        outcome: tagHeld && hold ? "held" : "release",
         input: {
           repo,
           tag: c.tag,
           sha: c.sha,
           protection: c.tagProtection ?? "none",
-          held: tagHeld,
+          held: tagHeld && hold,
           run: created.run.id,
         },
       }).catch(() => {});

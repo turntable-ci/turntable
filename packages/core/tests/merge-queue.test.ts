@@ -378,6 +378,23 @@ test("a rebase-method group of an allowlisted PR (intermediate commits) keeps tr
   expect(JSON.parse((await getRun(db, scope, run.id))!.trust as string).class).toBe("trusted_pr");
 });
 
+test("a rebase-method group of 45 commits keeps trusted_pr (the walk is not capped at 40 in total)", async () => {
+  const gh = world();
+  const sha = (i: number): string => i.toString(16).padStart(40, "a");
+  gh.state.queue[0]!.parent = sha(1);
+  for (let i = 1; i <= 45; i++) {
+    gh.state.queue.push({
+      ref: "hidden",
+      sha: sha(i),
+      ...(i < 45 ? { parent: sha(i + 1) } : {}),
+      hidden: true,
+    });
+  }
+  await poll(gh);
+  const run = (await listRuns(db, scope)).find((r) => r.event === "merge_group" && r.sha === QSHA)!;
+  expect(JSON.parse((await getRun(db, scope, run.id))!.trust as string).class).toBe("trusted_pr");
+});
+
 test("an intermediate commit that GitHub did not make refuses the group", async () => {
   const gh = world();
   gh.state.queue[0]!.parent = SHA("1");
