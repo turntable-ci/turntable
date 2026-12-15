@@ -132,6 +132,11 @@ export interface JobEnv {
    * destroyed by id) so a graceful drain can wait for it (#827).
    */
   track?: ((work: Promise<void>) => void) | undefined;
+  /**
+   * Return the outcome before the sandbox is destroyed (needs `track`): destroy runs as tracked
+   * background work, so a slow teardown is never on the critical path of the job's dependents.
+   */
+  releaseBeforeDestroy?: boolean | undefined;
   /** Least time between two log checkpoints. Default 1000 ms. */
   checkpointMs?: number;
 }
@@ -720,13 +725,32 @@ export async function executeJob(
     clearInterval(idle);
     runtimeHealth.untrackReader(ids.attemptId);
     if (sandboxId && !detached) {
-      try {
-        await env.provider.destroy(sandboxId);
-        // Confirmed gone: the sandbox's billed life ends here. A destroy that failed records
-        // nothing, so the time is never guessed (the provider's TTL ended it).
-        await env.store.setSandboxDestroyed?.(ids.attemptId, Date.now());
-      } catch (e) {
-        env.out(`warning: could not destroy sandbox ${sandboxId}: ${String(e)}\n`);
+      const id = sandboxId;
+      const teardown = async (early: boolean): Promise<void> => {
+        try {
+          await env.provider.destroy(id);
+          // Confirmed gone: the sandbox's billed life ends here. A destroy that failed records
+          // nothing, so the time is never guessed (the provider's TTL ended it).
+          // After an early release the attempt row is already final, so the fenced write would
+          // be refused: use the unfenced write-once record, as the late-sandbox path does.
+          if (early && env.store.setLateSandboxDestroyed) {
+            await env.store.setLateSandboxDestroyed(ids.attemptId, id, Date.now());
+          } else {
+            await env.store.setSandboxDestroyed?.(ids.attemptId, Date.now());
+          }
+        } catch (e) {
+          const msg = `could not destroy sandbox ${id}: ${String(e)}`;
+          env.out(`warning: ${msg}\n`);
+          // Early: the tracker logs the rejection (main.ts wires its log sink), as for a late sandbox.
+          if (early) throw new Error(msg);
+        }
+      };
+      if (env.releaseBeforeDestroy && env.track) {
+        // The verdict and outputs are final: return them so dependents are released now, and
+        // tear the sandbox down in the background, where a drain still waits for it.
+        env.track(teardown(true));
+      } else {
+        await teardown(false);
       }
     }
   }
