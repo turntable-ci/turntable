@@ -763,7 +763,9 @@ async function queueCandidates(
   const re = new RegExp(
     `^refs/heads/gh-readonly-queue/${escapeRe(cfg.defaultBranch)}/pr-(\\d{1,9})-([0-9a-f]{40,64})$`,
   );
-  const branches = (await deps.github.queueBranches(repo, cfg.defaultBranch)).slice(0, 20);
+  // All branches feed the ahead-of-me lookup; only the first 20 are made into runs.
+  const allBranches = await deps.github.queueBranches(repo, cfg.defaultBranch);
+  const branches = allBranches.slice(0, 20);
   let pulls: Awaited<ReturnType<GithubClient["openPulls"]>> | undefined;
   for (const b of branches) {
     const m = re.exec(b.ref);
@@ -832,7 +834,7 @@ async function queueCandidates(
         repo,
         m[2] as string,
         commit.parents[0],
-        branches,
+        allBranches,
         re,
         pulls,
         cfg,

@@ -425,3 +425,20 @@ test("a webhook for merge_group wakes the poller for the repo", async () => {
   await handler.drain();
   expect(woke).toEqual(["acme/web:merge_group"]);
 });
+
+test("an unapproved entry past the 20 branch cap is still seen as queued ahead", async () => {
+  const gh = world();
+  gh.state.pulls.push({ number: 8, user: "stranger", headSha: SHA("e") });
+  gh.state.queue.length = 0;
+  gh.state.queue.push({ ref: queueRef(7, SHA("8")), sha: QSHA, parent: SHA("8") });
+  for (let i = 0; i < 19; i++) {
+    gh.state.queue.push({ ref: queueRef(900 + i), sha: SHA("a").slice(0, 36) + String(1000 + i) });
+  }
+  // The entry ahead (PR 8, a stranger's) is listed after the cap.
+  gh.state.queue.push({ ref: queueRef(8), sha: SHA("8") });
+  const res = await poll(gh);
+  expect(res.refused.some((r) => r.reason.includes("queued ahead"))).toBe(true);
+  expect(
+    (await listRuns(db, scope)).filter((r) => r.event === "merge_group" && r.sha === QSHA),
+  ).toEqual([]);
+});
