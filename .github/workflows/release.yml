@@ -230,7 +230,7 @@ jobs:
       # distroless base and the binary, as the registry holds them (by digest).
       - name: SBOM (CycloneDX) for the image
         if: vars.TURNTABLE_CI != 'true' && vars.PUBLISH_FROM_GITHUB == 'true'
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: ghcr.io/turntable-ci/turntable@${{ steps.push.outputs.digest }}
           syft-version: v1.57.0
@@ -349,7 +349,7 @@ jobs:
         with:
           bun-version: 1.4.5
       - name: SBOM (CycloneDX) for the image
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: turntable:release-smoke # pin-ok: the image built by the step above
           syft-version: v1.57.0
