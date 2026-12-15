@@ -777,5 +777,12 @@ export const migrations: Migration[] = [
     "statements": [
       "CREATE INDEX `runs_group_live_idx` ON `runs` (`org_id`,`project_id`,`concurrency_group`,`status`,`id`);"
     ]
+  },
+  {
+    "tag": "0075_release_request_notes",
+    "when": 1797362280919,
+    "statements": [
+      "ALTER TABLE `release_requests` ADD `notes` text;"
+    ]
   }
 ];

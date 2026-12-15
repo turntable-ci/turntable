@@ -4,6 +4,7 @@
 // refused if it does not.
 import { createHash } from "node:crypto";
 import { safeFetch, type SafeFetch } from "@turntable/net";
+import { notesFacts } from "../notes";
 import type { GithubReleaseTarget, PublishContext, TargetResult } from "./types";
 
 const ASSET_BASENAME = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,199}$/;
@@ -16,6 +17,8 @@ interface Asset {
 interface Release {
   id: number;
   draft: boolean;
+  /** The release body; null or empty when a draft has none. */
+  body?: string | null;
   assets: Asset[];
 }
 
@@ -260,6 +263,9 @@ export async function publishGithubRelease(
   const extras = (rel: Release): string[] =>
     rel.assets.map((a) => a.name).filter((n) => !want.has(n));
 
+  const notesBody = ctx.notes?.body;
+  const nf = notesFacts(ctx.notes);
+
   let rel = await lookup();
   if (rel && "error" in rel) return failed(`http_${rel.error}`, "reading the release");
 
@@ -283,12 +289,19 @@ export async function publishGithubRelease(
       name: ctx.tag,
       draft: true,
       prerelease: ctx.tag.includes("-"),
+      ...(notesBody !== undefined ? { body: notesBody } : {}),
     });
     if (made.status !== 201 || !made.body)
       return failed(`http_${made.status}`, "creating the draft");
     rel = made.body;
   }
   const draft = rel as Release;
+  // A draft someone (or an earlier try) already gave a body keeps it: a person may have edited it.
+  // Only an empty one gets the notes, and only before it is published.
+  if (notesBody !== undefined && draft.body !== undefined && (draft.body ?? "").trim() === "") {
+    const set = await json("PATCH", `/repos/${repo}/releases/${draft.id}`, { body: notesBody });
+    if (set.status !== 200) return failed(`http_${set.status}`, "setting the release notes");
+  }
 
   for (const [name, w] of want) {
     const held = draft.assets.find((a) => a.name === name);
@@ -341,7 +354,7 @@ export async function publishGithubRelease(
       target: key,
       state: "pending",
       reason: "awaiting_cosignatures",
-      facts: { release: draft.id, assets: expected },
+      facts: { release: draft.id, assets: expected, ...nf },
     };
   }
   // An older release published late must never take the "Latest" mark from a newer one.
@@ -359,7 +372,11 @@ export async function publishGithubRelease(
     ...(older ? { make_latest: "false" } : {}),
   });
   if (pub.status !== 200) return failed(`http_${pub.status}`, "publishing the draft");
-  return { target: key, state: "published", facts: { release: draft.id, assets: expected } };
+  return {
+    target: key,
+    state: "published",
+    facts: { release: draft.id, assets: expected, ...nf },
+  };
 }
 
 /**
@@ -372,6 +389,7 @@ export async function ensureDraft(
   tag: string,
   token: string,
   o: GithubReleaseOptions = {},
+  body?: string,
 ): Promise<{ ok: true; id: number } | { ok: false; reason: string }> {
   const api = (o.api ?? "https://api.github.com").replace(/\/+$/, "");
   const f = o.fetch ?? safeFetch;
@@ -414,12 +432,20 @@ export async function ensureDraft(
     tag,
   );
   if (earlier && "error" in earlier) return { ok: false, reason: `http_${earlier.error}` };
-  if (earlier) return { ok: true, id: earlier.id };
+  if (earlier) {
+    // An earlier draft with an empty body gets the notes; one with a body is left as it is.
+    if (body !== undefined && (earlier.body ?? "").trim() === "") {
+      const set = await call("PATCH", `/repos/${repo}/releases/${earlier.id}`, { body });
+      if (set.status !== 200) return { ok: false, reason: `http_${set.status}` };
+    }
+    return { ok: true, id: earlier.id };
+  }
   const made = await call("POST", `/repos/${repo}/releases`, {
     tag_name: tag,
     name: tag,
     draft: true,
     prerelease: tag.includes("-"),
+    ...(body !== undefined ? { body } : {}),
   });
   return made.status === 201 && made.json
     ? { ok: true, id: made.json.id }

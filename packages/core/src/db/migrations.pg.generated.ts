@@ -534,5 +534,12 @@ export const migrations: Migration[] = [
     "statements": [
       "CREATE INDEX \"runs_group_live_idx\" ON \"runs\" USING btree (\"org_id\",\"project_id\",\"concurrency_group\",\"status\",\"id\");"
     ]
+  },
+  {
+    "tag": "0046_release_request_notes",
+    "when": 1797362281841,
+    "statements": [
+      "ALTER TABLE \"release_requests\" ADD COLUMN \"notes\" text;"
+    ]
   }
 ];

@@ -1478,6 +1478,12 @@ export const releaseRequests = sqliteTable(
      */
     cosignatures: text("cosignatures"),
     /**
+     * Release notes (markdown, at most 100,000 characters) for the GitHub release body (#1109).
+     * Untrusted requester text: the lane only ever sends it as a release body, never interprets it,
+     * and it is never written to an audit row or a log (only its sha256).
+     */
+    notes: text("notes"),
+    /**
      * A dry run: the lane verifies everything a real request does and returns the publish plan,
      * and signs and publishes nothing. No approval is read or spent.
      */

@@ -25,6 +25,8 @@ export function createReleaseRequest(
     /** Sign now and hold the release as a draft until the co-signatures arrive: stored as `[]`. */
     awaitCosignatures?: boolean;
     dryRun?: boolean;
+    /** Release notes for the GitHub release body (#1109); untrusted text, never audited. */
+    notes?: string;
     requestedBy: string;
   },
 ): Promise<ReleaseRequest> {
@@ -43,6 +45,7 @@ export function createReleaseRequest(
           ? "[]"
           : null,
       dryRun: input.dryRun === true,
+      notes: input.notes === undefined || input.notes === "" ? null : input.notes,
       // `status` is not set: the column default is `pending`, and the main role's database grant
       // does not allow it to set the claim or the outcome (db/roles-sql.ts).
       requestedBy: input.requestedBy,

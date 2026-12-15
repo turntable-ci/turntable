@@ -28,6 +28,8 @@ import {
 } from "./cosign";
 import { ReleaseFiles } from "./files";
 import type { ForgeFacts } from "./forge";
+import { resolveNotes } from "./notes";
+import { effectiveReleaseNotesSource } from "../ops/setting-guard";
 import { planAssets, publishGithubRelease } from "./publish/github-release";
 import { verifyOciImage } from "./publish/oci";
 import { resolveDistTag } from "./publish/dist-tag";
@@ -1166,8 +1168,24 @@ export class ReleaseLane {
             await record({ target: key, state: "failed", reason: "credential_unavailable" });
             continue;
           }
+          // The release body (#1109): never fails the release, whatever the source or the file holds.
+          const notes = await resolveNotes({
+            source: await effectiveReleaseNotesSource(
+              undefined,
+              this.#o.db,
+              scope.orgId,
+              scope.projectId,
+            ),
+            requestNotes: req.notes,
+            repo: v.repo,
+            sha: v.sha,
+            tag: req.tag,
+            token,
+            ...(w.githubApi ? { api: w.githubApi } : {}),
+            ...(w.fetch ? { fetch: w.fetch } : {}),
+          });
           await record(
-            await publishGithubRelease(key, t, { ...ctx, hold: waiting }, token, {
+            await publishGithubRelease(key, t, { ...ctx, hold: waiting, notes }, token, {
               ...(w.githubApi ? { api: w.githubApi } : {}),
               ...(w.githubUploads ? { uploads: w.githubUploads } : {}),
               ...(w.fetch ? { fetch: w.fetch } : {}),
