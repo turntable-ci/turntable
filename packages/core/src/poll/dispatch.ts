@@ -34,7 +34,7 @@ import {
   IDEMPOTENCY_SHA,
   getProjectEgress,
   markPollSkipped,
-  pollMarkedAt,
+  pollMarkerRunId,
   pollMarkerRun,
   type PolledJob,
   type Scope,
@@ -462,8 +462,10 @@ export async function dispatchWorkflow(
     await rememberKey(existing);
     return replayOf(existing);
   }
-  const sharesTagMarker =
-    tagMarker && (await pollMarkedAt(deps.db, scopeOnly, tagMarker)) === undefined;
+  // The marker is free (never written), or still points at a finished run or a sentinel: then it
+  // is taken over atomically (#1106), so two keyless dispatches cannot both create a run.
+  const markerRunId = tagMarker ? await pollMarkerRunId(deps.db, scopeOnly, tagMarker) : undefined;
+  const sharesTagMarker = tagMarker !== undefined;
   if (hold) {
     if ((await countWaitingRuns(deps.db, scopeOnly, repo)) >= cfg.maxWaitingRuns) {
       throw new DispatchError("rate_limited", "too many runs are waiting for approval");
@@ -497,7 +499,9 @@ export async function dispatchWorkflow(
     ...(autoRelease ? { autoRelease } : {}),
     readiness: workflowReadiness,
     // A dispatch is its own run (a unique marker), except a release tag shared with ingest.
+    // A finished marker is reclaimed by compare-and-swap on the run it points at.
     seenEvent: sharesTagMarker && tagMarker ? tagMarker.event : `dispatch:${randomUUID()}`,
+    ...(markerRunId !== undefined ? { reclaimMarker: { runId: markerRunId } } : {}),
     ...(idemKey ? { idempotencyKey: idemKey } : {}),
     cancelInProgress: wp.concurrency?.cancelInProgress ?? false,
     queueMax: group

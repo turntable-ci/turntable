@@ -19,6 +19,7 @@ import {
 import { TRY_PLAN_PREFIX } from "../../run/try-run";
 import { SCHEDULE_BASELINE_EVENT } from "../../poll/schedule";
 import { DIALECT } from "../dialect";
+import { TERMINAL_STATES } from "../job-state";
 import type { Db } from "..";
 import * as s from "../schema";
 import {
@@ -391,42 +392,65 @@ export async function findIdempotentRun(
 export function createPolledRun(
   db: Db,
   scope: Scope,
-  input: {
-    /** `owner/name`, any case. */
-    repo: string;
-    run: RunInput & { sha: string };
-    jobs: readonly PolledJob[];
-    provider: string;
-    /** Epoch ms stamped on the marker; the hourly cap counts by it. Default: the clock. */
-    now?: number | undefined;
-    /** Cancel older runs of the same concurrency group (cancel-in-progress). */
-    cancelInProgress?: boolean | undefined;
-    /** Pending runs a group may queue instead of replacing (`concurrency_queue_max`; 0 = GitHub's one). */
-    queueMax?: number | undefined;
-    /** Hold every job for approval (an untrusted class): nothing can start until approved. */
-    hold?: boolean | undefined;
-    /** `release_approval_level: auto` released a hold of this run (#1070); see AutoRelease. */
-    autoRelease?: AutoRelease | undefined;
-    /** See insertPlannedRun: lets a protected-environment job that can never run skip (#1092). */
-    readiness?: Readiness | undefined;
-    /**
-     * What the dedupe marker is keyed on instead of the run's event: a tag run is keyed
-     * `tag:<name>` so a tag at the same commit as the default branch head is still its own run.
-     */
-    seenEvent?: string | undefined;
-    /**
-     * A patch try run's per-principal cap (#737), counted inside the creating transaction so
-     * parallel starts cannot all read the same count. Over it nothing is created and the result
-     * throws TryLimitReached.
-     */
-    tryLimit?: { actor: string; since: number; max: number } | undefined;
-    /**
-     * A dispatch's idempotency key (#1094): a second marker (`idem:<key>`) written in the same
-     * transaction, so two calls with one key cannot both create a run. When the key is already
-     * marked nothing is created and the result is `undefined`, as for a seen event.
-     */
-    idempotencyKey?: string | undefined;
-  },
+  input: PolledRunInput,
+): Promise<{ run: Run; superseded: Superseded } | undefined> {
+  return createPolledRunTx(db, scope, input).catch((e: unknown) => {
+    if (e instanceof ReclaimLost) return undefined;
+    throw e;
+  });
+}
+
+/** The marker a reclaim meant to take over moved first (#1106): rolls the transaction back. */
+class ReclaimLost extends Error {}
+
+type PolledRunInput = {
+  /** `owner/name`, any case. */
+  repo: string;
+  run: RunInput & { sha: string };
+  jobs: readonly PolledJob[];
+  provider: string;
+  /** Epoch ms stamped on the marker; the hourly cap counts by it. Default: the clock. */
+  now?: number | undefined;
+  /** Cancel older runs of the same concurrency group (cancel-in-progress). */
+  cancelInProgress?: boolean | undefined;
+  /** Pending runs a group may queue instead of replacing (`concurrency_queue_max`; 0 = GitHub's one). */
+  queueMax?: number | undefined;
+  /** Hold every job for approval (an untrusted class): nothing can start until approved. */
+  hold?: boolean | undefined;
+  /** `release_approval_level: auto` released a hold of this run (#1070); see AutoRelease. */
+  autoRelease?: AutoRelease | undefined;
+  /** See insertPlannedRun: lets a protected-environment job that can never run skip (#1092). */
+  readiness?: Readiness | undefined;
+  /**
+   * What the dedupe marker is keyed on instead of the run's event: a tag run is keyed
+   * `tag:<name>` so a tag at the same commit as the default branch head is still its own run.
+   */
+  seenEvent?: string | undefined;
+  /**
+   * A patch try run's per-principal cap (#737), counted inside the creating transaction so
+   * parallel starts cannot all read the same count. Over it nothing is created and the result
+   * throws TryLimitReached.
+   */
+  tryLimit?: { actor: string; since: number; max: number } | undefined;
+  /**
+   * A dispatch's idempotency key (#1094): a second marker (`idem:<key>`) written in the same
+   * transaction, so two calls with one key cannot both create a run. When the key is already
+   * marked nothing is created and the result is `undefined`, as for a seen event.
+   */
+  idempotencyKey?: string | undefined;
+  /**
+   * Take over the existing marker of `seenEvent` instead of refusing it (#1106): the marker
+   * must still point at `runId` (a finished run or a sentinel) and is swapped to the new run
+   * by one compare-and-swap in the creating transaction. Of two racing calls only one swaps;
+   * the other rolls back, creates nothing and gets `undefined`.
+   */
+  reclaimMarker?: { runId: string } | undefined;
+};
+
+function createPolledRunTx(
+  db: Db,
+  scope: Scope,
+  input: PolledRunInput,
 ): Promise<{ run: Run; superseded: Superseded } | undefined> {
   const invalid = validateJobGraph(input.jobs);
   if (invalid) return Promise.reject(new Error(`invalid job graph: ${invalid}`));
@@ -451,7 +475,7 @@ export function createPolledRun(
           eq(s.pollSeen.sha, key.sha),
         ),
       );
-    if (Number(seen?.n ?? 0) > 0) return undefined;
+    if (Number(seen?.n ?? 0) > 0 && !input.reclaimMarker) return undefined;
     const idemKey = input.idempotencyKey
       ? { ...key, event: idempotencyEvent(input.idempotencyKey), sha: IDEMPOTENCY_SHA }
       : undefined;
@@ -496,12 +520,51 @@ export function createPolledRun(
     if (input.autoRelease?.runWaived) {
       await recordAutoRelease(tx, scope, "release.auto_released", run, input.autoRelease, {});
     }
-    await tx.orm.insert(s.pollSeen).values({
-      orgId: scope.orgId,
-      ...key,
-      runId: run.id,
-      ...(input.now === undefined ? {} : { createdAt: input.now }),
-    });
+    if (input.reclaimMarker) {
+      // The run the marker points at must still be finished, checked in this transaction: a
+      // dispatch that committed after the caller's liveness check made it live again.
+      const [prev] = await tx.orm
+        .select({ status: s.runs.status })
+        .from(s.runs)
+        .where(and(eq(s.runs.id, input.reclaimMarker.runId), eq(s.runs.orgId, scope.orgId)))
+        .limit(1);
+      if (
+        prev &&
+        !(TERMINAL_STATES.includes(prev.status as never) || prev.status === "infra_error")
+      ) {
+        throw new ReclaimLost();
+      }
+      // Compare-and-swap: move the old marker aside under a unique event instead of replacing
+      // it, so the hourly cap still counts its run. Of two racing calls only one matches.
+      const moved = await tx.orm
+        .update(s.pollSeen)
+        .set({ event: `${key.event}:reclaimed:${crypto.randomUUID()}` })
+        .where(
+          and(
+            eq(s.pollSeen.projectId, key.projectId),
+            eq(s.pollSeen.repo, key.repo),
+            eq(s.pollSeen.workflowPath, key.workflowPath),
+            eq(s.pollSeen.event, key.event),
+            eq(s.pollSeen.sha, key.sha),
+            eq(s.pollSeen.runId, input.reclaimMarker.runId),
+          ),
+        )
+        .returning({ n: s.pollSeen.runId });
+      if (moved.length === 0) throw new ReclaimLost();
+      await tx.orm.insert(s.pollSeen).values({
+        orgId: scope.orgId,
+        ...key,
+        runId: run.id,
+        ...(input.now === undefined ? {} : { createdAt: input.now }),
+      });
+    } else {
+      await tx.orm.insert(s.pollSeen).values({
+        orgId: scope.orgId,
+        ...key,
+        runId: run.id,
+        ...(input.now === undefined ? {} : { createdAt: input.now }),
+      });
+    }
     if (idemKey) {
       await tx.orm.insert(s.pollSeen).values({
         orgId: scope.orgId,
@@ -1664,6 +1727,31 @@ export function pollMarkedAt(
       )
       .limit(1);
     return row?.at;
+  });
+}
+
+/** The run id a marker points at (a sentinel's too), or undefined when there is no marker. */
+export function pollMarkerRunId(
+  db: Db,
+  scope: Scope,
+  input: { repo: string; workflowPath: string; event: string; sha: string },
+): Promise<string | undefined> {
+  return db.run(async (h) => {
+    const { projectId } = requireProject(scope);
+    const [row] = await h.orm
+      .select({ runId: s.pollSeen.runId })
+      .from(s.pollSeen)
+      .where(
+        and(
+          eq(s.pollSeen.projectId, projectId),
+          eq(s.pollSeen.repo, input.repo.toLowerCase()),
+          eq(s.pollSeen.workflowPath, input.workflowPath),
+          eq(s.pollSeen.event, input.event),
+          eq(s.pollSeen.sha, input.sha),
+        ),
+      )
+      .limit(1);
+    return row?.runId;
   });
 }
 
