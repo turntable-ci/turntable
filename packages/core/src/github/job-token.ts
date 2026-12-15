@@ -220,7 +220,9 @@ export class JobTokens {
         .map(([k]) => `${k}: write`),
       ...checkoutNeeds(r.workflowYaml, r.jobId, `${r.owner}/${r.repo}`),
     ];
-    if (isReadOnlyContents(capped.permissions) && needs.length === 0) {
+    const allRead = Object.values(capped.permissions).every((v) => v === "read");
+    const contentsOnly = isReadOnlyContents(capped.permissions);
+    if ((contentsOnly || allRead) && needs.length === 0) {
       let pub = false;
       try {
         pub = (await this.#isPublic?.(r.owner, r.repo, r.installationId)) ?? false;
@@ -228,11 +230,18 @@ export class JobTokens {
         pub = false;
       }
       if (pub) {
+        const extra = Object.keys(capped.permissions).filter(
+          (k) => k !== "contents" && k !== "metadata",
+        );
         return {
-          none: `no token: ${r.owner}/${r.repo} is public and the job needs nothing beyond contents read, which the controller already delivers`,
+          none:
+            extra.length > 0
+              ? `no token: ${r.owner}/${r.repo} is public and the job declared only read scopes (${extra.join(", ")}); a read-only token would expose nothing the public API does not, so none is issued and API calls from the job are anonymous (rate limits apply)`
+              : `no token: ${r.owner}/${r.repo} is public and the job needs nothing beyond contents read, which the controller already delivers`,
           ...(lowered ? { lowered } : {}),
         };
       }
+      if (!contentsOnly) return this.#mint(r, capped, declared.notes, needs, lowered);
       if (r.readOnly === true && lowered) {
         // Private, and the job declared more than contents read (it likely calls the API): a
         // read-only token, never a write one.
