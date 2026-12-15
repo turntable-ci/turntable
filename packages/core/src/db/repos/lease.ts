@@ -51,6 +51,9 @@ import {
   emitQuotaNotices,
   HOUR_MS,
   orgsWithQuotas,
+  trialOrgQuotas,
+  withTrialCaps,
+  type TrialCaps,
   quotaStatuses,
   quotaUsage,
   type OrgQuotas,
@@ -122,6 +125,8 @@ export type ClaimOptions = {
    * ignores TOML.
    */
   reserve?: ReadonlyMap<string, number>;
+  /** Trial caps (#746) for young orgs with no stored quota row. Absent or `days` 0: none. */
+  trial?: TrialCaps;
 };
 
 /** The defaults of `preemptLimit`, mirrored by the settings of the same names. */
@@ -164,13 +169,43 @@ async function noticesOnce(
   now: number,
   ttl: number,
   cacheKey: Db = db,
+  trial = false,
 ): Promise<void> {
   let m = noticeAt.get(cacheKey);
   if (!m) noticeAt.set(cacheKey, (m = new Map()));
   const last = m.get(orgId);
   if (ttl > 0 && last !== undefined && Math.abs(now - last) < ttl) return;
   m.set(orgId, now);
-  await emitQuotaNotices(db, orgId, statuses, now);
+  await emitQuotaNotices(db, orgId, statuses, now, trial);
+}
+
+/** Audits, once an hour per org, that an unverified org past its trial had work held. */
+async function noticeTrialExpired(
+  tx: Db,
+  orgId: string,
+  now: number,
+  ttl: number,
+  cacheKey: Db,
+  reason: "trial_expired" | "trial_person_budget" = "trial_expired",
+): Promise<void> {
+  let m = noticeAt.get(cacheKey);
+  if (!m) noticeAt.set(cacheKey, (m = new Map()));
+  const key = `${reason}:${orgId}`;
+  const last = m.get(key);
+  if (last !== undefined && Math.abs(now - last) < Math.max(ttl, HOUR_MS)) return;
+  m.set(key, now);
+  await appendAudit(
+    tx,
+    { orgId },
+    {
+      principalKind: "system",
+      principalId: "scheduler",
+      op: "trial_cap_refusal",
+      effect: "write",
+      outcome: "refused",
+      input: { reason },
+    },
+  );
 }
 
 /** Runs that have an attempt started at or after `since`. */
@@ -249,6 +284,10 @@ export function claimNextAttempt(db: Db, o: ClaimOptions): Promise<Claim | undef
     // lowers the instance's per-org cap for the org; the other limits hold new work when reached, and say
     // why in `get_quotas` and in an event at 80% and 100%.
     const quotas = await orgsWithQuotas(tx);
+    // Trial orgs (#746): the trial caps, with any limit stored for the org on top.
+    const trialOrgs = await trialOrgQuotas(tx, o.trial, o.now);
+    const trialQuotas = trialOrgs.capped;
+    for (const [id, q] of trialQuotas) quotas.set(id, withTrialCaps(q, quotas.get(id)));
     // Quotas limit tenants: a stored limit can lower an org's cap, never lift it above the
     // instance's per-org cap (whatever a row says).
     const capOf = (orgId: string) =>
@@ -365,6 +404,24 @@ export function claimNextAttempt(db: Db, o: ClaimOptions): Promise<Claim | undef
       const heldOrgs = new Set<string>();
       const runsFull = new Map<string, Set<string>>();
       for (const w of waiting) {
+        const trialHold = trialOrgs.expired.has(w.orgId)
+          ? "trial_expired"
+          : trialOrgs.person.has(w.orgId)
+            ? "trial_person_budget"
+            : undefined;
+        if (trialHold) {
+          // An unverified org past its trial, or a later org of a person whose first org holds
+          // their trial budget: held until the operator verifies it.
+          heldOrgs.add(w.orgId);
+          if (!probe) {
+            marks.push({
+              reason: trialHold,
+              where: [eq(s.jobAttempts.orgId, w.orgId), ...notProjectFull, ...classFilter],
+            });
+          }
+          await noticeTrialExpired(tx, w.orgId, o.now, o.quotaCacheMs ?? 0, db, trialHold);
+          continue;
+        }
         const q = quotas.get(w.orgId);
         if (!q) continue;
         const cached = await cachedUsage(tx, w.orgId, o.now, o.quotaCacheMs ?? 0, q, db);
@@ -377,7 +434,15 @@ export function claimNextAttempt(db: Db, o: ClaimOptions): Promise<Claim | undef
           usage = { ...cached, runsLastHour: started.size };
         }
         const statuses = quotaStatuses(q, { ...usage, concurrent: perOrg.get(w.orgId) ?? 0 });
-        await noticesOnce(tx, w.orgId, statuses, o.now, o.quotaCacheMs ?? 0, db);
+        await noticesOnce(
+          tx,
+          w.orgId,
+          statuses,
+          o.now,
+          o.quotaCacheMs ?? 0,
+          db,
+          trialQuotas.has(w.orgId),
+        );
         const hold = statuses.find(
           (st) => st.metric !== "runs_per_hour" && st.metric !== "concurrent" && st.held,
         );

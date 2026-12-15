@@ -50,7 +50,7 @@ const breakdownShape = z.object({
   queue_by_reason_ms: z
     .record(z.string(), z.number())
     .describe(
-      "Average per attempt, by why it waited: needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, approval, claimable, or unattributed (an attempt recorded before reasons existed).",
+      "Average per attempt, by why it waited: needs, project_cap, org_cap, instance_cap, quota:<metric>, yield, drain, approval, trial_expired, trial_person_budget, claimable, or unattributed (an attempt recorded before reasons existed).",
     ),
   create_ms: z.number().nullable().describe("Claimed to the provider's create returning."),
   create_capacity_ms: z

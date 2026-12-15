@@ -534,5 +534,13 @@ export const migrations: Migration[] = [
     "statements": [
       "CREATE INDEX \"runs_group_live_idx\" ON \"runs\" USING btree (\"org_id\",\"project_id\",\"concurrency_group\",\"status\",\"id\");"
     ]
+  },
+  {
+    "tag": "0046_org_verified_at",
+    "when": 1796267975101,
+    "statements": [
+      "ALTER TABLE \"orgs\" ADD COLUMN \"verified_at\" bigint;",
+      "-- Every org that exists now is verified, so only orgs created after this migration are on the trial caps (#746).\nUPDATE \"orgs\" SET \"verified_at\" = (extract(epoch from now()) * 1000)::bigint;"
+    ]
   }
 ];

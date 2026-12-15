@@ -34,7 +34,7 @@ export async function bootstrapToken(
   let org = await getOrgBySlug(db, slug);
   if (!org) {
     if (slug === "local") await ensureLocalTenant(db);
-    else await createOrg(db, { slug, name: slug });
+    else await createOrg(db, { slug, name: slug }, { verified: true });
     org = await getOrgBySlug(db, slug);
   }
   if (!org) throw new Error(`could not create org ${slug}`);

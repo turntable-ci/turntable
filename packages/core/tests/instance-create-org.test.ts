@@ -57,6 +57,8 @@ describe("create_org", () => {
     expect(r.ok).toBe(true);
     const org = await getOrgBySlug(db, "fresh");
     expect(org).toMatchObject({ name: "Fresh Co" });
+    // An operator-created org is verified at creation (#746): it never goes on the trial.
+    expect(org!.verifiedAt).not.toBeNull();
     expect(await listApiTokens(db, { orgId: org!.id })).toEqual([]);
     const own = (await listAudit(db, { orgId: org!.id }, { limit: 10 })).filter(
       (x) => x.op === "create_org",

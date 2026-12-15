@@ -131,6 +131,8 @@ const MCP_OFF: Record<string, string> = {
   release_secret_status:
     "web only: it shows when and by whom a lane secret was set, never the value, to the operator org owner in the browser",
   set_quotas: "instance administrator ops are REST only, and quotas are a limit-raising setter",
+  verify_org:
+    "instance administrator ops are REST only: verifying an org lifts its trial caps, never an agent's act",
   set_project_settings:
     "instance administrator ops are REST only: a project's snapshot and cap are operator controls, never an agent's",
   register_sandbox_image:

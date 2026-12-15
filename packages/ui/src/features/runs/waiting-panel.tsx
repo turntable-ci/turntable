@@ -10,6 +10,9 @@ const WHY: Record<string, string> = {
   yield: "other projects' work goes first (yield class)",
   drain: "the instance is draining",
   approval: "waiting for an approval",
+  trial_expired: "the org's trial has ended; the instance operator has to verify it",
+  trial_person_budget:
+    "this person's trial budget belongs to their first org; the instance operator has to verify this one",
   claimable: "next in line to start",
   provider_capacity: "the sandbox provider has no room yet; the attempt is running",
 };

@@ -4,7 +4,15 @@
 // or hold an instance token (`set_quotas`, REST only), can change them. Reading them is `get_quotas` (REST and MCP, org-level reader token).
 import { parseArgs } from "node:util";
 import { openDatabase } from "../db";
-import { getOrgBySlug, getOrgQuotas, quotaStatuses, quotaUsage, setOrgQuotas } from "../db/repos";
+import {
+  appendAudit,
+  getOrgBySlug,
+  getOrgQuotas,
+  quotaStatuses,
+  quotaUsage,
+  setOrgQuotas,
+  verifyOrg,
+} from "../db/repos";
 import { resolveData } from "../release/lane-layout";
 
 export const QUOTAS_USAGE = `Usage: turntable quotas show --org <slug> [--data-dir ./data]
@@ -14,6 +22,8 @@ export const QUOTAS_USAGE = `Usage: turntable quotas show --org <slug> [--data-d
                             [--max-concurrent <n|none>] [--max-runs-per-hour <n|none>]
                             [--max-sandbox-minutes-per-day <n|none>] [--max-log-bytes <n|none>]
                             [--max-stored-bytes <n|none>]
+       turntable quotas verify --org <slug> [--data-dir ./data]
+                            (ends the org's trial caps; setting a quota does not)
 
 Run on the server, as the instance operator. set changes only the limits you name ("none" removes
 one). --max-concurrent can only lower an org's cap: the effective cap is the smaller of it and the
@@ -37,7 +47,7 @@ export function parseLimit(flag: string, v: string): number | null {
 export async function quotasCommand(args: string[]): Promise<number> {
   const [sub, ...rest] = args;
   if (sub === "get") return (await import("./remote")).quotasGet(rest);
-  if (sub !== "show" && sub !== "set") {
+  if (sub !== "show" && sub !== "set" && sub !== "verify") {
     console.error(QUOTAS_USAGE);
     return 2;
   }
@@ -77,6 +87,38 @@ export async function quotasCommand(args: string[]): Promise<number> {
       }
       if (Object.keys(patch).length === 0) throw new Error("name at least one limit to set");
       await setOrgQuotas(db, org.id, patch, "cli", Date.now());
+      // Audited like `set_quotas` over REST. It does not verify the org: that is `verify`.
+      await appendAudit(
+        db,
+        { orgId: org.id },
+        {
+          principalKind: "host",
+          principalId: "cli",
+          op: "set_quotas",
+          effect: "write",
+          outcome: "ok",
+          input: { target_org: org.slug, ...patch },
+        },
+      );
+    }
+    if (sub === "verify") {
+      const changed = await verifyOrg(db, org.id, Date.now());
+      if (changed) {
+        await appendAudit(
+          db,
+          { orgId: org.id },
+          {
+            principalKind: "host",
+            principalId: "cli",
+            op: "verify_org",
+            effect: "write",
+            outcome: "ok",
+            input: { target_org: org.slug },
+          },
+        );
+      }
+      console.log(changed ? `verified ${org.slug}` : `${org.slug} was already verified`);
+      return 0;
     }
     const q = await getOrgQuotas(db, org.id);
     const u = await quotaUsage(db, org.id, Date.now(), q);
