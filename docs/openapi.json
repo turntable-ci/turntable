@@ -2863,7 +2863,7 @@
       "post": {
         "operationId": "run_dispatch",
         "summary": "Start a workflow_dispatch run of one workflow at a branch or tag.",
-        "description": "Runs a workflow that declares `on.workflow_dispatch`, as the GitHub 'Run workflow' button does. `ref` is a branch or tag name of the project's repo (or refs/heads/..., refs/tags/...); it is resolved to a sha NOW and the run is for exactly that sha. A bare commit sha is not accepted (as on GitHub), and neither is a name that is not in the repo (a fork's branch, an unknown name). `inputs` is a map of strings checked against the workflow's `on.workflow_dispatch.inputs`: unknown names, missing required inputs, wrong types (boolean, number, choice, environment) and values over the size cap are refused with the reason; defaults are applied. The job sees `github.event_name == 'workflow_dispatch'`, `github.event.inputs.*` (strings) and `inputs.*` (typed). Trust class: the default branch (and the project's protected refs) is protected, another branch is trusted_pr (no secrets), and a tag the project lists as a release ref is a release run that WAITS for release approval like a tag push would (state awaiting_approval); a dispatch never skips an approval, except in a project whose instance administrator set release_approval_level to auto: its release run is created queued (audited as release.auto_released) and the job in the signing environment is not held for an environment approval. Only a repo this project ingests, and only when ingest is on. Input values are stored with the run and never written to the audit log (the audit has the input names). An agent token is also bound by the project's run_dispatch_agents policy (default unprivileged: an agent may not dispatch a protected or release run, refused before any forge call; none: no agent dispatches; any). With release_approval_level auto an agent may also dispatch a release run, unless the policy is none. Needs release_operator or higher (a maintainer); an operator or a reader is refused. Counts against the poll entry's hourly run cap. Writes and is audited.\n\nRequired role: release_operator. Side effects: write; audited.",
+        "description": "Runs a workflow that declares `on.workflow_dispatch`, as the GitHub 'Run workflow' button does. `ref` is a branch or tag name of the project's repo (or refs/heads/..., refs/tags/...); it is resolved to a sha NOW and the run is for exactly that sha. A bare commit sha is not accepted (as on GitHub), and neither is a name that is not in the repo (a fork's branch, an unknown name). `inputs` is a map of strings checked against the workflow's `on.workflow_dispatch.inputs`: unknown names, missing required inputs, wrong types (boolean, number, choice, environment) and values over the size cap are refused with the reason; defaults are applied. The job sees `github.event_name == 'workflow_dispatch'`, `github.event.inputs.*` (strings) and `inputs.*` (typed). Trust class: the default branch (and the project's protected refs) is protected, another branch is trusted_pr (no secrets), and a tag the project lists as a release ref is a release run that WAITS for release approval like a tag push would (state awaiting_approval); a dispatch never skips an approval, except in a project whose instance administrator set release_approval_level to auto: its release run is created queued (audited as release.auto_released) and the job in the signing environment is not held for an environment approval. Only a repo this project ingests, and only when ingest is on. Input values are stored with the run and never written to the audit log (the audit has the input names). An agent token is also bound by the project's run_dispatch_agents policy (default unprivileged: an agent may not dispatch a protected or release run, refused before any forge call; none: no agent dispatches; any). With release_approval_level auto an agent may also dispatch a release run, unless the policy is none. Needs release_operator or higher (a maintainer); an operator or a reader is refused. Counts against the poll entry's hourly run cap. `idempotency_key` makes a retry safe: a repeat within 24 h returns the first run with replayed: true. A release tag that the project's poller also runs is one run per tag and sha: a dispatch of a tag with a live run (made by ingest or an earlier dispatch) returns that run with replayed: true. The reply names the live run (surviving_run_id) and any runs it superseded. Writes and is audited.\n\nRequired role: release_operator. Side effects: write; audited.",
         "parameters": [],
         "requestBody": {
           "required": true,
@@ -2902,6 +2902,11 @@
                     "description": "owner/name; only needed when the project ingests more than one repo.",
                     "type": "string",
                     "pattern": "^[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+$"
+                  },
+                  "idempotency_key": {
+                    "description": "A key of your choosing (letters, digits and _ . : -, at most 128). A repeat of the same key for the same repo and workflow within 24 hours creates nothing and returns the first call's run id with replayed: true.",
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
                   },
                   "org": {
                     "description": "Org slug. Defaults to the caller's org; a token can only name its own.",
@@ -2964,6 +2969,21 @@
                         "type": "string"
                       },
                       "description": "The inputs the run got, defaults included."
+                    },
+                    "replayed": {
+                      "type": "boolean",
+                      "description": "True when nothing was created: the idempotency_key was seen, or a live run of this release tag and sha already existed (from ingest or an earlier dispatch). run_id is that run."
+                    },
+                    "superseded": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Ids of older runs this dispatch superseded (cancel-in-progress)."
+                    },
+                    "surviving_run_id": {
+                      "type": "string",
+                      "description": "The run that is live for this dispatch; equal to run_id."
                     }
                   },
                   "required": [
@@ -2973,7 +2993,10 @@
                     "sha",
                     "trust_class",
                     "state",
-                    "input_names"
+                    "input_names",
+                    "replayed",
+                    "superseded",
+                    "surviving_run_id"
                   ],
                   "additionalProperties": false
                 }

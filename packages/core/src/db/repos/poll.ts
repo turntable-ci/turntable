@@ -284,6 +284,71 @@ export class TryLimitReached extends Error {
   }
 }
 
+/** Marker event and sha of a dispatch idempotency key (#1094). */
+export const idempotencyEvent = (key: string): string => `idem:${key}`;
+const IDEMPOTENCY_SHA = "-";
+/** How long a dispatch idempotency key replays the original run. */
+export const IDEMPOTENCY_TTL_MS = 24 * 3_600_000;
+
+/** The run a marker made, with when it was written; undefined when none or only a sentinel. */
+export function pollMarkerRun(
+  db: Db,
+  scope: Scope,
+  input: { repo: string; workflowPath: string; event: string; sha: string },
+): Promise<{ run: Run; markedAt: number } | undefined> {
+  return db.run(async (h) => {
+    const { projectId } = requireProject(scope);
+    const [row] = await h.orm
+      .select({ run: s.runs, at: s.pollSeen.createdAt })
+      .from(s.pollSeen)
+      .innerJoin(s.runs, and(eq(s.runs.id, s.pollSeen.runId), eq(s.runs.orgId, s.pollSeen.orgId)))
+      .where(
+        and(
+          eq(s.pollSeen.projectId, projectId),
+          eq(s.pollSeen.orgId, scope.orgId),
+          eq(s.pollSeen.repo, input.repo.toLowerCase()),
+          eq(s.pollSeen.workflowPath, input.workflowPath),
+          eq(s.pollSeen.event, input.event),
+          eq(s.pollSeen.sha, input.sha),
+        ),
+      )
+      .limit(1);
+    return row ? { run: row.run, markedAt: row.at } : undefined;
+  });
+}
+
+/** The run a dispatch idempotency key made, if the key is still inside its 24 h window. */
+export async function findIdempotentRun(
+  db: Db,
+  scope: Scope,
+  input: { repo: string; workflowPath: string; key: string; now: number },
+): Promise<Run | undefined> {
+  const hit = await pollMarkerRun(db, scope, {
+    repo: input.repo,
+    workflowPath: input.workflowPath,
+    event: idempotencyEvent(input.key),
+    sha: IDEMPOTENCY_SHA,
+  });
+  if (!hit) return undefined;
+  if (input.now - hit.markedAt < IDEMPOTENCY_TTL_MS) return hit.run;
+  // Expired: free the key so it can be used again.
+  await db.run(async (h) => {
+    const { projectId } = requireProject(scope);
+    await h.orm
+      .delete(s.pollSeen)
+      .where(
+        and(
+          eq(s.pollSeen.projectId, projectId),
+          eq(s.pollSeen.repo, input.repo.toLowerCase()),
+          eq(s.pollSeen.workflowPath, input.workflowPath),
+          eq(s.pollSeen.event, idempotencyEvent(input.key)),
+          eq(s.pollSeen.sha, IDEMPOTENCY_SHA),
+        ),
+      );
+  });
+  return undefined;
+}
+
 /**
  * Creates the run, its jobs and a queued attempt per job for something the poller found, once
  * per (repo, workflow, event, sha): a second call for the same key returns `undefined` and
@@ -319,6 +384,12 @@ export function createPolledRun(
      * throws TryLimitReached.
      */
     tryLimit?: { actor: string; since: number; max: number } | undefined;
+    /**
+     * A dispatch's idempotency key (#1094): a second marker (`idem:<key>`) written in the same
+     * transaction, so two calls with one key cannot both create a run. When the key is already
+     * marked nothing is created and the result is `undefined`, as for a seen event.
+     */
+    idempotencyKey?: string | undefined;
   },
 ): Promise<{ run: Run; superseded: Superseded } | undefined> {
   const invalid = validateJobGraph(input.jobs);
@@ -345,6 +416,24 @@ export function createPolledRun(
         ),
       );
     if (Number(seen?.n ?? 0) > 0) return undefined;
+    const idemKey = input.idempotencyKey
+      ? { ...key, event: idempotencyEvent(input.idempotencyKey), sha: IDEMPOTENCY_SHA }
+      : undefined;
+    if (idemKey) {
+      const [dup] = await tx.orm
+        .select({ n: count() })
+        .from(s.pollSeen)
+        .where(
+          and(
+            eq(s.pollSeen.projectId, idemKey.projectId),
+            eq(s.pollSeen.repo, idemKey.repo),
+            eq(s.pollSeen.workflowPath, idemKey.workflowPath),
+            eq(s.pollSeen.event, idemKey.event),
+            eq(s.pollSeen.sha, idemKey.sha),
+          ),
+        );
+      if (Number(dup?.n ?? 0) > 0) return undefined;
+    }
     if (input.tryLimit) {
       const used = await tx.orm
         .select({ createdAt: s.pollSeen.createdAt })
@@ -377,6 +466,14 @@ export function createPolledRun(
       runId: run.id,
       ...(input.now === undefined ? {} : { createdAt: input.now }),
     });
+    if (idemKey) {
+      await tx.orm.insert(s.pollSeen).values({
+        orgId: scope.orgId,
+        ...idemKey,
+        runId: run.id,
+        ...(input.now === undefined ? {} : { createdAt: input.now }),
+      });
+    }
     // The new run exists (rows and marker) before anything is cancelled: if this transaction
     // fails, nothing was superseded, and no moment has neither run (reliability rule R3).
     const superseded = run.concurrencyGroup
@@ -428,6 +525,8 @@ export function countPolledSince(
             eq(s.pollSeen.repo, repo.toLowerCase()),
             eq(s.pollSeen.workflowPath, workflowPath),
             gte(s.pollSeen.createdAt, since),
+            // An idempotency marker (#1094) repeats the run its dispatch marker already counts.
+            notLike(s.pollSeen.event, "idem:%"),
           ),
           // Only markers that created a run count: a push or tick marker with no run (no trigger
           // match, skipped, dropped) used no run budget, and GitHub API use is limited

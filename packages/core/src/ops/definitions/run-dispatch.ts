@@ -38,7 +38,7 @@ export const runDispatch = defineOp({
     "the signing environment is not held for an environment approval. Only a repo this project ingests, and only when ingest is on. Input values are " +
     "stored with the run and never written to the audit log (the audit has the input names). " +
     "An agent token is also bound by the project's run_dispatch_agents policy (default unprivileged: an agent may not dispatch a protected or release run, refused before any forge call; none: no agent dispatches; any). With release_approval_level auto an agent may also dispatch a release run, unless the policy is none. Needs release_operator or higher (a maintainer); an operator or a reader is refused. " +
-    "Counts against the poll entry's hourly run cap. Writes and is audited.",
+    "Counts against the poll entry's hourly run cap. `idempotency_key` makes a retry safe: a repeat within 24 h returns the first run with replayed: true. A release tag that the project's poller also runs is one run per tag and sha: a dispatch of a tag with a live run (made by ingest or an earlier dispatch) returns that run with replayed: true. The reply names the live run (surviving_run_id) and any runs it superseded. Writes and is audited.",
   input: z.object({
     workflow: z
       .string()
@@ -61,6 +61,13 @@ export const runDispatch = defineOp({
       .regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/)
       .optional()
       .describe("owner/name; only needed when the project ingests more than one repo."),
+    idempotency_key: z
+      .string()
+      .regex(/^[A-Za-z0-9_.:-]{1,128}$/)
+      .optional()
+      .describe(
+        "A key of your choosing (letters, digits and _ . : -, at most 128). A repeat of the same key for the same repo and workflow within 24 hours creates nothing and returns the first call's run id with replayed: true.",
+      ),
   }),
   output: z.object({
     run_id: z.string(),
@@ -72,6 +79,17 @@ export const runDispatch = defineOp({
       .enum(["queued", "awaiting_approval"])
       .describe("awaiting_approval when the run waits for a human before any job starts."),
     input_names: z.array(z.string()).describe("The inputs the run got, defaults included."),
+    replayed: z
+      .boolean()
+      .describe(
+        "True when nothing was created: the idempotency_key was seen, or a live run of this release tag and sha already existed (from ingest or an earlier dispatch). run_id is that run.",
+      ),
+    superseded: z
+      .array(z.string())
+      .describe("Ids of older runs this dispatch superseded (cancel-in-progress)."),
+    surviving_run_id: z
+      .string()
+      .describe("The run that is live for this dispatch; equal to run_id."),
   }),
   effect: "write",
   auth: { type: "token", minRole: DISPATCH_MIN_ROLE },
@@ -93,6 +111,8 @@ export const runDispatch = defineOp({
     trust_class: o.trust_class,
     state: o.state,
     input_names: o.input_names,
+    replayed: o.replayed,
+    superseded: o.superseded,
   }),
   async handler(ctx, input) {
     if (!ctx.scope.projectId) throw new OpError("invalid_input", "a project is required");
@@ -125,7 +145,12 @@ export const runDispatch = defineOp({
         role: ctx.principal.role,
         ...(agentPolicy ? { agentPolicy } : {}),
         ...(releaseAuto ? { releaseAuto } : {}),
+        ...(input.idempotency_key ? { idempotencyKey: input.idempotency_key } : {}),
       });
+      // Nothing started: a replay costs no run budget.
+      if (out.replayed && charges.length > 0) {
+        await refundTokenRuns(ctx.db, { orgId: ctx.scope.orgId }, charges);
+      }
       const run = await getRun(ctx.db, scope, out.runId);
       return {
         run_id: out.runId,
@@ -138,6 +163,9 @@ export const runDispatch = defineOp({
             ? ("awaiting_approval" as const)
             : ("queued" as const),
         input_names: out.inputNames,
+        replayed: out.replayed === true,
+        superseded: out.supersededRunIds ?? [],
+        surviving_run_id: out.runId,
       };
     } catch (err) {
       // The run never started: give the charge back.
