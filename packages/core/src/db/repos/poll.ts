@@ -249,7 +249,13 @@ async function recordAutoRelease(
     input: facts,
   });
   await appendEvent(tx, scope, {
-    type,
+    // Literals, so the event-types test can see every type emitted here.
+    type:
+      type === "release.auto_released"
+        ? "release.auto_released"
+        : type === "release.superseded_held"
+          ? "release.superseded_held"
+          : "environment.auto_released",
     runId: run.id,
     payload: facts,
   });
