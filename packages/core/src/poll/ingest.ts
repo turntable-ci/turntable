@@ -10,6 +10,7 @@ import {
   type WorkflowEvent,
   buildChangedFiles,
 } from "@turntable/act-runner";
+import { workflowReadiness } from "../scheduler/workflow-readiness";
 import { createHash } from "node:crypto";
 import { parse } from "yaml";
 import type { Db } from "../db";
@@ -1900,6 +1901,7 @@ async function pollRepoInner(
       jobs,
       hold,
       ...(autoRelease ? { autoRelease } : {}),
+      readiness: workflowReadiness,
       seenEvent,
       cancelInProgress: wp.concurrency?.cancelInProgress ?? false,
       queueMax: group

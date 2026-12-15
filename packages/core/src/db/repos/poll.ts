@@ -45,6 +45,7 @@ import { appendAudit } from "./audit";
 import { appendEvent } from "./events";
 import { getGate, isGateApproved } from "./gates";
 import { finishAttempt } from "./lease";
+import { type Readiness, resolveDependents } from "./readiness";
 import { requireProject, type Scope, scoped } from "./scope";
 import { HELD_FOR_APPROVAL } from "./waiting";
 
@@ -124,9 +125,15 @@ async function insertPlannedRun(
     provider: string;
     hold?: boolean | undefined;
     autoRelease?: AutoRelease | undefined;
+    /**
+     * Decides which jobs can never run (#1092). A job held for its environment whose verdict is
+     * skip (a false `if:`, no need that can run) is skipped now and never waits for approval.
+     */
+    readiness?: Readiness | undefined;
   },
 ): Promise<Run> {
   const run = await createRun(tx, scope, input.run);
+  let envHeld = false;
   const gateFailed: { jobId: string; attemptId: string; gate: string }[] = [];
   for (const job of input.jobs) {
     // A job in a protected environment waits for human approval from the moment it exists (an
@@ -178,6 +185,7 @@ async function insertPlannedRun(
     }
     if (gateOpen && !gateHeld && attempt)
       gateFailed.push({ jobId: created.id, attemptId: attempt.id, gate: gate!.name });
+    if (gated && attempt) envHeld = true;
     if ((input.hold || gated || gateHeld) && attempt) {
       await transitionJob(tx, scope, created.id, "awaiting_approval");
       await updateAttempt(tx, scope, attempt.id, {
@@ -205,6 +213,9 @@ async function insertPlannedRun(
     });
   }
   if (input.hold) return (await setRunStatus(tx, scope, run.id, "awaiting_approval")) ?? run;
+  if (input.readiness && envHeld) {
+    await resolveDependents(tx, scope, run.id, input.readiness);
+  }
   return (await getRun(tx, scope, run.id)) ?? run;
 }
 
@@ -308,6 +319,8 @@ export function createPolledRun(
     hold?: boolean | undefined;
     /** `release_approval_level: auto` released a hold of this run (#1070); see AutoRelease. */
     autoRelease?: AutoRelease | undefined;
+    /** See insertPlannedRun: lets a protected-environment job that can never run skip (#1092). */
+    readiness?: Readiness | undefined;
     /**
      * What the dedupe marker is keyed on instead of the run's event: a tag run is keyed
      * `tag:<name>` so a tag at the same commit as the default branch head is still its own run.
