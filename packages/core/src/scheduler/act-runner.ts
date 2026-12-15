@@ -107,6 +107,7 @@ import {
   untrustedForSize,
 } from "./sandbox-size";
 import { assessJob, lintFailsFor, type TrustClass } from "../trust";
+import { volumeFor } from "../volumes";
 import { appendAudit } from "../db/repos/audit";
 import { getSnapshotTools, putSnapshotTools } from "../db/repos/snapshot-tools";
 import type { AttemptContext, AttemptOutcome, AttemptRunner } from "./types";
@@ -836,6 +837,12 @@ export type ActRunnerOptions = {
   fetch?: SafeFetch;
   /** Gives a job its control-plane cache (see cache/job.ts). Absent: jobs keep act's local cache. */
   cache?: JobCacheProvider;
+  /**
+   * Persistent sandbox volumes (#749), off unless true. A job on a provider that declares
+   * `info.volumes` mounts the volume derived for its org, project, trust class and ref scope (see
+   * volumes.ts). A provider without it, a local run and a release job start cold.
+   */
+  volumes?: boolean;
   /** Gives a job its artifact access (see artifacts/job.ts). Absent: the artifact actions fail. */
   artifacts?: JobArtifactProvider;
   /** Sandbox root the job layout is planned under (a fake provider needs a host path). */
@@ -1125,6 +1132,15 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
     const untrusted = untrustedForSize(effectiveClass ?? ctx.attempt.trustClass, ctx.run.local);
     // Tenant label maps never apply to an untrusted run (sizeFor ignores labels for it anyway).
     const dockerMode = plan.docker !== undefined;
+    const volumeClass = (effectiveClass ?? ctx.attempt.trustClass) as TrustClass | null | undefined;
+    const volume =
+      o.volumes === true && ctx.provider.info.volumes === true && !ctx.run.local && volumeClass
+        ? volumeFor(ctx.scope, volumeClass, {
+            event: ctx.run.event,
+            ref: ctx.run.ref,
+            prNumber: ctx.run.prNumber ?? null,
+          })
+        : undefined;
     // A job routed to the docker class ignores label maps (the operator's `dockerClass` decides).
     const overrides =
       o.sizes && !untrusted && !dockerMode ? await resolveRunnerLabelMaps(o.db, ctx.scope) : [];
@@ -1245,6 +1261,7 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
           // `none` unless this run's plan (from the project's config) or the runner says `open`.
           // `allowlist` has no provider support yet and is refused by withEgressPolicy first.
           egress: egressForRun(ctx.run.plan, o.egress) === "open" ? "open" : "none",
+          ...(volume ? { volume } : {}),
           ...(o.canary ? { canary: true } : {}),
           ...(o.instanceId ? { instanceId: o.instanceId } : {}),
           providerRow: ctx.attempt.provider,

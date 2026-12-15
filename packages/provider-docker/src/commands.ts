@@ -90,6 +90,26 @@ export const DEFAULT_HARDENING: Hardening = {
   capDrop: ["NET_RAW"],
 };
 
+/** Where a persistent volume is mounted inside the sandbox. */
+export const VOLUME_PATH = "/tt-volume";
+const VOLUME_NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+/**
+ * `--mount` for a named volume. The name is validated here too: it reaches the docker CLI. Docker
+ * creates the volume on first use with these labels. It is never `--volumes-from` or a bind mount,
+ * so a sandbox sees only the one volume it was given.
+ */
+export function volumeArgs(v: NonNullable<SandboxSpec["volume"]>): string[] {
+  if (!VOLUME_NAME_RE.test(v.name))
+    throw new SpecError(`invalid volume name: ${JSON.stringify(v.name)}`);
+  const labels = Object.entries({ ...v.labels, [MANAGED_LABEL]: "1" }).flatMap(([k, val]) => {
+    if (k.length === 0 || /[=,"]/.test(k) || /[,"\n]/.test(val))
+      throw new SpecError(`invalid volume label: ${k}`);
+    return [`volume-label=${k}=${val}`];
+  });
+  return ["--mount", [`type=volume`, `src=${v.name}`, `dst=${VOLUME_PATH}`, ...labels].join(",")];
+}
+
 /**
  * `docker run` argv for a sandbox. No `-e`/`--env`/`--env-file`: env never passes through a
  * provider. The TTL backstop is the container's own main process: `sleep <ttl>` ends, and
@@ -151,6 +171,7 @@ export function buildRunArgs(
     if (!Number.isInteger(r.memoryMb) || r.memoryMb < 6) throw new SpecError("bad memoryMb");
     args.push("--memory", `${r.memoryMb}m`);
   }
+  if (spec.volume !== undefined) args.push(...volumeArgs(spec.volume));
   args.push("--", image, "sleep", String(spec.ttlSeconds));
   return args;
 }

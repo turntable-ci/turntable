@@ -105,6 +105,7 @@ export class DockerProvider implements Provider {
       resources: { cpus: true, memoryMb: true, diskGb: false },
       ttl: true,
       labels: true,
+      volumes: true,
       list: true,
       listByLabel: true,
       // Docker inside a container needs a privileged or sysbox-style runtime: opt in explicitly.

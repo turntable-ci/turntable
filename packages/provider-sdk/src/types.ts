@@ -73,6 +73,12 @@ export interface ProviderInfo {
    * snapshot that actually carries the daemon. Absent means false; declare only what is verified.
    */
   dockerInSandbox?: boolean;
+  /**
+   * The provider can attach a named persistent volume to a sandbox (`SandboxSpec.volume`) that
+   * outlives it. Absent means false: a spec's volume is then ignored by the caller. Declare only
+   * what is verified.
+   */
+  volumes?: boolean;
   os: readonly string[];
   arch: readonly string[];
   cost: "none" | "estimate" | "exact";
@@ -145,6 +151,21 @@ export interface SandboxSpec {
   /** Hard lifetime backstop. The provider reaps the sandbox after this many seconds. */
   ttlSeconds: number;
   network: SandboxNetworkSpec;
+  /**
+   * A persistent volume to mount. The caller derives `name` from the org, project and trust class
+   * (see core `volumes.ts`), so two trust classes or orgs never get the same one; the provider
+   * creates it on first use and mounts it at its own fixed path. Only for a provider whose
+   * `info.volumes` is true.
+   */
+  volume?: SandboxVolume;
+}
+
+/** A named volume the provider keeps between sandboxes. */
+export interface SandboxVolume {
+  /** Lower case letters, digits and `-`, at most 64 characters. */
+  name: string;
+  /** Labels the provider puts on the volume so an operator can list and prune them. */
+  labels: Labels;
 }
 
 /** Optional hooks for one `create` call. A provider that has no use for one ignores it. */

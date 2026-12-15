@@ -16,7 +16,12 @@ import {
   type RemoteTarball,
   type RepoTarball,
 } from "@turntable/act-runner";
-import type { Provider, ProxyEndpoint, SandboxResources } from "@turntable/provider-sdk";
+import type {
+  Provider,
+  ProxyEndpoint,
+  SandboxResources,
+  SandboxVolume,
+} from "@turntable/provider-sdk";
 import { Redactor, SecretRegistry, redactString } from "@turntable/redact";
 import {
   isCreateTimeout,
@@ -67,6 +72,8 @@ export interface JobEnv {
   snapshot?: string;
   /** Sink for the (redacted) log text. */
   out: (text: string) => void;
+  /** A persistent volume for the sandbox, already derived for its trust class (see volumes.ts). */
+  volume?: SandboxVolume;
   /** `none` (default) gives the sandbox no network. `open` is an explicit opt-in. */
   egress?: "none" | "open";
   /** The sandbox's size, from the operator's size map (see scheduler/sandbox-size.ts). Absent: the provider's default. */
@@ -458,6 +465,7 @@ export async function executeJob(
             ? { snapshot: (env.snapshot ?? env.sandbox?.snapshot) as string }
             : {}),
           ttlSeconds,
+          ...(env.volume && env.provider.info.volumes === true ? { volume: env.volume } : {}),
           network:
             proxied && pick
               ? { egress: pick, proxy: proxied.listen }
