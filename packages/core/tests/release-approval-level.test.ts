@@ -21,6 +21,7 @@ import { setProjectSigning } from "../src/db/repos/artifacts";
 import { setEnvPolicy } from "../src/db/repos/approvals";
 import { upsertGate } from "../src/db/repos/gates";
 import { createPolledRun } from "../src/db/repos/poll";
+import { claimNextAttempt } from "../src/db";
 import { putStoredSetting } from "../src/db/repos/settings";
 import { systemOrgId } from "../src/audit/failures";
 import { runDoctor } from "../src/doctor/checks";
@@ -601,5 +602,131 @@ describe("run_dispatch", () => {
     const none = await w.go("agent", "v1.0.0");
     expect(none.ok).toBe(false);
     expect(none.ok ? "" : none.error.message).toContain("may not dispatch runs");
+  });
+});
+
+describe("an auto-released run supersedes an older environment-held run of its ref (#1088)", () => {
+  const REF = "refs/tags/v1.0.0";
+  const AUTO = { signingEnvironment: "release", runWaived: true, workflowBlobSha: "x" };
+  beforeEach(async () => {
+    db = openDatabase(":memory:");
+    scope = await ensureLocalTenant(db);
+    await setEnvPolicy(db, scope.orgId, {
+      environment: "installers",
+      required: 1,
+      allowAuthorApproval: false,
+      by: "t",
+      now: 1,
+    });
+    await upsertGate(db, scope, {
+      name: "migration",
+      onUnapproved: "wait",
+      minRole: "admin",
+      by: "t",
+    });
+  });
+
+  const job = (key: string, environment?: string) => ({
+    key,
+    name: key,
+    needs: [],
+    planned: { key, name: key, needs: [], ...(environment ? { environment } : {}) },
+  });
+  const make = (
+    sha: string,
+    o: {
+      jobs?: ReturnType<typeof job>[];
+      ref?: string;
+      workflow?: string;
+      auto?: boolean;
+      hold?: boolean;
+    } = {},
+  ) =>
+    createPolledRun(db, scope, {
+      repo: "acme/web",
+      provider: "docker",
+      jobs: o.jobs ?? [job("ship", "installers")],
+      ...(o.auto ? { autoRelease: AUTO } : {}),
+      ...(o.hold ? { hold: true } : {}),
+      run: {
+        workflowPath: o.workflow ?? "w.yml",
+        event: "push",
+        ref: o.ref ?? REF,
+        sha,
+        concurrencyGroup: "release",
+      },
+    }).then((r) => r!);
+  const claim = () =>
+    claimNextAttempt(db, {
+      owner: "w1",
+      now: Date.now(),
+      leaseMs: 60_000,
+      globalCap: 9,
+      perOrgCap: 9,
+    });
+  const status = async (id: string) =>
+    (await listRuns(db, scope, { limit: 100 })).find((r) => r.id === id)!;
+
+  test("supersedes an environment-held run: cancelled, one audit row, claimable at once", async () => {
+    const old = await make(SHA("a"));
+    expect(["queued", "awaiting_approval"]).toContain((await status(old.run.id)).status);
+    const neu = await make(SHA("b"), {
+      auto: true,
+      jobs: [job("build"), job("ship", "installers")],
+    });
+    expect(neu.superseded.runIds).toEqual([old.run.id]);
+    expect((await status(old.run.id)).status).toBe("cancelled");
+    const attempts = await db.orm.select().from(s.jobAttempts);
+    expect(attempts.filter((a) => a.state === "cancelled").map((a) => a.errorClass)).toEqual([
+      `superseded: auto-released release run ${neu.run.id} for the same ref`,
+    ]);
+    const rows = (await listAudit(db, scope)).filter((x) => x.op === "release.superseded_held");
+    expect(rows.length).toBe(1);
+    expect(JSON.parse(rows[0]!.input)).toMatchObject({
+      old_run: old.run.id,
+      new_run: neu.run.id,
+      ref: REF,
+      workflow: "w.yml",
+    });
+    const claimed = await claim();
+    expect(claimed?.job.runId).toBe(neu.run.id);
+  });
+
+  const cases: [string, Parameters<typeof make>[1]][] = [
+    ["a gate hold", { jobs: [job("g", "migration")] }],
+    ["an untrusted hold", { hold: true }],
+    ["a different ref", { ref: "refs/tags/v2.0.0" }],
+    ["a different workflow", { workflow: "other.yml" }],
+  ];
+  for (const [name, opts] of cases) {
+    test(`not superseded: ${name}`, async () => {
+      const old = await make(SHA("a"), opts);
+      const neu = await make(SHA("b"), { auto: true });
+      expect(neu.superseded.runIds).toEqual([]);
+      expect((await status(old.run.id)).status).not.toBe("cancelled");
+      expect((await listAudit(db, scope)).map((x) => x.op)).not.toContain(
+        "release.superseded_held",
+      );
+    });
+  }
+
+  test("not superseded: a job running or leased", async () => {
+    const old = await make(SHA("a"), { jobs: [job("build"), job("ship", "installers")] });
+    const c = await claim();
+    expect(c?.job.runId).toBe(old.run.id);
+    const neu = await make(SHA("b"), { auto: true });
+    expect(neu.superseded.runIds).toEqual([]);
+    expect((await status(old.run.id)).status).not.toBe("cancelled");
+  });
+
+  test("not superseded: a new run at level human, and a mere queued older run keeps pending rules", async () => {
+    const old = await make(SHA("a"));
+    const human = await make(SHA("b"));
+    expect(human.superseded.runIds).toEqual([]);
+    expect(["queued", "awaiting_approval"]).toContain((await status(old.run.id)).status);
+    const q = await make(SHA("c"), { auto: true, jobs: [job("build")], ref: "refs/tags/v3.0.0" });
+    const q2 = await make(SHA("d"), { auto: true, jobs: [job("build")], ref: "refs/tags/v3.0.0" });
+    expect(q2.superseded.runIds).toEqual([]);
+    expect((await status(q.run.id)).status).toBe("queued");
   });
 });

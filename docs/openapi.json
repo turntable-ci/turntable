@@ -2031,7 +2031,7 @@
             "required": false,
             "description": "Only these event types. Comma-separated in a query string.",
             "schema": {
-              "maxItems": 30,
+              "maxItems": 31,
               "type": "array",
               "items": {
                 "type": "string",
@@ -2056,6 +2056,7 @@
                   "release.auto_approved",
                   "release.auto_released",
                   "environment.auto_released",
+                  "release.superseded_held",
                   "approval.policy_loosened",
                   "org.token_reminted",
                   "org.token_minted",
@@ -2182,6 +2183,7 @@
                               "release.auto_approved",
                               "release.auto_released",
                               "environment.auto_released",
+                              "release.superseded_held",
                               "approval.policy_loosened",
                               "org.token_reminted",
                               "org.token_minted",
