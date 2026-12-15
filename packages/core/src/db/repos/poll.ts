@@ -500,7 +500,9 @@ async function olderEnvHeldRuns(db: Db, run: Run): Promise<Run[]> {
         lt(s.runs.id, run.id),
         // A run whose only unfinished jobs are held keeps the status it was created with
         // (`queued`) until a job finishes, so it is told apart by its jobs below.
-        inArray(s.runs.status, ["queued", "awaiting_approval"]),
+        // `running` too: a finished job beside a held one and its queued dependent aggregates
+        // to `running`. The job checks below still skip any run that really started.
+        inArray(s.runs.status, ["queued", "awaiting_approval", "running"]),
         notTryRun(),
       ),
     );
@@ -1444,8 +1446,12 @@ export async function supersedeOlderRuns(
   for (const old of older) {
     if (mode === "pending") {
       if (old.status !== "queued") continue;
-      // A held run that was just superseded only unblocks queued runs of its own ref.
-      if (!naturallyStarted && !(assumeStarted && old.ref === run.ref)) continue;
+      // A held run that was just superseded only unblocks queued runs of its own ref and workflow.
+      if (
+        !naturallyStarted &&
+        !(assumeStarted && old.ref === run.ref && old.workflowPath === run.workflowPath)
+      )
+        continue;
     }
     const res = await cancelRunJobs(db, scope, old.id, {
       errorClass: supersededReason(mode, run),

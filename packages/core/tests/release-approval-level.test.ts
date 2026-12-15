@@ -14,7 +14,7 @@ import {
   type Db,
   type Scope,
 } from "../src/db";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import * as s from "../src/db/schema";
 import { listEvents } from "../src/db/repos/events";
 import { setProjectSigning } from "../src/db/repos/artifacts";
@@ -756,5 +756,27 @@ describe("an auto-released run supersedes an older environment-held run of its r
     const neu = await make(SHA("b"), { auto: true, jobs: [job("build")] });
     expect(neu.superseded.runIds).toEqual([old.run.id]);
     expect((await status(other.run.id)).status).toBe("queued");
+  });
+
+  test("a queued run of another workflow on the same ref is not cancelled", async () => {
+    const other = await make(SHA("x"), { workflow: "other.yml", jobs: [job("build")] });
+    const old = await make(SHA("a"));
+    const neu = await make(SHA("b"), { auto: true, jobs: [job("build")] });
+    expect(neu.superseded.runIds).toEqual([old.run.id]);
+    expect((await status(other.run.id)).status).toBe("queued");
+  });
+
+  test("a held run whose status aggregates to running (a finished job beside the hold) is superseded", async () => {
+    const old = await make(SHA("a"), {
+      jobs: [job("build"), job("ship", "installers"), job("after", undefined, ["ship"])],
+    });
+    await db.orm
+      .update(s.jobs)
+      .set({ state: "success" })
+      .where(and(eq(s.jobs.runId, old.run.id), eq(s.jobs.jobKey, "build")));
+    await db.orm.update(s.runs).set({ status: "running" }).where(eq(s.runs.id, old.run.id));
+    const neu = await make(SHA("b"), { auto: true, jobs: [job("build")] });
+    expect(neu.superseded.runIds).toEqual([old.run.id]);
+    expect((await status(old.run.id)).status).toBe("cancelled");
   });
 });
