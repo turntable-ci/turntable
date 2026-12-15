@@ -2,6 +2,7 @@
 // how inputs are checked, which trust class the run gets, that a release ref still waits for its
 // approval, and what the audit log holds. The forge is the fake GitHub of github-stub.ts.
 import { beforeEach, describe, expect, test } from "bun:test";
+import { eq } from "drizzle-orm";
 import { randomBytes } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -166,6 +167,9 @@ const ok = async (r: ReturnType<typeof call>) => {
     trust_class: string;
     state: string;
     input_names: string[];
+    replayed: boolean;
+    superseded: string[];
+    surviving_run_id: string;
   };
 };
 const refused = async (r: ReturnType<typeof call>) => {
@@ -747,5 +751,141 @@ describe("a web session (#617)", () => {
     const res = await (await sessionFor(w, "owner"))({ ref: "v1.0.0", inputs: { version: "1" } });
     if (!res.ok) throw new Error(`${res.error.code}: ${res.error.message}`);
     expect(res.output).toMatchObject({ trust_class: "release", state: "awaiting_approval" });
+  });
+});
+
+describe("idempotency and one run per tag (#1094)", () => {
+  const TAG_WORKFLOW = WORKFLOW.replace(
+    "workflow_dispatch:",
+    "push:\n    tags: ['v*']\n  workflow_dispatch:",
+  );
+  const liveOf = async (w: Awaited<ReturnType<typeof world>>, ref: string) =>
+    (await listRuns(db, w.a.scope, { limit: 50 })).filter(
+      (r) => r.ref === ref && r.status !== "cancelled",
+    );
+
+  test("the same idempotency_key returns the same run and creates nothing", async () => {
+    const w = await world({ maxRunsPerHour: 1 });
+    const tok = await w.token(w.a.scope, "release_operator");
+    const first = await ok(call(w, tok, { inputs: { version: "1" }, idempotency_key: "k-1" }));
+    expect(first).toMatchObject({ replayed: false, superseded: [] });
+    expect(first.surviving_run_id).toBe(first.run_id);
+    const calls = w.gh.state.calls.length;
+    const again = await ok(call(w, tok, { inputs: { version: "1" }, idempotency_key: "k-1" }));
+    expect(again).toMatchObject({ run_id: first.run_id, replayed: true, sha: first.sha });
+    expect(again.surviving_run_id).toBe(first.run_id);
+    expect(await listRuns(db, w.a.scope, { limit: 50 })).toHaveLength(1);
+    // A replay makes no forge call and does not use the hourly cap (1 here).
+    expect(w.gh.state.calls.length).toBe(calls);
+    // Another key is a new dispatch, so the cap of 1 now refuses it.
+    const err = await refused(call(w, tok, { inputs: { version: "1" }, idempotency_key: "k-2" }));
+    expect(err.code).toBe("rate_limited");
+  });
+
+  test("another caller's key does not collide with mine", async () => {
+    const w = await world();
+    const tokA = await w.token(w.a.scope, "release_operator");
+    const tokB = await w.token(w.a.scope, "release_operator");
+    const first = await ok(call(w, tokA, { inputs: { version: "1" }, idempotency_key: "shared" }));
+    const other = await ok(call(w, tokB, { inputs: { version: "1" }, idempotency_key: "shared" }));
+    expect(other.replayed).toBe(false);
+    expect(other.run_id).not.toBe(first.run_id);
+  });
+
+  test("a key is free again after 24 hours, and a bad key is refused", async () => {
+    const w = await world();
+    const tok = await w.token(w.a.scope, "release_operator");
+    const first = await ok(call(w, tok, { inputs: { version: "1" }, idempotency_key: "k" }));
+    now += 24 * 3_600_000 + 1;
+    const later = await ok(call(w, tok, { inputs: { version: "1" }, idempotency_key: "k" }));
+    expect(later.replayed).toBe(false);
+    expect(later.run_id).not.toBe(first.run_id);
+    const bad = await refused(call(w, tok, { inputs: { version: "1" }, idempotency_key: "a b" }));
+    expect(bad.code).toBe("invalid_input");
+  });
+
+  test("two parallel dispatches with one key make one run", async () => {
+    const w = await world();
+    const tok = await w.token(w.a.scope, "release_operator");
+    const [a, b] = await Promise.all([
+      call(w, tok, { inputs: { version: "1" }, idempotency_key: "p" }),
+      call(w, tok, { inputs: { version: "1" }, idempotency_key: "p" }),
+    ]);
+    const ids = new Set([a, b].map((r) => (r.ok ? (r.output as { run_id: string }).run_id : "x")));
+    expect(ids.size).toBe(1);
+    expect(await listRuns(db, w.a.scope, { limit: 50 })).toHaveLength(1);
+  });
+
+  test("a dispatch after ingest of one tag and sha leaves one live run and names it", async () => {
+    const w = await world({ tagRefs: ["refs/tags/v*"] });
+    const tok = await w.token(w.a.scope, "release_operator");
+    w.gh.state.files.set("*", TAG_WORKFLOW);
+    await w.poller.pollAll();
+    now += 61_000;
+    w.gh.state.tags.set("v1.1.0", { sha: SHA("b") });
+    await w.poller.pollAll();
+    const ingested = await liveOf(w, "refs/tags/v1.1.0");
+    expect(ingested).toHaveLength(1);
+    const out = await ok(call(w, tok, { ref: "v1.1.0", inputs: { version: "1" } }));
+    expect(out).toMatchObject({ replayed: true, run_id: ingested[0]!.id, trust_class: "release" });
+    expect(out.surviving_run_id).toBe(ingested[0]!.id);
+    expect(await liveOf(w, "refs/tags/v1.1.0")).toHaveLength(1);
+  });
+
+  test("ingest after a dispatch of one tag and sha leaves one live run, and a second dispatch names it", async () => {
+    const w = await world({ tagRefs: ["refs/tags/v*"] });
+    const tok = await w.token(w.a.scope, "release_operator");
+    w.gh.state.files.set("*", TAG_WORKFLOW);
+    await w.poller.pollAll();
+    now += 61_000;
+    w.gh.state.tags.set("v1.1.0", { sha: SHA("b") });
+    const first = await ok(call(w, tok, { ref: "v1.1.0", inputs: { version: "1" } }));
+    expect(first.replayed).toBe(false);
+    const second = await ok(call(w, tok, { ref: "v1.1.0", inputs: { version: "1" } }));
+    expect(second).toMatchObject({ replayed: true, run_id: first.run_id });
+    await w.poller.pollAll();
+    const live = await liveOf(w, "refs/tags/v1.1.0");
+    expect(live.map((r) => r.id)).toEqual([first.run_id]);
+  });
+
+  test("once the tag's run is finished a deliberate dispatch makes a new run", async () => {
+    const w = await world({ tagRefs: ["refs/tags/v*"] });
+    const tok = await w.token(w.a.scope, "release_operator");
+    const first = await ok(call(w, tok, { ref: "v1.0.0", inputs: { version: "1" } }));
+    await db.run((h) =>
+      h.orm.update(s.runs).set({ status: "failure" }).where(eq(s.runs.id, first.run_id)),
+    );
+    const again = await ok(call(w, tok, { ref: "v1.0.0", inputs: { version: "1" } }));
+    expect(again.replayed).toBe(false);
+    expect(again.run_id).not.toBe(first.run_id);
+  });
+
+  test("a tag whose run ended in infra_error can be dispatched again", async () => {
+    const w = await world({ tagRefs: ["refs/tags/v*"] });
+    const tok = await w.token(w.a.scope, "release_operator");
+    const first = await ok(call(w, tok, { ref: "v1.0.0", inputs: { version: "1" } }));
+    await db.run((h) =>
+      h.orm.update(s.runs).set({ status: "infra_error" }).where(eq(s.runs.id, first.run_id)),
+    );
+    const again = await ok(call(w, tok, { ref: "v1.0.0", inputs: { version: "1" } }));
+    expect(again.replayed).toBe(false);
+    expect(again.run_id).not.toBe(first.run_id);
+  });
+
+  test("a key replayed onto a live tag run still returns it after that run finishes", async () => {
+    const w = await world({ tagRefs: ["refs/tags/v*"] });
+    const tok = await w.token(w.a.scope, "release_operator");
+    const first = await ok(call(w, tok, { ref: "v1.0.0", inputs: { version: "1" } }));
+    const keyed = await ok(
+      call(w, tok, { ref: "v1.0.0", inputs: { version: "1" }, idempotency_key: "rk" }),
+    );
+    expect(keyed).toMatchObject({ replayed: true, run_id: first.run_id });
+    await db.run((h) =>
+      h.orm.update(s.runs).set({ status: "failure" }).where(eq(s.runs.id, first.run_id)),
+    );
+    const retry = await ok(
+      call(w, tok, { ref: "v1.0.0", inputs: { version: "1" }, idempotency_key: "rk" }),
+    );
+    expect(retry).toMatchObject({ replayed: true, run_id: first.run_id });
   });
 });

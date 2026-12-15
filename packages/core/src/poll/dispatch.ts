@@ -29,13 +29,20 @@ import {
   countPolledSince,
   countWaitingRuns,
   createPolledRun,
+  findIdempotentRun,
+  idempotencyEvent,
+  IDEMPOTENCY_SHA,
   getProjectEgress,
   markPollSkipped,
+  pollMarkedAt,
+  pollMarkerRun,
   type PolledJob,
   type Scope,
+  type Run,
   type Superseded,
   validateJobGraph,
 } from "../db/repos";
+import { TERMINAL_STATES } from "../db/job-state";
 import { repositoryObject } from "../run/repository-facts";
 import { assertRepoRelative } from "../run/safe-read";
 import { effectiveConcurrencyQueueMax } from "../ops/setting-guard";
@@ -81,6 +88,11 @@ export type DispatchRequest = {
    * agent may then dispatch a release run under `unprivileged`. `none` still refuses it.
    */
   releaseAuto?: boolean | undefined;
+  /**
+   * A caller-chosen key (#1094): a repeat within 24 h returns the first call's run, creates
+   * nothing and sets `replayed`. Scoped to the project, repo, workflow, caller, role and ref.
+   */
+  idempotencyKey?: string | undefined;
   /**
    * Set ONLY by `run_try` (#737): not a dispatch but a patch try run. `ref` is then the base
    * commit sha, and the run is always untrusted_pr (see poll/try-patch.ts).
@@ -164,6 +176,13 @@ export type DispatchResult = {
   inputNames: string[];
   /** Attempts of older runs this one took over (cancel-in-progress) whose sandboxes must stop. */
   superseded: Superseded["running"];
+  /** Ids of the older runs this one superseded (cancelled in favour of it). */
+  supersededRunIds?: string[] | undefined;
+  /**
+   * True when no run was created: the idempotency key was seen, or a live run of this release
+   * tag and sha already exists (made by ingest or an earlier dispatch). `runId` is that run.
+   */
+  replayed?: boolean | undefined;
 };
 
 /** What the server hands the `run_dispatch` op: the poller's dispatch, for the project's repo. */
@@ -172,6 +191,30 @@ export type RunDispatcher = (
   repo: string | undefined,
   req: DispatchRequest,
 ) => Promise<DispatchResult & { repo: string }>;
+
+/** The result for a run that already exists, rebuilt from its stored row. */
+function replayOf(run: Run): DispatchResult {
+  let trust: { class?: TrustClass; facts?: { input_names?: unknown } } = {};
+  try {
+    trust = JSON.parse(run.trust ?? "{}") as typeof trust;
+  } catch {
+    // A run without readable trust facts: the class falls back below.
+  }
+  const names = trust.facts?.input_names;
+  return {
+    runId: run.id,
+    sha: run.sha ?? "",
+    ref: run.ref ?? "",
+    trustClass: trust.class ?? "untrusted_pr",
+    held: run.status === "awaiting_approval",
+    inputNames: Array.isArray(names) ? names.filter((n): n is string => typeof n === "string") : [],
+    superseded: [],
+    supersededRunIds: [],
+    replayed: true,
+  };
+}
+
+const scopeOf = (s: Required<Scope>) => ({ orgId: s.orgId, projectId: s.projectId });
 
 export const WORKFLOW_PATH = /^\.github\/workflows\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.ya?ml$/;
 const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
@@ -255,6 +298,23 @@ export async function dispatchWorkflow(
       "invalid_input",
       "workflow must be a .yml or .yaml file directly under .github/workflows/",
     );
+  }
+  // The stored key is bound to the caller, role and requested ref, so one caller cannot claim
+  // another caller's key (an agent pre-claiming a person's release key).
+  const idemKey = req.idempotencyKey
+    ? new Bun.CryptoHasher("sha256")
+        .update(JSON.stringify([req.actor, req.role, req.ref, req.idempotencyKey]))
+        .digest("hex")
+    : undefined;
+  // A repeated idempotency key replays the first call before any forge round trip.
+  if (idemKey) {
+    const prior = await findIdempotentRun(deps.db, scopeOf(scope), {
+      repo,
+      workflowPath: req.workflow,
+      key: idemKey,
+      now,
+    });
+    if (prior) return replayOf(prior);
   }
   const target = await resolveDispatchRef(deps, cfg, req.ref);
   const yaml = await deps.github.fileAt(repo, req.workflow, target.sha);
@@ -361,7 +421,49 @@ export async function dispatchWorkflow(
   };
   const hold = (release && !autoRelease?.runWaived) || needsApproval(decision.class);
 
-  const scopeOnly = { orgId: scope.orgId, projectId: scope.projectId };
+  const scopeOnly = scopeOf(scope);
+  // A release tag the poller would also run is ONE run per (tag, sha), whoever comes first (#1094):
+  // ingest and dispatch share the `tag:<name>` marker. A live run already there is the answer; a
+  // finished or skipped one leaves the dispatch free to run again under its own marker.
+  const dedupeTag =
+    isTag && req.workflow === cfg.workflow && matchesPatterns(cfg.tagRefs, target.ref);
+  const tagMarker = dedupeTag
+    ? {
+        repo,
+        workflowPath: cfg.workflow,
+        event: `tag:${target.ref.slice("refs/tags/".length)}`,
+        sha: target.sha,
+      }
+    : undefined;
+  const liveTagRun = async (): Promise<Run | undefined> => {
+    if (!tagMarker) return undefined;
+    const hit = await pollMarkerRun(deps.db, scopeOnly, tagMarker);
+    // infra_error is retryable but its attempt is over: it must not pin the tag forever.
+    const dead =
+      hit &&
+      (TERMINAL_STATES.includes(hit.run.status as never) || hit.run.status === "infra_error");
+    return hit && !dead ? hit.run : undefined;
+  };
+  // A key replayed onto a live tag run is recorded against it, so a same-key retry after that
+  // run finishes still returns it instead of making a second run.
+  const rememberKey = async (run: Run): Promise<void> => {
+    if (!idemKey) return;
+    await markPollSkipped(deps.db, scopeOnly, {
+      repo,
+      workflowPath: req.workflow,
+      event: idempotencyEvent(idemKey),
+      sha: IDEMPOTENCY_SHA,
+      now,
+      runId: run.id,
+    });
+  };
+  const existing = await liveTagRun();
+  if (existing) {
+    await rememberKey(existing);
+    return replayOf(existing);
+  }
+  const sharesTagMarker =
+    tagMarker && (await pollMarkedAt(deps.db, scopeOnly, tagMarker)) === undefined;
   if (hold) {
     if ((await countWaitingRuns(deps.db, scopeOnly, repo)) >= cfg.maxWaitingRuns) {
       throw new DispatchError("rate_limited", "too many runs are waiting for approval");
@@ -394,8 +496,9 @@ export async function dispatchWorkflow(
     hold,
     ...(autoRelease ? { autoRelease } : {}),
     readiness: workflowReadiness,
-    // Every dispatch is its own run: the dedupe marker is unique to it.
-    seenEvent: `dispatch:${randomUUID()}`,
+    // A dispatch is its own run (a unique marker), except a release tag shared with ingest.
+    seenEvent: sharesTagMarker && tagMarker ? tagMarker.event : `dispatch:${randomUUID()}`,
+    ...(idemKey ? { idempotencyKey: idemKey } : {}),
     cancelInProgress: wp.concurrency?.cancelInProgress ?? false,
     queueMax: group
       ? await effectiveConcurrencyQueueMax(undefined, deps.db, scopeOnly.orgId, scopeOnly.projectId)
@@ -427,15 +530,32 @@ export async function dispatchWorkflow(
       trust: JSON.stringify(decision),
     },
   });
-  if (!created) throw new DispatchError("conflict", "the run could not be created");
+  if (!created) {
+    // Lost a race: another call took the key or the tag marker between our read and our write.
+    if (idemKey) {
+      const prior = await findIdempotentRun(deps.db, scopeOnly, {
+        repo,
+        workflowPath: req.workflow,
+        key: idemKey,
+        now,
+      });
+      if (prior) return replayOf(prior);
+    }
+    const winner = await liveTagRun();
+    if (winner) {
+      await rememberKey(winner);
+      return replayOf(winner);
+    }
+    throw new DispatchError("conflict", "the run could not be created");
+  }
   // A tag dispatched by hand is the poller's tag too: mark (tag, sha) seen for the poller's own
   // workflow so it does not make a second run for it. Only for a listed release ref and only
   // for the workflow the poller would run; a moved tag is still caught by its `tag-moved` guard.
-  if (isTag && req.workflow === cfg.workflow && matchesPatterns(cfg.tagRefs, target.ref)) {
+  if (tagMarker) {
     await markPollSkipped(deps.db, scopeOnly, {
       repo,
       workflowPath: cfg.workflow,
-      event: `tag:${target.ref.slice("refs/tags/".length)}`,
+      event: tagMarker.event,
       sha: target.sha,
       now,
       runId: created.run.id,
@@ -449,5 +569,6 @@ export async function dispatchWorkflow(
     held: hold,
     inputNames: Object.keys(parsed.strings),
     superseded: created.superseded.running,
+    supersededRunIds: created.superseded.runIds,
   };
 }
