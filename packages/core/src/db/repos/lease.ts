@@ -306,9 +306,10 @@ export function claimNextAttempt(db: Db, o: ClaimOptions): Promise<Claim | undef
     }
     if (reserveHeld.length > 0) marks.push({ reason: "project_cap", where: [or(...reserveHeld)] });
     // A group-held attempt in a project already marked `project_cap` keeps that reason: marking it
-    // `needs` too would rewrite it on every idle tick.
+    // `concurrency` too would rewrite it on every idle tick. (It was `needs` before #1087, which
+    // read as a dependency fault.)
     marks.push({
-      reason: "needs",
+      reason: "concurrency",
       where: [
         groupHeld,
         ...(projectFull.length > 0 ? [notInArray(s.jobAttempts.projectId, projectFull)] : []),
@@ -1198,6 +1199,7 @@ export function drainCutLabel(errorClass: string | null | undefined): string | n
 /** `error_class` prefixes of an attempt a concurrency group cancelled (#888). */
 export const SUPERSEDED_BY_RUN = "superseded by a newer run";
 export const REPLACED_BY_PENDING_RUN = "replaced by a newer pending run";
+export const REPLACED_BY_AUTO_RELEASE = "replaced by a newer auto-released dispatch";
 export const REPLACED_BY_PR_PUSH = "replaced by a newer push to the pull request";
 
 /**

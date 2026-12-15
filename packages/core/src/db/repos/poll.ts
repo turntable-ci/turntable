@@ -24,6 +24,7 @@ import * as s from "../schema";
 import {
   cancelRunJobs,
   REPLACED_BY_PENDING_RUN,
+  REPLACED_BY_AUTO_RELEASE,
   REPLACED_BY_PR_PUSH,
   SUPERSEDED_BY_RUN,
   supersededReason,
@@ -388,6 +389,27 @@ export function createPolledRun(
           input.queueMax ?? 0,
         )
       : { runIds: [], running: [] };
+    // An auto-released release dispatch replaces older runs of the same ref that only wait on an
+    // environment hold (#1087): they would hold the concurrency group, and so this run, forever.
+    if (input.autoRelease?.runWaived && run.concurrencyGroup) {
+      for (const old of await olderUnfinished(tx, run)) {
+        if (old.ref !== run.ref || old.status !== "awaiting_approval") continue;
+        if (!(await onlyEnvironmentHeld(tx, old))) continue;
+        const res = await cancelRunJobs(tx, scope, old.id, {
+          errorClass: `${REPLACED_BY_AUTO_RELEASE} (run ${run.id}, concurrency group ${JSON.stringify(run.concurrencyGroup)})`,
+        });
+        if (!res) continue;
+        superseded.runIds.push(old.id);
+        await appendAudit(tx, scope, {
+          principalKind: "system",
+          principalId: "release-approval-level",
+          op: "release.superseded_env_held",
+          effect: "write",
+          outcome: "ok",
+          input: { run: old.id, superseded_by: run.id, ref: run.ref, group: run.concurrencyGroup },
+        });
+      }
+    }
     // A new head sha of a pull request makes older runs of it that still wait for approval
     // stale: an approval is for one sha, so they could never be used.
     if (run.prNumber !== null) {
@@ -452,7 +474,7 @@ const sameRepoAs = (run: Run) =>
   run.repo === null ? isNull(s.runs.repo) : eq(s.runs.repo, run.repo);
 
 /** Unfinished runs of a run's concurrency group that are older than it. */
-async function olderUnfinished(db: Db, run: Run): Promise<Run[]> {
+export async function olderUnfinished(db: Db, run: Run): Promise<Run[]> {
   if (!run.concurrencyGroup) return [];
   return db.orm
     .select()
@@ -468,6 +490,28 @@ async function olderUnfinished(db: Db, run: Run): Promise<Run[]> {
         inArray(s.runs.status, ["queued", "running", "awaiting_approval"]),
       ),
     );
+}
+
+/**
+ * True when nothing of the run is running and every job that is held waits on an environment
+ * (a queued job may wait behind it). Such a run has started nothing a cancel would lose.
+ */
+async function onlyEnvironmentHeld(db: Db, run: Run): Promise<boolean> {
+  const jobs = await db.orm
+    .select({ state: s.jobs.state, kind: s.jobs.approvalKind, needs: s.jobs.needs })
+    .from(s.jobs)
+    .where(and(eq(s.jobs.orgId, run.orgId), eq(s.jobs.runId, run.id)));
+  let held = 0;
+  for (const j of jobs) {
+    if (j.state === "running") return false;
+    if (j.state === "awaiting_approval") {
+      if (j.kind !== "environment") return false;
+      held++;
+    } else if (j.state === "queued" && (JSON.parse(j.needs) as string[]).length === 0) {
+      return false;
+    }
+  }
+  return held > 0;
 }
 
 /** Older runs of the same pull request and workflow that wait for approval. */
