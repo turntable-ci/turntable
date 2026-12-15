@@ -299,7 +299,7 @@ test("appendEvent writes tenant columns from the scope and rejects unknown types
 test("skipped is a terminal state reachable from queued and running, with no exit code", async () => {
   expect(canTransition("queued", "skipped")).toBe(true);
   expect(canTransition("running", "skipped")).toBe(true);
-  expect(canTransition("awaiting_approval", "skipped")).toBe(false);
+  expect(canTransition("awaiting_approval", "skipped")).toBe(true); // an environment hold that can never run (#1092)
   expect(TERMINAL_STATES).toContain("skipped");
   for (const to of ["queued", "running", "success", "failure", "cancelled", "skipped"] as const) {
     expect(canTransition("skipped", to)).toBe(false);
