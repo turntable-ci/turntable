@@ -2,7 +2,7 @@
 // writers that drain does not, so `instance_db_copy` can finish. Instance administrator only, REST
 // only. The state is persisted (see ingest/pause.ts).
 import { z } from "zod";
-import { redeliverSince } from "../../github/redeliver";
+import { type RedeliverFailure, redeliverSince } from "../../github/redeliver";
 import { processIngest } from "../../ingest/pause";
 import { defineOp } from "../define";
 import { principalId } from "../principal";
@@ -15,8 +15,9 @@ const iso = (ms: number | null): string | null => (ms === null ? null : new Date
  * the copy is retried). Each is idle on a quiet instance; the list is what to check when a copy fails.
  */
 export const STILL_ACTIVE_WRITERS: readonly string[] = [
-  "any REST or MCP request that writes (each op writes its audit row), including tenant traffic",
-  "web sessions and login (sessions, last-used stamps)",
+  "any REST or MCP request that writes (each op writes its audit row), including tenant traffic (reads no longer stamp api_tokens, instance_tokens, vault secrets or sessions while paused)",
+  "web login and sign-out (new session rows and revocations; last-used and refresh stamps are skipped while paused)",
+  "OAuth and MCP grant issue and refresh, approval and invite rows (written by a user action, idle on a quiet instance)",
   "scheduler claim passes and attempt leases (idle once drained with no running attempts)",
   "boot and periodic reconcile of attempts and sandboxes",
   "outbound webhook and notification delivery rows (webhooks/service, notification rules)",
@@ -112,6 +113,17 @@ export const instanceIngestResumeOp = defineOp({
       failed_found: z.int(),
       redelivered: z.int(),
       errors: z.int(),
+      skipped: z.int().describe("Deliveries GitHub says cannot be redelivered."),
+      failures: z
+        .array(
+          z.object({
+            delivery: z.string(),
+            status: z.int(),
+            message: z.string(),
+            outcome: z.enum(["error", "skipped"]),
+          }),
+        )
+        .describe("Why attempts failed or were skipped, per delivery id (first 20)."),
       truncated: z.boolean(),
       skipped_reason: z.string().nullable(),
     }),
@@ -128,6 +140,7 @@ export const instanceIngestResumeOp = defineOp({
     redelivered: o.redelivery.redelivered,
     failed_found: o.redelivery.failed_found,
     errors: o.redelivery.errors,
+    skipped: o.redelivery.skipped,
   }),
   async handler(ctx, i) {
     const was = await processIngest.resume(ctx.db, principalId(ctx.principal), ctx.now());
@@ -135,6 +148,8 @@ export const instanceIngestResumeOp = defineOp({
       failed_found: 0,
       redelivered: 0,
       errors: 0,
+      skipped: 0,
+      failures: [] as RedeliverFailure[],
       truncated: false,
       skipped_reason: null as string | null,
     };

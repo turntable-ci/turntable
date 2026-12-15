@@ -44,6 +44,7 @@ import { type Credential, orgRole, type Principal, principalId } from "./princip
 import type { OpRegistry } from "./registry";
 import { roleSatisfies } from "./roles";
 import { hashToken, looksLikeInstanceToken, looksLikeToken } from "./tokens";
+import { processIngest } from "../ingest/pause";
 import { boundInput } from "./lane-target";
 import {
   inputTarget,
@@ -328,7 +329,10 @@ export async function authenticate(
   if (!row || row.revokedAt !== null || (row.expiresAt !== null && row.expiresAt <= now)) {
     throw new AuthFailure(row?.orgId, row?.id);
   }
-  if (row.lastUsedAt === null || now - row.lastUsedAt > TOUCH_INTERVAL_MS) {
+  if (
+    (row.lastUsedAt === null || now - row.lastUsedAt > TOUCH_INTERVAL_MS) &&
+    (await processIngest.mayTouch(env.db))
+  ) {
     // Best effort: a failed touch must not fail the call.
     await touchApiToken(
       env.db,
@@ -359,7 +363,10 @@ async function authenticateInstance(env: DispatchEnv, token: string): Promise<Pr
   if (!row || row.revokedAt !== null || (row.expiresAt !== null && row.expiresAt <= now)) {
     throw new AuthFailure(await systemOrgId(env.db), row?.id);
   }
-  if (row.lastUsedAt === null || now - row.lastUsedAt > TOUCH_INTERVAL_MS) {
+  if (
+    (row.lastUsedAt === null || now - row.lastUsedAt > TOUCH_INTERVAL_MS) &&
+    (await processIngest.mayTouch(env.db))
+  ) {
     await touchInstanceToken(env.db, row.id, now).catch(() => {});
   }
   return { kind: "instance", id: row.id, orgId: await systemOrgId(env.db), role: "instance_admin" };

@@ -16,6 +16,8 @@ import { startExporter, type AuditSink } from "../src/audit/export";
 import { WEBHOOK_PATH, createWebhookHandler } from "../src/github/webhook";
 import { INGEST_PAUSE_TTL_MS, processIngest } from "../src/ingest/pause";
 import { dispatch, registry } from "../src/ops";
+import { WebSessions, sessionHash } from "../src/auth/web-sessions";
+import { seedTenant, mintToken } from "./ops-helpers";
 import { createInstanceTokenFromCli } from "../src/ops/instance-token-cli";
 import { processDrain, resetProcessDrain } from "../src/scheduler/drain";
 import { onPostgres } from "./pg-mode";
@@ -288,6 +290,152 @@ sqliteDescribe("ingest pause", () => {
     await Bun.sleep(300);
     expect(fetches).toBeGreaterThan(0);
     poller.stop();
+  });
+
+  test("paused: authenticated calls stamp nothing, revoked tokens are still refused, resume stamps again (#1026)", async () => {
+    const w = await world();
+    const t = await seedTenant(w.db, "stamp-org");
+    const org = await mintToken(w.db, t.scope, "operator", { kind: "person" });
+    const inst = (await createInstanceTokenFromCli(w.db, { name: "stamp" })).secret;
+    const src = (w.db.orm as unknown as { $client: Database }).$client;
+    src.run("pragma foreign_keys = off");
+    const sid = "s".repeat(43);
+    src.run(
+      `insert into web_sessions (id, user_id, created_at, last_seen_at, expires_at) values ('${sessionHash(sid)}', 'u1', ${Date.now() - 600_000}, ${Date.now() - 600_000}, ${Date.now() + 86_400_000})`,
+    );
+    const sessions = new WebSessions({ db: w.db, publicUrl: "http://x" });
+    const dump = () =>
+      JSON.stringify(
+        ["api_tokens", "instance_tokens", "web_sessions", "vault_secrets"].map((n) =>
+          src.query(`select * from ${n} order by id`).all(),
+        ),
+      );
+    await w.call("instance_ingest_pause", { reason: "copy" });
+    const before = dump();
+    const callOrg = () =>
+      dispatch(
+        { registry, db: w.db, allowInstance: true },
+        { kind: "bearer", token: org.secret },
+        "whoami",
+        {},
+      );
+    await callOrg();
+    await w.call("instance_ingest_pause_status");
+    expect(await sessions.resolve(sid)).toBeDefined();
+    expect(dump()).toBe(before);
+    // authentication is unchanged: a revoked token is refused while paused
+    src.run(`update api_tokens set revoked_at = 1 where id = '${org.id}'`);
+    const refused = await callOrg();
+    expect(refused.ok).toBe(false);
+    src.run(`update api_tokens set revoked_at = null where id = '${org.id}'`);
+    await processIngest.resume(w.db, "test", Date.now());
+    await callOrg();
+    await w.call("instance_ingest_pause_status");
+    await sessions.resolve(sid);
+    const after = dump();
+    expect(after).not.toBe(before);
+    expect(inst.length).toBeGreaterThan(0);
+  });
+
+  test("a copy with a client calling the API every second during it succeeds, source unchanged (#1026)", async () => {
+    const w = await world();
+    const t = await seedTenant(w.db, "live-org");
+    const org = await mintToken(w.db, t.scope, "operator", { kind: "person" });
+    await w.call("instance_ingest_pause", { reason: "copy" });
+    processDrain.set(true, "copy", Date.now());
+    const src = (w.db.orm as unknown as { $client: Database }).$client;
+    process.env.TURNTABLE_COPY_TARGET_URL = "postgres://invalid.example/db";
+    let stop = false;
+    let calls = 0;
+    try {
+      setCopyTargetOpener(async () => {
+        const { PGlite } = require_(pglite) as { PGlite: new () => { close(): Promise<void> } };
+        const { drizzle } = require_(drv) as { drizzle: (c: unknown) => unknown };
+        const client = new PGlite();
+        const x = { orm: drizzle(client), close: () => client.close() } as unknown as CopyTarget;
+        targets.push(x);
+        return { orm: x.orm, close: async () => {} } as CopyTarget;
+      });
+      const caller = (async () => {
+        while (!stop) {
+          // a fresh clock each call: every call is past the one-minute touch interval
+          await dispatch(
+            {
+              registry,
+              db: w.db,
+              allowInstance: true,
+              now: () => Date.now() + (calls + 1) * 120_000,
+            },
+            { kind: "bearer", token: org.secret },
+            "whoami",
+            {},
+          );
+          calls++;
+          await Bun.sleep(20);
+        }
+      })();
+      const r = await w.call("instance_db_copy", {
+        target_url_env: "TURNTABLE_COPY_TARGET_URL",
+        dry_run: false,
+      });
+      stop = true;
+      await caller;
+      expect(r.ok).toBe(true);
+      expect(calls).toBeGreaterThan(0);
+    } finally {
+      stop = true;
+      delete process.env.TURNTABLE_COPY_TARGET_URL;
+    }
+    expect(src.query(`select last_used_at from api_tokens where id = '${org.id}'`).get()).toEqual({
+      last_used_at: null,
+    });
+  });
+
+  test("redelivery records why each attempt failed; 5xx retries once; 422 is skipped with a reason (#1026)", async () => {
+    const auth = {
+      apiBase: "https://api.example",
+      appJwt: async () => "jwt",
+    } as unknown as AppAuth;
+    const attempts: Record<string, number> = {};
+    const fetcher = (async (url: string, init?: RequestInit) => {
+      if (init?.method !== "POST") {
+        return Response.json([
+          { id: 1, guid: "g-ok", delivered_at: "2026-12-01T10:05:00Z", status_code: 503 },
+          { id: 2, guid: "g-retry", delivered_at: "2026-12-01T10:05:00Z", status_code: 503 },
+          { id: 3, guid: "g-422", delivered_at: "2026-12-01T10:05:00Z", status_code: 503 },
+          { id: 4, guid: "g-500", delivered_at: "2026-12-01T10:05:00Z", status_code: 503 },
+        ]);
+      }
+      const id = /deliveries\/(\d+)\//.exec(url)?.[1] as string;
+      attempts[id] = (attempts[id] ?? 0) + 1;
+      if (id === "1") return new Response("{}", { status: 202 });
+      if (id === "2")
+        return attempts[id] === 1
+          ? new Response("{}", { status: 429 })
+          : new Response("{}", { status: 202 });
+      if (id === "3")
+        return Response.json({ message: "Delivery is too old to redeliver" }, { status: 422 });
+      return Response.json({ message: "boom" }, { status: 502 });
+    }) as unknown as typeof fetch;
+    const logged: string[] = [];
+    const res = await redeliverSince(auth, Date.parse("2026-12-01T10:00:00Z"), {
+      fetch: fetcher as never,
+      sleep: async () => {},
+      log: (l) => logged.push(l),
+    });
+    expect(res).toMatchObject({ redelivered: 2, errors: 1, skipped: 1 });
+    expect(res.failures).toEqual([
+      {
+        delivery: "g-422",
+        status: 422,
+        message: "Delivery is too old to redeliver",
+        outcome: "skipped",
+      },
+      { delivery: "g-500", status: 502, message: "boom", outcome: "error" },
+    ]);
+    expect(attempts["2"]).toBe(2);
+    expect(attempts["4"]).toBe(2);
+    expect(logged.length).toBe(2);
   });
 
   test("the cache is short, so another process's change shows up", () => {

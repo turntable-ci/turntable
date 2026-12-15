@@ -5,6 +5,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { Db } from "../db";
 import { findLiveSession, revokeSession, touchSession } from "../db/repos";
+import { processIngest } from "../ingest/pause";
 import { ambientSettings } from "../settings/ambient";
 import { sessionAbsoluteDaysSetting, sessionIdleHoursSetting } from "../settings/definitions";
 import { resolveSetting, type SettingsRuntime } from "../settings/resolve";
@@ -80,7 +81,9 @@ export class WebSessions {
     const { idleMs } = await this.lifetimes();
     const row = await findLiveSession(this.#o.db, hash, now, idleMs);
     if (!row) return undefined;
-    if (now - row.lastSeenAt > TOUCH_MS) await touchSession(this.#o.db, hash, now).catch(() => {});
+    if (now - row.lastSeenAt > TOUCH_MS && (await processIngest.mayTouch(this.#o.db))) {
+      await touchSession(this.#o.db, hash, now).catch(() => {});
+    }
     return { userId: row.userId, hash };
   }
 

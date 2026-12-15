@@ -34,6 +34,7 @@ import {
 } from "../db/repos";
 import { credentialsFor, normalizeRef, type TrustClass } from "../trust";
 import { auditFailure } from "../audit/failures";
+import { processIngest } from "../ingest/pause";
 import { assertResealAllowed, open, recordVersion, seal, vaultAad } from "./crypto";
 
 /** Classes a secret may name. `untrusted_pr` is deliberately absent and can never be added. */
@@ -582,7 +583,9 @@ export class SecretVault {
         class: klass,
       },
     });
-    await touchVaultSecret(this.#db, req.orgId, secret.id, now);
+    if (await processIngest.mayTouch(this.#db)) {
+      await touchVaultSecret(this.#db, req.orgId, secret.id, now);
+    }
     return { ok: true, value, version, secretId: secret.id };
   }
 
@@ -671,7 +674,9 @@ export class SecretVault {
         class: "release",
       },
     });
-    await touchVaultSecret(this.#db, req.orgId, secret.id, this.#now());
+    if (await processIngest.mayTouch(this.#db)) {
+      await touchVaultSecret(this.#db, req.orgId, secret.id, this.#now());
+    }
     return { ok: true, value, version, secretId: secret.id };
   }
 }
