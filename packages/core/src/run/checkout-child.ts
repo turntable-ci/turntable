@@ -332,6 +332,11 @@ export interface ChildRequest {
   fullHistory?: boolean;
   /** Deliver this many commits and no tags (a job asked for `fetch-depth: N`, N above 1). */
   depth?: number;
+  /**
+   * The object store directory for this checkout's (org, repo, trust class), used by a full-history
+   * or depth-N delivery (see object-store.ts). Built by the parent, never from the repository.
+   */
+  storeDir?: string;
   dir: string;
   /** The tarball to write (required by the `full` and `pack` stages). */
   out?: string;
@@ -430,6 +435,7 @@ async function runChild(r: ChildRequest): Promise<ChildResult> {
     ...(r.token ? ["--token-stdin"] : []),
     ...(r.fullHistory ? ["--full-history"] : []),
     ...(r.depth && !r.fullHistory ? ["--depth", String(r.depth)] : []),
+    ...(r.storeDir && stage !== "module" ? ["--store", r.storeDir] : []),
     ...(r.allowHosts ?? []).flatMap((h) => ["--allow-host", h]),
     // Nothing after this is an option, whatever a name looks like.
     "--",

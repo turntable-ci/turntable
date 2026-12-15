@@ -15,6 +15,7 @@ import { dirname, join } from "node:path";
 import { deflateSync, inflateSync } from "node:zlib";
 import { foldKey, HFS_IGNORABLE } from "@turntable/act-runner";
 import { ResponseTooLargeError, safeFetch, type SafeFetch } from "@turntable/net";
+import { MAX_HAVES, refsOf, StoreCorruptError, type ObjectStore } from "./object-store";
 
 export class GitFetchError extends Error {
   constructor(message: string) {
@@ -195,6 +196,12 @@ export interface FetchOptions {
    * written to `.git/shallow`.
    */
   depth?: number;
+  /**
+   * The repository's object store (#1031), for a full-history or depth-N delivery: what it holds is
+   * sent as `have` lines so only new objects come from the server, the new ones are verified and
+   * added to it, and the delivery is built from it. Ignored at depth 1.
+   */
+  store?: ObjectStore;
 }
 
 /** The checkout child's exit status when the forge refused the credential. */
@@ -236,7 +243,11 @@ export interface FetchedCommit {
   usage: { packBytes: number; inflatedBytes: number; objects: number };
 }
 
-export async function fetchCommit(o: FetchOptions): Promise<FetchedCommit> {
+export async function fetchCommit(
+  o: FetchOptions,
+  /** Set on the one redo after a store was emptied. */
+  redone = false,
+): Promise<FetchedCommit> {
   const limits = { ...DEFAULT_FETCH_LIMITS, ...o.limits };
   if (!/^[0-9a-f]{40}$/.test(o.sha))
     throw new GitFetchError("the commit must be a 40 character sha");
@@ -394,93 +405,190 @@ export async function fetchCommit(o: FetchOptions): Promise<FetchedCommit> {
   }
 
   // 3. The fetch: the commit at depth 1 (or N), or (full) every want with no depth.
-  const body = concat([
-    pkt(`command=${GIT_FETCH_COMMAND}\n`),
-    pkt("agent=turntable\n"),
-    pkt("object-format=sha1\n"),
-    DELIM,
-    ...[...wants].map((w) => pkt(`want ${w}\n`)),
-    ...(o.fullHistory ? [] : [pkt(`deepen ${deepen}\n`)]),
-    pkt("no-progress\n"),
-    pkt("ofs-delta\n"),
-    pkt("done\n"),
-    FLUSH,
-  ]);
-  const res = await f(`${base}/git-upload-pack`, {
-    method: "POST",
-    headers: {
-      ...common,
-      ...authFor(`${base}/git-upload-pack`),
-      "content-type": "application/x-git-upload-pack-request",
-      accept: "application/x-git-upload-pack-result",
-    },
-    body,
-    timeoutMs: left(),
-    maxBytes: limits.maxPackBytes + 1024 * 1024,
-    redirect: "error",
-  }).catch((e: unknown) => {
-    // Only this response's cap is the pack budget; the other responses' caps are fixed and small.
-    if (e instanceof ResponseTooLargeError)
-      throw new FetchLimitError("maxPackBytes", "the pack is larger than its budget");
-    throw e;
-  });
-  if (refused(res.status))
-    throw new GitAuthError(res.status, `the server answered HTTP ${res.status} to the fetch`);
-  if (!res.ok) throw new GitFetchError(`the server answered HTTP ${res.status} to the fetch`);
-  const pack: Uint8Array[] = [];
-  let section = "";
-  for (const p of packets(new Uint8Array(await res.arrayBuffer()))) {
-    if (p.kind === "delim") continue;
-    if (p.kind === "flush") {
-      section = "";
-      continue;
+  const requestPack = async (
+    wantList: string[],
+    haves: string[],
+    shallow: boolean,
+  ): Promise<Uint8Array> => {
+    const body = concat([
+      pkt(`command=${GIT_FETCH_COMMAND}\n`),
+      pkt("agent=turntable\n"),
+      pkt("object-format=sha1\n"),
+      DELIM,
+      ...wantList.map((w) => pkt(`want ${w}\n`)),
+      ...haves.map((h) => pkt(`have ${h}\n`)),
+      ...(shallow ? [pkt(`deepen ${deepen}\n`)] : []),
+      pkt("no-progress\n"),
+      pkt("ofs-delta\n"),
+      pkt("done\n"),
+      FLUSH,
+    ]);
+    const res = await f(`${base}/git-upload-pack`, {
+      method: "POST",
+      headers: {
+        ...common,
+        ...authFor(`${base}/git-upload-pack`),
+        "content-type": "application/x-git-upload-pack-request",
+        accept: "application/x-git-upload-pack-result",
+      },
+      body,
+      timeoutMs: left(),
+      maxBytes: limits.maxPackBytes + 1024 * 1024,
+      redirect: "error",
+    }).catch((e: unknown) => {
+      // Only this response's cap is the pack budget; the other responses' caps are fixed and small.
+      if (e instanceof ResponseTooLargeError)
+        throw new FetchLimitError("maxPackBytes", "the pack is larger than its budget");
+      throw e;
+    });
+    if (refused(res.status))
+      throw new GitAuthError(res.status, `the server answered HTTP ${res.status} to the fetch`);
+    if (!res.ok) throw new GitFetchError(`the server answered HTTP ${res.status} to the fetch`);
+    const pack: Uint8Array[] = [];
+    let section = "";
+    for (const p of packets(new Uint8Array(await res.arrayBuffer()))) {
+      if (p.kind === "delim") continue;
+      if (p.kind === "flush") {
+        section = "";
+        continue;
+      }
+      if (section === "packfile") {
+        const band = p.data[0];
+        if (band === 1) pack.push(p.data.subarray(1));
+        else if (band === 3)
+          throw new GitFetchError(`the server refused: ${clean(dec.decode(p.data.subarray(1)))}`);
+        continue;
+      }
+      const line = dec.decode(p.data).trim();
+      if (line === "packfile") section = "packfile";
+      else if (line.startsWith("ERR "))
+        throw new GitFetchError(`the server refused: ${clean(line.slice(4))}`);
     }
-    if (section === "packfile") {
-      const band = p.data[0];
-      if (band === 1) pack.push(p.data.subarray(1));
-      else if (band === 3)
-        throw new GitFetchError(`the server refused: ${clean(dec.decode(p.data.subarray(1)))}`);
-      continue;
+    if (pack.length === 0)
+      throw new GitFetchError(
+        "the server sent no packfile (is the commit reachable, and the repository public?)",
+      );
+    left();
+    return concat(pack);
+  };
+
+  // With an object store, a full or depth-N delivery asks only for what the store lacks.
+  if (o.store && (o.fullHistory || deepen > 1)) {
+    const store = o.store;
+    try {
+      return await deliverFromStore();
+    } catch (e) {
+      // A store that fails a check is emptied and the delivery redone from the server.
+      if (e instanceof StoreCorruptError && !redone) {
+        store.wipe();
+        return fetchCommit({ ...o, store }, true);
+      }
+      // A depth-N delivery with nothing to build on would pull the whole history: over the
+      // budget, it is fetched the shallow way (and not stored) instead.
+      if (e instanceof FetchLimitError && e.limit !== "maxTarballBytes" && !o.fullHistory) {
+        const { store: _drop, ...rest } = o;
+        return fetchCommit(rest);
+      }
+      throw e;
     }
-    const line = dec.decode(p.data).trim();
-    if (line === "packfile") section = "packfile";
-    else if (line.startsWith("ERR "))
-      throw new GitFetchError(`the server refused: ${clean(line.slice(4))}`);
   }
-  if (pack.length === 0)
-    throw new GitFetchError(
-      "the server sent no packfile (is the commit reachable, and the repository public?)",
-    );
-  left();
-  const packBytes = concat(pack);
+
+  async function deliverFromStore(): Promise<FetchedCommit> {
+    const store = o.store as ObjectStore;
+    store.touch();
+    const wantList = [...wants];
+    const need = wantList.filter((w) => !store.has(w));
+    const haves = need.length === 0 ? [] : store.tips(MAX_HAVES);
+    // Nothing new is wanted: no pack is requested at all.
+    let packBytes: Uint8Array = new Uint8Array(0);
+    let fresh = new Map<string, GitObject>();
+    if (need.length > 0) {
+      packBytes = await requestPack(need, haves, false);
+      fresh = readPack(packBytes, limits, deadline, o.checkpoint);
+    }
+    // Every new object must reference only new objects or stored ones, so a stored object's
+    // history is always whole (the store's invariant).
+    let checked = 0;
+    for (const obj of fresh.values()) {
+      for (const r of refsOf(obj))
+        if (!fresh.has(r) && !store.has(r))
+          throw new GitFetchError("the pack lacks an object it reaches");
+      checked += 1;
+      if (checked % 1024 === 0) o.checkpoint?.();
+    }
+    for (const w of need)
+      if (!fresh.has(w)) throw new GitFetchError("the pack does not contain a requested object");
+    store.write(fresh, o.checkpoint);
+    store.addTips(wantList);
+    store.noteShape(o.fullHistory ? "full" : `depth-${deepen}`);
+    let freshBytes = 0;
+    for (const x of fresh.values()) freshBytes += x.data.length;
+    // The delivery is read back from the store, verified object by object, under the unpack budget.
+    const objects = new Map<string, GitObject>(fresh);
+    let loaded = freshBytes;
+    const get = (oid: string): GitObject | undefined => {
+      const have = objects.get(oid);
+      if (have) return have;
+      const obj = store.read(oid, limits.maxObjectBytes);
+      if (!obj) throw new StoreCorruptError("a stored object is missing");
+      loaded += obj.data.length;
+      if (loaded > limits.maxInflatedBytes)
+        throw new FetchLimitError("maxInflatedBytes", "the pack is too large when unpacked");
+      objects.set(oid, obj);
+      return obj;
+    };
+    const shallow: string[] = [];
+    const reachable = o.fullHistory
+      ? assertConnected(get, wantList, limits, o.checkpoint)
+      : assertConnected(get, wantList, limits, o.checkpoint, shallow, deepen);
+    const commit = get(o.sha);
+    if (!commit || commit.type !== "commit")
+      throw new GitFetchError("the pack does not contain the requested commit");
+    const head = commitHeader(commit);
+    for (const oid of [...objects.keys()]) if (!reachable.has(oid)) objects.delete(oid);
+    const usage = {
+      packBytes: packBytes.length,
+      inflatedBytes: loaded,
+      objects: objects.size,
+    };
+    return {
+      sha: o.sha,
+      objects,
+      parents: head.parents,
+      tree: head.tree,
+      subject: head.subject,
+      full: o.fullHistory === true,
+      ...(o.fullHistory ? {} : { shallow }),
+      refs,
+      reachable,
+      usage,
+    };
+  }
+
+  const packBytes = await requestPack([...wants], [], !o.fullHistory);
   const objects = readPack(packBytes, limits, deadline, o.checkpoint);
   let inflatedBytes = 0;
   for (const obj of objects.values()) inflatedBytes += obj.data.length;
   const usage = { packBytes: packBytes.length, inflatedBytes, objects: objects.size };
-
   // 4. The commit asked for must be in it, with its own sha.
   const commit = objects.get(o.sha);
   if (!commit || commit.type !== "commit")
     throw new GitFetchError("the pack does not contain the requested commit");
-  const text = dec.decode(commit.data);
-  // The header is anchored: `tree` first, then any `parent` lines in a row, then `author`. A
-  // `tree` or `parent` line further down (in a signature or the message) is never read.
-  const m = /^tree ([0-9a-f]{40})\n((?:parent [0-9a-f]{40}\n)*)author /.exec(text);
-  if (!m) throw new GitFetchError("the commit header is malformed");
-  const tree = m[1] as string;
-  const parents = [...(m[2] as string).matchAll(/parent ([0-9a-f]{40})\n/g)].map(
-    (x) => x[1] as string,
-  );
+  const { tree, parents, subject } = commitHeader(commit);
   if (!objects.has(tree)) throw new GitFetchError("the pack does not contain the commit's tree");
-  const sep = text.indexOf("\n\n");
-  const subject = sep < 0 ? "" : (text.slice(sep + 2).split("\n", 1)[0] ?? "");
   if (!o.fullHistory) {
     if (deepen === 1)
       return { sha: o.sha, objects, parents, tree, subject, full: false, refs: [], usage };
     // Depth N: every tree and blob of the delivered commits must be present, and a commit may lack
     // its parents only where the history was cut; those commits are the `.git/shallow` roots.
     const shallow: string[] = [];
-    const reachable = assertConnected(objects, [...wants], limits, o.checkpoint, shallow);
+    const reachable = assertConnected(
+      (oid) => objects.get(oid),
+      [...wants],
+      limits,
+      o.checkpoint,
+      shallow,
+    );
     return {
       sha: o.sha,
       objects,
@@ -496,8 +604,25 @@ export async function fetchCommit(o: FetchOptions): Promise<FetchedCommit> {
   }
   // A full delivery is complete or it is nothing: every commit, tree and blob the wants reach
   // must be in the pack, or the history would look whole to git and not be.
-  const reachable = assertConnected(objects, [...wants], limits, o.checkpoint);
+  const reachable = assertConnected((oid) => objects.get(oid), [...wants], limits, o.checkpoint);
   return { sha: o.sha, objects, parents, tree, subject, full: true, refs, reachable, usage };
+}
+
+/**
+ * A commit's tree, parents and subject. The header is anchored: `tree` first, then any `parent`
+ * lines in a row, then `author`. A `tree` or `parent` line further down (in a signature or the
+ * message) is never read.
+ */
+function commitHeader(commit: GitObject): { tree: string; parents: string[]; subject: string } {
+  const text = dec.decode(commit.data);
+  const m = /^tree ([0-9a-f]{40})\n((?:parent [0-9a-f]{40}\n)*)author /.exec(text);
+  if (!m) throw new GitFetchError("the commit header is malformed");
+  const parents = [...(m[2] as string).matchAll(/parent ([0-9a-f]{40})\n/g)].map(
+    (x) => x[1] as string,
+  );
+  const sep = text.indexOf("\n\n");
+  const subject = sep < 0 ? "" : (text.slice(sep + 2).split("\n", 1)[0] ?? "");
+  return { tree: m[1] as string, parents, subject };
 }
 
 /** A ref name git accepts (git-check-ref-format), and nothing that could break a packed-refs line. */
@@ -517,60 +642,86 @@ export function validRefName(name: string): boolean {
  * leniently here (only mode and oid): these objects go into `.git`, never onto the disk as files.
  */
 function assertConnected(
-  objects: Map<string, GitObject>,
+  get: (oid: string) => GitObject | undefined,
   roots: string[],
   limits: FetchLimits,
   checkpoint?: () => void,
   /** When given, a commit whose parent is absent is a cut of the history (collected here), not an error. */
   cut?: string[],
+  /**
+   * With `cut`: take only the commits within this many of the roots (the roots are 1), as
+   * `deepen` does; a commit at the edge with a parent left out is a cut. Parents beyond it may be
+   * present (a store holds more) and are not followed.
+   */
+  depth?: number,
 ): Set<string> {
   const seen = new Set<string>();
-  const stack = [...roots];
+  let stack = [...roots];
+  let next: string[] = [];
+  const edge: { oid: string; parents: string[] }[] = [];
+  let level = 1;
   const need = (oid: string): void => {
     if (!seen.has(oid)) stack.push(oid);
   };
   let n = 0;
-  while (stack.length > 0) {
-    const oid = stack.pop() as string;
-    if (seen.has(oid)) continue;
-    const obj = objects.get(oid);
-    if (!obj)
-      throw new GitFetchError("the history is not complete: the pack lacks an object it reaches");
-    seen.add(oid);
-    n += 1;
-    if (n % 1024 === 0) checkpoint?.();
-    if (obj.type === "commit") {
-      const m = /^tree ([0-9a-f]{40})\n((?:parent [0-9a-f]{40}\n)*)author /.exec(
-        dec.decode(obj.data),
-      );
-      if (!m) throw new GitFetchError("a commit header is malformed");
-      need(m[1] as string);
-      let cutHere = false;
-      for (const x of (m[2] as string).matchAll(/parent ([0-9a-f]{40})\n/g)) {
-        if (cut && !objects.has(x[1] as string)) cutHere = true;
-        else need(x[1] as string);
-      }
-      if (cutHere) cut?.push(oid);
-    } else if (obj.type === "tag") {
-      const m = /^object ([0-9a-f]{40})\n/.exec(dec.decode(obj.data.subarray(0, 64)));
-      if (!m) throw new GitFetchError("a tag object is malformed");
-      need(m[1] as string);
-    } else if (obj.type === "tree") {
-      if (obj.data.length > limits.maxTreeBytes)
-        throw new GitFetchError("a tree object is too large");
-      let i = 0;
-      const d = obj.data;
-      while (i < d.length) {
-        const sp = d.indexOf(0x20, i);
-        const nul = sp < 0 ? -1 : d.indexOf(0, sp + 1);
-        if (sp < 0 || nul < 0 || nul + 21 > d.length)
-          throw new GitFetchError("a tree is malformed");
-        if (dec.decode(d.subarray(i, sp)) !== "160000")
-          need(Buffer.from(d.subarray(nul + 1, nul + 21)).toString("hex"));
-        i = nul + 21;
+  for (;;) {
+    while (stack.length > 0) {
+      const oid = stack.pop() as string;
+      if (seen.has(oid)) continue;
+      const obj = get(oid);
+      if (!obj)
+        throw new GitFetchError("the history is not complete: the pack lacks an object it reaches");
+      seen.add(oid);
+      n += 1;
+      if (n % 1024 === 0) checkpoint?.();
+      if (obj.type === "commit") {
+        const m = /^tree ([0-9a-f]{40})\n((?:parent [0-9a-f]{40}\n)*)author /.exec(
+          dec.decode(obj.data),
+        );
+        if (!m) throw new GitFetchError("a commit header is malformed");
+        need(m[1] as string);
+        const parents = [...(m[2] as string).matchAll(/parent ([0-9a-f]{40})\n/g)].map(
+          (x) => x[1] as string,
+        );
+        if (depth !== undefined) {
+          if (level < depth) next.push(...parents);
+          else if (parents.length > 0) edge.push({ oid, parents });
+          continue;
+        }
+        let cutHere = false;
+        for (const p of parents) {
+          if (cut && get(p) === undefined) cutHere = true;
+          else need(p);
+        }
+        if (cutHere) cut?.push(oid);
+      } else if (obj.type === "tag") {
+        const m = /^object ([0-9a-f]{40})\n/.exec(dec.decode(obj.data.subarray(0, 64)));
+        if (!m) throw new GitFetchError("a tag object is malformed");
+        need(m[1] as string);
+      } else if (obj.type === "tree") {
+        if (obj.data.length > limits.maxTreeBytes)
+          throw new GitFetchError("a tree object is too large");
+        let i = 0;
+        const d = obj.data;
+        while (i < d.length) {
+          const sp = d.indexOf(0x20, i);
+          const nul = sp < 0 ? -1 : d.indexOf(0, sp + 1);
+          if (sp < 0 || nul < 0 || nul + 21 > d.length)
+            throw new GitFetchError("a tree is malformed");
+          if (dec.decode(d.subarray(i, sp)) !== "160000")
+            need(Buffer.from(d.subarray(nul + 1, nul + 21)).toString("hex"));
+          i = nul + 21;
+        }
       }
     }
+    // Depth mode: the commits one step further out, once this step's trees are all read.
+    if (depth === undefined || next.length === 0) break;
+    stack = next.filter((p) => !seen.has(p));
+    next = [];
+    level += 1;
   }
+  // The edge commits whose parents were all taken anyway (reached on a shorter path) are whole.
+  for (const e of edge) if (e.parents.some((p) => !seen.has(p))) cut?.push(e.oid);
   return seen;
 }
 

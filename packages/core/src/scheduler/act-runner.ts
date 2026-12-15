@@ -64,6 +64,7 @@ import {
   sweepOldCheckouts,
 } from "../run/checkout-child";
 import { clean, type FetchLimits } from "../run/git-fetch";
+import { evictStores, storeDirFor, storedShapes } from "../run/object-store";
 import { deliverSubmodules } from "../run/submodule-fetch";
 import { scrubToken } from "../run/scrub-token";
 import { tarballFileReader } from "../run/tarball-reader";
@@ -126,6 +127,24 @@ export interface Checkout {
   dispose?(): void;
 }
 
+/**
+ * What names a repository's object store (#1031): the org, the forge's stable repo id and the
+ * trust class the fetching job runs as. A store is one per (org, repo id, class); with any part
+ * missing there is no store.
+ */
+export interface StoreKey {
+  orgId: string;
+  forgeRepoId: string | null | undefined;
+  trust: string | undefined;
+}
+
+export interface RepoBinding {
+  owner: string;
+  repo: string;
+  installationId?: string | null | undefined;
+  store?: StoreKey | undefined;
+}
+
 export interface RepoSource {
   /** Drops what the source keeps and stops its timers (shutdown). */
   close?(): void;
@@ -138,16 +157,19 @@ export interface RepoSource {
    */
   prefetch?(
     run: Run,
-    repo: { owner: string; repo: string; installationId?: string | null | undefined },
+    repo: RepoBinding,
     opts: {
       limits?: Partial<FetchLimits> | undefined;
       keep: () => Promise<boolean>;
+      /** A wide delivery to start (a shape the repository's jobs asked for before). */
+      fullHistory?: boolean | undefined;
+      depth?: number | undefined;
     },
   ): void;
   /** `repo` is undefined for a local run (`turntable run`), which has no bound repo. */
   checkout(
     run: Run,
-    repo: { owner: string; repo: string; installationId?: string | null | undefined } | undefined,
+    repo: RepoBinding | undefined,
     opts?: {
       signal?: AbortSignal | undefined;
       fullHistory?: boolean | undefined;
@@ -252,6 +274,16 @@ export function gitRepoSource(
      * because every waiter left logs "failed after". A throwing sink is ignored. Default silent.
      */
     log?: (message: string) => void;
+    /**
+     * Where the per-repository object stores live (see run/object-store.ts): the server's data
+     * directory passes `<data>/git-store`. Absent: no store, every wide delivery fetches in full.
+     */
+    storeRoot?: string;
+    /**
+     * The most bytes all stores may hold together (least recently used store first out). Read
+     * again at each sweep, so a setting change applies. 0 removes every idle store.
+     */
+    storeMaxBytes?: () => number | Promise<number>;
     /** Object store for the tarball (`blob_store=s3`): uploaded once per run, jobs fetch it. */
     blobs?: BlobBucket;
   } = {},
@@ -293,6 +325,24 @@ export function gitRepoSource(
       .catch(() => undefined);
     sweepDone = Promise.all([own, legacy]).then(() => undefined);
   }
+  // Stores in use by a checkout of this process (never evicted) and the throttle of the sweep.
+  const storesInUse = new Set<string>();
+  let lastEvict = 0;
+  const evictSoon = (force = false): void => {
+    if (!o.storeRoot || !o.storeMaxBytes) return;
+    if (!force && Date.now() - lastEvict < 60_000) return;
+    lastEvict = Date.now();
+    const root = o.storeRoot;
+    void (async () => {
+      const cap = await o.storeMaxBytes!();
+      const r = await evictStores(root, cap, storesInUse);
+      if (r.removed.length > 0)
+        say(`object stores: ${r.before} bytes over a cap of ${cap}, removed ${r.removed.length}`);
+    })().catch(() => {});
+  };
+  if (o.storeRoot) evictSoon(true);
+  const storeDirOf = (bound: RepoBinding | undefined): string | undefined =>
+    o.storeRoot && bound?.store ? storeDirFor(o.storeRoot, bound.store) : undefined;
   const doCheckout: RepoSource["checkout"] = async (run, bound, opts) => {
     await sweepDone;
     if (!bound) throw new Error("run has no repo binding");
@@ -319,6 +369,17 @@ export function gitRepoSource(
     let packMs: number | undefined;
     let submoduleMs: number | undefined;
     let token: string | undefined;
+    // Only a wide delivery (full history or depth N) builds on the store.
+    let storeDir =
+      opts?.fullHistory === true || depth !== undefined ? storeDirOf(bound) : undefined;
+    // A cap of 0 keeps no store.
+    if (
+      storeDir &&
+      o.storeMaxBytes &&
+      (await Promise.resolve(o.storeMaxBytes()).catch(() => 1)) === 0
+    )
+      storeDir = undefined;
+    if (storeDir) storesInUse.add(storeDir);
     const dir = mkdtempSync(join(tmp, "tt-src-"));
     const out = join(tmp, `tt-src-${crypto.randomUUID()}.tgz`);
     // Removed in the background: a recursive delete of a large tree must not hold the event loop.
@@ -350,6 +411,7 @@ export function gitRepoSource(
         ...(token ? { token } : {}),
         ...(opts?.fullHistory ? { fullHistory: true } : {}),
         ...(depth !== undefined ? { depth } : {}),
+        ...(storeDir ? { storeDir } : {}),
         owner,
         repo,
         sha,
@@ -452,6 +514,10 @@ export function gitRepoSource(
       throw err;
     } finally {
       release();
+      if (storeDir) {
+        storesInUse.delete(storeDir);
+        evictSoon();
+      }
     }
   };
   const shared = sharedCheckout(o.blobs ? withBlobCheckout(doCheckout, o.blobs) : doCheckout, {
@@ -464,7 +530,16 @@ export function gitRepoSource(
     checkout: shared,
     close: () => shared.close(),
     forgetRun: (runId) => shared.forgetRun(runId),
-    prefetch: (run, repo, opts) => shared.prefetch(run, repo, opts),
+    prefetch: (run, repo, opts) => {
+      shared.prefetch(run, repo, opts);
+      // Shapes the repository's jobs asked for before are fetched alongside the first one, so a
+      // job that needs more than depth 1 finds its delivery under way instead of starting it
+      // after the shallow one is done. Never for a store that does not exist.
+      const dir = storeDirOf(repo);
+      if (!dir) return;
+      for (const shape of storedShapes(dir).slice(0, 1))
+        shared.prefetch(run, repo, { ...opts, ...shape });
+    },
   };
 }
 
@@ -604,7 +679,7 @@ export function sharedCheckout(
   };
   const keyOf = (
     run: Run,
-    bound: { owner: string; repo: string; installationId?: string | null | undefined },
+    bound: RepoBinding,
     opts: Parameters<RepoSource["checkout"]>[2],
   ): string =>
     JSON.stringify([
@@ -612,6 +687,8 @@ export function sharedCheckout(
       bound.owner,
       bound.repo,
       bound.installationId ?? null,
+      // A job that runs as another trust class never joins a fetch made under this one.
+      bound.store?.trust ?? null,
       (run.sha as string).toLowerCase(),
       opts?.fullHistory === true,
       opts?.fullHistory === true ? null : (opts?.depth ?? null),
@@ -622,7 +699,7 @@ export function sharedCheckout(
   const entryFor = (
     key: string,
     run: Run,
-    bound: { owner: string; repo: string; installationId?: string | null | undefined },
+    bound: RepoBinding,
     opts: Parameters<RepoSource["checkout"]>[2],
   ): Entry => {
     const existing = entries.get(key);
@@ -677,11 +754,17 @@ export function sharedCheckout(
     try {
       if (run.sha === null || keepMax <= 0 || keepMaxBytes <= 0 || maxPrefetch <= 0) return;
       trim();
-      const key = keyOf(run, bound, { limits: opts.limits, keep: opts.keep });
+      const asked = {
+        limits: opts.limits,
+        keep: opts.keep,
+        ...(opts.fullHistory ? { fullHistory: true } : {}),
+        ...(!opts.fullHistory && opts.depth !== undefined ? { depth: opts.depth } : {}),
+      };
+      const key = keyOf(run, bound, asked);
       if (entries.has(key)) return;
       const inFlight = [...entries.values()].filter((e) => e.prefetch && !e.settled).length;
       if (inFlight >= maxPrefetch) return;
-      const entry = entryFor(key, run, bound, { limits: opts.limits, keep: opts.keep });
+      const entry = entryFor(key, run, bound, asked);
       entry.prefetch = true;
       entry.keep = opts.keep;
       entry.refs++;
@@ -797,7 +880,12 @@ export async function prefetchRunCheckout(o: {
     );
     o.source.prefetch(
       run,
-      { owner: repo.owner, repo: repo.repo, installationId: repo.installationId },
+      {
+        owner: repo.owner,
+        repo: repo.repo,
+        installationId: repo.installationId,
+        store: { orgId: o.scope.orgId, forgeRepoId: repo.forgeRepoId, trust: klass },
+      },
       { ...(limits ? { limits } : {}), keep: () => runHasPendingJobs(o.db, o.scope, run.id) },
     );
   } catch {
@@ -889,16 +977,27 @@ function submoduleCredentialsFor(
   dbRun: Run,
   job: { jobKey: string; planned?: string | null },
 ): boolean {
+  const klass = jobTrustClass(workflowYaml, dbRun, job);
+  return klass !== undefined && !untrustedForSize(klass, false);
+}
+
+/**
+ * The class a job will run as (the rule `submoduleCredentialsFor` states), or undefined when it
+ * cannot be told. A fetch that builds on a repository's object store keys it with this class, so
+ * a job that is demoted never writes to the store of a higher class.
+ */
+function jobTrustClass(
+  workflowYaml: string,
+  dbRun: Run,
+  job: { jobKey: string; planned?: string | null },
+): string | undefined {
   try {
     const pj = job.planned ? (JSON.parse(job.planned) as PlannedJob) : undefined;
     const head = workflowHeadCheckouts(workflowYaml)[pj?.id ?? job.jobKey] ?? [];
     const assessed = assessJob({ event: dbRun.event, ref: dbRun.ref }, head.length > 0);
-    const klass = assessed.demotedFrom
-      ? assessed.klass
-      : (parseTrust(dbRun)?.class ?? assessed.klass);
-    return !untrustedForSize(klass, false);
+    return assessed.demotedFrom ? assessed.klass : (parseTrust(dbRun)?.class ?? assessed.klass);
   } catch {
-    return false;
+    return undefined;
   }
 }
 
@@ -1500,7 +1599,17 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
       checkout = await o.source.checkout(
         dbRun,
         repo
-          ? { owner: repo.owner, repo: repo.repo, installationId: repo.installationId }
+          ? {
+              owner: repo.owner,
+              repo: repo.repo,
+              installationId: repo.installationId,
+              // The key the run's prefetch used, so this call joins it.
+              store: {
+                orgId: ctx.scope.orgId,
+                forgeRepoId: repo.forgeRepoId,
+                trust: parseTrust(dbRun)?.class,
+              },
+            }
           : undefined,
         {
           signal: ctx.signal,
@@ -1551,7 +1660,17 @@ export function createActRunner(o: ActRunnerOptions): AttemptRunner {
           try {
             checkout = await o.source.checkout(
               dbRun,
-              { owner: repo.owner, repo: repo.repo, installationId: repo.installationId },
+              {
+                owner: repo.owner,
+                repo: repo.repo,
+                installationId: repo.installationId,
+                // Keyed by the class this job runs as: never a store of a higher class.
+                store: {
+                  orgId: ctx.scope.orgId,
+                  forgeRepoId: repo.forgeRepoId,
+                  trust: jobTrustClass(workflowYaml, dbRun, job),
+                },
+              },
               {
                 signal: ctx.signal,
                 ...(checkoutLimits ? { limits: checkoutLimits } : {}),
