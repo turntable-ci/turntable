@@ -783,10 +783,21 @@ export class CheckReporter {
   async #closeQueued(claim: Claim, nothing: Map<string, DismissReason>): Promise<void> {
     const { db } = this.#o;
     const { scope, run, job, attempt } = claim;
-    const queued = await getAttemptCheckQueued(db, scope, attempt.id);
+    const queued = await getAttemptCheckQueued(db, scope, attempt.id, { withoutId: true });
     if (queued === null) return; // the event path got there
     const id = await getAttemptCheckRunId(db, scope, attempt.id);
-    if (id === null) return;
+    if (id === null) {
+      // The mark survived but the check id is gone (#1082): create the check completed rather than
+      // leave the job without one. A superseded run owns no check of its own, so it only clears.
+      if ((await supersedeKind(db, run)) === "none") {
+        await this.#post(claim, {
+          state: attempt.state as AttemptOutcome["state"],
+          reason: attempt.errorClass ?? "",
+        });
+      }
+      await this.#clearQueued(claim);
+      return;
+    }
     if (!shardGroup(job.planned)) {
       // A retry inherited this check: it owns the check now, this attempt must not close it.
       const last = (await listAttempts(db, scope, job.id)).at(-1);
@@ -1418,9 +1429,18 @@ export class CheckReporter {
     // create (and is then the most recent) or is seen by the check here.
     return this.#locked(`${repo}@${sha}`, async () => {
       if (await this.#stale(claim, mode, name)) return undefined;
-      const found = await this.#retry("find check run", () =>
+      let found = await this.#retry("find check run", () =>
         this.#o.api.findByExternalId(token, repo, sha, name, attemptId),
       );
+      // A `checks_repost` or backfill (#1082) may find the check under another external id (the
+      // queued path, an earlier attempt, the skipped path): update that one, never add a twin.
+      const marker = claim.attempt.checkDismissedReason;
+      const byName = this.#o.api.findByName;
+      if (found === undefined && byName && (marker === "repost" || marker === "backfill")) {
+        found = await this.#retry("find check run by name", () =>
+          byName.call(this.#o.api, token, repo, sha, name),
+        );
+      }
       // GitHub refuses a malformed annotation with 422: retry once without them.
       const send = async (b: CheckRunBody): Promise<string> => {
         const go = (x: CheckRunBody): Promise<string> =>

@@ -39,6 +39,8 @@ export interface CheckRunsApi {
     name: string,
     externalId: string,
   ): Promise<string | undefined>;
+  /** The newest check run of this name on the commit, whatever its external id. */
+  findByName?(token: string, repo: string, sha: string, name: string): Promise<string | undefined>;
   /** Whether any check run of this name exists on the commit, whatever its external id. */
   hasCheckRun?(token: string, repo: string, sha: string, name: string): Promise<boolean>;
   /** The name of every check run on the commit whose external id starts with `prefix`. */
@@ -152,6 +154,17 @@ export function githubCheckRunsApi(
         if (runs.length < 100) break;
       }
       return out;
+    },
+    async findByName(token, repo, sha, name) {
+      if (!/^[0-9a-f]{40,64}$/i.test(sha)) return undefined;
+      const json = (await call(
+        token,
+        "GET",
+        `/repos/${safeRepo(repo)}/commits/${sha}/check-runs?check_name=${encodeURIComponent(name)}&per_page=1`,
+        "list check runs",
+      )) as { check_runs?: { id?: number }[] };
+      const hit = json.check_runs?.[0];
+      return typeof hit?.id === "number" ? String(hit.id) : undefined;
     },
     async findByExternalId(token, repo, sha, name, externalId) {
       if (!/^[0-9a-f]{40,64}$/i.test(sha)) return undefined;

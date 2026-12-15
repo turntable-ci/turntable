@@ -114,6 +114,7 @@ import { failureDigest } from "./definitions/failure-digest";
 import { listOrgs } from "./definitions/list-orgs";
 import { myActivityFeed } from "./definitions/my-activity-feed";
 import { listProjects } from "./definitions/list-projects";
+import { checksRepost } from "./definitions/checks-repost";
 import { rerun } from "./definitions/rerun";
 import { runDispatch } from "./definitions/run-dispatch";
 import { runTry } from "./definitions/run-try";
@@ -246,6 +247,7 @@ export const registry = createRegistry([
   checksForSha,
   cancel,
   rerun,
+  checksRepost,
   runDispatch,
   runTry,
   listInstallationRepos,
