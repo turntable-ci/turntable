@@ -7,6 +7,7 @@ import type { Db } from "..";
 import { aggregateRunStatus, FINISHED_STATES } from "../job-state";
 import * as s from "../schema";
 import type { JobState } from "../schema";
+import { announceApprovalHold } from "./approval-hold";
 import { appendEvent } from "./events";
 import { isGateApproved } from "./gates";
 import { plannedEnvironment } from "./approvals";
@@ -287,12 +288,9 @@ export function rerunJobs(
         payload: { from: job.state, to: target, rerun: true, reason: input.reason },
       });
       if (target === "awaiting_approval") {
-        await appendEvent(h, evScope, {
-          type: "approval.required",
-          runId: run.id,
-          jobId: job.id,
+        await announceApprovalHold(h, evScope, job, {
           attemptId: attempt?.id,
-          payload: { approval_kind: heldGate ? "untrusted_author" : job.approvalKind, rerun: true },
+          payload: { rerun: true },
         });
       }
       reruns.push({

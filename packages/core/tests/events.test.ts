@@ -106,6 +106,24 @@ test("infra_error and approval gates emit their own events", async () => {
   expect(await types(a.scope)).toContain("approval.required");
 });
 
+test("approval.required is emitted once per hold, with the hold key", async () => {
+  const mk = async (jobKey: string) =>
+    (await createJob(db, a.scope, {
+      runId: a.runId,
+      jobKey,
+      name: jobKey,
+      approvalKind: "untrusted_author",
+    }))!;
+  const [x, y, z] = [await mk("x"), await mk("y"), await mk("z")];
+  for (const j of [x, y, z]) await transitionJob(db, a.scope, j.id, "awaiting_approval");
+  const evs = await listEvents(db, a.scope, { after: 0, limit: 100, types: ["approval.required"] });
+  expect(evs).toHaveLength(1);
+  const p = JSON.parse(evs[0]!.payload);
+  expect(p.hold_key).toBe(a.runId);
+  expect(p.approval_kind).toBe("untrusted_author");
+  expect(p.jobs).toBeUndefined();
+});
+
 test("a rolled-back or failed change leaves no event and does not wake the feed", async () => {
   const woken: string[] = [];
   const off = onEventsAppended((orgId) => woken.push(orgId));
@@ -299,7 +317,7 @@ test("appendEvent writes tenant columns from the scope and rejects unknown types
 test("skipped is a terminal state reachable from queued and running, with no exit code", async () => {
   expect(canTransition("queued", "skipped")).toBe(true);
   expect(canTransition("running", "skipped")).toBe(true);
-  expect(canTransition("awaiting_approval", "skipped")).toBe(false);
+  expect(canTransition("awaiting_approval", "skipped")).toBe(true); // an environment hold that can never run (#1092)
   expect(TERMINAL_STATES).toContain("skipped");
   for (const to of ["queued", "running", "success", "failure", "cancelled", "skipped"] as const) {
     expect(canTransition("skipped", to)).toBe(false);

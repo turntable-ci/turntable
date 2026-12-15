@@ -17,7 +17,7 @@ export const cancel = defineOp({
     "cancelled run changes nothing. Destructive and audited; it needs the operator role. A running " +
     "job is stopped at once: its worker is told to abort and its sandbox is destroyed (a worker " +
     "in another process stops at its next heartbeat). An optional reason (up to 500 characters) is recorded in the audit entry and, redacted, in the cancel cause. Each cancelled attempt records the cause, " +
-    "`cancelled by <kind>:<id>`, shown as `cancel_reason` by get_run. On a protected or release run an agent token is refused unless the project's cancel_protected setting (default humans) allows it; with agents_with_reason it needs a non-empty reason.",
+    "`cancelled by <kind>:<id>`, shown as `cancel_reason` by get_run. On a protected or release run an agent token is refused unless the project's cancel_protected setting (default operators) lets it; with agents_with_reason it needs a non-empty reason, with humans it is refused.",
   input: z.object({
     run_id: z.string().min(1).max(64),
     reason: z
@@ -48,7 +48,7 @@ export const cancel = defineOp({
     if (!run) throw new OpError("not_found", "run not found");
     assertTryRunVisible(ctx, run);
     // A protected or release run can be a deploy gate, and an agent reads untrusted text, so the
-    // project's `cancel_protected` decides who may stop one (default humans: no agent token).
+    // project's `cancel_protected` decides who may stop one (default operators: an agent token may; humans: none).
     const klass = parseTrust(run)?.class;
     if (
       (klass === "protected" || klass === "release") &&

@@ -27,7 +27,7 @@ import {
   unpackedBudget,
 } from "../run/checkout-child";
 import { FULL_HISTORY_FACTOR } from "../run/git-fetch";
-import { checkReleaseSplit } from "../release/doctor";
+import { checkReleaseAutoApprove, checkReleaseSplit } from "../release/doctor";
 import { checkMainSplit } from "./split";
 import { type DoctorCheck, type DoctorInputs, report, type DoctorReport } from "./types";
 import { logStoreInfo } from "../logstore/registry";
@@ -938,6 +938,21 @@ export async function checkHumanApprovalApprovers(i: DoctorInputs): Promise<Doct
     : pass(id, area, "every project on human approval has an approver that counts");
 }
 
+/** Warns, naming each org/project, when main's `release_approval_level` is `auto` (#1070). */
+export async function checkReleaseAutoApproveMain(i: DoctorInputs): Promise<DoctorCheck[]> {
+  if (!i.releaseAutoProjects) return [];
+  const names = await i.releaseAutoProjects();
+  if (names.length === 0) return [];
+  return [
+    warn(
+      "release_auto_approve_main",
+      "approvals",
+      `release runs of ${names.join(", ")} have no human stop (release_approval_level is auto): no run approval and no environment approval`,
+      "Set release_approval_level back to human for the project (an org owner may tighten it, or the instance administrator with instance_set_setting). The release lane signs without a human only while its own approval policy pin also says auto.",
+    ),
+  ];
+}
+
 export async function checkApproverReenrol(i: DoctorInputs): Promise<DoctorCheck> {
   const area = "approvals";
   const id = "approver_github_ids";
@@ -1235,6 +1250,7 @@ async function runReleaseDoctor(
     ...(await safe("release_key", "keys", () => checkReleaseKey(i))),
     ...(await safe("database", "database", () => checkDatabase(i))),
     ...(await safe("release_split", "release", () => checkReleaseSplit(i))),
+    ...(await safe("release_auto_approve", "release", () => checkReleaseAutoApprove(i))),
   ]);
 }
 
@@ -1279,6 +1295,7 @@ export async function runDoctor(i: DoctorInputs): Promise<DoctorReport> {
     ...(await safe("release_config_channel", "release", () => checkConfigChannel(i))),
     ...(await safe("release_lane_process", "release", () => checkReleaseLane(i))),
     ...(await safe("release_lane_isolation", "release", () => checkLaneIsolation(i))),
+    ...(await safe("release_auto_approve", "release", () => checkReleaseAutoApprove(i))),
     ...(await safe("quotas", "limits", () => checkQuotas(i))),
     ...(await safe("checkout_budgets", "limits", () => checkCheckoutBudgets(i))),
     ...(await safe("checkout_tmp", "limits", () => checkCheckoutTmp(i))),
@@ -1292,6 +1309,7 @@ export async function runDoctor(i: DoctorInputs): Promise<DoctorReport> {
     ...(await safe("create_timeouts", "provider", () => checkCreateTimeouts())),
     ...(await safe("runtime_health", "process", () => checkRuntimeHealth())),
     ...(await safe("human_approval_approvers", "approvals", () => checkHumanApprovalApprovers(i))),
+    ...(await safe("release_auto_approve_main", "approvals", () => checkReleaseAutoApproveMain(i))),
     ...(await safe("approver_github_ids", "approvals", () => checkApproverReenrol(i))),
     ...(await safe("human_approval_key_policy", "approvals", () => checkHumanApprovalKeyPolicy(i))),
   ];

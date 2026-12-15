@@ -18,9 +18,11 @@ import {
   insertEnrolment,
   schema,
   setProjectSandboxSettings,
+  setProjectSigning,
+  listMembershipsOfUser,
 } from "../src/db";
 import { dispatch, type DispatchEnv, registry } from "../src/ops";
-import { approvalLink } from "../src/approvals/pending";
+import { approvalLink, myPendingApprovals } from "../src/approvals/pending";
 import { mintToken, rawExec, seedWorld, type Tenant } from "./ops-helpers";
 
 const MARK = "MARK-7f3a91c2";
@@ -185,6 +187,24 @@ describe("my_pending_approvals", () => {
     expect(staging.id).toBe(`${inA}:staging`);
     expect(staging.link).toBe(approvalLink.environment("org-a", a.projectSlug, inA, "staging"));
     expect(ali.find((i) => i.org === "org-b")!.id).toBe(`${inB}:qa`);
+  });
+
+  test("a release hold with no artifacts yet is listed for notification only (#1063)", async () => {
+    const alice = await person("Alice", "1001", [{ t: a, key: true }]);
+    await setProjectSigning(db, a.scope, { signingKey: "builtin:release", environment: "release" });
+    const runId = await gatedRun(a, { actor: "mallory", environment: "release" });
+    expect((await items(alice)).some((i) => i.id.startsWith(runId))).toBe(false);
+    const userId = cookies[alice]!.userId;
+    const memberships = (await listMembershipsOfUser(db, userId)).filter(
+      (m) => m.orgId === a.orgId,
+    );
+    const listed = await myPendingApprovals(db, {
+      userId,
+      memberships,
+      now: clock + 1000,
+      announce: true,
+    });
+    expect(listed.map((i) => [i.kind, i.id])).toEqual([["release_approval", `${runId}:release`]]);
   });
 
   test("a key bound to someone else's GitHub id does not make the item theirs", async () => {

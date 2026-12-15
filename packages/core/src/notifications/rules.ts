@@ -5,10 +5,12 @@
 // person never gets a notification about another org. The read ops join memberships again.
 // Nothing from the forge is stored except one escaped, truncated title.
 import type { Db } from "../db";
+import { approvalHoldKey } from "../db/repos/approval-hold";
 import { myPendingApprovals } from "../approvals/pending";
 import {
   addNotification,
   getAttemptInfraKind,
+  getJob,
   getNotificationCursor,
   getRun,
   listEventsAfter,
@@ -252,9 +254,18 @@ export class NotificationEngine {
       const runId = e.runId;
       const settings = this.#o.settings;
       const now = this.#now();
+      // One row per hold, matching the inbox item id: an untrusted-author hold covers every job
+      // of the run, an environment or gate hold every job in that environment. A second hold in
+      // the same run still notifies.
+      // Events from before the payload carried the key derive it from the job.
+      let holdKey = typeof payload.hold_key === "string" ? payload.hold_key : undefined;
+      if (holdKey === undefined) {
+        const job = e.jobId ? await getJob(db, { orgId: e.orgId }, e.jobId) : undefined;
+        holdKey = job ? approvalHoldKey(job) : runId;
+      }
       return {
         kind: "approval_waiting",
-        dedupeKey: runId,
+        dedupeKey: holdKey,
         runId,
         title: "",
         coalesce: false,
@@ -268,8 +279,12 @@ export class NotificationEngine {
             memberships,
             now,
             settings,
+            announce: true,
           });
-          return items.some((i) => i.id === runId || i.id.startsWith(`${runId}:`));
+          // Per hold: a member who can approve a different hold of the run gets no row for this one.
+          // Inbox ids keep the environment's case, hold keys lowercase it, so compare folded.
+          const want = holdKey.toLowerCase();
+          return items.some((i) => i.id.toLowerCase() === want);
         },
       };
     }

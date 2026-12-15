@@ -526,14 +526,18 @@ describe("trust and the release lane", () => {
     // Bound to the exact workflow file: the decision carries its hash.
     expect(JSON.parse(run.trust!).workflowHash).toMatch(/^[0-9a-f]{64}$/);
     expect(JSON.parse(run.trust!).reasons.join(" ")).toContain("held for approval");
-    // The same tag through the poller is held the same way.
+    // A new tag through the poller is held the same way. The first poll sets the baseline (the
+    // tags already there never run), so the tag comes after it.
     w.gh.state.files.set(
       "*",
       WORKFLOW.replace("workflow_dispatch:", "push:\n    tags: ['v*']\n  workflow_dispatch:"),
     );
     await w.poller.pollAll();
+    now += 61_000;
+    w.gh.state.tags.set("v1.1.0", { sha: SHA("b") });
+    await w.poller.pollAll();
     const pushed = (await listRuns(db, w.a.scope, { limit: 20 })).find(
-      (r) => r.event === "push" && r.ref === "refs/tags/v1.0.0",
+      (r) => r.event === "push" && r.ref === "refs/tags/v1.1.0",
     );
     expect(pushed?.status).toBe("awaiting_approval");
   });

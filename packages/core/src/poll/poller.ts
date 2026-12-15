@@ -34,6 +34,7 @@ import {
   ingestStatus,
   POLL_RESERVE,
   skippedFromRefused,
+  tagRefusalsFromRefused,
   type PollAuthMode,
   type RepoStatus,
 } from "./status";
@@ -780,6 +781,7 @@ export class Poller {
       status.lastSuccessAt = now;
       status.runsCreated += created;
       status.skippedPrs = skippedFromRefused(refused, status.skippedPrs, now);
+      status.tagRefusals = tagRefusalsFromRefused(refused, status.tagRefusals, now);
       if (created > 0) this.#o.onQueued?.();
       return finish("ok", null, intervalMs);
     } catch (err) {
