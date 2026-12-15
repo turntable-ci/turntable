@@ -1145,6 +1145,7 @@ export function createWorld(options: { now?: () => number; seed?: string } = {})
           keyPolicy.mode === "hardware" ? "the key has no verified hardware attestation" : null,
         attested: false,
         aaguid: null,
+        mine: i === 0,
         id: a.id,
         person: a.person,
         forgeLogin: a.forgeLogin,

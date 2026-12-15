@@ -224,6 +224,16 @@ export function createFixture(options: FixtureOptions = {}): Fixture {
         project: null,
         operatorOrg: options.operatorOrg ?? true,
       })),
+    runApprovalChallenge: ({ runId, approver }) =>
+      delay(() => ({
+        statement: { type: "turntable.approve_run.v1", run_id: runId, approver },
+        canonical: "fixture",
+        statementHash: "5e".repeat(32),
+        challenge: "XmFueS1jaGFsbGVuZ2UtZm9yLXRoZS1maXh0dXJl",
+        rpId: "localhost",
+        passkeyId: `cred_x_${"x".repeat(18)}`,
+        challengeExpiresAt: Date.now() + 600_000,
+      })),
     approveRun: ({ runId, headSha, workflowHash }) =>
       delay(() => world.approve(runId, headSha, workflowHash)),
     failureDigest: ({ runId, jobId }) => delay(() => world.failureDigest(runId, jobId)),

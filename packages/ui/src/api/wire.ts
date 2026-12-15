@@ -310,6 +310,7 @@ export type WireApprovers = {
     not_counting: string | null;
     attested: boolean;
     aaguid: string | null;
+    mine: boolean;
   }[];
   key_policy: { mode: "any" | "hardware"; presets: string[]; aaguids: string[] };
   pending_enrolments: {

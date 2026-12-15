@@ -415,6 +415,8 @@ export type Approver = {
   /** A pinned vendor attestation chain verified when the key was enrolled. */
   attested: boolean;
   aaguid: string | null;
+  /** The signed-in person's own live passkey: the one they may sign a run approval with. */
+  mine: boolean;
 };
 
 /** A key policy change, signed by a quorum of the counted approvers. */

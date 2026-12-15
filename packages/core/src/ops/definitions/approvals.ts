@@ -77,6 +77,7 @@ import { iso } from "../common";
 import { defineOp, type OpContext } from "../define";
 import { OpError } from "../errors";
 import { principalLabel } from "../principal";
+import { stepUpKeys } from "../step-up";
 import { ManifestError, manifestSha256 } from "../../release/manifest";
 
 const nonce = () => randomBytes(24).toString("base64url");
@@ -248,6 +249,11 @@ export const approversOverview = defineOp({
           ),
         attested: z.boolean().describe("A pinned vendor attestation chain verified at enrolment."),
         aaguid: z.string().nullable(),
+        mine: z
+          .boolean()
+          .describe(
+            "True when the caller is a signed-in web session and this live passkey is enrolled for that person: the one they may sign a run approval with.",
+          ),
       }),
     ),
     key_policy: keyPolicyOutput,
@@ -339,8 +345,13 @@ export const approversOverview = defineOp({
         source: p.source,
       });
     }
+    const p = ctx.principal;
+    const mineIds = new Set(
+      p.kind === "session" ? (await stepUpKeys(ctx.db, orgId, p.id)).keys.map((k) => k.id) : [],
+    );
     return {
       approvers: approvers.map((a) => ({
+        mine: mineIds.has(a.id),
         id: a.id,
         person: a.person,
         forge_login: a.forgeLogin,
