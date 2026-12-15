@@ -32,6 +32,7 @@ import {
   createRun,
   getRun,
   type Job,
+  listJobs,
   type JobAttempt,
   type Run,
   type RunInput,
@@ -45,6 +46,7 @@ import { appendAudit } from "./audit";
 import { appendEvent } from "./events";
 import { getGate, isGateApproved } from "./gates";
 import { finishAttempt } from "./lease";
+import { type Readiness, resolveDependents } from "./readiness";
 import { requireProject, type Scope, scoped } from "./scope";
 import { HELD_FOR_APPROVAL } from "./waiting";
 
@@ -124,9 +126,18 @@ async function insertPlannedRun(
     provider: string;
     hold?: boolean | undefined;
     autoRelease?: AutoRelease | undefined;
+    /**
+     * Decides which jobs can never run (#1092). A job held for its environment whose verdict is
+     * skip (a false `if:`, no need that can run) is skipped now and never waits for approval.
+     */
+    readiness?: Readiness | undefined;
   },
 ): Promise<Run> {
   const run = await createRun(tx, scope, input.run);
+  // Jobs of protected environments, held after readiness has run (#1092): a job that can never run
+  // is skipped while still queued, so it never enters awaiting_approval and never emits
+  // approval.required.
+  const envPending: { jobId: string; attemptId: string }[] = [];
   const gateFailed: { jobId: string; attemptId: string; gate: string }[] = [];
   for (const job of input.jobs) {
     // A job in a protected environment waits for human approval from the moment it exists (an
@@ -178,7 +189,9 @@ async function insertPlannedRun(
     }
     if (gateOpen && !gateHeld && attempt)
       gateFailed.push({ jobId: created.id, attemptId: attempt.id, gate: gate!.name });
-    if ((input.hold || gated || gateHeld) && attempt) {
+    if (gated && attempt && input.readiness) {
+      envPending.push({ jobId: created.id, attemptId: attempt.id });
+    } else if ((input.hold || gated || gateHeld) && attempt) {
       await transitionJob(tx, scope, created.id, "awaiting_approval");
       await updateAttempt(tx, scope, attempt.id, {
         state: "awaiting_approval",
@@ -205,6 +218,19 @@ async function insertPlannedRun(
     });
   }
   if (input.hold) return (await setRunStatus(tx, scope, run.id, "awaiting_approval")) ?? run;
+  if (input.readiness && envPending.length > 0) {
+    await resolveDependents(tx, scope, run.id, input.readiness);
+    // Same transaction: no scheduler tick can claim a queued job before it is held.
+    for (const p of envPending) {
+      const now = (await listJobs(tx, scope, run.id)).find((j) => j.id === p.jobId);
+      if (now?.state !== "queued") continue;
+      await transitionJob(tx, scope, p.jobId, "awaiting_approval");
+      await updateAttempt(tx, scope, p.attemptId, {
+        state: "awaiting_approval",
+        ...HELD_FOR_APPROVAL,
+      });
+    }
+  }
   return (await getRun(tx, scope, run.id)) ?? run;
 }
 
@@ -315,6 +341,8 @@ export function createPolledRun(
     hold?: boolean | undefined;
     /** `release_approval_level: auto` released a hold of this run (#1070); see AutoRelease. */
     autoRelease?: AutoRelease | undefined;
+    /** See insertPlannedRun: lets a protected-environment job that can never run skip (#1092). */
+    readiness?: Readiness | undefined;
     /**
      * What the dedupe marker is keyed on instead of the run's event: a tag run is keyed
      * `tag:<name>` so a tag at the same commit as the default branch head is still its own run.
