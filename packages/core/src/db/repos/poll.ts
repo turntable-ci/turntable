@@ -286,7 +286,7 @@ export class TryLimitReached extends Error {
 
 /** Marker event and sha of a dispatch idempotency key (#1094). */
 export const idempotencyEvent = (key: string): string => `idem:${key}`;
-const IDEMPOTENCY_SHA = "-";
+export const IDEMPOTENCY_SHA = "-";
 /** How long a dispatch idempotency key replays the original run. */
 export const IDEMPOTENCY_TTL_MS = 24 * 3_600_000;
 
@@ -329,9 +329,9 @@ export async function findIdempotentRun(
     event: idempotencyEvent(input.key),
     sha: IDEMPOTENCY_SHA,
   });
-  if (!hit) return undefined;
-  if (input.now - hit.markedAt < IDEMPOTENCY_TTL_MS) return hit.run;
-  // Expired: free the key so it can be used again.
+  if (hit && input.now - hit.markedAt < IDEMPOTENCY_TTL_MS) return hit.run;
+  // Expired, or a marker whose run is not in this org (a copied 'moved' sentinel): free the key
+  // so it can be used again. The delete is bounded by age, so a fresh marker is never touched.
   await db.run(async (h) => {
     const { projectId } = requireProject(scope);
     await h.orm

@@ -861,4 +861,21 @@ describe("idempotency and one run per tag (#1094)", () => {
     expect(again.replayed).toBe(false);
     expect(again.run_id).not.toBe(first.run_id);
   });
+
+  test("a key replayed onto a live tag run still returns it after that run finishes", async () => {
+    const w = await world({ tagRefs: ["refs/tags/v*"] });
+    const tok = await w.token(w.a.scope, "release_operator");
+    const first = await ok(call(w, tok, { ref: "v1.0.0", inputs: { version: "1" } }));
+    const keyed = await ok(
+      call(w, tok, { ref: "v1.0.0", inputs: { version: "1" }, idempotency_key: "rk" }),
+    );
+    expect(keyed).toMatchObject({ replayed: true, run_id: first.run_id });
+    await db.run((h) =>
+      h.orm.update(s.runs).set({ status: "failure" }).where(eq(s.runs.id, first.run_id)),
+    );
+    const retry = await ok(
+      call(w, tok, { ref: "v1.0.0", inputs: { version: "1" }, idempotency_key: "rk" }),
+    );
+    expect(retry).toMatchObject({ replayed: true, run_id: first.run_id });
+  });
 });

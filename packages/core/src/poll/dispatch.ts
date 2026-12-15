@@ -29,6 +29,8 @@ import {
   countWaitingRuns,
   createPolledRun,
   findIdempotentRun,
+  idempotencyEvent,
+  IDEMPOTENCY_SHA,
   getProjectEgress,
   markPollSkipped,
   pollMarkedAt,
@@ -434,8 +436,24 @@ export async function dispatchWorkflow(
       (TERMINAL_STATES.includes(hit.run.status as never) || hit.run.status === "infra_error");
     return hit && !dead ? hit.run : undefined;
   };
+  // A key replayed onto a live tag run is recorded against it, so a same-key retry after that
+  // run finishes still returns it instead of making a second run.
+  const rememberKey = async (run: Run): Promise<void> => {
+    if (!req.idempotencyKey) return;
+    await markPollSkipped(deps.db, scopeOnly, {
+      repo,
+      workflowPath: req.workflow,
+      event: idempotencyEvent(req.idempotencyKey),
+      sha: IDEMPOTENCY_SHA,
+      now,
+      runId: run.id,
+    });
+  };
   const existing = await liveTagRun();
-  if (existing) return replayOf(existing);
+  if (existing) {
+    await rememberKey(existing);
+    return replayOf(existing);
+  }
   const sharesTagMarker =
     tagMarker && (await pollMarkedAt(deps.db, scopeOnly, tagMarker)) === undefined;
   if (hold) {
@@ -515,7 +533,10 @@ export async function dispatchWorkflow(
       if (prior) return replayOf(prior);
     }
     const winner = await liveTagRun();
-    if (winner) return replayOf(winner);
+    if (winner) {
+      await rememberKey(winner);
+      return replayOf(winner);
+    }
     throw new DispatchError("conflict", "the run could not be created");
   }
   // A tag dispatched by hand is the poller's tag too: mark (tag, sha) seen for the poller's own
