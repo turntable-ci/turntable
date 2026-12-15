@@ -137,9 +137,11 @@ async function insertPlannedRun(
       !input.run.local &&
       environment !== undefined &&
       (await getEnvPolicy(tx, scope.orgId, environment)).gated;
-    // `release_approval_level: auto` (#1070) releases the hold on the project's signing
-    // environment, and only that: it creates no approval, so nothing counts as one.
-    const autoEnv = envGated && environment === input.autoRelease?.signingEnvironment;
+    // `release_approval_level: auto` (#1070) releases every protected environment hold of the
+    // release run, whatever the environment. `autoRelease` is only set for a release-class run
+    // (autoReleaseFor), so other runs keep their holds. It creates no approval, so nothing counts
+    // as one.
+    const autoEnv = envGated && input.autoRelease !== undefined;
     const gated = envGated && !autoEnv;
     // A named approval gate (#816): held, or failed, until a person approves this exact sha. A
     // protected environment keeps its own signed quorum, so a gate never applies to one.
