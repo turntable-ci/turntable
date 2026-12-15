@@ -89,7 +89,7 @@ export type DispatchRequest = {
   releaseAuto?: boolean | undefined;
   /**
    * A caller-chosen key (#1094): a repeat within 24 h returns the first call's run, creates
-   * nothing and sets `replayed`. Scoped to the project, repo and workflow.
+   * nothing and sets `replayed`. Scoped to the project, repo, workflow, caller, role and ref.
    */
   idempotencyKey?: string | undefined;
   /**
@@ -298,12 +298,19 @@ export async function dispatchWorkflow(
       "workflow must be a .yml or .yaml file directly under .github/workflows/",
     );
   }
+  // The stored key is bound to the caller, role and requested ref, so one caller cannot claim
+  // another caller's key (an agent pre-claiming a person's release key).
+  const idemKey = req.idempotencyKey
+    ? new Bun.CryptoHasher("sha256")
+        .update(JSON.stringify([req.actor, req.role, req.ref, req.idempotencyKey]))
+        .digest("hex")
+    : undefined;
   // A repeated idempotency key replays the first call before any forge round trip.
-  if (req.idempotencyKey) {
+  if (idemKey) {
     const prior = await findIdempotentRun(deps.db, scopeOf(scope), {
       repo,
       workflowPath: req.workflow,
-      key: req.idempotencyKey,
+      key: idemKey,
       now,
     });
     if (prior) return replayOf(prior);
@@ -439,11 +446,11 @@ export async function dispatchWorkflow(
   // A key replayed onto a live tag run is recorded against it, so a same-key retry after that
   // run finishes still returns it instead of making a second run.
   const rememberKey = async (run: Run): Promise<void> => {
-    if (!req.idempotencyKey) return;
+    if (!idemKey) return;
     await markPollSkipped(deps.db, scopeOnly, {
       repo,
       workflowPath: req.workflow,
-      event: idempotencyEvent(req.idempotencyKey),
+      event: idempotencyEvent(idemKey),
       sha: IDEMPOTENCY_SHA,
       now,
       runId: run.id,
@@ -489,7 +496,7 @@ export async function dispatchWorkflow(
     ...(autoRelease ? { autoRelease } : {}),
     // A dispatch is its own run (a unique marker), except a release tag shared with ingest.
     seenEvent: sharesTagMarker && tagMarker ? tagMarker.event : `dispatch:${randomUUID()}`,
-    ...(req.idempotencyKey ? { idempotencyKey: req.idempotencyKey } : {}),
+    ...(idemKey ? { idempotencyKey: idemKey } : {}),
     cancelInProgress: wp.concurrency?.cancelInProgress ?? false,
     queueMax: group
       ? await effectiveConcurrencyQueueMax(undefined, deps.db, scopeOnly.orgId, scopeOnly.projectId)
@@ -523,11 +530,11 @@ export async function dispatchWorkflow(
   });
   if (!created) {
     // Lost a race: another call took the key or the tag marker between our read and our write.
-    if (req.idempotencyKey) {
+    if (idemKey) {
       const prior = await findIdempotentRun(deps.db, scopeOnly, {
         repo,
         workflowPath: req.workflow,
-        key: req.idempotencyKey,
+        key: idemKey,
         now,
       });
       if (prior) return replayOf(prior);

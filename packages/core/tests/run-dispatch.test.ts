@@ -782,6 +782,16 @@ describe("idempotency and one run per tag (#1094)", () => {
     expect(err.code).toBe("rate_limited");
   });
 
+  test("another caller's key does not collide with mine", async () => {
+    const w = await world();
+    const tokA = await w.token(w.a.scope, "release_operator");
+    const tokB = await w.token(w.a.scope, "release_operator");
+    const first = await ok(call(w, tokA, { inputs: { version: "1" }, idempotency_key: "shared" }));
+    const other = await ok(call(w, tokB, { inputs: { version: "1" }, idempotency_key: "shared" }));
+    expect(other.replayed).toBe(false);
+    expect(other.run_id).not.toBe(first.run_id);
+  });
+
   test("a key is free again after 24 hours, and a bad key is refused", async () => {
     const w = await world();
     const tok = await w.token(w.a.scope, "release_operator");
