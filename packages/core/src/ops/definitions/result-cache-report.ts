@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { resultCacheReport } from "../../db/repos";
+import { evictionTotals } from "../../result-cache/sweep";
+import { effectiveResultCache, effectiveResultCacheLimits } from "../setting-guard";
 import { iso } from "../common";
 import { defineOp } from "../define";
 import { OpError } from "../errors";
@@ -22,9 +24,10 @@ export const resultCacheReportOp = defineOp({
     "finished yet, started under a day ago), `stale_pending` (rows of any kind with no conclusion " +
     "after more than a day: a finish that was lost), `misses` by reason (opt_out, rerun, " +
     "dispatch_force, environment, release, secrets, token_write, no_image_digest, no_tree, " +
-    "key_error, no_entry, expired, class) and `saved_minutes`, the run time of the would-hit jobs that " +
+    "key_error, no_entry, expired, class, scope, too_old) and `saved_minutes`, the run time of the would-hit jobs that " +
     "really succeeded. `by_identity` splits would-hits and false hits by `digest` (registered image " +
-    "digest) and `name` (snapshot name only, a weaker identity that reuse will not accept). Nothing is reused in shadow mode: every job still runs. Read-only.",
+    "digest) and `name` (snapshot name only, a weaker identity that reuse will not accept). Nothing is reused in shadow mode: every job still runs. `policy` is the project's effective mode, " +
+    "keep days and size limits (a job narrows its own reuse with `TURNTABLE_RESULT_CACHE`: `off`, `run` or a duration), and `eviction` the entries and bytes the eviction pass freed since this server started, by reason (`expired`, `max_used`, `min_free`). Read-only.",
   input: z.object({
     from: z.iso
       .datetime({ offset: true })
@@ -49,6 +52,21 @@ export const resultCacheReportOp = defineOp({
     stale_pending: z.int(),
     misses: z.record(z.string(), z.int()),
     saved_minutes: z.number(),
+    policy: z.object({
+      mode: z.string(),
+      ttl_days: z.int(),
+      max_mib: z.int(),
+      min_free_mib: z.int(),
+      job_env: z.string(),
+    }),
+    eviction: z.object({
+      since_boot: z.boolean(),
+      passes: z.int(),
+      entries: z.int(),
+      bytes: z.number(),
+      by_reason: z.record(z.string(), z.object({ entries: z.int(), bytes: z.number() })),
+      last_pass: z.object({ at: z.string(), entries: z.int(), bytes: z.number() }).nullable(),
+    }),
     by_identity: z.object({
       digest: z.object({ would_hits: z.int(), false_hits: z.int() }),
       name: z.object({ would_hits: z.int(), false_hits: z.int() }),
@@ -67,7 +85,28 @@ export const resultCacheReportOp = defineOp({
     if (to - from > MAX_WINDOW_MS)
       throw new OpError("invalid_input", "The window is at most 90 days.");
     const r = await resultCacheReport(ctx.db, ctx.scope, from, to, now);
+    const projectId = ctx.scope.projectId!;
+    const rc = await effectiveResultCache(undefined, ctx.db, ctx.scope.orgId, projectId);
+    const lim = await effectiveResultCacheLimits(undefined, ctx.db, ctx.scope.orgId, projectId);
+    const ev = evictionTotals(projectId);
     return {
+      policy: {
+        mode: rc.mode,
+        ttl_days: rc.ttlDays,
+        max_mib: lim.maxMib,
+        min_free_mib: lim.minFreeMib,
+        job_env: "off | run | <n>m | <n>h | <n>d",
+      },
+      eviction: {
+        since_boot: true,
+        passes: ev.passes,
+        entries: ev.entries,
+        bytes: ev.bytes,
+        by_reason: ev.by_reason,
+        last_pass: ev.last_pass
+          ? { at: iso(ev.last_pass.at)!, entries: ev.last_pass.entries, bytes: ev.last_pass.bytes }
+          : null,
+      },
       from: iso(from)!,
       to: iso(to)!,
       jobs: r.jobs,

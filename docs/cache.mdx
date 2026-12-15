@@ -146,3 +146,33 @@ Most hosted classes start from provider snapshots by name that are not registere
 A result may satisfy a job only under the artifact consume rule: the same trust class or a higher one. The one exception is `result_cache_uplift: merge_group_to_push`, which lets a merge group result stand in for the push to a protected ref with the same tree. It is off by default, never reaches release, and only an instance administrator or an owner with a fresh step-up can turn it on.
 
 The `result_cache_report` operation counts eligible jobs, would-hits, false hits, cancelled and infra_error would-hits, pending and stale rows, misses by reason and the sandbox minutes reuse would have saved.
+
+### Per-job policy
+
+`TURNTABLE_RESULT_CACHE` in a workflow's or job's `env:` sets the policy for that job. The project setting stays the default.
+
+| Value | Meaning |
+| --- | --- |
+| `off` | The job takes no part in the cache. |
+| `run` | Reuse only a result produced in the same run, for example when a matrix repeats a job. |
+| `30m`, `12h`, `7d` | Reuse only a result no older than this (`m`, `h` or `d`, 1 to `30d`). |
+
+The duration is an upper bound: an entry can be gone sooner, because of `result_cache_ttl_days` or eviction. When several values are set the strictest wins. Any other value (`on`, `7w`, `0h`, `31d`, an empty string) fails the job before a sandbox starts, with an `::error title=TURNTABLE_RESULT_CACHE::` line in the job log that names the accepted forms. It is never ignored.
+
+A lookup that misses records one more reason besides `no_entry`, `expired` and `class`: `scope` (the policy is `run` and no result of this run exists) and `too_old` (an entry exists but is older than the policy allows).
+
+### Eviction
+
+Besides the per-entry expiry, a pass runs with the reconcile loop (every few seconds on a worker) and enforces the disk policy on stored results. Expired entries go first, then the least recently used.
+
+| Setting | Env | Scope | Meaning |
+| --- | --- | --- | --- |
+| `result_cache_ttl_days` | `TURNTABLE_RESULT_CACHE_TTL_DAYS` | project | How long an entry is kept (1 to 30 days, default 14). |
+| `result_cache_max_mib` | `TURNTABLE_RESULT_CACHE_MAX_MIB` | project | Most MiB of stored results a project may hold. `0` (default) is no limit. |
+| `result_cache_min_free_mib` | `TURNTABLE_RESULT_CACHE_MIN_FREE_MIB` | instance | MiB that must stay free on the data disk. `0` (default) is no limit. Under it, the oldest results of every project go until it is met. |
+
+Each is also a `turntable.toml` key and a settings page entry; see the [configuration reference](/configuration). Entry size is the stored outputs and key inputs, counted in characters. The table records no reads yet, so the age of an entry stands for how recently it was used.
+
+`result_cache_report` returns `policy` (the effective mode, keep days and limits) and `eviction`: passes, entries and bytes freed since the server started, by reason (`expired`, `max_used`, `min_free`) and for the last pass. The totals are kept in memory, so they restart from zero with the server.
+
+The `actions/cache` blobs keep their own quota and eviction (see [Quota and eviction](#quota-and-eviction)); a free-space floor for them is not part of this pass yet.

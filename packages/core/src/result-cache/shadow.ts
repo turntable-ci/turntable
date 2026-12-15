@@ -16,6 +16,7 @@ import {
   lookup,
   mayConsume,
 } from "./eligibility";
+import { policyFromTexts } from "./policy";
 import {
   computeResultKey,
   expressionBodies,
@@ -86,8 +87,6 @@ export async function withShadow<
   return res;
 }
 
-const OPT_OUT = /^[ \t]*TURNTABLE_RESULT_CACHE[ \t]*:[ \t]*["']?off["']?[ \t]*(?:#.*)?$/im;
-
 const truthy = (v: unknown): boolean =>
   v === true || (typeof v === "string" && ["true", "1", "yes", "on"].includes(v.toLowerCase()));
 
@@ -130,8 +129,11 @@ export async function shadowBegin(db: Db, i: ShadowInput): Promise<ShadowHandle 
 
     const image = i.imageName ? await getSandboxImage(db, i.imageName) : undefined;
     const imageDigest = image && image.state === "ready" ? image.digest : undefined;
+    // An invalid value never gets here (the runner refuses the job first); it reads as off.
+    const parsedPolicy = policyFromTexts(texts);
+    const policy = parsedPolicy.ok ? parsedPolicy.policy : ({ kind: "off" } as const);
     const facts: EligibilityFacts = {
-      optOut: texts.some((t) => OPT_OUT.test(t)),
+      optOut: policy.kind === "off",
       rerun: i.attempt.attempt > 1 || i.attempt.rerunReason !== null,
       dispatchForce: i.run.event === "workflow_dispatch" && truthy(inputs.force),
       environment: planned?.environment !== undefined,
@@ -194,12 +196,20 @@ export async function shadowBegin(db: Db, i: ShadowInput): Promise<ShadowHandle 
         klass: r.klass,
         event: r.event,
         tree: r.tree,
+        createdAt: r.createdAt,
         expiresAt: r.expiresAt,
         sourceRunId: r.sourceRunId,
         sourceJobId: r.sourceJobId,
       }));
       const found = lookup(
-        { klass: i.klass, event: i.run.event, tree: i.tree!, uplift: i.uplift },
+        {
+          klass: i.klass,
+          event: i.run.event,
+          tree: i.tree!,
+          uplift: i.uplift,
+          policy,
+          runId: i.run.id,
+        },
         entries,
         startedAt,
       );

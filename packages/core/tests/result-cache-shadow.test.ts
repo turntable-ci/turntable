@@ -85,6 +85,7 @@ const entry = (
   klass,
   event,
   tree: TREE,
+  createdAt: T0 - 1000,
   expiresAt: T0 + DAY,
   sourceRunId: "run-src",
   sourceJobId: "job-src",
