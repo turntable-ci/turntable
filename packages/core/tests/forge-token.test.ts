@@ -6,8 +6,12 @@ import { INFRA_KINDS, isRetryableInfra, PlanError, tarDirectory } from "@turntab
 import { createBackoff, type SafeFetch } from "@turntable/net";
 import { FakeWorld } from "@turntable/provider-sdk/testing";
 import { InfraError } from "@turntable/provider-sdk";
-import { bindRepo, type Db, getVerdict, listRepos, setActionPolicy } from "../src/db";
-import { actionCredentials, publicStaleUseCount } from "../src/pins/action-credentials";
+import { bindRepo, type Db, getVerdict, listRepos, putVerdict, setActionPolicy } from "../src/db";
+import {
+  actionCredentials,
+  PUBLIC_CHECK_DELAYS_MS,
+  publicStaleUseCount,
+} from "../src/pins/action-credentials";
 import { createForgeToken } from "../src/pins/forge-token";
 import { cachedReachability, cachedResolver } from "../src/pins/verdict-cache";
 import { createActRunner } from "../src/scheduler";
@@ -452,6 +456,34 @@ jobs:
   const authedPaths = (calls: { path: string; auth: string | null }[]) =>
     calls.filter((c) => c.auth !== null).map((c) => c.path);
 
+  test("seeded public and reachability verdicts plan with GitHub unreachable: no request at all (#1111)", async () => {
+    const sha = SHA("d");
+    await setActionPolicy(db, a.scope, { allowedOwners: ["trusted-org"] });
+    await putVerdict(db, a.scope, {
+      kind: "public",
+      repo: "trusted-org/tool",
+      sha: "",
+      verdict: true,
+    });
+    await putVerdict(db, a.scope, {
+      kind: "reach_auth",
+      repo: "trusted-org/tool",
+      sha,
+      verdict: true,
+    });
+    const calls: string[] = [];
+    const unreachable: SafeFetch = async (input) => {
+      calls.push(String(input));
+      throw new Error("getaddrinfo ENOTFOUND api.github.com");
+    };
+    const out = await plan(
+      { fetch: unreachable, ...withToken("poll-token-value") },
+      { workflow: wf(`trusted-org/tool@${sha}`) },
+    );
+    expect(out.reason).toContain("stop after planning");
+    expect(calls).toEqual([]);
+  });
+
   test("a private action a workflow names is resolved without any token and is just not found", async () => {
     const gh = github({ priv: ["secret-org/private-thing"] });
     // Even with a poll token AND an env-style token in hand, nothing is sent for it.
@@ -734,15 +766,38 @@ describe("the privacy check fails closed", () => {
   const owner = { token: "poll-token-value", ownRepo: "acme/web", allowedOwners: ["trusted-org"] };
   const make = (respond: () => Response | Promise<Response>) => {
     let calls = 0;
+    const waits: number[] = [];
     const creds = actionCredentials({
       ...owner,
       untrusted: false,
       backoff: createBackoff({ sleep: async () => {} }),
+      retrySleep: async (ms) => void waits.push(ms),
       fetch: async () => (calls++, respond()),
     });
-    return { creds, calls: () => calls };
+    return { creds, calls: () => calls, waits };
   };
   const ask = (c: ReturnType<typeof make>) => c.creds.assertPublic("trusted-org", "tool");
+
+  test("a network error that clears is retried with a bounded wait, then passes (#1111)", async () => {
+    let n = 0;
+    const c = make(() => {
+      if (++n <= 2) throw new Error("ECONNRESET");
+      return Response.json({ private: false });
+    });
+    await ask(c);
+    expect(c.calls()).toBe(3);
+    expect(c.waits).toEqual([...PUBLIC_CHECK_DELAYS_MS]);
+  });
+
+  test("a permanent network error ends as the same infra_error after 3 attempts (#1111)", async () => {
+    const c = make(() => {
+      throw new Error("ECONNRESET");
+    });
+    const e = await ask(c).catch((x) => x);
+    expect(e).toBeInstanceOf(InfraError);
+    expect(e.message).toBe("checking whether trusted-org/tool is public: cannot reach GitHub");
+    expect(c.calls()).toBe(3);
+  });
 
   test("only a 200 that says private: false passes", async () => {
     const ok = make(() => Response.json({ private: false }));
@@ -810,6 +865,7 @@ describe("the public answer is cached for a day and survives a GitHub outage (#8
       allowedOwners: ["trusted-org"],
       untrusted: false,
       backoff: createBackoff({ sleep: async () => {} }),
+      retrySleep: async () => {},
       now: () => t,
       onStalePublic: (r) => stale.push(r),
       publicCache: {

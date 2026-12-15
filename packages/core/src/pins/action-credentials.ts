@@ -65,7 +65,18 @@ export interface ActionCredentialOptions {
   backoff: Backoff;
   fetch?: SafeFetch;
   apiBase?: string;
+  /**
+   * A transient network error on the visibility check is retried before it becomes an
+   * infra_error: up to `PUBLIC_CHECK_ATTEMPTS` tries, waiting `PUBLIC_CHECK_DELAYS_MS` between
+   * them. Test seam: the wait.
+   */
+  retrySleep?: (ms: number) => Promise<void>;
 }
+
+/** Tries at the visibility check (the first plus two retries). */
+export const PUBLIC_CHECK_ATTEMPTS = 3;
+/** The bounded wait before each retry. */
+export const PUBLIC_CHECK_DELAYS_MS: readonly number[] = [500, 1_500];
 
 export interface ActionCredentials {
   /** The token this action may be resolved with, or undefined for an anonymous request. */
@@ -118,23 +129,33 @@ export function actionCredentials(o: ActionCredentialOptions): ActionCredentials
           o.onStalePublic?.(key, age, why);
           return true;
         };
+        const sleep = o.retrySleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
         let res: Response;
         try {
-          res = await fetchWithBackoff(
-            f,
-            `${base}/repos/${owner}/${repo}`,
-            {
-              headers: {
-                accept: "application/vnd.github+json",
-                "x-github-api-version": "2022-11-28",
-                "user-agent": "turntable",
-                authorization: `Bearer ${token}`,
-              },
-              timeoutMs: 30_000,
-              maxBytes: 1_048_576,
-            },
-            o.backoff,
-          );
+          for (let attempt = 1; ; attempt++) {
+            try {
+              res = await fetchWithBackoff(
+                f,
+                `${base}/repos/${owner}/${repo}`,
+                {
+                  headers: {
+                    accept: "application/vnd.github+json",
+                    "x-github-api-version": "2022-11-28",
+                    "user-agent": "turntable",
+                    authorization: `Bearer ${token}`,
+                  },
+                  timeoutMs: 30_000,
+                  maxBytes: 1_048_576,
+                },
+                o.backoff,
+              );
+              break;
+            } catch (e) {
+              // A rate limit already waited within its own budget; only a network blip is retried.
+              if (e instanceof RateLimitedError || attempt >= PUBLIC_CHECK_ATTEMPTS) throw e;
+              await sleep(PUBLIC_CHECK_DELAYS_MS[attempt - 1] ?? 1_500);
+            }
+          }
         } catch (e) {
           // Cannot tell whether it is private: do not proceed with a token.
           if (!(e instanceof RateLimitedError) && useStale("cannot reach GitHub")) return;
