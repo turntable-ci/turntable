@@ -60,6 +60,20 @@ export function pinnedApprovalTrust(
     },
     envPolicy: (orgId, environment) => {
       const envPolicy = envPinsForOrg(envPins, orgIds, orgId).policy;
+      // The one way to zero approvals: this org's own entry in the lane's environment (#1070). It
+      // is exact for the org, whatever environment name the project row carries.
+      if (envPolicy?.auto === true) {
+        return {
+          environment,
+          required: 0,
+          allowAuthorApproval: true,
+          keyPolicy: "any",
+          source: "configured",
+          gated: true,
+          locked: true,
+          auto: { source: "lane_env" },
+        };
+      }
       return laneEnvPolicy(
         environment,
         envPolicy

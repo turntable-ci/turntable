@@ -161,7 +161,11 @@ import { resolveSetting, resolveSettingBeforeDb } from "./settings/resolve";
 import { cachedDoctor } from "./doctor/cache";
 import { runtimeHealth } from "./health/monitor";
 import { runDoctor } from "./doctor/checks";
-import { countHumanWithAnyKeyPolicy, countHumanWithoutApprover } from "./ops/setting-guard";
+import {
+  countHumanWithAnyKeyPolicy,
+  countHumanWithoutApprover,
+  listReleaseAutoProjects,
+} from "./ops/setting-guard";
 import { ForwardedObserver } from "./doctor/observe";
 import { readerOf, realInputs } from "./doctor/real";
 import { serveRelease } from "./release/serve";
@@ -1726,6 +1730,7 @@ async function serve(args: string[]): Promise<void> {
         : {}),
       humanApprovalGaps: () => countHumanWithoutApprover(settings, db),
       humanAnyKeyPolicy: () => countHumanWithAnyKeyPolicy(settings, db),
+      releaseAutoProjects: () => listReleaseAutoProjects(settings, db),
     });
     try {
       return await runDoctor(inputs);

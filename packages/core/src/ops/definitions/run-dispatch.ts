@@ -6,7 +6,7 @@ import { getRun, refundTokenRuns } from "../../db/repos";
 import { defineOp } from "../define";
 import { OpError } from "../errors";
 import { principalLabel } from "../principal";
-import { effectiveRunDispatchAgents } from "../setting-guard";
+import { effectiveReleaseApprovalLevel, effectiveRunDispatchAgents } from "../setting-guard";
 import { chargeTokenBudgets } from "../token-budget";
 
 /**
@@ -33,9 +33,11 @@ export const runDispatch = defineOp({
     "(and the project's protected refs) is protected, another branch is trusted_pr (no " +
     "secrets), and a tag the project lists as a release ref is a release run that WAITS for " +
     "release approval like a tag push would (state awaiting_approval); a dispatch never skips an " +
-    "approval. Only a repo this project ingests, and only when ingest is on. Input values are " +
+    "approval, except in a project whose instance administrator set release_approval_level to " +
+    "auto: its release run is created queued (audited as release.auto_released) and the job in " +
+    "the signing environment is not held for an environment approval. Only a repo this project ingests, and only when ingest is on. Input values are " +
     "stored with the run and never written to the audit log (the audit has the input names). " +
-    "An agent token is also bound by the project's run_dispatch_agents policy (default unprivileged: an agent may not dispatch a protected or release run, refused before any forge call; none: no agent dispatches; any). Needs release_operator or higher (a maintainer); an operator or a reader is refused. " +
+    "An agent token is also bound by the project's run_dispatch_agents policy (default unprivileged: an agent may not dispatch a protected or release run, refused before any forge call; none: no agent dispatches; any). With release_approval_level auto an agent may also dispatch a release run, unless the policy is none. Needs release_operator or higher (a maintainer); an operator or a reader is refused. " +
     "Counts against the poll entry's hourly run cap. Writes and is audited.",
   input: z.object({
     workflow: z
@@ -105,6 +107,10 @@ export const runDispatch = defineOp({
       ctx.principal.kind === "token" && ctx.principal.tokenKind === "agent"
         ? await effectiveRunDispatchAgents(ctx.settings, ctx.db, scope.orgId, scope.projectId)
         : undefined;
+    const releaseAuto =
+      agentPolicy !== undefined &&
+      (await effectiveReleaseApprovalLevel(ctx.settings, ctx.db, scope.orgId, scope.projectId)) ===
+        "auto";
     // An account principal is refused by the dispatcher before any handler; this narrows the type.
     if (ctx.principal.kind === "account") {
       throw new OpError("forbidden", "not available to this principal");
@@ -118,6 +124,7 @@ export const runDispatch = defineOp({
         actor: principalLabel(ctx.principal),
         role: ctx.principal.role,
         ...(agentPolicy ? { agentPolicy } : {}),
+        ...(releaseAuto ? { releaseAuto } : {}),
       });
       const run = await getRun(ctx.db, scope, out.runId);
       return {

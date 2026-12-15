@@ -166,6 +166,13 @@ export async function serveRelease(
   // The operator's own pins (this service's variables): read at boot, authoritative, and a change
   // moves the config version. A bad entry stopped the boot already, in releaseConfigFromEnv.
   const pinned = await applyEnvPins({ pins: cfg.envPins, attest, db });
+  const autoSlugs = Object.entries(cfg.envPins.orgPolicies)
+    .filter(([, p]) => p.auto)
+    .map(([slug]) => slug);
+  if (autoSlugs.length > 0)
+    log(
+      `WARNING: releases of ${autoSlugs.join(", ")} need no human approval (release_auto_approve)`,
+    );
   const envSecrets = await EnvSecrets.resolve(db, cfg.envSecrets);
   if (pinned.changed) log("the pins in this service's variables changed: approvals are renewed");
   const rp = laneRelyingParty(env);

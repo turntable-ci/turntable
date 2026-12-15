@@ -287,3 +287,34 @@ Builtin signing keys are stored per org (the org's id is part of the stored name
 - The lane's artifact attestation is first use: it protects against changes after the lane first saw an artifact, not against a build that recorded bad bytes in the first place. An independent record of digests written by the build is future work.
 - Only the built-in key backend is wired into the lane. Create its key once, on the release service, with `turntable release init-key --org <slug> --name release` (the key is stored under the org's id, so another org's `builtin:release` is a different key; it prints the public key to pin; the private key is sealed under the release master key in the lane's own directory), and point the project at it with `turntable policy set --signing-key builtin:release`.
 - Approvals are read from the main database and re-verified from their signatures, so the lane does not trust a stored "approved" flag either.
+
+## Auto-approve for an org
+
+An operator can waive human release approval for one org, on the release service only. Set `TURNTABLE_RELEASE_APPROVAL_POLICY` to `{"<org slug>": {"required": 0}}` (or `{"<org slug>": {"level": "auto"}}`).
+
+- Only this variable can do it. The main database policy keeps a minimum of 1, and the lane's file and the config channel refuse 0. An unscoped `required: 0` stops the boot.
+- The lane does not open any hold: a job held for approval on the release environment stays with its approvers. Only the signer waives the approval, at signing time.
+- The signer then passes its approval check with zero approvals and spends nothing. Every such signing writes a `sign_release` audit row (`auto_approved`) and a `release.auto_approved` event.
+- `turntable doctor` warns `release_auto_approve` and names the orgs. Other orgs are unaffected.
+- On a split Postgres deploy the release role cannot append events, so the notification is logged only. The audit row is written first and is not optional.
+
+## Auto-approved releases
+
+A project's release can go end to end with no human stop. It needs both halves, and each half is set by someone different:
+
+| Half | Setting | Who sets it |
+| --- | --- | --- |
+| Main: no run hold, no environment hold | the project setting `release_approval_level: auto` | the instance administrator, with `instance_set_setting` (`target_org`, `target_project`) and a required `reason` |
+| Lane: signs without an approval statement | `TURNTABLE_RELEASE_APPROVAL_POLICY` set to `{"<org slug>": {"level": "auto"}}` on the release service | the operator of the release service |
+
+With `release_approval_level: auto` the main server:
+
+- creates a release run queued, not `awaiting_approval`, and writes a `release.auto_released` audit row (run id, sha, ref, workflow path and workflow blob sha) and event in the run's own transaction, before anything can claim it;
+- creates the job in the project's signing environment queued, not held for an environment approval, with an `environment.auto_released` audit row and event, only for a release run and only when the signing environment is the default `release` (a default-branch push or a retargeted environment stays held);
+- lets an agent token of the project dispatch a release run with `run_dispatch`, unless `run_dispatch_agents` is `none`.
+
+It never creates, counts or spends an approval statement. The lane still signs without one only while its own pin says `auto`, and main cannot make it. With only the main half, the run is released but signing still waits for approvals. With only the lane half, runs and environment jobs still hold. Untrusted pull request holds (`untrusted_run_approval`, `pr_approval_label`) are not affected.
+
+An org owner may set the project back to `human` (the setting is one-way for owners), but only the instance administrator sets `auto`. A token, an agent or an MCP call never does. `turntable doctor` warns `release_auto_approve_main` and names each project on `auto`, next to the lane's `release_auto_approve`.
+
+To revert, set `release_approval_level` to `human` for the project (as the instance administrator or the org owner) and remove the org from `TURNTABLE_RELEASE_APPROVAL_POLICY` on the release service. Either one alone puts a human stop back.
