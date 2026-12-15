@@ -461,7 +461,7 @@ async function resolveScope(
   if (op.scope === "project" && projectId === undefined) {
     throw new OpError(
       "invalid_input",
-      "project is required for this operation: this token is org-wide, so name one with `project` (the `?project=<slug>` query parameter over REST)",
+      "project is required for this operation: this credential is not bound to a project, so name one with `project` (the `?project=<slug>` query parameter over REST)",
     );
   }
   return { orgId: org.id, ...(projectId ? { projectId } : {}) };

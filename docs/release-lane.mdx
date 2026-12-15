@@ -56,7 +56,7 @@ The artifact endpoints (`GET /api/v1/runs/{run_id}/artifacts` and the other arti
 Who may call what:
 
 - **An agent token with `release_operator`** can read artifacts, call `request_release`, read the outcome with `get_release_request` and submit co-signatures with `submit_release_cosignatures`. Being an agent does not block any of these.
-- **A person token is required only for approvals.** Approving a run under the `human` policy, and signing a release approval (`approve_release`), refuse every token with `approval_requires_human`, and under the default `no_agents` policy an agent token is refused with `agents_may_not_approve`. These need a person's own signed statement. See [Human approvals](/security#human-approvals).
+- **A person is required only for approvals.** Approving a run under the `human` policy refuses every token with `approval_requires_human`, and under the default `no_agents` policy an agent token is refused with `agents_may_not_approve`. A release approval (`approve_release`) takes no bearer token: it needs a person's own signed statement, and a credential that is not signed gets `signature_required`. See [Human approvals](/security#human-approvals).
 
 Example: an agent with an org-wide `release_operator` token requests a release and co-signs it. The key and file names are placeholders.
 
@@ -65,9 +65,9 @@ export TT=https://turntable.example.com/api/v1 PROJECT=my-project
 AUTH="Authorization: Bearer $TURNTABLE_AGENT_TOKEN"
 
 # 1. Request the release. The response carries the request id.
-curl -fsS -X POST "$TT/release-requests?project=$PROJECT" -H "$AUTH" \
+REQ_ID=$(curl -fsS -X POST "$TT/release-requests?project=$PROJECT" -H "$AUTH" \
   -H 'content-type: application/json' \
-  -d '{"run_id":"run_123","tag":"v1.0.0","artifacts":["dist"]}'
+  -d '{"run_id":"run_123","tag":"v1.0.0","artifacts":["dist"]}' | jq -r .id)
 
 # 2. Poll until awaiting_cosignatures lists the .sig assets it waits for.
 curl -fsS "$TT/release-requests/$REQ_ID?project=$PROJECT" -H "$AUTH"
