@@ -1,4 +1,5 @@
-// Instance "Release lane" settings (#541): visible only to owners of the operator org. Every write
+// An org's "Release lane" settings (#541, #1044): visible only to the org's owners, scoped to that org
+// (the target org is implied, the project is a picker). Every write
 // runs the passkey step-up first (src/lib/release-lane.ts). The secret form is write-only: its
 // value is held in this component only until the call is made, then cleared, never shown again.
 import { useState, type ReactNode } from "react";
@@ -8,7 +9,7 @@ import { EmptyState } from "@/components/empty-state";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useWhoami } from "@/lib/directory";
+import { useOrgs, useProjects, useWhoami } from "@/lib/directory";
 import {
   canConfigureLane,
   cosignKeyInput,
@@ -96,38 +97,46 @@ function useLaneWrite() {
 
 const CONFIRM = "Confirm with passkey and apply";
 
-function Target({
-  org,
-  project,
-  setOrg,
-  setProject,
+/** The org the page is scoped to (implied) and the project picked above; sections take both. */
+type Scope = { org: string; project: string };
+
+/** The project picker: the org's own projects, never free text. */
+export function ProjectPicker({
+  projects,
+  value,
+  onChange,
 }: {
-  org: string;
-  project?: string;
-  setOrg: (v: string) => void;
-  setProject?: (v: string) => void;
+  projects: { slug: string; name: string }[];
+  value: string;
+  onChange: (slug: string) => void;
 }) {
   return (
-    <div className="grid gap-3 sm:grid-cols-2">
-      <Text label="Target org (slug)" value={org} onChange={setOrg} />
-      {setProject ? (
-        <Text label="Target project (slug)" value={project ?? ""} onChange={setProject} />
-      ) : null}
-    </div>
+    <label className={field}>
+      Project
+      <select
+        className="h-9 rounded-md border border-line-strong bg-surface px-2 text-sm text-foreground"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      >
+        {projects.length === 0 ? <option value="">No projects</option> : null}
+        {projects.map((p) => (
+          <option key={p.slug} value={p.slug}>
+            {p.name}
+          </option>
+        ))}
+      </select>
+    </label>
   );
 }
 
-function PinRepo() {
+function PinRepo({ org, project }: Scope) {
   const w = useLaneWrite();
-  const [org, setOrg] = useState("");
-  const [project, setProject] = useState("");
   const [repo, setRepo] = useState("");
   return (
     <Section
       title="Pinned repository"
       hint="The one repository a project releases from (owner/name)."
     >
-      <Target org={org} project={project} setOrg={setOrg} setProject={setProject} />
       <Text label="Repository" value={repo} onChange={setRepo} placeholder="owner/name" />
       <div>
         <Button
@@ -166,10 +175,9 @@ export function KeyView({ k }: { k: LaneKey }) {
   );
 }
 
-function SigningKey() {
+function SigningKey({ org }: Pick<Scope, "org">) {
   const { api } = getBackend();
   const w = useLaneWrite();
-  const [org, setOrg] = useState("");
   const [name, setName] = useState("release");
   const [key, setKey] = useState<LaneKey | null>(null);
   const [showError, setShowError] = useState<string | null>(null);
@@ -178,7 +186,6 @@ function SigningKey() {
       title="Signing key"
       hint="Created inside the lane. Only the public half is shown here. Record the fingerprint somewhere the server cannot edit."
     >
-      <Target org={org} setOrg={setOrg} />
       <Text label="Key name" value={name} onChange={setName} />
       <div className="flex gap-2">
         <Button
@@ -250,11 +257,9 @@ const KIND_FIELDS: Record<(typeof KINDS)[number], [string, string][]> = {
   ],
 };
 
-function PublishTargets() {
+function PublishTargets({ org, project }: Scope) {
   const { api } = getBackend();
   const w = useLaneWrite();
-  const [org, setOrg] = useState("");
-  const [project, setProject] = useState("");
   const [cfg, setCfg] = useState<LaneConfig | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [key, setKey] = useState("");
@@ -275,7 +280,6 @@ function PublishTargets() {
       title="Publish targets"
       hint="Where a release is published. A target names a lane secret by name, never a value."
     >
-      <Target org={org} project={project} setOrg={setOrg} setProject={setProject} />
       <div>
         <Button size="sm" variant="secondary" disabled={!org || !project} onClick={load}>
           Load targets
@@ -372,11 +376,9 @@ function PublishTargets() {
   );
 }
 
-function CosignKeys() {
+function CosignKeys({ org, project }: Scope) {
   const { api } = getBackend();
   const w = useLaneWrite();
-  const [org, setOrg] = useState("");
-  const [project, setProject] = useState("");
   const [keys, setKeys] = useState<LaneCosignKey[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [name, setName] = useState("");
@@ -399,7 +401,6 @@ function CosignKeys() {
       title="Co-signing keys"
       hint="The public key your clients pin. A release is signed and published only with a valid co-signature by it, made off the instance. Public keys only; any change needs the release approved again."
     >
-      <Target org={org} project={project} setOrg={setOrg} setProject={setProject} />
       <div>
         <Button size="sm" variant="secondary" disabled={!org || !project} onClick={load}>
           Load keys
@@ -483,19 +484,16 @@ function CosignKeys() {
   );
 }
 
-function ProjectSigning() {
+function ProjectSigning({ org, project }: Scope) {
   const w = useLaneWrite();
-  const [org, setOrg] = useState("");
-  const [project, setProject] = useState("");
   const [signingKey, setSigningKey] = useState("builtin:release");
   const [environment, setEnvironment] = useState("");
   const [refs, setRefs] = useState("");
   return (
     <Section
       title="Project signing policy"
-      hint="A tenant's release policy: you must also be an owner of the project's org."
+      hint="The project's release signing key, approval environment and release refs."
     >
-      <Target org={org} project={project} setOrg={setOrg} setProject={setProject} />
       <Text
         label="Signing key"
         value={signingKey}
@@ -549,8 +547,6 @@ export function SecretFormView(p: {
   busy: boolean;
   error: string | null;
   notice: string | null;
-  onOrg: (v: string) => void;
-  onProject: (v: string) => void;
   onName: (v: string) => void;
   onValue: (v: string) => void;
   onStatus: () => void;
@@ -561,7 +557,6 @@ export function SecretFormView(p: {
       title="Publish credential"
       hint="Write-only: the value is sealed in the lane and is never shown or returned again."
     >
-      <Target org={p.org} project={p.project} setOrg={p.onOrg} setProject={p.onProject} />
       <Text label="Secret name" value={p.name} onChange={p.onName} placeholder="NPM_TOKEN" />
       <label className={field}>
         Value
@@ -603,11 +598,9 @@ export function SecretFormView(p: {
   );
 }
 
-function Secret() {
+function Secret({ org, project }: Scope) {
   const { api } = getBackend();
   const w = useLaneWrite();
-  const [org, setOrg] = useState("");
-  const [project, setProject] = useState("");
   const [name, setName] = useState("NPM_TOKEN");
   const [value, setValue] = useState("");
   const [status, setStatus] = useState<LaneSecretStatus | null>(null);
@@ -631,8 +624,6 @@ function Secret() {
       busy={w.busy}
       error={w.error ?? statusError}
       notice={w.notice}
-      onOrg={setOrg}
-      onProject={setProject}
       onName={setName}
       onValue={setValue}
       onStatus={refresh}
@@ -659,26 +650,37 @@ function Secret() {
 
 export function ReleaseLanePage() {
   const who = useWhoami();
+  const orgs = useOrgs();
+  const org = orgs.data?.find((o) => o.slug === who.data?.org);
+  const projects = useProjects(org?.id ?? null);
+  const [picked, setPicked] = useState("");
   if (!who.data) return <Skeleton className="mx-auto mt-8 h-40 w-full max-w-3xl" />;
   if (!canConfigureLane(who.data))
     return (
       <EmptyState title="Not available">
-        The release lane is configured by owners of the operator org.
+        The release lane is configured by the owners of this org.
       </EmptyState>
     );
+  const list = projects.data ?? [];
+  const project = list.some((p) => p.slug === picked) ? picked : (list[0]?.slug ?? "");
+  const scope: Scope = { org: who.data.org, project };
   return (
     <div className="mx-auto w-full max-w-3xl px-4 pb-16 pt-6 sm:px-5">
       <h1 className="text-xl font-semibold tracking-tight">Release lane</h1>
       <p className="mt-0.5 text-sm text-dim">
-        Each change asks you to confirm with your passkey, for exactly that change. A confirmation
+        Release signing and publishing for {who.data.org}. Each change asks you to confirm with a
+        passkey enrolled as an approver in {who.data.org}, for exactly that change. A confirmation
         works once and lasts five minutes.
       </p>
-      <PinRepo />
-      <SigningKey />
-      <PublishTargets />
-      <CosignKeys />
-      <ProjectSigning />
-      <Secret />
+      <div className="mt-4 max-w-xs">
+        <ProjectPicker projects={list} value={project} onChange={setPicked} />
+      </div>
+      <PinRepo {...scope} />
+      <SigningKey org={scope.org} />
+      <PublishTargets {...scope} />
+      <CosignKeys {...scope} />
+      <ProjectSigning {...scope} />
+      <Secret {...scope} />
     </div>
   );
 }

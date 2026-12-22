@@ -1,6 +1,7 @@
-// Who may configure the release lane (#541): ONLY a signed-in web session of an owner of the
-// operator org, with a fresh passkey step-up in that org. An instance token, an org token, MCP, an
-// owner of another org and a non-owner member of the operator org are all refused, for every op.
+// Who may configure the release lane (#541, #1044): ONLY a signed-in web session of an owner of
+// the org being configured, acting in that org, with a fresh passkey step-up from that org's
+// approvers. An instance token, an org token, MCP, an owner of another org and a non-owner member
+// are all refused, for every op. The operator org's owner may read another org's lane, not write it.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -63,7 +64,7 @@ const WRITES: Case[] = [
   },
   { op: "release_cosign_key_remove", input: (t) => ({ ...P(t), name: "pinned" }) },
 ];
-const SIGN = WRITES.find((c) => c.op === "release_set_project_signing")!;
+const PIN_B = () => ({ ...P(b), repo: "acme/web" });
 const READS: Case[] = [
   { op: "release_publish_target_list", input: P },
   { op: "release_cosign_key_list", input: P },
@@ -104,21 +105,103 @@ describe("the operator org's owner, with a step-up", () => {
       expect(r.ok, `${c.op}: ${!r.ok ? r.error.message : ""}`).toBe(true);
     }
   });
+});
 
-  test("a step-up for a tenant's project works when the owner owns that tenant too", async () => {
-    const op = SIGN;
-    await h.signedCall("release_init_key", { target_org: b.slug, name: "release" });
-    const owner = await h.person({
-      login: "dana",
+describe("a tenant's own owner configures the tenant's lane (#1044)", () => {
+  // dana owns tenant B and holds her passkey as an approver in B only (none in the operator org)
+  const dana = () => h.person({ login: "dana", memberships: [{ orgId: b.orgId, role: "owner" }] });
+
+  test("every write works for B's owner acting in B, stepped up by B's approvers", async () => {
+    const d = await dana();
+    for (const c of WRITES) {
+      const input = c.input(b);
+      const su = await h.stepUpFor(c.op, input, { cookie: d.cookie, org: b.slug });
+      const r = await h.call(c.op, input, su, d.cookie, b.slug);
+      if (c.op === "release_cosign_key_remove") {
+        expect(!r.ok && JSON.stringify(r.error), c.op).toContain("lane_cli_only");
+        continue;
+      }
+      expect(r.ok, `${c.op}: ${!r.ok ? r.error.message : ""}`).toBe(true);
+    }
+    for (const c of READS) {
+      const r = await h.call(c.op, c.input(b), undefined, d.cookie, b.slug);
+      expect(r.ok, `${c.op}: ${!r.ok ? r.error.message : ""}`).toBe(true);
+    }
+    // the writes are audited in B's chain, and the secret's status reads them there
+    const st = await h.call(
+      "release_secret_status",
+      { ...P(b), name: "NPM_TOKEN" },
+      undefined,
+      d.cookie,
+      b.slug,
+    );
+    expect(st.ok && (st.output as { set: boolean }).set).toBe(true);
+  });
+
+  test("an owner of org A cannot configure org B, naming either org, with any step-up", async () => {
+    const d = await dana();
+    const eve = await h.person({ login: "eve", memberships: [{ orgId: a.orgId, role: "owner" }] });
+    const v0 = version();
+    for (const c of WRITES) {
+      // eve (owner of A, acting in A) names B: refused by the gate, and no challenge is issued
+      const ch = await h.call(
+        "session_step_up_challenge",
+        { action: c.op, input: { org: a.slug, ...c.input(b) } },
+        undefined,
+        eve.cookie,
+        a.slug,
+      );
+      expect(ch.ok, `challenge ${c.op}`).toBe(false);
+      const own = await h.stepUpFor(c.op, c.input(a), { cookie: eve.cookie, org: a.slug });
+      for (const org of [a.slug, b.slug]) {
+        const r = await h.call(c.op, c.input(b), own, eve.cookie, org);
+        expect(r.ok, `${c.op} ${org}`).toBe(false);
+      }
+      // dana (owner of B) names A
+      const r2 = await h.call(c.op, c.input(a), undefined, d.cookie, b.slug);
+      expect(!r2.ok && r2.error.details, c.op).toEqual({ reason: "lane_owner_only" });
+    }
+    expect(version()).toBe(v0);
+  });
+
+  test("a step-up from the operator org's approvers does not serve a tenant's write", async () => {
+    // erin owns B and is an approver in the operator org only: no passkey in B, so no step-up there
+    const erin = await h.person({
+      login: "erin",
       memberships: [
-        { orgId: a.orgId, role: "owner" },
+        { orgId: a.orgId, role: "member" },
         { orgId: b.orgId, role: "owner" },
       ],
+      approverIn: [a.orgId],
     });
-    const input = op.input(b);
-    const su = await h.stepUpFor(op.op, input, { cookie: owner.cookie });
-    const r = await h.call(op.op, input, su, owner.cookie);
-    expect(r.ok, !r.ok ? r.error.message : "").toBe(true);
+    const none = await h.call(
+      "session_step_up_challenge",
+      { action: "release_pin_repo", input: { org: b.slug, ...PIN_B() } },
+      undefined,
+      erin.cookie,
+      b.slug,
+    );
+    expect(none.ok).toBe(false);
+  });
+
+  test("the operator org's owner may read a tenant's lane state but never write it", async () => {
+    const d = await dana();
+    await h.call(
+      "release_pin_repo",
+      PIN_B(),
+      await h.stepUpFor("release_pin_repo", PIN_B(), { cookie: d.cookie, org: b.slug }),
+      d.cookie,
+      b.slug,
+    );
+    const v0 = version();
+    const read = await h.call("release_publish_target_list", P(b));
+    expect(read.ok && (read.output as { pinned_repo: string }).pinned_repo).toBe("acme/web");
+    for (const c of WRITES) {
+      const su = await h.stepUpFor(c.op, c.input(a));
+      const r = await h.call(c.op, c.input(b), su);
+      expect(r.ok, c.op).toBe(false);
+    }
+    expect(version()).toBe(v0);
   });
 });
 
@@ -167,39 +250,6 @@ describe("refusals, for every op", () => {
     expect(version()).toBe(v0);
   });
 
-  test("an owner of ANOTHER org is refused, passkey and step-up notwithstanding", async () => {
-    const other = await h.person({
-      login: "eve",
-      memberships: [{ orgId: b.orgId, role: "owner" }],
-    });
-    const v0 = version();
-    for (const c of WRITES) {
-      // naming the operator org: not a member, so not found; naming her own org: not the operator
-      for (const org of [a.slug, b.slug]) {
-        const r = await dispatch(h.env, { kind: "session", cookie: other.cookie }, c.op, {
-          ...c.input(b),
-          org,
-        });
-        expect(r.ok, `${c.op} ${org}`).toBe(false);
-      }
-      const ch = await dispatch(
-        h.env,
-        { kind: "session", cookie: other.cookie },
-        "session_step_up_challenge",
-        { org: b.slug, action: c.op, input: { org: b.slug, ...c.input(b) } },
-      );
-      expect(ch.ok, `challenge ${c.op}`).toBe(false);
-    }
-    for (const c of READS) {
-      const r = await dispatch(h.env, { kind: "session", cookie: other.cookie }, c.op, {
-        ...c.input(b),
-        org: b.slug,
-      });
-      expect(r.ok, c.op).toBe(false);
-    }
-    expect(version()).toBe(v0);
-  });
-
   test("a non-owner member of the operator org is refused, even with a valid step-up of their own", async () => {
     const v0 = version();
     for (const role of ["admin", "member", "viewer"] as const) {
@@ -224,31 +274,6 @@ describe("refusals, for every op", () => {
         expect(r.ok, `${role} ${c.op}`).toBe(false);
       }
     }
-    expect(version()).toBe(v0);
-  });
-
-  test("release_set_project_signing needs ownership of the TARGET org", async () => {
-    await h.signedCall("release_init_key", { target_org: b.slug, name: "release" });
-    const v0 = version();
-    const input = SIGN.input(b);
-    // the operator owner (alice) owns the operator org only
-    const su = await h.stepUpFor("release_set_project_signing", input);
-    const r = await h.call("release_set_project_signing", input, su);
-    expect(!r.ok && r.error.code).toBe("forbidden");
-    expect(!r.ok && r.error.details).toEqual({ reason: "not_target_org_owner" });
-    // an admin (not owner) of the tenant is refused too
-    const adminOfB = await h.person({
-      login: "frank",
-      memberships: [
-        { orgId: a.orgId, role: "owner" },
-        { orgId: b.orgId, role: "admin" },
-      ],
-    });
-    const su2 = await h.stepUpFor("release_set_project_signing", input, {
-      cookie: adminOfB.cookie,
-    });
-    const r2 = await h.call("release_set_project_signing", input, su2, adminOfB.cookie);
-    expect(!r2.ok && r2.error.details).toEqual({ reason: "not_target_org_owner" });
     expect(version()).toBe(v0);
   });
 
